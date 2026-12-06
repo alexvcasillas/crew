@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agent::{AgentSpec, Runtime};
-use crate::event::{Event, RunStatus};
+use crate::event::{Event, RunStatus, Spend};
 use crate::ids::{AgentId, ApprovalId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId};
 use crate::policy::HandoffPolicy;
 use crate::project_kind::{ProjectKind, WorkMode};
@@ -27,7 +27,7 @@ pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 const SCHEMA: &str = include_str!("schema.sql");
 /// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v13.sql"),
     include_str!("migrate_v14.sql"),
     include_str!("migrate_v15.sql"),
+    include_str!("migrate_v16.sql"),
 ];
 
 /// How a new thread gets its title.
@@ -115,6 +116,26 @@ pub struct Limits {
     pub handoff_policy: HandoffPolicy,
     /// Handoffs per thread when nothing narrower sets a budget, 1 to 10.
     pub handoff_budget: u32,
+    /// Ways to spend fewer tokens. All off until you turn them on.
+    #[serde(default)]
+    pub saving: Saving,
+}
+
+/// Ways to spend fewer tokens, each with a cost of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saving {
+    /// An agent starts a new session from the thread instead of resuming
+    /// one that is large and has sat idle. It loses what only the old
+    /// session held.
+    #[serde(default)]
+    pub fresh_sessions: bool,
+    /// A new session gets a shortened thread: long messages are cut and
+    /// the middle of a long thread is left out.
+    #[serde(default)]
+    pub trim_context: bool,
+    /// Agents are told to keep their replies short.
+    #[serde(default)]
+    pub short_replies: bool,
 }
 
 impl Default for Limits {
@@ -124,6 +145,7 @@ impl Default for Limits {
             paused: false,
             handoff_policy: HandoffPolicy::AskFirst,
             handoff_budget: 3,
+            saving: Saving::default(),
         }
     }
 }
@@ -150,6 +172,9 @@ pub struct RuntimeUsage {
     pub runtime: Runtime,
     pub runs: u32,
     pub total_ms: i64,
+    /// The tokens those runs spent. A live run counts once it reports.
+    #[serde(default)]
+    pub spend: Spend,
 }
 
 /// Errors from the store.
@@ -609,10 +634,15 @@ impl Store {
             paused,
             handoff_policy,
             handoff_budget: number("handoff_budget", d.handoff_budget, 1..=10)?,
+            saving: Saving {
+                fresh_sessions: self.setting("save_fresh_sessions")?.as_deref() == Some("true"),
+                trim_context: self.setting("save_trim_context")?.as_deref() == Some("true"),
+                short_replies: self.setting("save_short_replies")?.as_deref() == Some("true"),
+            },
         })
     }
 
-    /// Saves all four limits. The caller validates them first.
+    /// Saves every limit. The caller validates them first.
     pub fn set_limits(&self, limits: &Limits) -> Result<()> {
         let policy = match limits.handoff_policy {
             HandoffPolicy::Budget => "budget",
@@ -628,6 +658,10 @@ impl Store {
         self.set_setting("paused", if limits.paused { "true" } else { "false" })?;
         self.set_setting("handoff_policy", policy)?;
         self.set_setting("handoff_budget", &limits.handoff_budget.to_string())?;
+        let flag = |on: bool| if on { "true" } else { "false" };
+        self.set_setting("save_fresh_sessions", flag(limits.saving.fresh_sessions))?;
+        self.set_setting("save_trim_context", flag(limits.saving.trim_context))?;
+        self.set_setting("save_short_replies", flag(limits.saving.short_replies))?;
         tx.commit()?;
         Ok(())
     }
@@ -1559,6 +1593,26 @@ impl Store {
         Ok(())
     }
 
+    /// Saves what a run spent, replacing what was saved before.
+    pub fn set_run_spend(&self, r: RunId, spend: &Spend) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET input_tokens = ?2, output_tokens = ?3, cache_read_tokens = ?4,
+                 cache_write_tokens = ?5, cost_micros = ?6 WHERE id = ?1",
+            params![
+                r.to_string(),
+                spend.input_tokens as i64,
+                spend.output_tokens as i64,
+                spend.cache_read_tokens as i64,
+                spend.cache_write_tokens as i64,
+                spend.cost_micros.map(|c| c as i64),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
+    }
+
     /// Sets the run a queued run waits for, or clears it.
     pub fn set_run_waiting(&self, r: RunId, waiting_for: Option<RunId>) -> Result<()> {
         let changed = self.conn.execute(
@@ -1647,7 +1701,34 @@ impl Store {
                     runtime,
                     runs: 1,
                     total_ms: ms,
+                    spend: Spend::default(),
                 }),
+            }
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT runtime, SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
+                    SUM(cache_write_tokens), SUM(cost_micros)
+             FROM runs WHERE status = ?1 OR (ended_at >= ?2 AND session_id <> '')
+             GROUP BY runtime",
+        )?;
+        let sums = stmt.query_map(params![working, since_ms], |r| {
+            let n = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
+            Ok((
+                r.get::<_, String>(0)?,
+                Spend {
+                    input_tokens: n(1)?,
+                    output_tokens: n(2)?,
+                    cache_read_tokens: n(3)?,
+                    cache_write_tokens: n(4)?,
+                    cost_micros: r.get::<_, Option<i64>>(5)?.map(|n| n.max(0) as u64),
+                },
+            ))
+        })?;
+        for row in sums {
+            let (runtime, spend) = row?;
+            let runtime = parse_runtime(&runtime)?;
+            if let Some(u) = usage.iter_mut().find(|u| u.runtime == runtime) {
+                u.spend = spend;
             }
         }
         usage.sort_by_key(|u| u.runtime != Runtime::ClaudeCode);

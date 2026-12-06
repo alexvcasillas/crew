@@ -1,5 +1,5 @@
 use crew_core::claude::{StreamParser, parse_line};
-use crew_core::event::{Event, ToolKind};
+use crew_core::event::{Event, Spend, ToolKind};
 use serde_json::json;
 
 const SID: &str = "00000000-0000-4000-8000-000000000001";
@@ -507,4 +507,57 @@ fn a_single_model_usage_entry_must_match_the_main_model() {
     let same = r#"{"claude-x[1m]":{"inputTokens":1,"contextWindow":10}}"#;
     let events = result_events("claude-x", true, same);
     assert!(events.contains(&usage(10, Some(10))));
+}
+
+fn spent(events: &[Event]) -> Option<Spend> {
+    events.iter().find_map(|e| match e {
+        Event::Spend { spend } => Some(*spend),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_result_gives_what_every_model_spent() {
+    // Summed over both models; the fixture's result has no cost.
+    assert_eq!(
+        spent(&stream("usage.jsonl")),
+        Some(Spend {
+            input_tokens: 2 + 5,
+            output_tokens: 0,
+            cache_read_tokens: 12333 + 40812,
+            cache_write_tokens: 28472 + 10,
+            cost_micros: None,
+        })
+    );
+}
+
+#[test]
+fn a_result_without_model_usage_falls_back_to_its_usage() {
+    let mut parser = StreamParser::new();
+    let events = parser.parse(
+        r#"{"type":"result","subtype":"success","num_turns":1,"result":"ok","total_cost_usd":0.0123456,"usage":{"input_tokens":4,"output_tokens":90,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200}}"#,
+    );
+    assert_eq!(
+        spent(&events),
+        Some(Spend {
+            input_tokens: 4,
+            output_tokens: 90,
+            cache_read_tokens: 1000,
+            cache_write_tokens: 200,
+            cost_micros: Some(12346),
+        })
+    );
+    // The spend comes before the turn's end, so it is saved by then.
+    assert!(matches!(events.last(), Some(Event::TurnEnd { .. })));
+}
+
+#[test]
+fn a_result_that_spent_nothing_gives_no_spend() {
+    let mut parser = StreamParser::new();
+    let events =
+        parser.parse(r#"{"type":"result","subtype":"success","num_turns":1,"result":"ok"}"#);
+    assert_eq!(spent(&events), None);
+    let events = parser
+        .parse(r#"{"type":"result","subtype":"success","num_turns":0,"result":"","usage":{}}"#);
+    assert_eq!(spent(&events), None);
 }

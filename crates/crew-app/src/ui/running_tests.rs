@@ -462,12 +462,9 @@ fn status_bar_names_a_claude_that_wont_say_its_version(cx: &mut TestAppContext) 
     );
 }
 
-/// A claude that reads a file and is done.
+/// A claude that answers at once and says what it spent.
 fn quick_claude(dir: &Path) -> PathBuf {
-    fake_claude(
-        dir,
-        &format!("cat '{}'", fixture("read_file.jsonl").display()),
-    )
+    fake_claude(dir, &format!("cat '{}'", fixture("usage.jsonl").display()))
 }
 
 #[gpui_kit::test]
@@ -557,7 +554,7 @@ fn todays_runs_and_history_show_a_finished_run(cx: &mut TestAppContext) {
     assert!(shows(
         cx,
         window,
-        "Plan limits stay with each provider. Crew only counts runs."
+        "Plan limits stay with each provider. Crew only counts runs and tokens. Cost is at API prices."
     ));
 
     // History starts empty, and a run that ends while it is open shows
@@ -576,6 +573,10 @@ fn todays_runs_and_history_show_a_finished_run(cx: &mut TestAppContext) {
     assert_eq!(
         label_of(cx, window, "running-usage-claude").as_deref(),
         Some("Claude Code")
+    );
+    assert_eq!(
+        label_of(cx, window, "running-usage-claude-spend").as_deref(),
+        Some("81.6k in · 65% cached · 0 out")
     );
     assert!(!has(cx, window, "running-usage-none"));
     assert!(!has(cx, window, "running-usage-codex"), "no Codex runs");

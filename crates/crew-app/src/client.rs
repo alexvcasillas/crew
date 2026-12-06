@@ -45,8 +45,10 @@ pub const RECONNECTING: &str = "Crew is reconnecting to its service. Try again i
 /// A request whose connection closed before it was answered.
 pub const LOST: &str = "Crew lost its connection to its service. Try again.";
 
-/// What the client tells the UI.
+/// What the client tells the UI. Nearly every one is a `Msg`, so boxing
+/// it to even out the sizes would only add an allocation per message.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ClientEvent {
     /// Both connections are up. A `Snapshot` follows.
     Connected,

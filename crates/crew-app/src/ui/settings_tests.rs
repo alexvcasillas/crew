@@ -1071,6 +1071,40 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     });
     assert!(!has(cx, window, "limits-error"));
 
+    // Each way to save tokens is off until turned on, one at a time, and
+    // leaves the other limits alone.
+    assert!(shows(cx, window, "Saving tokens"));
+    assert!(!ws.read_with(cx, |ws, _| ws.state().limits().saving.fresh_sessions));
+    click(cx, window, "limits-fresh-on");
+    wait_until(cx, "crewd to keep fresh sessions", |_| {
+        other.latest().is_some_and(|l| {
+            l.saving.fresh_sessions && !l.saving.trim_context && !l.saving.short_replies
+        })
+    });
+    click(cx, window, "limits-short-on");
+    click(cx, window, "limits-trim-on");
+    wait_until(cx, "crewd to keep all three", |_| {
+        other.latest().is_some_and(|l| {
+            l.saving.fresh_sessions
+                && l.saving.trim_context
+                && l.saving.short_replies
+                && l.handoff_budget == 5
+        })
+    });
+    click(cx, window, "limits-fresh-off");
+    wait_until(cx, "crewd to drop fresh sessions", |_| {
+        other.latest().is_some_and(|l| {
+            !l.saving.fresh_sessions && l.saving.trim_context && l.saving.short_replies
+        })
+    });
+    wait_until(cx, "the app to hear back", |cx| {
+        ws.read_with(cx, |ws, _| {
+            let saving = ws.state().limits().saving;
+            !saving.fresh_sessions && saving.trim_context
+        })
+    });
+    assert!(!has(cx, window, "limits-error"));
+
     // A change crewd can't take goes back and says why on the page.
     drop(daemon);
     wait_until(cx, "the lost connection", |cx| {

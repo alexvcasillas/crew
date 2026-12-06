@@ -1589,9 +1589,16 @@ impl Service {
             } else {
                 None
             };
+            let trim = db
+                .store
+                .limits()
+                .map_err(|e| e.to_string())?
+                .saving
+                .trim_context;
             let context = render_context(
                 &earlier,
                 &db.store.agents_with_deleted().map_err(|e| e.to_string())?,
+                trim,
             );
             let fresh = if context.is_empty() {
                 body.to_string()
@@ -2337,18 +2344,30 @@ impl Service {
         } else {
             db.store.runs(filter)?
         };
+        let saving = db.store.limits()?.saving;
         let mut previous = None;
         for run in earlier.into_iter().rev() {
             if run.agent != job.agent || run.session_id.is_empty() || run.runtime != spec.runtime {
                 continue;
             }
-            let started = db
-                .store
-                .events(run.id, 0)?
+            let events = db.store.events(run.id, 0)?;
+            let started = events
                 .iter()
                 .any(|(_, e)| matches!(e, Event::SessionStarted { .. }));
             if started {
-                previous = Some(run);
+                let tokens = events.iter().rev().find_map(|(_, e)| match e {
+                    Event::Usage { context_tokens, .. } => Some(*context_tokens),
+                    _ => None,
+                });
+                // A session gone cold is left behind: the run starts a
+                // new one from the thread. Not for the retry of a call
+                // you allowed, which only the old session knows about.
+                let leave = saving.fresh_sessions
+                    && extra_allowed.is_empty()
+                    && gone_cold(run.ended_at, tokens, now_ms());
+                if !leave {
+                    previous = Some(run);
+                }
                 break;
             }
         }
@@ -2357,7 +2376,12 @@ impl Service {
             Some(p) => p.fresh.clone(),
             None if job_run => job.prompt.clone(),
             // A handoff: the whole thread so far, then the brief.
-            None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
+            None => with_context(
+                &db.store.messages(job.thread)?,
+                &agents,
+                &job.prompt,
+                saving.trim_context,
+            ),
         };
         // A resumed session gets what it missed, then the prompt.
         let resume = match previous {
@@ -2369,7 +2393,8 @@ impl Service {
                     pending.as_ref().map(|p| p.message),
                     job.agent,
                 );
-                Some((run.session_id, with_context(&missed, &agents, &job.prompt)))
+                let prompt = with_context(&missed, &agents, &job.prompt, saving.trim_context);
+                Some((run.session_id, prompt))
             }
             None => None,
         };
@@ -2400,6 +2425,7 @@ impl Service {
         });
         let context = CrewContext {
             in_place,
+            brief: saving.short_replies,
             project: project.name.clone(),
             team: db
                 .store
@@ -2523,6 +2549,11 @@ impl Service {
             }
             if let Event::Usage { context_window, .. } = &mut event {
                 self.remember_window(&model, context_window);
+            }
+            if let Event::Spend { spend } = &event
+                && let Err(e) = self.db().store.set_run_spend(run, spend)
+            {
+                log(format!("couldn't save what run {run} spent: {e}"));
             }
             let denied = match &event {
                 Event::PermissionDenied {
@@ -2844,35 +2875,80 @@ fn missed_messages(
         .collect()
 }
 
+/// A session idle this long has lost its prompt cache, on any plan:
+/// resuming it pays for all it holds again.
+const COLD_AFTER_MS: i64 = 60 * 60 * 1000;
+/// A cold session holding this many tokens costs more to resume than a
+/// new one costs to catch up.
+const COLD_TOKENS: u64 = 80_000;
+/// The longest a message stays in a shortened thread, in characters.
+const TRIM_MESSAGE: usize = 2_000;
+/// What a cut message keeps of its start; the rest of [`TRIM_MESSAGE`]
+/// is its end, where a reply says how things stand.
+const TRIM_HEAD: usize = 1_200;
+/// The longest a shortened thread gets, in characters: some 6,000 tokens.
+const TRIM_THREAD: usize = 24_000;
+
+/// Whether a session that ended at `ended_at` (Unix ms) holding `tokens`
+/// is cheaper to leave than to resume at `now`. One still running, or
+/// whose size was never reported, is kept.
+fn gone_cold(ended_at: Option<i64>, tokens: Option<u64>, now: i64) -> bool {
+    let idle = ended_at.is_some_and(|ended| now - ended >= COLD_AFTER_MS);
+    idle && tokens.is_some_and(|tokens| tokens >= COLD_TOKENS)
+}
+
 /// `messages` as context, then `prompt`. A prompt that is the last
 /// message from you or an agent, as a reply handed on is, isn't repeated.
+/// With `trim` the context is shortened; the prompt never is.
 fn with_context(
     messages: &[crew_core::store::StoredMessage],
     agents: &[(AgentId, AgentSpec)],
     prompt: &str,
+    trim: bool,
 ) -> String {
-    let context = render_context(messages, agents);
-    let repeated = messages
-        .iter()
-        .rev()
-        .find(|m| m.author != Author::System)
-        .is_some_and(|m| m.body == prompt);
+    let last = messages.iter().rposition(|m| m.author != Author::System);
+    let repeated = last.filter(|at| messages[*at].body == prompt);
+    if let (true, Some(at)) = (trim, repeated) {
+        // The prompt goes whole, after the shortened rest.
+        let rest = messages
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .map(|(_, m)| m);
+        let context = render(rest, agents, true);
+        let prompt = render(std::iter::once(&messages[at]), agents, false);
+        return if context.is_empty() {
+            prompt
+        } else {
+            format!("{context}\n{prompt}")
+        };
+    }
+    let context = render_context(messages, agents, trim);
     if context.is_empty() {
         prompt.to_string()
-    } else if repeated {
+    } else if repeated.is_some() {
         context
     } else {
         format!("{context}\n\n{prompt}")
     }
 }
 
-/// Messages as plain text, one per line.
+/// Messages as plain text, one per line. With `trim`, long messages are
+/// cut and the middle of a long thread is left out.
 fn render_context(
     messages: &[crew_core::store::StoredMessage],
     agents: &[(AgentId, AgentSpec)],
+    trim: bool,
 ) -> String {
-    messages
-        .iter()
+    render(messages.iter(), agents, trim)
+}
+
+fn render<'a>(
+    messages: impl Iterator<Item = &'a crew_core::store::StoredMessage>,
+    agents: &[(AgentId, AgentSpec)],
+    trim: bool,
+) -> String {
+    let lines: Vec<String> = messages
         // A note for you, not for the agents.
         .filter(|m| !(m.author == Author::System && m.body == NO_CREW_MCP))
         .map(|m| {
@@ -2885,10 +2961,65 @@ fn render_context(
                     .map(|(_, spec)| spec.name.as_str())
                     .unwrap_or("Agent"),
             };
-            format!("{who}: {}", m.body)
+            if trim {
+                format!("{who}: {}", cut_message(&m.body))
+            } else {
+                format!("{who}: {}", m.body)
+            }
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if trim {
+        cut_thread(&lines)
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// `body`, or its start and end around a mark if it is longer than
+/// [`TRIM_MESSAGE`].
+fn cut_message(body: &str) -> std::borrow::Cow<'_, str> {
+    // Bytes are never fewer than characters.
+    if body.len() <= TRIM_MESSAGE {
+        return body.into();
+    }
+    let count = body.chars().count();
+    if count <= TRIM_MESSAGE {
+        return body.into();
+    }
+    let head: String = body.chars().take(TRIM_HEAD).collect();
+    let tail: String = body
+        .chars()
+        .skip(count - (TRIM_MESSAGE - TRIM_HEAD))
+        .collect();
+    format!("{head}\n[... cut ...]\n{tail}").into()
+}
+
+/// `lines` joined. Past [`TRIM_THREAD`] it keeps the first, which says
+/// what the thread is for, and the newest that fit, with a note for the
+/// ones between.
+fn cut_thread(lines: &[String]) -> String {
+    let size = |line: &String| line.chars().count() + 1;
+    if lines.iter().map(size).sum::<usize>() <= TRIM_THREAD {
+        return lines.join("\n");
+    }
+    let mut left = TRIM_THREAD.saturating_sub(size(&lines[0]));
+    let mut kept = 0;
+    for line in lines[1..].iter().rev() {
+        if size(line) > left {
+            break;
+        }
+        left -= size(line);
+        kept += 1;
+    }
+    let skipped = lines.len() - 1 - kept;
+    let mut out = vec![lines[0].clone()];
+    match skipped {
+        0 => {}
+        1 => out.push("[1 earlier message left out]".into()),
+        n => out.push(format!("[{n} earlier messages left out]")),
+    }
+    out.extend(lines[lines.len() - kept..].iter().cloned());
+    out.join("\n")
 }
 
 /// `runs` plus the run each approval points to, when it isn't among them
@@ -2932,10 +3063,115 @@ pub(crate) fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::with_asked_runs;
+    use super::{
+        COLD_AFTER_MS, COLD_TOKENS, TRIM_MESSAGE, TRIM_THREAD, cut_message, cut_thread, gone_cold,
+        with_asked_runs, with_context,
+    };
     use crew_core::event::RunStatus;
-    use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
-    use crew_core::store::{ApprovalKind, ApprovalStatus, StoreError, StoredApproval, StoredRun};
+    use crew_core::ids::{AgentId, ApprovalId, MessageId, RunId, ThreadId};
+    use crew_core::store::{
+        ApprovalKind, ApprovalStatus, Author, StoreError, StoredApproval, StoredMessage, StoredRun,
+    };
+
+    fn said(author: Author, body: &str) -> StoredMessage {
+        StoredMessage {
+            id: MessageId::new(),
+            thread: ThreadId::new(),
+            author,
+            body: body.into(),
+            created_at: 1,
+            run: None,
+            approval: None,
+            quiet: false,
+            job_message: false,
+        }
+    }
+
+    #[test]
+    fn a_session_is_cold_once_large_and_idle() {
+        let now = 10 * COLD_AFTER_MS;
+        let idle = Some(now - COLD_AFTER_MS);
+        assert!(gone_cold(idle, Some(COLD_TOKENS), now));
+        // Warm, small, still running or of unknown size: kept.
+        assert!(!gone_cold(
+            Some(now - COLD_AFTER_MS + 1),
+            Some(COLD_TOKENS),
+            now
+        ));
+        assert!(!gone_cold(idle, Some(COLD_TOKENS - 1), now));
+        assert!(!gone_cold(None, Some(COLD_TOKENS), now));
+        assert!(!gone_cold(idle, None, now));
+    }
+
+    #[test]
+    fn a_long_message_keeps_its_start_and_end() {
+        assert_eq!(cut_message("short"), "short");
+        let exact = "é".repeat(TRIM_MESSAGE);
+        assert_eq!(cut_message(&exact), exact);
+        let long = format!("START{}END", "é".repeat(TRIM_MESSAGE));
+        let cut = cut_message(&long);
+        assert!(cut.starts_with("STARTé"));
+        assert!(cut.ends_with("éEND"));
+        assert!(cut.contains("\n[... cut ...]\n"));
+        assert_eq!(
+            cut.chars().count(),
+            TRIM_MESSAGE + "\n[... cut ...]\n".len()
+        );
+    }
+
+    #[test]
+    fn a_long_thread_keeps_its_first_and_newest_lines() {
+        let short: Vec<String> = (0..5).map(|i| format!("You: {i}")).collect();
+        assert_eq!(cut_thread(&short), short.join("\n"));
+        assert_eq!(cut_thread(&[]), "");
+
+        let lines: Vec<String> = (0..100)
+            .map(|i| format!("You: {i} {}", "x".repeat(990)))
+            .collect();
+        let cut = cut_thread(&lines);
+        assert!(cut.chars().count() <= TRIM_THREAD + 40);
+        let kept: Vec<&str> = cut.lines().collect();
+        assert_eq!(kept[0], lines[0]);
+        // 24,000 characters: the first line and the 23 newest.
+        assert_eq!(kept.len(), 25);
+        assert_eq!(kept[1], "[76 earlier messages left out]");
+        assert_eq!(kept[2], lines[77]);
+        assert_eq!(*kept.last().unwrap(), lines[99]);
+    }
+
+    #[test]
+    fn a_trimmed_context_never_cuts_the_prompt() {
+        let long = "p".repeat(TRIM_MESSAGE * 2);
+        let old = "o".repeat(TRIM_MESSAGE * 2);
+        // The prompt comes after the context.
+        let messages = [said(Author::You, &old)];
+        let whole = with_context(&messages, &[], &long, false);
+        assert_eq!(whole, format!("You: {old}\n\n{long}"));
+        let trimmed = with_context(&messages, &[], &long, true);
+        assert!(trimmed.ends_with(&format!("\n\n{long}")));
+        assert!(trimmed.contains("[... cut ...]"));
+        assert!(!trimmed.contains(&old));
+
+        // The prompt is the last message, as a reply handed on is.
+        let messages = [
+            said(Author::You, &old),
+            said(Author::You, &long),
+            said(Author::System, "A note."),
+        ];
+        let whole = with_context(&messages, &[], &long, false);
+        assert_eq!(whole, format!("You: {old}\nYou: {long}\nSystem: A note."));
+        let trimmed = with_context(&messages, &[], &long, true);
+        assert!(trimmed.ends_with(&format!("System: A note.\nYou: {long}")));
+        assert!(!trimmed.contains(&old));
+
+        // Nothing before the prompt.
+        let only = [said(Author::You, &long)];
+        assert_eq!(
+            with_context(&only, &[], &long, true),
+            format!("You: {long}")
+        );
+        assert_eq!(with_context(&[], &[], "hi", true), "hi");
+    }
 
     fn run(status: RunStatus) -> StoredRun {
         StoredRun {

@@ -2039,6 +2039,7 @@ mod tests {
             paused: true,
             handoff_policy: HandoffPolicy::Budget,
             handoff_budget: 5,
+            saving: Default::default(),
         };
         state.apply(ServerMsg::Snapshot {
             projects: vec![],

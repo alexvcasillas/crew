@@ -244,6 +244,30 @@ static SETTINGS: &[SettingEntry] = &[
         &BUDGETS,
     ),
     entry(
+        Page::Limits,
+        Scope::Global,
+        "field-limits-fresh",
+        "Fresh sessions",
+        &["tokens", "cost", "save", "session", "resume", "cache"],
+        &["Off", "On"],
+    ),
+    entry(
+        Page::Limits,
+        Scope::Global,
+        "field-limits-trim",
+        "Shorter thread context",
+        &["tokens", "cost", "save", "context", "trim", "handoff"],
+        &["Off", "On"],
+    ),
+    entry(
+        Page::Limits,
+        Scope::Global,
+        "field-limits-short",
+        "Short replies",
+        &["tokens", "cost", "save", "brief", "concise", "output"],
+        &["Off", "On"],
+    ),
+    entry(
         Page::Agents,
         Scope::Agent,
         "field-agent-name",
@@ -450,6 +474,10 @@ pub fn commands() -> Vec<CommandEntry> {
     commands
 }
 
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
 /// The value `entry` shows now, for fields with a few named choices, a
 /// toggle or a select. `None` for free text and for what the page can't
 /// say yet. `item` is the agent or project of a scoped entry.
@@ -524,6 +552,9 @@ pub fn current_value(
         "field-limits-new-runs" => Some(if limits.paused { "Paused" } else { "Running" }.into()),
         "field-limits-policy" => Some(policy(limits.handoff_policy).into()),
         "field-limits-budget" => Some(limits.handoff_budget.to_string()),
+        "field-limits-fresh" => Some(on_off(limits.saving.fresh_sessions).into()),
+        "field-limits-trim" => Some(on_off(limits.saving.trim_context).into()),
+        "field-limits-short" => Some(on_off(limits.saving.short_replies).into()),
         "field-agent-runtime" => agent.map(|a| runtime_name(&a.runtime).to_string()),
         "field-agent-model" => agent.filter(|a| !a.model.is_empty()).map(|a| {
             MODELS

@@ -193,6 +193,9 @@ pub struct Teammate {
 const REVIEW_FORMAT: &str =
     "When you review changes, list each finding on its own line as `path:line: comment`.";
 
+/// Asks for short replies, to spend fewer output tokens.
+const BRIEF: &str = "Keep replies short: say what you did or found and what needs attention. Don't recap your steps or repeat the request.";
+
 /// Where the agent works and with whom. Told to it in the system prompt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrewContext {
@@ -201,6 +204,8 @@ pub struct CrewContext {
     pub team: Vec<Teammate>,
     /// Agents work in the project folder itself, not a worktree.
     pub in_place: bool,
+    /// Agents are told to keep their replies short.
+    pub brief: bool,
 }
 
 impl CrewContext {
@@ -248,6 +253,9 @@ impl CrewContext {
             }
         });
         lines.push(REVIEW_FORMAT.into());
+        if self.brief {
+            lines.push(BRIEF.into());
+        }
         if !self.team.is_empty() {
             lines.push("Other agents here:".into());
             for mate in &self.team {
@@ -789,6 +797,7 @@ mod tests {
 
     fn context() -> CrewContext {
         CrewContext {
+            brief: false,
             project: "demo".into(),
             team: vec![
                 Teammate {
@@ -812,6 +821,22 @@ mod tests {
             .filter(|w| w[0] == "--append-system-prompt")
             .map(|w| &w[1])
             .collect()
+    }
+
+    #[test]
+    fn a_brief_context_asks_for_short_replies() {
+        let agent = agent(PermissionMode::EditFiles);
+        let plain = context().render(&agent, true);
+        assert!(!plain.contains("Keep replies short"));
+        let brief = CrewContext {
+            brief: true,
+            ..context()
+        };
+        let text = brief.render(&agent, true);
+        assert!(text.contains(BRIEF));
+        // Nothing else changes, so turning it on moves the prompt once.
+        assert_eq!(text.replace(&format!("{BRIEF}\n"), ""), plain);
+        assert!(brief.render_codex(&agent, true).contains(BRIEF));
     }
 
     #[test]
@@ -846,6 +871,7 @@ mod tests {
         let mut a = agent(PermissionMode::EditFiles);
         a.instructions.clear();
         let ctx = CrewContext {
+            brief: false,
             project: "demo".into(),
             team: vec![],
             in_place: false,
@@ -972,6 +998,7 @@ mod tests {
     #[test]
     fn in_place_context_says_the_folder_is_shared() {
         let ctx = CrewContext {
+            brief: false,
             project: "notes".into(),
             team: vec![],
             in_place: true,
@@ -987,6 +1014,7 @@ mod tests {
     #[test]
     fn auto_context_says_commands_run_unless_stopped() {
         let ctx = CrewContext {
+            brief: false,
             project: "demo".into(),
             team: vec![],
             in_place: false,

@@ -12,7 +12,7 @@ use super::proto::{
     ItemStatus, McpToolCallItem, ServerNotification, ThreadItem, TurnCompleted, TurnStatus,
 };
 use crate::claude::parse::truncate;
-use crate::event::{Event, ToolKind};
+use crate::event::{Event, Spend, ToolKind};
 
 /// Notifications that carry no chat content. They are dropped, not shown raw.
 const QUIET: &[&str] = &[
@@ -36,6 +36,31 @@ const QUIET: &[&str] = &[
     "turn/plan/updated",
 ];
 
+/// One of Codex's token counts as a `Spend`. Its `inputTokens` hold the
+/// cached ones, which are taken out. Codex gives no cost.
+fn breakdown(v: &Value) -> Spend {
+    let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let (read, write) = (n("cachedInputTokens"), n("cacheWriteInputTokens"));
+    Spend {
+        input_tokens: n("inputTokens").saturating_sub(read + write),
+        output_tokens: n("outputTokens"),
+        cache_read_tokens: read,
+        cache_write_tokens: write,
+        cost_micros: None,
+    }
+}
+
+/// `a` less `b`, each count stopping at zero.
+fn less(a: &Spend, b: &Spend) -> Spend {
+    Spend {
+        input_tokens: a.input_tokens.saturating_sub(b.input_tokens),
+        output_tokens: a.output_tokens.saturating_sub(b.output_tokens),
+        cache_read_tokens: a.cache_read_tokens.saturating_sub(b.cache_read_tokens),
+        cache_write_tokens: a.cache_write_tokens.saturating_sub(b.cache_write_tokens),
+        cost_micros: None,
+    }
+}
+
 /// Translates one Codex thread's messages. Create one per run.
 #[derive(Debug, Default)]
 pub struct CodexTranslator {
@@ -47,6 +72,10 @@ pub struct CodexTranslator {
     session: bool,
     /// The last usage given, so a repeat is not given again.
     usage: Option<(u64, Option<u64>)>,
+    /// What the thread had spent before this run's first request.
+    spent_before: Option<Spend>,
+    /// The last spend given, so a repeat is not given again.
+    spend: Spend,
 }
 
 impl CodexTranslator {
@@ -229,17 +258,35 @@ impl CodexTranslator {
     /// `Usage` for a token count. `last.inputTokens` is the size of the
     /// latest request and already holds the cached tokens.
     fn token_usage(&mut self, usage: &Value) -> Vec<Event> {
-        let Some(tokens) = usage.pointer("/last/inputTokens").and_then(Value::as_u64) else {
-            return vec![];
-        };
-        let window = usage.get("modelContextWindow").and_then(Value::as_u64);
-        if self.usage.replace((tokens, window)) == Some((tokens, window)) {
-            return vec![];
+        let mut events = Vec::new();
+        if let Some(tokens) = usage.pointer("/last/inputTokens").and_then(Value::as_u64) {
+            let window = usage.get("modelContextWindow").and_then(Value::as_u64);
+            if self.usage.replace((tokens, window)) != Some((tokens, window)) {
+                events.push(Event::Usage {
+                    context_tokens: tokens,
+                    context_window: window,
+                });
+            }
         }
-        vec![Event::Usage {
-            context_tokens: tokens,
-            context_window: window,
-        }]
+        events.extend(self.spend(usage));
+        events
+    }
+
+    /// `Spend` for a token count, when it changed. `total` counts the
+    /// whole thread, earlier runs too, so what it held before this run's
+    /// first request is taken off.
+    fn spend(&mut self, usage: &Value) -> Option<Event> {
+        let total = breakdown(usage.get("total")?);
+        let before = *self.spent_before.get_or_insert_with(|| {
+            let last = usage.get("last").map(breakdown).unwrap_or_default();
+            less(&total, &last)
+        });
+        let spend = less(&total, &before);
+        if spend.is_empty() || spend == self.spend {
+            return None;
+        }
+        self.spend = spend;
+        Some(Event::Spend { spend })
     }
 
     /// Records a started item and returns its calls. A repeated start is

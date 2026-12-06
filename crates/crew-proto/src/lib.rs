@@ -15,7 +15,7 @@ use crew_core::store::{
     StoredProject, StoredRun, StoredThread,
 };
 pub use crew_core::store::{
-    Limits, RuntimeUsage, TitleMode, TitleModel, TitleSettings, TitleSource,
+    Limits, RuntimeUsage, Saving, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 pub use crew_core::worktree::{Diff, FileChange, RootInfo};
 use serde::de::DeserializeOwned;
@@ -1541,6 +1541,11 @@ mod tests {
             paused: true,
             handoff_policy: HandoffPolicy::Budget,
             handoff_budget: 5,
+            saving: Saving {
+                fresh_sessions: true,
+                trim_context: false,
+                short_replies: true,
+            },
         };
         let msg = ClientMsg::Request {
             id: 1,
