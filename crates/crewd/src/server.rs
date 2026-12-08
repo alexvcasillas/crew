@@ -307,14 +307,16 @@ enum Who {
     Agent(Option<RunId>),
 }
 
-/// What a connection from inside an agent run may ask: hand off, and ask
-/// you for a permission, both only for its own run. crew-mcp needs
-/// nothing else. A connection whose run couldn't be told may only say
-/// hello.
+/// What a connection from inside an agent run may ask: hand off, ask
+/// you for a permission and, in a job run, report what it found, all only
+/// for its own run. crew-mcp needs nothing else. A connection whose run
+/// couldn't be told may only say hello.
 fn agent_may(req: &Request, own: Option<RunId>) -> bool {
     match req {
         Request::Hello { .. } => true,
-        Request::Handoff { run, .. } | Request::PermissionAsk { run, .. } => own == Some(*run),
+        Request::Handoff { run, .. }
+        | Request::PermissionAsk { run, .. }
+        | Request::Report { run, .. } => own == Some(*run),
         _ => false,
     }
 }
@@ -722,6 +724,19 @@ mod tests {
         };
         assert!(agent_may(&hello, None));
         assert!(!agent_may(&Request::StopAll, Some(a)));
+    }
+
+    #[test]
+    fn a_job_run_reports_only_as_its_own_run() {
+        let (a, b) = (RunId::new(), RunId::new());
+        let report = |run| Request::Report {
+            run,
+            found: true,
+            summary: Some("3 new PRs".into()),
+        };
+        assert!(agent_may(&report(a), Some(a)));
+        assert!(!agent_may(&report(b), Some(a)));
+        assert!(!agent_may(&report(a), None));
     }
 
     #[test]
