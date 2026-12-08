@@ -725,8 +725,23 @@ impl Workspace {
                                 .into_any_element(),
                         ],
                         self.render_agents_used(overview, cx).into_any_element(),
-                        self.render_setup_files(project, overview, page.to_setup.clone(), cx)
-                            .into_any_element(),
+                        // A light answer has no setup files: wait for the
+                        // full one, or leave them out if it failed.
+                        if page.rooted {
+                            self.render_setup_files(project, overview, page.to_setup.clone(), cx)
+                                .into_any_element()
+                        } else if page.error.is_none() {
+                            skeleton_section(
+                                "overview-skeleton-setup",
+                                "Setup files",
+                                None,
+                                2,
+                                32.,
+                                false,
+                            )
+                        } else {
+                            div().into_any_element()
+                        },
                     ),
                     None => (
                         vec![
@@ -814,18 +829,21 @@ impl Workspace {
                         page.error.is_none(),
                         cx,
                     ))
-                    .children(page.error.as_ref().filter(|_| page.overview.is_none()).map(
-                        |error| {
-                            let text = format!("Couldn't load this project. {error}");
-                            div()
-                                .id("overview-error")
-                                .text_size(scale::text(12.))
-                                .text_color(color("danger"))
-                                .aria_label(text.clone())
-                                .child(text)
-                                .test_support()
-                        },
-                    ))
+                    .children(
+                        page.error
+                            .as_ref()
+                            .filter(|_| page.overview.is_none() || page.folder_seen.is_none())
+                            .map(|error| {
+                                let text = format!("Couldn't load this project. {error}");
+                                div()
+                                    .id("overview-error")
+                                    .text_size(scale::text(12.))
+                                    .text_color(color("danger"))
+                                    .aria_label(text.clone())
+                                    .child(text)
+                                    .test_support()
+                            }),
+                    )
                     .children(body),
             )
             .test_support()

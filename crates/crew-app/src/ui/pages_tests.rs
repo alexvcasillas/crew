@@ -879,8 +879,9 @@ fn a_project_opened_again_shows_its_last_overview_at_once(cx: &mut TestAppContex
     for id in SKELETONS {
         assert!(!has(cx, window, id), "no {id} when it was seen before");
     }
-    let lights = held.lights.lock().unwrap().clone();
-    assert_eq!(lights[asked..], [false], "a full answer asked at once");
+    wait_until(cx, "a full answer asked at once", |_| {
+        held.lights.lock().unwrap()[asked..] == [false]
+    });
 
     held.hold.store(false, Ordering::SeqCst);
     wait_until(cx, "the answer", |cx| {
@@ -919,8 +920,44 @@ fn a_missing_folder_says_so_after_the_full_answer(cx: &mut TestAppContext) {
         !has(cx, window, "overview-missing"),
         "a light answer can't tell"
     );
+    assert!(
+        has(cx, window, "overview-skeleton-setup"),
+        "a light answer has no setup files yet"
+    );
+    assert!(!has(cx, window, "overview-setup"));
 
     held.hold_full.store(false, Ordering::SeqCst);
     wait_label(cx, window, "overview-missing".into(), "Folder not found");
     assert!(!has(cx, window, "overview-skeleton-git"));
+}
+
+#[gpui_kit::test]
+fn a_failed_full_overview_says_so(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+    held.fail_full.store(true, Ordering::SeqCst);
+    go(cx, window, &ws, Place::Project(w.project));
+    wait_until(cx, "the error", |cx| has(cx, window, "overview-error"));
+    assert!(has(cx, window, "overview-channels"), "what loaded stays");
+    assert!(
+        !has(cx, window, "overview-setup"),
+        "no setup files it never saw"
+    );
+
+    // It asks again a little later, and that loads.
+    held.fail_full.store(false, Ordering::SeqCst);
+    wait_until(cx, "the retry", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        label_of(cx, window, "overview-git").as_deref() == Some("main · clean")
+    });
+    assert!(!has(cx, window, "overview-error"));
+    assert!(has(cx, window, "overview-setup"));
 }
