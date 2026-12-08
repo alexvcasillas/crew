@@ -34,6 +34,9 @@ const AGENT_COL: f32 = 168.;
 const REPEATS_COL: f32 = 176.;
 const LAST_COL: f32 = 200.;
 const NEXT_COL: f32 = 132.;
+/// A hovered row's lead button and menu. Kept empty otherwise, so
+/// hovering moves nothing.
+const ACTIONS_COL: f32 = 132.;
 const SWITCH_COL: f32 = 36.;
 const COL_GAP: f32 = 16.;
 const PAGE_MAX: f32 = 1100.;
@@ -621,6 +624,7 @@ fn render_table(on: Vec<AnyElement>, paused: Vec<AnyElement>) -> impl IntoElemen
                 .child(th("Repeats").w(ui_px(REPEATS_COL)).test_support())
                 .child(th("Last runs").w(ui_px(LAST_COL)).test_support())
                 .child(th("Next").w(ui_px(NEXT_COL)).test_support())
+                .child(div().flex_none().w(ui_px(ACTIONS_COL)))
                 .child(div().flex_none().w(ui_px(SWITCH_COL))),
         )
         .children(on)
@@ -710,11 +714,14 @@ fn render_job(row: JobRow, hovered: bool, cx: &mut Context<Workspace>) -> impl I
         .child(render_job_agent(&row))
         .child(render_repeats(&row))
         .child(render_last(&row))
-        .child(if hovered {
-            render_row_actions(&row, cx).into_any_element()
-        } else {
-            render_next(&row).into_any_element()
-        })
+        .child(render_next(&row))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .w(ui_px(ACTIONS_COL))
+                .when(hovered, |cell| cell.child(render_row_actions(&row, cx))),
+        )
         .child(
             div()
                 .id(SharedString::from(format!("job-toggle-{id}")))
@@ -940,7 +947,7 @@ fn render_next(row: &JobRow) -> impl IntoElement {
     .test_support()
 }
 
-/// The hovered row's lead button and its menu, in place of Next.
+/// The hovered row's lead button and its menu, beside Next.
 fn render_row_actions(row: &JobRow, cx: &mut Context<Workspace>) -> impl IntoElement {
     let id = row.id;
     let thread = row.thread;
@@ -959,8 +966,6 @@ fn render_row_actions(row: &JobRow, cx: &mut Context<Workspace>) -> impl IntoEle
         .flex_none()
         .items_center()
         .gap(ui_px(2.))
-        .w(ui_px(NEXT_COL))
-        .ml(ui_px(-8.))
         .child(
             Button::new(SharedString::from(format!("job-{key}-{id}")))
                 .outline()
