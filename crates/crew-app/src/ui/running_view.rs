@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crew_core::agent::Runtime;
 use crew_core::claude::retry_rule;
-use crew_core::event::{RunStatus, tool_label};
+use crew_core::event::{RunStatus, Spend, tool_label};
 use crew_core::ids::{ApprovalId, ProjectId, RunId, ThreadId};
 use crew_core::store::{ApprovalKind, StoredApproval, StoredRun};
 use crew_proto::{Limits, Request, RuntimeUsage, TerminalSession};
@@ -50,7 +50,8 @@ pub const HISTORY_PAGE: u32 = 50;
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 /// The status bar's words on Running now.
 pub const STOP_HINT: &str = "Stop ends the agent process and keeps every file change for review.";
-pub const PLAN_NOTE: &str = "Plan limits stay with each provider. Crew only counts runs.";
+pub const PLAN_NOTE: &str =
+    "Plan limits stay with each provider. Crew only counts runs and tokens. Cost is at API prices.";
 const NO_RUNS_TODAY: &str = "No runs yet today.";
 
 /// Esc leaves Running now.
@@ -142,6 +143,40 @@ pub fn usage_time(ms: i64) -> String {
     } else {
         format!("{s}s")
     }
+}
+
+/// A token count as today's runs show it: "950", "12.3k" or "1.2M".
+pub fn token_count(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else if n < 999_950 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        format!("{:.1}M", n as f64 / 1e6)
+    }
+}
+
+/// "1.2M in · 92% cached · 30.1k out · $0.42", or `None` if nothing was
+/// spent. The cost is left out when the runtime gives none.
+pub fn spend_line(spend: &Spend) -> Option<String> {
+    if spend.is_empty() {
+        return None;
+    }
+    let input = spend.input_total();
+    let cached = (spend.cache_read_tokens * 100)
+        .checked_div(input)
+        .unwrap_or(0);
+    let mut line = format!(
+        "{} in · {cached}% cached · {} out",
+        token_count(input),
+        token_count(spend.output_tokens)
+    );
+    match spend.cost_micros {
+        Some(cost) if cost < 10_000 => line.push_str(" · <$0.01"),
+        Some(cost) => line.push_str(&format!(" · ${:.2}", cost as f64 / 1e6)),
+        None => {}
+    }
+    Some(line)
 }
 
 /// "1 run · 38s" or "14 runs · 1h 52m".
@@ -1496,7 +1531,19 @@ fn render_usage(usage: Option<&[RuntimeUsage]>) -> impl IntoElement {
         .map(|u| {
             let (name, key) = runtime_name(&u.runtime);
             let line = usage_line(u.runs, u.total_ms);
-            div()
+            let spent = spend_line(&u.spend).map(|line| {
+                div()
+                    .id(SharedString::from(format!("running-usage-{key}-spend")))
+                    .pb(scale::row(4.))
+                    .truncate()
+                    .font_family(code_family())
+                    .text_size(scale::mono(11.))
+                    .text_color(color("text-tertiary"))
+                    .aria_label(line.clone())
+                    .child(line)
+                    .test_support()
+            });
+            let row = div()
                 .id(SharedString::from(format!("running-usage-{key}")))
                 .flex()
                 .items_center()
@@ -1522,7 +1569,12 @@ fn render_usage(usage: Option<&[RuntimeUsage]>) -> impl IntoElement {
                         .child(line)
                         .test_support(),
                 )
-                .test_support()
+                .test_support();
+            div()
+                .flex()
+                .flex_col()
+                .child(row)
+                .children(spent)
                 .into_any_element()
         })
         .collect();
@@ -1576,12 +1628,13 @@ fn render_usage(usage: Option<&[RuntimeUsage]>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        local_midnight, max_runs_line, merge_history, paused_line, queued_line, stop_all_look,
-        summary_line, usage_line, usage_time,
+        local_midnight, max_runs_line, merge_history, paused_line, queued_line, spend_line,
+        stop_all_look, summary_line, token_count, usage_line, usage_time,
     };
     use crate::ui::common::clock;
     use crew_core::agent::Runtime;
     use crew_core::event::RunStatus;
+    use crew_core::event::Spend;
     use crew_core::ids::{AgentId, RunId, ThreadId};
     use crew_core::store::StoredRun;
 
@@ -1590,6 +1643,53 @@ mod tests {
         assert_eq!(paused_line(0), "New runs are paused. Nothing queued.");
         assert_eq!(paused_line(1), "New runs are paused. 1 queued.");
         assert_eq!(paused_line(3), "New runs are paused. 3 queued.");
+    }
+
+    #[test]
+    fn tokens_read_short() {
+        assert_eq!(token_count(0), "0");
+        assert_eq!(token_count(950), "950");
+        assert_eq!(token_count(1000), "1.0k");
+        assert_eq!(token_count(12_340), "12.3k");
+        assert_eq!(token_count(999_949), "999.9k");
+        assert_eq!(token_count(999_950), "1.0M");
+        assert_eq!(token_count(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn the_spend_line_shows_tokens_and_cost() {
+        assert_eq!(spend_line(&Spend::default()), None);
+        let spend = Spend {
+            input_tokens: 20_000,
+            output_tokens: 30_100,
+            cache_read_tokens: 920_000,
+            cache_write_tokens: 60_000,
+            cost_micros: Some(420_000),
+        };
+        assert_eq!(
+            spend_line(&spend).as_deref(),
+            Some("1.0M in · 92% cached · 30.1k out · $0.42")
+        );
+        // Codex gives no cost; a tiny one still shows.
+        let free = Spend {
+            cost_micros: None,
+            ..spend
+        };
+        assert_eq!(
+            spend_line(&free).as_deref(),
+            Some("1.0M in · 92% cached · 30.1k out")
+        );
+        let tiny = Spend {
+            input_tokens: 0,
+            output_tokens: 12,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_micros: Some(40),
+        };
+        assert_eq!(
+            spend_line(&tiny).as_deref(),
+            Some("0 in · 0% cached · 12 out · <$0.01")
+        );
     }
 
     #[test]
