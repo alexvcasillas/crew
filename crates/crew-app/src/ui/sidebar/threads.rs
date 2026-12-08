@@ -797,7 +797,14 @@ impl Workspace {
             .border_color(color("border-100"))
             .aria_label("Threads")
             .child(self.render_threads_bar(cx))
-            .child(self.render_scheduled_row(cx))
+            // Spaced as in the projects sidebar: that bar ends 2 px lower,
+            // and the heading under the row there starts 6 px down.
+            .child(
+                div()
+                    .pt(scale::row(8.) - scale::row(6.))
+                    .pb(scale::row(6.))
+                    .child(self.render_scheduled_row(cx)),
+            )
             .child(self.render_switcher_button(cx))
             .children(self.render_channel_chips(cx))
             .child(

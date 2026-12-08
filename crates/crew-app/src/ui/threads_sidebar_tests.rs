@@ -202,6 +202,32 @@ fn the_threads_sidebar_has_the_scheduled_row(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_scheduled_row_has_the_same_spacing_in_both_sidebars(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, _ws) = open(cx, home.path());
+    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+
+    // Space from the sidebar's top to the row, and from the row to what's
+    // under it: the Active heading here, the project switcher in threads.
+    let spacing = |cx: &mut TestAppContext, below: &str| {
+        let sidebar = bounds_of(cx, window, "sidebar").unwrap();
+        let row = bounds_of(cx, window, "sidebar-scheduled").unwrap();
+        let next = bounds_of(cx, window, below.to_string()).unwrap();
+        (
+            row.origin.y - sidebar.origin.y,
+            next.origin.y - (row.origin.y + row.size.height),
+        )
+    };
+    let projects = spacing(cx, "sidebar-group-active");
+    to_threads(cx, window);
+    let threads = spacing(cx, "threads-switcher");
+    assert_eq!(threads, projects);
+}
+
+#[gpui_kit::test]
 fn the_switch_and_appearance_change_the_sidebar_and_keep_it(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
