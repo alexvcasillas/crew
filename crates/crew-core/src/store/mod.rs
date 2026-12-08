@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agent::{AgentSpec, Runtime};
-use crate::event::{Event, RunStatus};
+use crate::event::{Event, RunStatus, Spend};
 use crate::ids::{AgentId, ApprovalId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId};
 use crate::policy::HandoffPolicy;
 use crate::project_kind::{ProjectKind, WorkMode};
@@ -27,7 +27,7 @@ pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 const SCHEMA: &str = include_str!("schema.sql");
 /// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v13.sql"),
     include_str!("migrate_v14.sql"),
     include_str!("migrate_v15.sql"),
+    include_str!("migrate_v16.sql"),
 ];
 
 /// How a new thread gets its title.
@@ -150,6 +151,9 @@ pub struct RuntimeUsage {
     pub runtime: Runtime,
     pub runs: u32,
     pub total_ms: i64,
+    /// The tokens those runs spent. A live run counts once it reports.
+    #[serde(default)]
+    pub spend: Spend,
 }
 
 /// Errors from the store.
@@ -1559,6 +1563,26 @@ impl Store {
         Ok(())
     }
 
+    /// Saves what a run spent, replacing what was saved before.
+    pub fn set_run_spend(&self, r: RunId, spend: &Spend) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET input_tokens = ?2, output_tokens = ?3, cache_read_tokens = ?4,
+                 cache_write_tokens = ?5, cost_micros = ?6 WHERE id = ?1",
+            params![
+                r.to_string(),
+                spend.input_tokens as i64,
+                spend.output_tokens as i64,
+                spend.cache_read_tokens as i64,
+                spend.cache_write_tokens as i64,
+                spend.cost_micros.map(|c| c as i64),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
+    }
+
     /// Sets the run a queued run waits for, or clears it.
     pub fn set_run_waiting(&self, r: RunId, waiting_for: Option<RunId>) -> Result<()> {
         let changed = self.conn.execute(
@@ -1628,9 +1652,9 @@ impl Store {
     /// The runtime is the one the run used. Queued runs and runs that never
     /// started don't count. A runtime with no runs is left out.
     pub fn usage_since(&self, since_ms: i64, now_ms: i64) -> Result<Vec<RuntimeUsage>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "{RUN_COLUMNS} WHERE status = ?1 OR (ended_at >= ?2 AND session_id <> '') ORDER BY ord"
-        ))?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{RUN_COLUMNS} WHERE {USAGE_RUNS} ORDER BY ord"))?;
         let working = status_text(&RunStatus::Working)?;
         let runs = stmt.query_map(params![working, since_ms], read_run)?;
         let mut usage: Vec<RuntimeUsage> = Vec::new();
@@ -1647,7 +1671,33 @@ impl Store {
                     runtime,
                     runs: 1,
                     total_ms: ms,
+                    spend: Spend::default(),
                 }),
+            }
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT runtime, SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens),
+                    SUM(cache_write_tokens), SUM(cost_micros)
+             FROM runs WHERE {USAGE_RUNS} GROUP BY runtime"
+        ))?;
+        let sums = stmt.query_map(params![working, since_ms], |r| {
+            let n = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
+            Ok((
+                r.get::<_, String>(0)?,
+                Spend {
+                    input_tokens: n(1)?,
+                    output_tokens: n(2)?,
+                    cache_read_tokens: n(3)?,
+                    cache_write_tokens: n(4)?,
+                    cost_micros: r.get::<_, Option<i64>>(5)?.map(|n| n.max(0) as u64),
+                },
+            ))
+        })?;
+        for row in sums {
+            let (runtime, spend) = row?;
+            let runtime = parse_runtime(&runtime)?;
+            if let Some(u) = usage.iter_mut().find(|u| u.runtime == runtime) {
+                u.spend = spend;
             }
         }
         usage.sort_by_key(|u| u.runtime != Runtime::ClaudeCode);
@@ -1855,6 +1905,10 @@ fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
         })
     })())
 }
+
+/// The runs `usage_since` counts, with `?1` the working status and `?2`
+/// the start of the span.
+const USAGE_RUNS: &str = "(status = ?1 OR (ended_at >= ?2 AND session_id <> ''))";
 
 const RUN_COLUMNS: &str =
     "SELECT id, thread_id, agent_id, session_id, status, started_at, ended_at, runtime,

@@ -2524,6 +2524,11 @@ impl Service {
             if let Event::Usage { context_window, .. } = &mut event {
                 self.remember_window(&model, context_window);
             }
+            if let Event::Spend { spend } = &event
+                && let Err(e) = self.db().store.set_run_spend(run, spend)
+            {
+                log(format!("couldn't save what run {run} spent: {e}"));
+            }
             let denied = match &event {
                 Event::PermissionDenied {
                     tool,
