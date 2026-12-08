@@ -803,11 +803,13 @@ fn a_project_overview_shows_skeletons_until_it_loads(cx: &mut TestAppContext) {
     let root = tmp.path().join("repo");
     repo_with_readme(&root);
     let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    // Held from launch, so the preload can't fill it before the click.
+    held.hold.store(true, Ordering::SeqCst);
     let (window, ws) = open_tall(cx, home.path());
     wait_until(cx, "the project", |cx| {
         ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
     });
-    held.hold.store(true, Ordering::SeqCst);
+    let preloads = 0;
     go(cx, window, &ws, Place::Project(w.project));
 
     assert_eq!(
@@ -831,7 +833,7 @@ fn a_project_overview_shows_skeletons_until_it_loads(cx: &mut TestAppContext) {
         assert!(!has(cx, window, id), "{id} gone once loaded");
     }
     // The first ask skips the folder, the next looks at it.
-    let lights = held.lights.lock().unwrap().clone();
+    let lights = held.lights.lock().unwrap()[preloads..].to_vec();
     assert_eq!(lights.first(), Some(&true), "{lights:?}");
     assert!(lights.contains(&false), "{lights:?}");
 }
@@ -903,11 +905,12 @@ fn a_missing_folder_says_so_after_the_full_answer(cx: &mut TestAppContext) {
     repo_with_readme(&root);
     let (_daemon, _crewd_home, home, w, held) = held_world(&root);
     std::fs::remove_dir_all(&root).unwrap();
+    // Held from launch, so the preload can't fill it before the click.
+    held.hold_full.store(true, Ordering::SeqCst);
     let (window, ws) = open_tall(cx, home.path());
     wait_until(cx, "the project", |cx| {
         ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
     });
-    held.hold_full.store(true, Ordering::SeqCst);
     go(cx, window, &ws, Place::Project(w.project));
     wait_until(cx, "the light answer", |cx| {
         has(cx, window, "overview-channels")
@@ -938,11 +941,12 @@ fn a_failed_full_overview_says_so(cx: &mut TestAppContext) {
     let root = tmp.path().join("repo");
     repo_with_readme(&root);
     let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    // Failing from launch, so the preload can't fill it either.
+    held.fail_full.store(true, Ordering::SeqCst);
     let (window, ws) = open_tall(cx, home.path());
     wait_until(cx, "the project", |cx| {
         ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
     });
-    held.fail_full.store(true, Ordering::SeqCst);
     go(cx, window, &ws, Place::Project(w.project));
     wait_until(cx, "the error", |cx| has(cx, window, "overview-error"));
     assert!(has(cx, window, "overview-channels"), "what loaded stays");
@@ -960,4 +964,93 @@ fn a_failed_full_overview_says_so(cx: &mut TestAppContext) {
     });
     assert!(!has(cx, window, "overview-error"));
     assert!(has(cx, window, "overview-setup"));
+}
+
+#[gpui_kit::test]
+fn projects_are_preloaded_after_launch(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    let (window, ws) = open_tall(cx, home.path());
+    // Nothing opened: a little after launch its overview is fetched.
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1900));
+    cx.run_until_parked();
+    assert!(held.lights.lock().unwrap().is_empty(), "not before 2 s");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    wait_until(cx, "the preload", |cx| {
+        ws.read_with(cx, |ws, _| ws.overviews.contains_key(&w.project))
+    });
+    assert_eq!(
+        held.lights.lock().unwrap().first(),
+        Some(&false),
+        "a full one"
+    );
+
+    // Opening it shows that at once, before crewd answers again.
+    held.hold.store(true, Ordering::SeqCst);
+    go(cx, window, &ws, Place::Project(w.project));
+    assert_eq!(
+        label_of(cx, window, "overview-git").as_deref(),
+        Some("main · clean")
+    );
+    for id in SKELETONS {
+        assert!(!has(cx, window, id), "no {id}");
+    }
+    held.hold.store(false, Ordering::SeqCst);
+}
+
+#[gpui_kit::test]
+fn hovering_a_project_preloads_its_overview(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let other_root = tmp.path().join("other");
+    repo_with_readme(&other_root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    wait_until(cx, "the preload", |cx| {
+        ws.read_with(cx, |ws, _| ws.overviews.contains_key(&w.project))
+    });
+    // A project added after launch isn't fetched until asked for.
+    let other: ProjectId = w.ask(Request::CreateProject {
+        name: "other".into(),
+        root: other_root.to_string_lossy().into_owned(),
+        main_branch: "main".into(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    });
+    let row = format!("project-{other}");
+    wait_until(cx, "its row", |cx| has(cx, window, row.clone()));
+    let asked = held.lights.lock().unwrap().len();
+    assert!(!ws.read_with(cx, |ws, _| ws.overviews.contains_key(&other)));
+
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(row.clone(), cx);
+    })
+    .unwrap();
+    wait_until(cx, "the hover preload", |cx| {
+        ws.read_with(cx, |ws, _| ws.overviews.contains_key(&other))
+    });
+    // Hovering again asks nothing more.
+    cx.update_window(window, |_, window, cx| {
+        window.hover(format!("project-{}", w.project), cx);
+        window.hover(row.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(held.lights.lock().unwrap().len(), asked + 1);
 }

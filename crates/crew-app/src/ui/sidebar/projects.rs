@@ -378,6 +378,11 @@ impl Workspace {
                     .test_support()
             }))
             .child(render_badge(format!("project-status-{id}"), &badge))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.preload_overview(id, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| this.click_project(id, window, cx)))
             .test_support()
             .context_menu(move |menu, _, _| project_menu(menu, this.clone(), id, pinned, &first))

@@ -28,6 +28,8 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 /// How long a page waits after a change before asking crewd again.
 /// At most one answer per this while agents work.
 const REFETCH_AFTER: Duration = Duration::from_secs(3);
+/// How long after launch every project's overview is fetched.
+const PRELOAD_AFTER: Duration = Duration::from_secs(2);
 /// How long the overview keeps the folder's git state and setup files
 /// before a refresh looks at the folder again.
 const FOLDER_FRESH: Duration = Duration::from_secs(60);
@@ -535,6 +537,66 @@ impl Workspace {
         if touched && let Some(page) = &mut self.page {
             page.dirty = true;
         }
+    }
+
+    /// Fetches every project's overview, one after another and
+    /// [`PRELOAD_AFTER`] launch, so opening one shows it at once.
+    pub(super) fn preload_overviews(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            // Launch has its own work to do first.
+            cx.background_executor().timer(PRELOAD_AFTER).await;
+            let Ok(projects) = this.update(cx, |this, _| {
+                this.state()
+                    .projects()
+                    .iter()
+                    .map(|p| p.id)
+                    .collect::<Vec<ProjectId>>()
+            }) else {
+                return;
+            };
+            for project in projects {
+                let Ok(Some(answer)) = this.update(cx, |this, cx| this.preload(project, cx)) else {
+                    continue;
+                };
+                answer.await;
+            }
+        })
+    }
+
+    /// Fetches `project`'s overview ahead of a click, as when its row is
+    /// hovered, unless it is kept or already coming.
+    pub(super) fn preload_overview(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if let Some(answer) = self.preload(project, cx) {
+            cx.background_executor().spawn(answer).detach();
+        }
+    }
+
+    /// The fetch of `project`'s full overview into the kept ones, or
+    /// `None` when there is nothing to fetch.
+    fn preload(&mut self, project: ProjectId, cx: &mut Context<Self>) -> Option<Task<()>> {
+        if self.overviews.contains_key(&project) || !self.preloading.insert(project) {
+            return None;
+        }
+        let answer = self.client.request(Request::ProjectOverview {
+            project,
+            light: false,
+        });
+        Some(cx.spawn(async move |this, cx| {
+            let overview = answer
+                .await
+                .ok()
+                .and_then(|v| serde_json::from_value::<ProjectOverview>(v).ok());
+            this.update(cx, |this, _| {
+                this.preloading.remove(&project);
+                // An open page's own answer is newer: it stays.
+                if let Some(overview) = overview
+                    && this.state().project(project).is_some()
+                {
+                    this.overviews.entry(project).or_insert(overview);
+                }
+            })
+            .ok();
+        }))
     }
 
     /// Asks crewd for the open page when it opens, and again

@@ -232,6 +232,10 @@ pub struct Workspace {
     /// Each project's last full overview this run, shown at once when it
     /// opens again while a fresh one loads.
     pub(super) overviews: HashMap<ProjectId, crew_proto::ProjectOverview>,
+    /// Projects whose overview is being fetched ahead of a click.
+    pub(super) preloading: HashSet<ProjectId>,
+    /// Fetches every project's overview after launch, one at a time.
+    preload_all: Option<Task<()>>,
     /// The ⌘K palette, while it is open.
     pub(super) palette: Option<Entity<super::palette::Palette>>,
     /// What you opened lately, for the palette.
@@ -397,6 +401,8 @@ impl Workspace {
             sidebar,
             page: None,
             overviews: HashMap::new(),
+            preloading: HashSet::new(),
+            preload_all: None,
             palette: None,
             recents,
             skills: Default::default(),
@@ -661,6 +667,7 @@ impl Workspace {
                 self.first_launch = Some(FirstLaunch::default());
             }
             self.page_opened(window, cx);
+            self.preload_all = Some(self.preload_overviews(cx));
         }
         // Today's runs change when one ends, and may have while away.
         if run_ended || snapshot {
@@ -702,6 +709,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        for project in removed {
+            self.overviews.remove(project);
+        }
         if self
             .terminal
             .as_ref()
