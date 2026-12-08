@@ -9,13 +9,14 @@ use crew_core::ids::{JobId, MessageId, RunId, ThreadId};
 use crew_core::schedule::Repeat;
 use crew_core::store::{Author, Missed, NewJob, OnAsk, StoredJob, StoredMessage, StoredRun, Tell};
 use crew_proto::{Request, ServerMsg};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, px};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::job_thread::without_skill;
 use super::palette::DEBOUNCE;
 use super::scheduled_tests::{job, job_msg, new_thread, open_world, run, run_msg, send};
 use super::test_ui::{
-    bounds_of, click, has, label_of, notifications, open_sized, press, shows, type_text, wait_until,
+    click, has, label_of, notifications, open_sized, press, shows, type_text, wait_to_settle,
+    wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -547,10 +548,9 @@ fn found_run_notifies_quiet_doesnt(cx: &mut TestAppContext) {
     take_in(cx, window, &ws, end);
     assert_eq!(notifications(cx, window), 1);
 
-    // The toast slides in before it can be clicked.
-    wait_until(cx, "the toast in place", |cx| {
-        bounds_of(cx, window, "job-notice-open").is_some_and(|b| b.origin.y > px(0.))
-    });
+    // The toast slides in on the real clock; a click while it moves
+    // can come up off the button.
+    wait_to_settle(cx, window, "job-notice-open");
     click(cx, window, "job-notice-open");
     wait_until(cx, "the job's thread", |cx| {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(thread))

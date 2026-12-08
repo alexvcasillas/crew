@@ -98,6 +98,19 @@ pub fn saved(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
     })
 }
 
+/// Waits until the element labelled `id` stops moving. Animations run
+/// on the real clock, so a click sent while one plays can come up
+/// somewhere else than it went down.
+pub fn wait_to_settle(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let mut last = None;
+    wait_until(cx, id, |cx| {
+        let now = bounds_of(cx, window, id.to_string());
+        let settled = now.is_some() && now == last;
+        last = now;
+        settled
+    });
+}
+
 pub fn wait_to_show(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     wait_until(cx, label, |cx| shows(cx, window, label));
 }
