@@ -22,7 +22,9 @@ use super::sidebar::row_probe::status_of;
 use super::test_ui::{bounds_of, click, has, label_of, open, press, shows, type_text, wait_until};
 use super::thread_tests::{World, go_to, world};
 use super::workspace::Workspace;
+use crate::prefs::Appearance;
 use crate::test_support::{Daemon, short_home};
+use crate::theme::scale;
 
 const MIN: i64 = 60_000;
 
@@ -614,6 +616,30 @@ fn hovering_a_job_moves_nothing(cx: &mut TestAppContext) {
         assert!(has(cx, window, format!("job-more-{id}")));
         assert_eq!(layout(cx), still, "nothing moves on hover");
     }
+
+    // The actions fit their column at the largest text size too.
+    for size in [13, 18] {
+        cx.update(|cx| {
+            scale::set_appearance(
+                Appearance {
+                    ui_size: size,
+                    ..Appearance::default()
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        hover(cx, window, "scheduled-new".into());
+        hover(cx, window, format!("job-{on}"));
+        let more = bounds_of(cx, window, format!("job-more-{on}")).unwrap();
+        let switch = bounds_of(cx, window, format!("job-toggle-{on}")).unwrap();
+        assert!(
+            more.origin.x + more.size.width <= switch.origin.x,
+            "at {size} the menu button ends before the switch"
+        );
+    }
+    cx.update(|cx| scale::set_appearance(Appearance::default(), cx));
+    cx.run_until_parked();
 
     // With its menu open, the row keeps its actions after the mouse leaves.
     hover(cx, window, format!("job-{on}"));

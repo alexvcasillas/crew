@@ -34,9 +34,9 @@ const AGENT_COL: f32 = 168.;
 const REPEATS_COL: f32 = 176.;
 const LAST_COL: f32 = 200.;
 const NEXT_COL: f32 = 132.;
-/// A hovered row's lead button and menu. Kept empty otherwise, so
-/// hovering moves nothing.
-const ACTIONS_COL: f32 = 132.;
+/// A hovered row's lead button and menu, at the text size since the
+/// buttons grow with it. Kept empty otherwise, so hovering moves nothing.
+const ACTIONS_COL: f32 = 104.;
 const SWITCH_COL: f32 = 36.;
 const COL_GAP: f32 = 16.;
 const PAGE_MAX: f32 = 1100.;
@@ -624,7 +624,7 @@ fn render_table(on: Vec<AnyElement>, paused: Vec<AnyElement>) -> impl IntoElemen
                 .child(th("Repeats").w(ui_px(REPEATS_COL)).test_support())
                 .child(th("Last runs").w(ui_px(LAST_COL)).test_support())
                 .child(th("Next").w(ui_px(NEXT_COL)).test_support())
-                .child(div().flex_none().w(ui_px(ACTIONS_COL)))
+                .child(div().flex_none().w(scale::text(ACTIONS_COL)))
                 .child(div().flex_none().w(ui_px(SWITCH_COL))),
         )
         .children(on)
@@ -719,7 +719,7 @@ fn render_job(row: JobRow, hovered: bool, cx: &mut Context<Workspace>) -> impl I
             div()
                 .flex()
                 .flex_none()
-                .w(ui_px(ACTIONS_COL))
+                .w(scale::text(ACTIONS_COL))
                 .when(hovered, |cell| cell.child(render_row_actions(&row, cx))),
         )
         .child(
