@@ -22,7 +22,9 @@ use super::sidebar::row_probe::status_of;
 use super::test_ui::{bounds_of, click, has, label_of, open, press, shows, type_text, wait_until};
 use super::thread_tests::{World, go_to, world};
 use super::workspace::Workspace;
+use crate::prefs::Appearance;
 use crate::test_support::{Daemon, short_home};
+use crate::theme::scale;
 
 const MIN: i64 = 60_000;
 
@@ -546,6 +548,107 @@ fn paused_jobs_have_their_own_section(cx: &mut TestAppContext) {
     );
 }
 
+/// A job made through crewd, as the form makes one: weekly, Sundays 3:00.
+fn create_job(w: &World, name: &str) -> JobId {
+    w.ask(Request::CreateJob {
+        job: NewJob {
+            name: name.into(),
+            body: "Check it".into(),
+            skill: None,
+            model_override: None,
+            agent: w.agents[0],
+            channel: w.channel,
+            repeat: Repeat::Weekly {
+                days: WeekdaySet::from_days(&[Weekday::Sun]),
+                at: t(3, 0),
+            },
+            tell: Tell::Changes,
+            on_ask: OnAsk::Wait,
+            missed: Missed::Skip,
+            enabled: true,
+        },
+    })
+}
+
+#[gpui_kit::test]
+fn hovering_a_job_moves_nothing(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &["Scout"]);
+    let on = create_job(&w, "OVH VPS stock");
+    let off = create_job(&w, "Dependency audit");
+    let _: serde_json::Value = w.ask(Request::SetJobEnabled {
+        job: off,
+        enabled: false,
+    });
+    let (window, ws) = open_world(cx, home.path(), &w);
+    wait_until(cx, "the jobs", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state().job(on).is_some() && ws.state().job(off).is_some_and(|j| !j.enabled)
+        })
+    });
+    show_scheduled(cx, window, &ws);
+
+    let cells = ["job-name", "job-agent", "job-next", "job-toggle"];
+    let layout = |cx: &mut TestAppContext| {
+        [on, off]
+            .iter()
+            .flat_map(|id| cells.map(|c| format!("{c}-{id}")))
+            .map(|cell| bounds_of(cx, window, cell.clone()).unwrap_or_else(|| panic!("no {cell}")))
+            .collect::<Vec<_>>()
+    };
+    let still = layout(cx);
+    // A paused row's columns line up with an enabled one's.
+    let x = |i: usize| still[i].origin.x;
+    for c in 0..cells.len() {
+        assert_eq!(x(c), x(cells.len() + c), "{} lines up", cells[c]);
+    }
+
+    for id in [on, off] {
+        assert!(!has(cx, window, format!("job-run-now-{id}")));
+        hover(cx, window, format!("job-{id}"));
+        assert!(
+            has(cx, window, format!("job-run-now-{id}"))
+                || has(cx, window, format!("job-edit-{id}")),
+            "the row's actions show"
+        );
+        assert!(has(cx, window, format!("job-more-{id}")));
+        assert_eq!(layout(cx), still, "nothing moves on hover");
+    }
+
+    // The actions fit their column at the largest text size too.
+    for size in [13, 18] {
+        cx.update(|cx| {
+            scale::set_appearance(
+                Appearance {
+                    ui_size: size,
+                    ..Appearance::default()
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        hover(cx, window, "scheduled-new".into());
+        hover(cx, window, format!("job-{on}"));
+        let more = bounds_of(cx, window, format!("job-more-{on}")).unwrap();
+        let switch = bounds_of(cx, window, format!("job-toggle-{on}")).unwrap();
+        assert!(
+            more.origin.x + more.size.width <= switch.origin.x,
+            "at {size} the menu button ends before the switch"
+        );
+    }
+    cx.update(|cx| scale::set_appearance(Appearance::default(), cx));
+    cx.run_until_parked();
+
+    // With its menu open, the row keeps its actions after the mouse leaves.
+    hover(cx, window, format!("job-{on}"));
+    click(cx, window, format!("job-more-{on}"));
+    hover(cx, window, "scheduled-new".into());
+    assert!(has(cx, window, format!("job-more-{on}")));
+    press(cx, window, "escape");
+}
+
 #[gpui_kit::test]
 fn hover_shows_run_now_and_menu(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
@@ -582,8 +685,8 @@ fn hover_shows_run_now_and_menu(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("job-run-now-{id}")));
     assert!(has(cx, window, format!("job-more-{id}")));
     assert!(
-        !has(cx, window, format!("job-next-{id}")),
-        "in place of Next"
+        has(cx, window, format!("job-next-{id}")),
+        "Next stays beside them"
     );
 
     click(cx, window, format!("job-more-{id}"));
