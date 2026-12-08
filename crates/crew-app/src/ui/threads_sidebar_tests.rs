@@ -175,6 +175,33 @@ fn search_focused(
 }
 
 #[gpui_kit::test]
+fn the_threads_sidebar_has_the_scheduled_row(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, _ws) = open(cx, home.path());
+    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+    to_threads(cx, window);
+
+    assert_eq!(
+        label_of(cx, window, "sidebar-scheduled").as_deref(),
+        Some("Scheduled")
+    );
+    // Jobs span every project, so the row sits above the project switcher.
+    let row = bounds_of(cx, window, "sidebar-scheduled").unwrap();
+    let switcher = bounds_of(cx, window, "threads-switcher").unwrap();
+    assert!(row.origin.y + row.size.height <= switcher.origin.y);
+
+    click(cx, window, "sidebar-scheduled");
+    assert!(has(cx, window, "scheduled"));
+    assert!(
+        has(cx, window, "threads-search"),
+        "the threads sidebar stays"
+    );
+}
+
+#[gpui_kit::test]
 fn the_switch_and_appearance_change_the_sidebar_and_keep_it(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
