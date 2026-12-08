@@ -506,7 +506,7 @@ pub struct ChannelView {
     /// Why the last overview failed, shown until one loads.
     pub(super) error: Option<String>,
     /// Failed overviews in a row.
-    failures: u32,
+    pub(super) failures: u32,
     /// Asks again after a failure, backing off.
     retry: Option<Task<()>>,
     /// Moves whenever something the cards are built from changes.
