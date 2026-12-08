@@ -668,7 +668,7 @@ fn a_failed_overview_says_so_and_backs_off(cx: &mut TestAppContext) {
     );
     let tmp = tempfile::tempdir().unwrap();
     let w = world(crewd_home.path(), &tmp.path().join("repo"), &[]);
-    let (window, _ws) = open(cx, home.path());
+    let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, w.channel);
     wait_label(
         cx,
@@ -699,8 +699,11 @@ fn a_failed_overview_says_so_and_backs_off(cx: &mut TestAppContext) {
     assert_eq!(asked.load(Ordering::SeqCst), after_error);
     // 2 s later it asks once more.
     cx.executor().advance_clock(Duration::from_millis(2100));
-    wait_until(cx, "the first retry", |_| {
+    // The retry has to fail before the next one is timed, or the 5 s
+    // would start after the clock moved on.
+    wait_until(cx, "the first retry to fail", |cx| {
         asked.load(Ordering::SeqCst) == after_error + 1
+            && ws.read_with(cx, |ws, _| ws.channel_view.failures >= 2)
     });
     // Then 5 s; this time crewd answers and the error goes.
     failing.store(false, Ordering::SeqCst);
