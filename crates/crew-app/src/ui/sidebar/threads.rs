@@ -797,6 +797,7 @@ impl Workspace {
             .border_color(color("border-100"))
             .aria_label("Threads")
             .child(self.render_threads_bar(cx))
+            .child(self.render_scheduled_row(cx))
             .child(self.render_switcher_button(cx))
             .children(self.render_channel_chips(cx))
             .child(
