@@ -72,15 +72,17 @@ fn pill(thread: ThreadId, status: CardStatus) -> impl IntoElement {
 
 /// What a thread's menus need to know.
 #[derive(Clone)]
-struct MenuFor {
-    thread: ThreadId,
-    archived: bool,
-    branch: Option<String>,
-    has_worktree: bool,
+pub(in crate::ui) struct MenuFor {
+    pub(in crate::ui) thread: ThreadId,
+    pub(in crate::ui) archived: bool,
+    pub(in crate::ui) branch: Option<String>,
+    pub(in crate::ui) has_worktree: bool,
     /// The thread's worktree folder, when it has one.
-    worktree: Option<std::path::PathBuf>,
+    pub(in crate::ui) worktree: Option<std::path::PathBuf>,
     /// "Stop {Agent}" or "Stop all in thread", while agents work.
-    stop: Option<String>,
+    pub(in crate::ui) stop: Option<String>,
+    /// Offer "Settle" (true) or "Unsettle" (false), or neither.
+    pub(in crate::ui) settle: Option<bool>,
 }
 
 /// A menu row with its shortcut on the right.
@@ -105,7 +107,7 @@ fn menu_row(label: &'static str, keys: Option<&'static str>, danger: bool) -> Po
 
 /// The overflow menu's items, after "Open" and "Stop {Agent}" in the
 /// right-click menu.
-fn thread_menu(
+pub(in crate::ui) fn thread_menu(
     menu: PopupMenu,
     this: WeakEntity<Workspace>,
     item: &MenuFor,
@@ -131,6 +133,21 @@ fn thread_menu(
             );
         }
         menu = menu.separator();
+    }
+    match item.settle {
+        Some(true) => {
+            menu = menu.item(
+                PopupMenuItem::new("Settle")
+                    .on_click(act(|this, t, _, cx| this.settle_thread(t, true, cx))),
+            );
+        }
+        Some(false) => {
+            menu = menu.item(
+                PopupMenuItem::new("Unsettle")
+                    .on_click(act(|this, t, _, cx| this.settle_thread(t, false, cx))),
+            );
+        }
+        None => {}
     }
     menu = menu.item(
         menu_row("Rename", Some("⌘R"), false).on_click(act(|this, t, window, cx| {
@@ -304,6 +321,7 @@ impl Workspace {
                 .and_then(|t| t.worktree.as_ref())
                 .map(|w| w.path.clone()),
             stop: stop_label(&working_names),
+            settle: None,
         };
         let this = cx.entity().downgrade();
         div()
@@ -434,6 +452,7 @@ impl Workspace {
                 .and_then(|t| t.worktree.as_ref())
                 .map(|w| w.path.clone()),
             stop: None,
+            settle: None,
         };
         let this = cx.entity().downgrade();
         let opened = this.clone();

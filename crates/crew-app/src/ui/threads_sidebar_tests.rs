@@ -478,6 +478,101 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     assert!(!has(cx, window, row(b.answered)));
 }
 
+fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    wait_until(cx, "the menu", |cx| has(cx, window, "popup-menu"));
+}
+
+/// Clicks the `ix`th item of the open menu, separators counted.
+fn menu_click(cx: &mut TestAppContext, window: AnyWindowHandle, ix: usize) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("popup-menu").click(ix, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
+    let b = busy(cx);
+    let (window, ws) = (b.window, b.ws.clone());
+    let t = b.answered;
+    wait_has(cx, window, row(t));
+    let height = |cx: &mut TestAppContext| bounds_of(cx, window, row(t)).unwrap().size.height;
+    let before = height(cx);
+
+    // Hovering a finished thread swaps its status for Settle and ⋯,
+    // and the row keeps its size.
+    assert!(has(cx, window, format!("thread-row-status-{t}")));
+    assert!(!has(cx, window, format!("thread-row-settle-{t}")));
+    hover(cx, window, row(t));
+    assert!(!has(cx, window, format!("thread-row-status-{t}")));
+    assert_eq!(
+        label_of(cx, window, format!("thread-row-settle-{t}")).as_deref(),
+        Some("Settle")
+    );
+    assert!(has(cx, window, format!("thread-row-more-{t}")));
+    assert_eq!(height(cx), before, "hovering moves nothing");
+
+    // Live threads keep their status.
+    hover(cx, window, row(b.needs));
+    assert!(!has(cx, window, format!("thread-row-settle-{}", b.needs)));
+    assert!(has(cx, window, format!("thread-row-status-{}", b.needs)));
+
+    // Settle moves it into Settled, which starts closed.
+    hover(cx, window, row(t));
+    click(cx, window, format!("thread-row-settle-{t}"));
+    wait_label(cx, window, "threads-settled".into(), "Settled · 1");
+    assert!(!has(cx, window, row(t)));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.nav.thread), None, "not opened");
+
+    // It stays settled after a restart.
+    let saved = crate::seen::Seen::load(b._home.path());
+    assert!(saved.settled.contains_key(&t));
+    let (window2, _ws2) = open(cx, b._home.path());
+    if !has(cx, window2, "threads-search") {
+        to_threads(cx, window2);
+    }
+    wait_label(cx, window2, "threads-settled".into(), "Settled · 1");
+    assert!(!has(cx, window2, row(t)));
+
+    // In Settled, the button brings it back.
+    click(cx, window, "threads-settled");
+    hover(cx, window, row(t));
+    assert_eq!(
+        label_of(cx, window, format!("thread-row-settle-{t}")).as_deref(),
+        Some("Unsettle")
+    );
+    click(cx, window, format!("thread-row-settle-{t}"));
+    wait_until(cx, "back in Recent", |cx| {
+        !has(cx, window, "threads-settled")
+    });
+    assert!(has(cx, window, row(t)));
+
+    // Right-click: Open, then Settle.
+    right_click(cx, window, row(t));
+    menu_click(cx, window, 2);
+    wait_label(cx, window, "threads-settled".into(), "Settled · 1");
+
+    // Something new in it brings it back by itself.
+    post(&b.w, t, "@Scout explain again");
+    wait_until(cx, "the thread back in Recent", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        !has(cx, window, "threads-settled") && has(cx, window, row(t))
+    });
+
+    // ⋯ opens the same menu.
+    hover(cx, window, row(t));
+    click(cx, window, format!("thread-row-more-{t}"));
+    assert!(has(cx, window, "popup-menu"));
+}
+
 #[gpui_kit::test]
 fn a_long_project_switcher_scrolls_and_keeps_the_keys_in_view(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();

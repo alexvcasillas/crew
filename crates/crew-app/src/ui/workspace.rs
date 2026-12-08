@@ -51,7 +51,8 @@ pub const INSPECTOR_MIN_WINDOW: f32 = 1200.;
 pub const TITLE_MAX: usize = 80;
 
 /// What is selected and open. Only when you looked at each channel and
-/// thread is saved, as [`crate::seen::Seen`].
+/// thread, and when you settled each thread, is saved, as
+/// [`crate::seen::Seen`].
 #[derive(Default)]
 pub(super) struct Nav {
     /// Projects whose channels are hidden.
@@ -67,6 +68,8 @@ pub(super) struct Nav {
     pub(super) viewed: HashMap<ChannelId, i64>,
     /// When you last had each thread open, in Unix ms.
     pub(super) thread_viewed: HashMap<ThreadId, i64>,
+    /// When you settled each thread, in Unix ms.
+    pub(super) settled: HashMap<ThreadId, i64>,
     pub(super) scroll: ScrollHandle,
     /// Messages in the open thread when last drawn, to scroll on new ones.
     seen_messages: usize,
@@ -349,6 +352,7 @@ impl Workspace {
             nav: Nav {
                 viewed: seen.channels,
                 thread_viewed: seen.threads,
+                settled: seen.settled,
                 ..Nav::default()
             },
             drafts: HashMap::new(),
@@ -1066,7 +1070,7 @@ impl Workspace {
     /// write still pending, so none is dropped and the latest lands last.
     /// Saves when you looked at each channel and thread, if that changed
     /// since the last save.
-    fn save_seen(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_seen(&mut self, cx: &mut Context<Self>) {
         let mark = seen_mark(&self.nav);
         if mark == self.seen_saved {
             return;
@@ -1075,6 +1079,7 @@ impl Workspace {
         let seen = crate::seen::Seen {
             channels: self.nav.viewed.clone(),
             threads: self.nav.thread_viewed.clone(),
+            settled: self.nav.settled.clone(),
         };
         let home = self.conn.crew_home.clone();
         let pending = self.seen_task.take();
@@ -2255,4 +2260,12 @@ fn seen_mark(nav: &Nav) -> i64 {
         .values()
         .chain(nav.thread_viewed.values())
         .fold(0i64, |sum, t| sum.wrapping_add(*t))
+        .wrapping_add(settled_mark(&nav.settled))
+}
+
+/// Changes whenever a thread is settled or unsettled.
+pub(super) fn settled_mark(settled: &HashMap<ThreadId, i64>) -> i64 {
+    settled.values().fold(settled.len() as i64, |sum, t| {
+        sum.wrapping_add(t.rotate_left(1))
+    })
 }

@@ -1,6 +1,6 @@
 //! When you last looked at each channel and thread, so what you read
-//! stays read after Crew restarts. Kept in the app prefs file under
-//! `seen`.
+//! stays read after Crew restarts, and when you settled each thread.
+//! Kept in the app prefs file under `seen`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -17,6 +17,9 @@ pub struct Seen {
     pub channels: HashMap<ChannelId, i64>,
     /// Unix ms.
     pub threads: HashMap<ThreadId, i64>,
+    /// When you settled each thread, in Unix ms. It stays settled until
+    /// something new happens in it.
+    pub settled: HashMap<ThreadId, i64>,
 }
 
 impl Seen {
@@ -47,6 +50,7 @@ mod tests {
         let mut seen = Seen::default();
         seen.channels.insert(ChannelId::new(), 10);
         seen.threads.insert(ThreadId::new(), 20);
+        seen.settled.insert(ThreadId::new(), 30);
         seen.save(home.path()).unwrap();
         assert_eq!(Seen::load(home.path()), seen);
     }

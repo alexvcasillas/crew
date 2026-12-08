@@ -1,7 +1,7 @@
 //! A channel's view: its header and stats, a toolbar to filter, sort and
 //! search, and one card per thread, grouped in sections.
 
-mod card;
+pub(in crate::ui) mod card;
 mod empty;
 mod new_thread;
 mod stats;

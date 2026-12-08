@@ -8,15 +8,19 @@ use std::time::Duration;
 use crew_core::ids::{ChannelId, ProjectId, ThreadId};
 use crew_core::store::ApprovalKind;
 use crew_proto::{Request, SearchResults};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::super::channel_view::card::{MenuFor, thread_menu};
 use super::super::channel_view::{CardStatus, card_status};
 use super::super::common::{elapsed, now_ms, provider_icon};
 use super::super::palette::{highlighted, match_range};
-use super::super::workspace::{Place, Workspace};
+use super::super::workspace::{Place, Workspace, settled_mark};
 use super::filter::{COMPOSE_SVG, FOLDER_PLUS_SVG, FUNNEL_SVG, icon_button, switch_button};
 use super::projects::{ACTIVE_WITHIN_MS, group_projects};
 use crate::model::{ThreadFacts, ThreadStatus};
@@ -65,6 +69,8 @@ pub(crate) struct ThreadInfo {
     pub(crate) status: ThreadStatus,
     /// When something last happened in it, in Unix ms.
     pub(crate) activity: i64,
+    /// You settled it and nothing happened in it since.
+    pub(crate) settled: bool,
 }
 
 /// The list's groups, newest activity first in each.
@@ -75,8 +81,10 @@ pub(crate) struct ThreadGroups {
     pub(crate) working: Vec<ThreadId>,
     /// Neither, with activity in the last 7 days.
     pub(crate) recent: Vec<ThreadId>,
-    /// Neither, and quiet for longer.
+    /// Neither, and quiet for longer or settled by you.
     pub(crate) settled: Vec<ThreadId>,
+    /// The ones in `settled` you settled, which you can unsettle.
+    pub(crate) by_you: Vec<ThreadId>,
 }
 
 /// Puts each thread in Needs you, Working, Recent or Settled.
@@ -87,6 +95,10 @@ pub(crate) fn group_threads(mut threads: Vec<ThreadInfo>, now: i64) -> ThreadGro
         match t.status {
             ThreadStatus::NeedsYou => groups.needs_you.push(t.id),
             ThreadStatus::Working | ThreadStatus::Queued => groups.working.push(t.id),
+            ThreadStatus::Idle if t.settled => {
+                groups.settled.push(t.id);
+                groups.by_you.push(t.id);
+            }
             ThreadStatus::Idle if now - t.activity <= ACTIVE_WITHIN_MS => {
                 groups.recent.push(t.id);
             }
@@ -266,6 +278,8 @@ struct ThreadsKey {
     show: crate::prefs::ShowProjects,
     settled_open: bool,
     settled_found_open: bool,
+    /// Which threads you settled, as [`settled_mark`] sums them up.
+    settled: i64,
     open: Option<ThreadId>,
     minute: i64,
 }
@@ -298,6 +312,10 @@ pub(crate) struct ThreadsSidebar {
     remote: Option<(String, HashSet<ThreadId>)>,
     remote_gen: u64,
     search_task: Option<Task<()>>,
+    /// The groups the list was last built from.
+    pub(super) groups: ThreadGroups,
+    /// The thread whose ⋯ menu is open.
+    pub(super) menu_open: Option<ThreadId>,
     /// The thread whose popover shows, and its row.
     pub(crate) hovered: Option<(ThreadId, usize)>,
     pub(super) popover_hovered: bool,
@@ -335,6 +353,8 @@ impl ThreadsSidebar {
             remote: None,
             remote_gen: 0,
             search_task: None,
+            groups: ThreadGroups::default(),
+            menu_open: None,
             hovered: None,
             popover_hovered: false,
             list_focus: cx.focus_handle(),
@@ -499,6 +519,7 @@ impl Workspace {
             show: self.sidebar.prefs.show,
             settled_open: self.sidebar.threads.settled_open,
             settled_found_open: self.sidebar.threads.settled_found_open,
+            settled: settled_mark(&self.nav.settled),
             open,
             minute: now / 60_000,
         };
@@ -562,6 +583,7 @@ impl Workspace {
         });
         t.facts = facts;
         t.badges = badges;
+        t.groups = groups;
         // Typing highlights the first thread found.
         t.cursor = match t.cursor {
             Some(c) if c < order.len() => Some(c),
@@ -663,10 +685,16 @@ impl Workspace {
                         .by_thread
                         .get(&thread.id)
                         .map_or(0, |s| s.last_activity_at);
+                    let activity = f.map_or(thread.created_at, |f| f.activity).max(summary);
                     items.push(ThreadInfo {
                         id: thread.id,
                         status: f.map_or(ThreadStatus::Idle, |f| f.status),
-                        activity: f.map_or(thread.created_at, |f| f.activity).max(summary),
+                        activity,
+                        settled: self
+                            .nav
+                            .settled
+                            .get(&thread.id)
+                            .is_some_and(|at| *at >= activity),
                     });
                 }
             }
@@ -856,7 +884,7 @@ impl Workspace {
             })
             .children(
                 t.hovered
-                    .filter(|_| !switcher_open && !self.sidebar.menu_open)
+                    .filter(|_| !switcher_open && !self.sidebar.menu_open && t.menu_open.is_none())
                     .and_then(|(thread, ix)| self.render_thread_popover(thread, ix, cx)),
             )
             .test_support()
@@ -1029,6 +1057,22 @@ impl Workspace {
         let open = self.nav.thread == Some(thread);
         let cursor = t.cursor.and_then(|c| t.order.get(c)) == Some(&thread);
         let hovered = t.hovered.is_some_and(|(h, _)| h == thread);
+        // A finished thread's actions show while hovered or its menu is
+        // open; live threads keep their status.
+        let idle = t
+            .facts
+            .get(&thread)
+            .is_none_or(|f| f.status == ThreadStatus::Idle);
+        let actions = idle && (hovered || t.menu_open == Some(thread));
+        let settle = if t.groups.by_you.contains(&thread) {
+            Some(false)
+        } else if t.groups.recent.contains(&thread) {
+            Some(true)
+        } else {
+            None
+        };
+        let right_menu = self.row_menu(thread, settle);
+        let weak = cx.entity().downgrade();
         let place = format!("{} · #{}", project.name, channel.name);
         let query = t.query.trim();
         let range = match_range(&stored.title, query);
@@ -1089,7 +1133,11 @@ impl Workspace {
                             .child(place)
                             .test_support(),
                     )
-                    .child(self.render_row_status(thread, status)),
+                    .child(if actions {
+                        self.render_row_actions(thread, cx)
+                    } else {
+                        self.render_row_status(thread, status).into_any_element()
+                    }),
             )
             .child(
                 div()
@@ -1168,7 +1216,109 @@ impl Workspace {
                 this.open_place(Place::Thread(thread), window, cx);
             }))
             .test_support()
+            .context_menu(move |popup, _, _| thread_menu(popup, weak.clone(), &right_menu, true))
             .into_any_element()
+    }
+
+    /// Settles `thread` or brings it back. A settled thread sits in
+    /// Settled until something new happens in it.
+    pub(in crate::ui) fn settle_thread(
+        &mut self,
+        thread: ThreadId,
+        settle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if settle {
+            self.nav.settled.insert(thread, now_ms());
+        } else {
+            self.nav.settled.remove(&thread);
+        }
+        let t = &mut self.sidebar.threads;
+        if t.menu_open == Some(thread) {
+            t.menu_open = None;
+        }
+        self.save_seen(cx);
+        cx.notify();
+    }
+
+    /// Settle (or Unsettle) and ⋯, in place of a finished thread's
+    /// status while its row is hovered. They take the status's height, so
+    /// the row keeps its size.
+    fn render_row_actions(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.sidebar.threads;
+        let by_you = t.groups.by_you.contains(&thread);
+        let settle = if by_you {
+            Some(false)
+        } else if t.groups.recent.contains(&thread) {
+            Some(true)
+        } else {
+            None
+        };
+        let menu = self.row_menu(thread, settle);
+        let this = cx.entity().downgrade();
+        let opened = this.clone();
+        div()
+            .id(SharedString::from(format!("thread-row-actions-{thread}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(ui_px(4.))
+            .h(scale::line(16.))
+            // A click on an action isn't a click on the row.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(settle.map(|settle| {
+                let word = if settle { "Settle" } else { "Unsettle" };
+                Button::new(SharedString::from(format!("thread-row-settle-{thread}")))
+                    .outline()
+                    .xsmall()
+                    .label(word)
+                    .accessibility_label(word)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.settle_thread(thread, settle, cx);
+                    }))
+            }))
+            .child(
+                Button::new(SharedString::from(format!("thread-row-more-{thread}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label("More actions")
+                    .dropdown_menu(move |popup, _, _| {
+                        thread_menu(popup, this.clone(), &menu, false)
+                    })
+                    .on_open_change(move |open, _, cx| {
+                        opened
+                            .update(cx, |this, cx| {
+                                let t = &mut this.sidebar.threads;
+                                if *open {
+                                    t.menu_open = Some(thread);
+                                } else if t.menu_open == Some(thread) {
+                                    t.menu_open = None;
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// What the row's menus offer for `thread`.
+    fn row_menu(&self, thread: ThreadId, settle: Option<bool>) -> MenuFor {
+        let worktree = self
+            .state()
+            .thread(thread)
+            .and_then(|t| t.worktree.as_ref());
+        MenuFor {
+            thread,
+            archived: false,
+            branch: worktree.map(|w| w.branch.clone()),
+            has_worktree: worktree.is_some(),
+            worktree: worktree.map(|w| w.path.clone()),
+            stop: None,
+            settle,
+        }
     }
 
     /// The row's status on the right: an icon and its word, or a
@@ -1419,6 +1569,7 @@ mod tests {
             id: ThreadId::new(),
             status,
             activity: NOW - days_ago * DAY,
+            settled: false,
         }
     }
 
@@ -1448,8 +1599,22 @@ mod tests {
                 working: vec![waits.id, works.id],
                 recent: vec![fresh.id, week.id],
                 settled: vec![old.id],
+                by_you: vec![],
             }
         );
+    }
+
+    #[test]
+    fn a_thread_you_settled_is_settled_until_it_works_again() {
+        let mut fresh = info(ThreadStatus::Idle, 0);
+        fresh.settled = true;
+        let mut asks = info(ThreadStatus::NeedsYou, 0);
+        asks.settled = true;
+        let groups = group_threads(vec![fresh.clone(), asks.clone()], NOW);
+        assert_eq!(groups.needs_you, vec![asks.id]);
+        assert_eq!(groups.settled, vec![fresh.id]);
+        assert_eq!(groups.by_you, vec![fresh.id]);
+        assert!(groups.recent.is_empty());
     }
 
     #[test]
