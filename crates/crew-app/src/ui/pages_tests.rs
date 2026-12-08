@@ -18,7 +18,9 @@ use super::inspector_tests::run_of;
 use super::test_ui::{click, has, label_of, open_tall, press, shows, wait_until};
 use super::thread_tests::{World, agent, ask, world};
 use super::workspace::{Place, Workspace};
-use crate::test_support::{Daemon, fake_claude, fixture, short_home};
+use crate::test_support::{
+    Daemon, OverviewHold, fake_claude, fixture, holding_overview_proxy, short_home,
+};
 
 /// A claude that edits a file and runs the tests, then ends.
 fn editing_claude(dir: &Path) -> PathBuf {
@@ -761,4 +763,201 @@ fn a_missing_folder_says_so_and_can_still_be_removed(cx: &mut TestAppContext) {
         ws.read_with(cx, |ws, _| ws.state().project(w.project).is_none())
     });
     assert!(!has(cx, window, "overview-page"));
+}
+
+/// The overview's skeleton parts.
+const SKELETONS: [&str; 5] = [
+    "overview-skeleton-git",
+    "overview-skeleton-channels",
+    "overview-skeleton-threads",
+    "overview-skeleton-agents",
+    "overview-skeleton-setup",
+];
+
+/// A crewd behind a proxy that can hold project overviews back, its
+/// world, and the app's home.
+fn held_world(
+    root: &Path,
+) -> (
+    Daemon,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    World,
+    OverviewHold,
+) {
+    let crewd_home = short_home();
+    let daemon = Daemon::start(crewd_home.path().to_path_buf());
+    let home = short_home();
+    let held = holding_overview_proxy(
+        &home.path().join("crewd.sock"),
+        crewd_home.path().join("crewd.sock"),
+    );
+    let w = world(crewd_home.path(), root, &[]);
+    (daemon, crewd_home, home, w, held)
+}
+
+#[gpui_kit::test]
+fn a_project_overview_shows_skeletons_until_it_loads(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+    held.hold.store(true, Ordering::SeqCst);
+    go(cx, window, &ws, Place::Project(w.project));
+
+    assert_eq!(
+        label_of(cx, window, "overview-title").as_deref(),
+        Some("demo")
+    );
+    for id in SKELETONS {
+        assert!(has(cx, window, id), "{id} while it loads");
+    }
+    assert!(!has(cx, window, "overview-channels"));
+    assert!(!has(cx, window, "overview-git"));
+    assert!(
+        !has(cx, window, "overview-missing"),
+        "no folder verdict yet"
+    );
+
+    held.hold.store(false, Ordering::SeqCst);
+    wait_label(cx, window, "overview-git".into(), "main · clean");
+    assert!(has(cx, window, "overview-channels"));
+    for id in SKELETONS {
+        assert!(!has(cx, window, id), "{id} gone once loaded");
+    }
+    // The first ask skips the folder, the next looks at it.
+    let lights = held.lights.lock().unwrap().clone();
+    assert_eq!(lights.first(), Some(&true), "{lights:?}");
+    assert!(lights.contains(&false), "{lights:?}");
+}
+
+#[gpui_kit::test]
+fn a_project_opened_again_shows_its_last_overview_at_once(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let other_root = tmp.path().join("other");
+    repo_with_readme(&other_root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    let other: ProjectId = w.ask(Request::CreateProject {
+        name: "other".into(),
+        root: other_root.to_string_lossy().into_owned(),
+        main_branch: "main".into(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    });
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the projects", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(other).is_some())
+    });
+    go(cx, window, &ws, Place::Project(w.project));
+    wait_label(cx, window, "overview-git".into(), "main · clean");
+    go(cx, window, &ws, Place::Project(other));
+    wait_label(cx, window, "overview-title".into(), "other");
+    wait_until(cx, "other's overview", |cx| has(cx, window, "overview-git"));
+
+    held.hold.store(true, Ordering::SeqCst);
+    let asked = held.lights.lock().unwrap().len();
+    go(cx, window, &ws, Place::Project(w.project));
+    assert_eq!(
+        label_of(cx, window, "overview-title").as_deref(),
+        Some("demo")
+    );
+    assert_eq!(
+        label_of(cx, window, "overview-git").as_deref(),
+        Some("main · clean"),
+        "the last overview, before any answer"
+    );
+    assert!(has(cx, window, "overview-channels"));
+    for id in SKELETONS {
+        assert!(!has(cx, window, id), "no {id} when it was seen before");
+    }
+    wait_until(cx, "a full answer asked at once", |_| {
+        held.lights.lock().unwrap()[asked..] == [false]
+    });
+
+    held.hold.store(false, Ordering::SeqCst);
+    wait_until(cx, "the answer", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.page.as_ref().is_some_and(|p| p.fetch.is_none())
+        })
+    });
+    assert_eq!(
+        label_of(cx, window, "overview-title").as_deref(),
+        Some("demo")
+    );
+}
+
+#[gpui_kit::test]
+fn a_missing_folder_says_so_after_the_full_answer(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+    held.hold_full.store(true, Ordering::SeqCst);
+    go(cx, window, &ws, Place::Project(w.project));
+    wait_until(cx, "the light answer", |cx| {
+        has(cx, window, "overview-channels")
+    });
+    assert!(
+        has(cx, window, "overview-skeleton-git"),
+        "folder not looked at yet"
+    );
+    assert!(
+        !has(cx, window, "overview-missing"),
+        "a light answer can't tell"
+    );
+    assert!(
+        has(cx, window, "overview-skeleton-setup"),
+        "a light answer has no setup files yet"
+    );
+    assert!(!has(cx, window, "overview-setup"));
+
+    held.hold_full.store(false, Ordering::SeqCst);
+    wait_label(cx, window, "overview-missing".into(), "Folder not found");
+    assert!(!has(cx, window, "overview-skeleton-git"));
+}
+
+#[gpui_kit::test]
+fn a_failed_full_overview_says_so(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let (_daemon, _crewd_home, home, w, held) = held_world(&root);
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+    held.fail_full.store(true, Ordering::SeqCst);
+    go(cx, window, &ws, Place::Project(w.project));
+    wait_until(cx, "the error", |cx| has(cx, window, "overview-error"));
+    assert!(has(cx, window, "overview-channels"), "what loaded stays");
+    assert!(
+        !has(cx, window, "overview-setup"),
+        "no setup files it never saw"
+    );
+
+    // It asks again a little later, and that loads.
+    held.fail_full.store(false, Ordering::SeqCst);
+    wait_until(cx, "the retry", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        label_of(cx, window, "overview-git").as_deref() == Some("main · clean")
+    });
+    assert!(!has(cx, window, "overview-error"));
+    assert!(has(cx, window, "overview-setup"));
 }
