@@ -1,6 +1,6 @@
 //! The sidebar, in one of two forms you switch between. Projects: a
-//! filter bar, the projects grouped into Pinned, Active and Projects
-//! projects with their channels and terminal sessions, then the agents.
+//! filter bar, the projects under Pinned, Active and Projects headings,
+//! with their channels and terminal sessions, then the agents.
 //! Threads: every project's threads in one list (see [`threads`]). Rows
 //! sit in virtual lists, so many projects and threads stay smooth.
 

@@ -33,12 +33,17 @@ actions!(
 
 /// Where the switcher opens in the sidebar, as the board has it.
 const SWITCHER_TOP: f32 = 82.;
+/// The tallest the switcher's choices get before they scroll: about a
+/// dozen rows, so the menu stays inside the sidebar.
+const CHOICES_MAX: f32 = 400.;
 
 /// The switcher's state, kept in memory.
 pub(crate) struct Switcher {
     pub(crate) open: bool,
     /// The highlighted choice.
     pub(crate) cursor: usize,
+    /// The choices' scroll, kept on the highlighted one.
+    scroll: ScrollHandle,
     pub(super) find: Entity<InputState>,
     query: String,
     /// Where the press that closed it was, so the button under it
@@ -65,6 +70,7 @@ impl Switcher {
         Self {
             open: false,
             cursor: 0,
+            scroll: ScrollHandle::new(),
             find,
             query: String::new(),
             closed_at: None,
@@ -179,6 +185,7 @@ impl Workspace {
         let s = &mut self.sidebar.threads.switcher;
         s.open = true;
         s.query.clear();
+        s.scroll.set_offset(point(px(0.), px(0.)));
         let find = s.find.clone();
         find.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -214,6 +221,18 @@ impl Workspace {
             .cursor
             .saturating_add_signed(by)
             .min(count.saturating_sub(1));
+        let cursor = s.cursor;
+        // Headings and rules sit between the choices: find the line.
+        let line = self
+            .switcher_lines()
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| matches!(l, Line::Choice(_)))
+            .nth(cursor)
+            .map(|(ix, _)| ix);
+        if let Some(line) = line {
+            self.sidebar.threads.switcher.scroll.scroll_to_item(line);
+        }
         cx.notify();
     }
 
@@ -448,7 +467,17 @@ impl Workspace {
                         ),
                     ),
             )
-            .children(children)
+            .child(
+                div()
+                    .id("switcher-choices")
+                    .flex()
+                    .flex_col()
+                    .max_h(scale::row(CHOICES_MAX))
+                    .overflow_y_scroll()
+                    .track_scroll(&s.scroll)
+                    .children(children)
+                    .test_support(),
+            )
             .child(
                 div()
                     .px(ui_px(8.))
