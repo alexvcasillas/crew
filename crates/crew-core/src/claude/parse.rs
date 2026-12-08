@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::event::{Event, ToolKind};
+use crate::event::{Event, Spend, ToolKind};
 use serde_json::Value;
 
 const MAX_OUTPUT_BYTES: usize = 8192;
@@ -159,6 +159,7 @@ impl StreamParser {
                     })
                     .collect();
                 events.extend(self.result_usage(&v));
+                events.extend(result_spend(&v));
                 let parser = &*self;
                 events.extend(parse_result(
                     &v,
@@ -373,6 +374,44 @@ pub(crate) fn truncate(mut s: String) -> String {
     s.truncate(end);
     s.push_str("\n… (truncated)");
     s
+}
+
+/// The `Spend` a `result` line gives: its `modelUsage` summed over every
+/// model, so subagents and background calls count, else its `usage`.
+fn result_spend(v: &Value) -> Option<Event> {
+    let n = |usage: &Value, k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let models = v
+        .get("modelUsage")
+        .and_then(Value::as_object)
+        .filter(|models| !models.is_empty());
+    let mut spend = match models {
+        Some(models) => models.values().fold(Spend::default(), |mut sum, m| {
+            sum.add(&Spend {
+                input_tokens: n(m, "inputTokens"),
+                output_tokens: n(m, "outputTokens"),
+                cache_read_tokens: n(m, "cacheReadInputTokens"),
+                cache_write_tokens: n(m, "cacheCreationInputTokens"),
+                cost_micros: None,
+            });
+            sum
+        }),
+        None => {
+            let usage = v.get("usage")?;
+            Spend {
+                input_tokens: n(usage, "input_tokens"),
+                output_tokens: n(usage, "output_tokens"),
+                cache_read_tokens: n(usage, "cache_read_input_tokens"),
+                cache_write_tokens: n(usage, "cache_creation_input_tokens"),
+                cost_micros: None,
+            }
+        }
+    };
+    spend.cost_micros = v
+        .get("total_cost_usd")
+        .and_then(Value::as_f64)
+        .filter(|cost| *cost >= 0.0)
+        .map(|cost| (cost * 1e6).round() as u64);
+    (!spend.is_empty()).then_some(Event::Spend { spend })
 }
 
 /// Tokens in the context an API call read: input plus both cache kinds.

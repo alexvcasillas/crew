@@ -1,6 +1,6 @@
 use crew_core::codex::proto::ServerNotification;
 use crew_core::codex::{CodexTranslator, Incoming};
-use crew_core::event::{Event, ToolKind};
+use crew_core::event::{Event, Spend, ToolKind};
 use serde_json::{Value, json};
 
 const TID: &str = "00000000-0000-4000-8000-000000000001";
@@ -49,9 +49,24 @@ fn command_decline_and_final_answer() {
     let mut t = CodexTranslator::new();
     let all = translate(&mut t, &fixture("command_and_decline.jsonl"));
     assert!(all.iter().any(|e| matches!(e, Event::Usage { .. })));
+    // The last spend counts every request of the run.
+    let spent = all.iter().rev().find_map(|e| match e {
+        Event::Spend { spend } => Some(*spend),
+        _ => None,
+    });
+    assert_eq!(
+        spent,
+        Some(Spend {
+            input_tokens: 67900 - 50304,
+            output_tokens: 269,
+            cache_read_tokens: 50304,
+            cache_write_tokens: 0,
+            cost_micros: None,
+        })
+    );
     let events: Vec<Event> = all
         .into_iter()
-        .filter(|e| !matches!(e, Event::Usage { .. }))
+        .filter(|e| !matches!(e, Event::Usage { .. } | Event::Spend { .. }))
         .collect();
     let [
         Event::SessionStarted {
@@ -433,12 +448,47 @@ fn token_usage_becomes_context_usage() {
         }}}))
     };
     assert_eq!(
-        translate(&mut t, &[update(18888, 258400)]),
-        vec![Event::Usage {
+        translate(&mut t, &[update(18888, 258400)])[..1],
+        [Event::Usage {
             context_tokens: 18888,
             context_window: Some(258400)
         }]
     );
     // The same numbers again add nothing.
     assert!(translate(&mut t, &[update(18888, 258400)]).is_empty());
+}
+
+#[test]
+fn token_usage_becomes_what_the_run_spent() {
+    let mut t = CodexTranslator::new();
+    let update = |total: [u64; 3], last: [u64; 3]| {
+        let count = |[input, cached, output]: [u64; 3]| {
+            json!({"inputTokens": input, "cachedInputTokens": cached,
+                   "cacheWriteInputTokens": 0, "outputTokens": output})
+        };
+        msg(json!({"method": "thread/tokenUsage/updated", "params": {
+        "threadId": TID, "turnId": "t",
+        "tokenUsage": {"total": count(total), "last": count(last), "modelContextWindow": 1000}}}))
+    };
+    let spent = |events: Vec<Event>| {
+        events.into_iter().find_map(|e| match e {
+            Event::Spend { spend } => Some(spend),
+            _ => None,
+        })
+    };
+    let spend = |input, cached, output| Spend {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_tokens: cached,
+        cache_write_tokens: 0,
+        cost_micros: None,
+    };
+    // A resumed thread: what it spent before this run doesn't count.
+    let first = translate(&mut t, &[update([5000, 3000, 100], [1000, 800, 20])]);
+    assert_eq!(spent(first), Some(spend(200, 800, 20)));
+    let second = translate(&mut t, &[update([6500, 4200, 160], [1500, 1200, 60])]);
+    assert_eq!(spent(second), Some(spend(500, 2000, 80)));
+    // The same total again adds nothing.
+    let again = translate(&mut t, &[update([6500, 4200, 160], [1500, 1200, 60])]);
+    assert_eq!(spent(again), None);
 }

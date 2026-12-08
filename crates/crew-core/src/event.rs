@@ -114,9 +114,50 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
     },
+    /// What the run spent so far. A later one for the same run replaces
+    /// the one before.
+    Spend {
+        spend: Spend,
+    },
     Raw {
         line: String,
     },
+}
+
+/// Tokens a run spent, over every request it made. `input_tokens` are
+/// those read at full price; the cached ones are counted apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spend {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    /// What the runtime says it cost, in millionths of a dollar. On a
+    /// subscription it is what the same work costs at API prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
+}
+
+impl Spend {
+    /// Every input token, cached or not.
+    pub fn input_total(&self) -> u64 {
+        self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Spend::default()
+    }
+
+    /// Adds `other`. The cost stays unknown only if neither has one.
+    pub fn add(&mut self, other: &Spend) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+        if let Some(cost) = other.cost_micros {
+            self.cost_micros = Some(self.cost_micros.unwrap_or(0) + cost);
+        }
+    }
 }
 
 impl Event {
