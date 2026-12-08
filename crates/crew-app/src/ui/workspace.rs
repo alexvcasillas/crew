@@ -50,7 +50,8 @@ pub const INSPECTOR_MIN_WINDOW: f32 = 1200.;
 /// Longest thread title taken from a first message.
 pub const TITLE_MAX: usize = 80;
 
-/// What is selected and open, kept in memory only.
+/// What is selected and open. Only when you looked at each channel and
+/// thread is saved, as [`crate::seen::Seen`].
 #[derive(Default)]
 pub(super) struct Nav {
     /// Projects whose channels are hidden.
@@ -244,6 +245,10 @@ pub struct Workspace {
     pub(super) skills: super::skills_cache::SkillsCache,
     /// Writing the recents to the prefs file.
     recents_task: Option<Task<()>>,
+    /// The last save of when you looked at channels and threads, and
+    /// what it saved, by [`seen_mark`].
+    seen_task: Option<Task<()>>,
+    seen_saved: i64,
     /// Saves of existing agents from Settings › Agents.
     pub(super) agent_saves: super::settings::agents::AgentSaves,
     pub(super) project_saves: super::settings::projects::ProjectSaves,
@@ -297,6 +302,7 @@ impl Workspace {
             );
         let editor_choice = crate::editor::load_choice(&conn.crew_home);
         let recents = Recents::load(&conn.crew_home);
+        let seen = crate::seen::Seen::load(&conn.crew_home);
         let editors = crate::editor::detect_installed();
         let editor_select = cx.new(|cx| {
             let (labels, ix) = editor_items(editor_choice.as_deref(), &editors);
@@ -340,7 +346,11 @@ impl Workspace {
             composer,
             _composer_events: composer_events,
             focus,
-            nav: Nav::default(),
+            nav: Nav {
+                viewed: seen.channels,
+                thread_viewed: seen.threads,
+                ..Nav::default()
+            },
             drafts: HashMap::new(),
             sent_picks: HashMap::new(),
             draft_picks: HashMap::new(),
@@ -407,6 +417,8 @@ impl Workspace {
             recents,
             skills: Default::default(),
             recents_task: None,
+            seen_task: None,
+            seen_saved: 0,
             agent_saves: Default::default(),
             project_saves: Default::default(),
             _appearance: appearance,
@@ -780,6 +792,7 @@ impl Workspace {
     /// Brings the composer, the timer and the scroll position in line
     /// with what is known and open.
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
+        self.save_seen(cx);
         let project = self
             .nav
             .channel
@@ -1051,6 +1064,30 @@ impl Workspace {
 
     /// Writes the recents to the prefs file, off the UI thread, after any
     /// write still pending, so none is dropped and the latest lands last.
+    /// Saves when you looked at each channel and thread, if that changed
+    /// since the last save.
+    fn save_seen(&mut self, cx: &mut Context<Self>) {
+        let mark = seen_mark(&self.nav);
+        if mark == self.seen_saved {
+            return;
+        }
+        self.seen_saved = mark;
+        let seen = crate::seen::Seen {
+            channels: self.nav.viewed.clone(),
+            threads: self.nav.thread_viewed.clone(),
+        };
+        let home = self.conn.crew_home.clone();
+        let pending = self.seen_task.take();
+        self.seen_task = Some(cx.background_executor().spawn(async move {
+            if let Some(pending) = pending {
+                pending.await;
+            }
+            if let Err(e) = seen.save(&home) {
+                eprintln!("crew: couldn't save what you read: {e}");
+            }
+        }));
+    }
+
     pub(super) fn save_recents(&mut self, cx: &mut Context<Self>) {
         let recents = self.recents.clone();
         let home = self.conn.crew_home.clone();
@@ -2209,4 +2246,13 @@ mod gpui_tests {
             assert_eq!(titles, ["fix the login"]);
         });
     }
+}
+
+/// Changes whenever a channel or thread is looked at: the times only go
+/// up, so their sum does too.
+fn seen_mark(nav: &Nav) -> i64 {
+    nav.viewed
+        .values()
+        .chain(nav.thread_viewed.values())
+        .fold(0i64, |sum, t| sum.wrapping_add(*t))
 }

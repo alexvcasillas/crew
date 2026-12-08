@@ -553,6 +553,49 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_you_read_stays_read_after_a_restart(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), "exec sleep 60");
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open(cx, home.path());
+    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+    let status = status_of(w.channel);
+    w.post("@Forge look around");
+    let run = live_run(cx, &ws, w.thread);
+    let () = w.ask(Request::StopRun { run });
+    wait_until(cx, "the unread count", |cx| {
+        label_of(cx, window, status.clone()).as_deref() == Some("1 unread")
+    });
+    // Read it and its thread, then leave.
+    click(cx, window, row_of(w.channel));
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(super::workspace::Place::Thread(w.thread), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, window, "sidebar-scheduled");
+    wait_until(cx, "it reads as read", |cx| {
+        label_of(cx, window, status.clone()).as_deref() == Some("")
+    });
+    let scheduled = ws.read_with(cx, |ws, _| ws.scheduled_counts());
+    cx.run_until_parked();
+
+    // Crew opens again: still read.
+    let (again, ws) = open(cx, home.path());
+    wait_until(cx, "the project", |cx| has(cx, again, row_of(w.channel)));
+    assert_eq!(label_of(cx, again, status).as_deref(), Some(""));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.scheduled_counts()), scheduled);
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.nav.viewed.contains_key(&w.channel), "the channel");
+        assert!(ws.nav.thread_viewed.contains_key(&w.thread), "the thread");
+    });
+}
+
+#[gpui_kit::test]
 fn new_thread_takes_its_title_from_the_first_line(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
