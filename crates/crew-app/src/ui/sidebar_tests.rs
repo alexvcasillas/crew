@@ -170,17 +170,29 @@ fn projects_group_into_pinned_active_and_other(cx: &mut TestAppContext) {
     assert!(has(cx, window, project_row(w.project)));
     click(cx, window, "sidebar-other");
 
-    // Unpin: it joins the others.
+    // Opening a channel in closed Other opens Other so it shows selected.
+    assert!(!has(cx, window, project_row(w.project)));
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(super::workspace::Place::Channel(w.channel), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(has(cx, window, project_row(w.project)));
+    click(cx, window, "sidebar-other");
+
+    // Unpin: nothing is pinned or active now, so nothing folds. Every
+    // project shows, with no Other projects row to hide them behind.
     right_click(cx, window, project_row(api));
     assert!(shows_within(cx, window, "popup-menu", "Unpin"));
     menu_click(cx, window, 1);
     wait_until(cx, "the pin to go", |cx| {
-        label_of(cx, window, "sidebar-other").as_deref() == Some("Other projects · 2")
+        !has(cx, window, "sidebar-group-pinned")
     });
-    assert!(!has(cx, window, "sidebar-group-pinned"));
-
-    // Opening a channel in closed Other opens Other so it shows selected.
-    assert!(!has(cx, window, project_row(api)));
+    assert!(!has(cx, window, "sidebar-other"));
+    assert!(has(cx, window, project_row(api)));
+    assert!(has(cx, window, project_row(w.project)));
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_place(super::workspace::Place::Channel(api_general), window, cx)

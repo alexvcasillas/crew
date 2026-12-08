@@ -404,6 +404,7 @@ impl Workspace {
             .and_then(|c| state.channel(c))
             .map(|c| c.project);
         let groups = group_projects(infos, prefs.show, prefs.sort, now, keep);
+        let fold = groups.folds_other();
         if !groups.pinned.is_empty() {
             rows.push(Row::Heading(Heading::Pinned));
             for project in groups.pinned {
@@ -416,7 +417,7 @@ impl Workspace {
                 self.push_project(&mut rows, project, None);
             }
         }
-        if !groups.other.is_empty() {
+        if fold {
             let open = self.sidebar.other_open;
             rows.push(Row::Other {
                 count: groups.other.len(),
@@ -426,6 +427,10 @@ impl Workspace {
                 for project in groups.other {
                     self.push_project(&mut rows, project, None);
                 }
+            }
+        } else {
+            for project in groups.other {
+                self.push_project(&mut rows, project, None);
             }
         }
         if prefs.agents {

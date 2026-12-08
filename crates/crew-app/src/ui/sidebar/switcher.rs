@@ -141,7 +141,7 @@ impl Workspace {
                 );
             }
             if !groups.other.is_empty() {
-                if s.more {
+                if s.more || !groups.folds_other() {
                     lines.extend(
                         groups
                             .other
