@@ -229,6 +229,9 @@ pub struct Workspace {
     pub(super) sidebar: super::sidebar::Sidebar,
     /// The project overview or agent profile in the main area, if open.
     pub(super) page: Option<super::project_view::OpenPage>,
+    /// Each project's last full overview this run, shown at once when it
+    /// opens again while a fresh one loads.
+    pub(super) overviews: HashMap<ProjectId, crew_proto::ProjectOverview>,
     /// The ⌘K palette, while it is open.
     pub(super) palette: Option<Entity<super::palette::Palette>>,
     /// What you opened lately, for the palette.
@@ -393,6 +396,7 @@ impl Workspace {
             dialog: None,
             sidebar,
             page: None,
+            overviews: HashMap::new(),
             palette: None,
             recents,
             skills: Default::default(),

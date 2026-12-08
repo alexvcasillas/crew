@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::channel_view::{CardStatus, pill_tokens, retry_after};
-use super::common::{chip, codex_short, monogram, now_ms, provider_icon, short_model};
+use super::common::{chip, codex_short, monogram, now_ms, provider_icon, short_model, skeleton};
 use super::dialogs::{repos_line, short_remote, size_label};
 use super::running_view::usage_time;
 use super::title_bar::home_relative;
@@ -63,7 +63,7 @@ pub(super) struct OpenPage {
     /// Why the last answer failed, shown until one loads.
     pub(super) error: Option<String>,
     failures: u32,
-    fetch: Option<Task<()>>,
+    pub(super) fetch: Option<Task<()>>,
     /// Asks again a little after a change, or after a failure.
     refetch: Option<Task<()>>,
     /// Something it shows changed since the last answer.
@@ -73,8 +73,12 @@ pub(super) struct OpenPage {
     pub(super) to_setup: Rc<Cell<bool>>,
     /// The agent's threads are all listed.
     pub(super) all_threads: bool,
-    /// When the overview last looked at the folder.
+    /// When the overview last looked at the folder. `None` until a full
+    /// answer lands, so its git line waits as a skeleton.
     folder_seen: Option<std::time::Instant>,
+    /// The overview's folder and git state are real: from a full answer,
+    /// or the last one kept from before.
+    rooted: bool,
     /// The next answer looks at the folder whatever its age.
     folder_stale: bool,
     /// The project's worktree folders and their branches, for the
@@ -98,6 +102,7 @@ impl OpenPage {
             to_setup: Rc::new(Cell::new(false)),
             all_threads: false,
             folder_seen: None,
+            rooted: false,
             folder_stale: false,
             branches: std::collections::HashMap::new(),
             branches_at: None,
@@ -227,6 +232,49 @@ pub(super) fn section(
                 )
                 .children(right),
         )
+}
+
+/// A section in the place of one still loading: its title, and `rows`
+/// grey bars `row_h` tall, under a bar header with `header`.
+fn skeleton_section(
+    id: &'static str,
+    title: &'static str,
+    right: Option<&'static str>,
+    rows: usize,
+    row_h: f32,
+    header: bool,
+) -> AnyElement {
+    let bar_row = |ix: usize, h: f32| {
+        div()
+            .flex()
+            .items_center()
+            .gap(ui_px(16.))
+            .h(scale::row(h))
+            .px(ui_px(16.))
+            .border_color(color("border-100"))
+            .when(ix > 0, |row| row.border_t_1())
+            .child(skeleton(
+                format!("{id}-{ix}"),
+                relative(if ix.is_multiple_of(2) { 0.45 } else { 0.3 }),
+                scale::line(10.),
+            ))
+            .child(div().flex_1())
+            .child(skeleton(
+                format!("{id}-{ix}-end"),
+                ui_px(48.),
+                scale::line(10.),
+            ))
+    };
+    section(
+        id,
+        title,
+        right.map(|text| caption(format!("{id}-caption"), text.into())),
+    )
+    .aria_label("Loading")
+    .when(header, |s| s.child(bar_row(0, 32.)))
+    .children((0..rows).map(|ix| bar_row(ix + usize::from(header), row_h)))
+    .test_support()
+    .into_any_element()
 }
 
 /// A section header's caption on the right.
@@ -398,7 +446,17 @@ impl Workspace {
             p
         });
         self.leave_for_terminal(cx);
-        self.page = Some(kept.unwrap_or_else(|| OpenPage::new(kind)));
+        // A project seen before shows its last overview while a full one
+        // loads.
+        let page = kept.unwrap_or_else(|| {
+            let mut page = OpenPage::new(kind);
+            if let PageKind::Project(project) = kind {
+                page.overview = self.overviews.get(&project).cloned();
+                page.rooted = page.overview.is_some();
+            }
+            page
+        });
+        self.page = Some(page);
         self.focus_workspace(window, cx);
         self.sync_page(cx);
         cx.notify();
@@ -492,7 +550,10 @@ impl Workspace {
             return;
         }
         let first = page.overview.is_none() && page.profile.is_none() && page.error.is_none();
-        if first {
+        // A project's overview from a light answer or the cache: the full
+        // one follows at once.
+        let unseen = page.overview.is_some() && page.folder_seen.is_none() && page.error.is_none();
+        if first || unseen {
             self.fetch_page(cx);
         } else if page.dirty {
             let kind = page.kind;
@@ -553,11 +614,14 @@ impl Workspace {
         };
         page.dirty = false;
         let kind = page.kind;
-        // The folder's git state and setup files are looked at again only
-        // when old, or known to have changed.
-        let light = page.overview.is_some()
-            && !page.folder_stale
-            && page.folder_seen.is_some_and(|t| t.elapsed() < FOLDER_FRESH);
+        // A first look skips the folder's git state and setup files, so
+        // something shows soon; a full answer follows. After that they are
+        // looked at again only when old, or known to have changed.
+        let light = if page.overview.is_none() {
+            page.error.is_none()
+        } else {
+            !page.folder_stale && page.folder_seen.is_some_and(|t| t.elapsed() < FOLDER_FRESH)
+        };
         if !light {
             page.folder_stale = false;
         }
@@ -581,7 +645,12 @@ impl Workspace {
                                     o.root = old.root;
                                     o.setup_files = old.setup_files;
                                 }
-                                _ => page.folder_seen = Some(std::time::Instant::now()),
+                                // The first look: the folder still to come.
+                                (true, None) => {}
+                                (false, _) => {
+                                    page.folder_seen = Some(std::time::Instant::now());
+                                    page.rooted = true;
+                                }
                             }
                             page.overview = Some(o);
                         })
@@ -594,6 +663,12 @@ impl Workspace {
                     Ok(()) => {
                         page.error = None;
                         page.failures = 0;
+                        // Kept once the folder was looked at, for next time.
+                        if let (PageKind::Project(project), Some(o), Some(_)) =
+                            (kind, &page.overview, page.folder_seen)
+                        {
+                            this.overviews.insert(project, o.clone());
+                        }
                     }
                     // What loaded last stays; ask again, backing off.
                     Err(e) => {
@@ -637,15 +712,66 @@ impl Workspace {
             return div().into_any_element();
         };
         let two = self.main_width() >= scale::chrome(TWO_COLUMNS_FROM);
-        let body = page.overview.as_ref().map(|overview| {
+        // Until the first answer, grey bars in the same places, so nothing
+        // jumps when it lands.
+        let loading = page.overview.is_none() && page.error.is_none();
+        let body = (page.overview.is_some() || loading).then(|| {
+            let (main_parts, agents, setup): (Vec<AnyElement>, AnyElement, AnyElement) =
+                match &page.overview {
+                    Some(overview) => (
+                        vec![
+                            self.render_channels_table(overview, cx).into_any_element(),
+                            self.render_recent_threads(project, overview, cx)
+                                .into_any_element(),
+                        ],
+                        self.render_agents_used(overview, cx).into_any_element(),
+                        self.render_setup_files(project, overview, page.to_setup.clone(), cx)
+                            .into_any_element(),
+                    ),
+                    None => (
+                        vec![
+                            skeleton_section(
+                                "overview-skeleton-channels",
+                                "Channels",
+                                Some("This week"),
+                                3,
+                                36.,
+                                true,
+                            ),
+                            skeleton_section(
+                                "overview-skeleton-threads",
+                                "Recent threads",
+                                None,
+                                3,
+                                40.,
+                                false,
+                            ),
+                        ],
+                        skeleton_section(
+                            "overview-skeleton-agents",
+                            "Agents used here",
+                            Some("Runs this week"),
+                            3,
+                            32.,
+                            false,
+                        ),
+                        skeleton_section(
+                            "overview-skeleton-setup",
+                            "Setup files",
+                            None,
+                            2,
+                            32.,
+                            false,
+                        ),
+                    ),
+                };
             let main = div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
                 .gap(ui_px(16.))
-                .child(self.render_channels_table(overview, cx))
-                .child(self.render_recent_threads(project, overview, cx));
+                .children(main_parts);
             let side = div()
                 .flex()
                 .flex_col()
@@ -659,9 +785,9 @@ impl Workspace {
                         side.w_full()
                     }
                 })
-                .child(self.render_agents_used(overview, cx))
+                .child(agents)
                 .children(self.render_in_terminal(project, cx))
-                .child(self.render_setup_files(project, overview, page.to_setup.clone(), cx))
+                .child(setup)
                 .child(render_danger(project, cx));
             div()
                 .flex()
@@ -682,7 +808,12 @@ impl Workspace {
                     .flex_col()
                     .px(scale::chrome(24.))
                     .py(ui_px(24.))
-                    .child(self.render_project_header(project, page.overview.as_ref(), cx))
+                    .child(self.render_project_header(
+                        project,
+                        page.overview.as_ref().filter(|_| page.rooted),
+                        page.error.is_none(),
+                        cx,
+                    ))
                     .children(page.error.as_ref().filter(|_| page.overview.is_none()).map(
                         |error| {
                             let text = format!("Couldn't load this project. {error}");
@@ -703,10 +834,13 @@ impl Workspace {
 
     /// The name, the folder and its git state, Reveal in Finder and New
     /// channel.
+    /// `overview` is `None` until its folder was looked at; with `waiting`,
+    /// its git line is a grey bar meanwhile.
     fn render_project_header(
         &self,
         project: ProjectId,
         overview: Option<&ProjectOverview>,
+        waiting: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let state = self.state();
@@ -820,6 +954,11 @@ impl Workspace {
                     );
                 }
             }
+            (None, Some(_)) if waiting => meta.push(
+                skeleton("overview-skeleton-git", ui_px(140.), scale::line(12.))
+                    .test_support()
+                    .into_any_element(),
+            ),
             _ => {}
         }
         div()
