@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path};
 
-use crew_core::ids::{ChannelId, ProjectId};
+use crew_core::ids::ProjectId;
 use crew_proto::Request;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, IconName};
@@ -201,8 +201,6 @@ fn names(path: &Path) -> Vec<OsString> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ProjectLook {
     pub(crate) project: ProjectId,
-    /// Its one channel, when the row stands for it.
-    pub(crate) single: Option<ChannelId>,
     pub(crate) open: bool,
     /// The filter result it is, if the filter is on.
     pub(crate) hit: Option<usize>,
@@ -292,27 +290,18 @@ impl Workspace {
         let range = super::super::palette::match_range(&name, &query);
         let matched = range.clone().map(|r| format!("Matches “{}”", &name[r]));
         let hint = self.sidebar.hints.get(&id).cloned();
-        #[cfg(test)]
-        if let Some(channel) = look.single {
-            super::row_probe::single(channel, id);
-        }
-        let selected = match look.single {
-            Some(channel) => self.nav.channel == Some(channel),
-            None => false,
-        } || self.page_project() == Some(id)
+        let selected = self.page_project() == Some(id)
             || look.hit.is_some_and(|hit| hit == self.sidebar.selected);
-        let badge = match look.single {
-            Some(channel) => self.channel_badge(channel),
+        let badge = if look.open {
             // Open, its channels carry their own dots.
-            None if look.open => ChannelBadge::None,
-            None => match status_dot(state.project_status(id)) {
+            ChannelBadge::None
+        } else {
+            match status_dot(state.project_status(id)) {
                 Some(_) => ChannelBadge::Status(state.project_status(id)),
                 None => ChannelBadge::None,
-            },
+            }
         };
-        let lead = if look.single.is_some() {
-            div().flex_none().w(ui_px(12.)).into_any_element()
-        } else {
+        let lead = {
             // The chevron only opens and closes; the rest of the row
             // opens the overview.
             div()
@@ -361,13 +350,7 @@ impl Workspace {
                     .font_weight(weight(FontWeight::MEDIUM))
                     .when_some(matched, |name, matched| name.aria_description(matched))
                     .child(highlighted(&name, range))
-                    .map(|label| {
-                        // Tests read it as the label of the channel it opens.
-                        with_font_probe(label, || match look.single {
-                            Some(channel) => format!("channel-label-{channel}"),
-                            None => format!("project-label-{id}"),
-                        })
-                    })
+                    .map(|label| with_font_probe(label, || format!("project-label-{id}")))
                     .test_support(),
             )
             .children(hint.map(|hint| {
@@ -395,10 +378,7 @@ impl Workspace {
                     .test_support()
             }))
             .child(render_badge(format!("project-status-{id}"), &badge))
-            .on_click(cx.listener(move |this, _, window, cx| match look.single {
-                Some(channel) => this.select_channel(channel, window, cx),
-                None => this.click_project(id, window, cx),
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.click_project(id, window, cx)))
             .test_support()
             .context_menu(move |menu, _, _| project_menu(menu, this.clone(), id, pinned, &first))
             .into_any_element()

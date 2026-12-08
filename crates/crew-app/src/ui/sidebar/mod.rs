@@ -420,30 +420,14 @@ impl Workspace {
         (rows, Vec::new())
     }
 
-    /// The one channel a project's row stands for: its only channel,
-    /// when it has no terminal sessions either.
-    pub(super) fn single_channel(&self, project: ProjectId) -> Option<ChannelId> {
-        let state = self.state();
-        match state.channels(project).as_slice() {
-            [only] if state.terminal_sessions(project).is_empty() => Some(only.id),
-            _ => None,
-        }
-    }
-
     /// A project's row and, while it is open, its channels and terminal
-    /// sessions. A project with one channel and no sessions is one row.
+    /// sessions, however many channels it has.
     fn push_project(&self, rows: &mut Vec<Row>, project: ProjectId, hit: Option<usize>) {
-        let single = self.single_channel(project);
         let state = self.state();
         let channels = state.channels(project);
         let sessions = state.terminal_sessions(project);
-        let open = single.is_none() && !self.nav.collapsed.contains(&project);
-        rows.push(Row::Project(ProjectLook {
-            project,
-            single,
-            open,
-            hit,
-        }));
+        let open = !self.nav.collapsed.contains(&project);
+        rows.push(Row::Project(ProjectLook { project, open, hit }));
         if !open {
             return;
         }
@@ -555,8 +539,6 @@ impl Workspace {
         let Some(name) = self.state().channel(channel).map(|c| c.name.clone()) else {
             return div().into_any_element();
         };
-        #[cfg(test)]
-        row_probe::own(channel);
         let selected = self.nav.channel == Some(channel);
         let badge = self.channel_badge(channel);
         channel_row(
@@ -1032,41 +1014,18 @@ fn render_footer(running: usize, stopping: bool, cx: &mut Context<Workspace>) ->
         )
 }
 
-/// Which channels a project's single row stands for, as last drawn, so
-/// tests find the row that opens a channel.
+/// The ids of a channel's sidebar row and its status, so tests find them.
 #[cfg(test)]
 pub(crate) mod row_probe {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
+    use crew_core::ids::ChannelId;
 
-    use crew_core::ids::{ChannelId, ProjectId};
-
-    thread_local! {
-        static SINGLE: RefCell<HashMap<ChannelId, ProjectId>> = RefCell::new(HashMap::new());
-    }
-
-    pub(crate) fn single(channel: ChannelId, project: ProjectId) {
-        SINGLE.with(|s| s.borrow_mut().insert(channel, project));
-    }
-
-    pub(crate) fn own(channel: ChannelId) {
-        SINGLE.with(|s| s.borrow_mut().remove(&channel));
-    }
-
-    /// The id of the row that opens `channel`: its own, or its project's
-    /// when that row stands for it.
+    /// The id of the row that opens `channel`.
     pub(crate) fn row_of(channel: ChannelId) -> String {
-        match SINGLE.with(|s| s.borrow().get(&channel).copied()) {
-            Some(project) => format!("project-{project}"),
-            None => format!("channel-{channel}"),
-        }
+        format!("channel-{channel}")
     }
 
     /// The id of the status that row shows.
     pub(crate) fn status_of(channel: ChannelId) -> String {
-        match SINGLE.with(|s| s.borrow().get(&channel).copied()) {
-            Some(project) => format!("project-status-{project}"),
-            None => format!("channel-status-{channel}"),
-        }
+        format!("channel-status-{channel}")
     }
 }

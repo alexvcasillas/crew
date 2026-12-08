@@ -184,7 +184,7 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
     assert!(has(cx, window, project_row(w.project)));
     assert!(!has(cx, window, "sidebar-other"));
 
-    // Opening a channel selects its project, already in view.
+    // Opening a channel shows it under its project, already in view.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_place(super::workspace::Place::Channel(api_general), window, cx)
@@ -193,7 +193,8 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     wait_has(cx, window, project_row(api));
-    assert!(is_selected(cx, window, project_row(api)));
+    wait_has(cx, window, format!("channel-{api_general}"));
+    assert!(is_selected(cx, window, format!("channel-{api_general}")));
 
     // Pinned only still lists the open channel's project.
     click(cx, window, "sidebar-filter-options");
@@ -204,41 +205,30 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_single_channel_project_is_one_row_that_opens_it(cx: &mut TestAppContext) {
+fn a_project_with_one_channel_lists_it_like_any_other(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
     let w = world(home.path(), &tmp.path().join("repo"), &[]);
     let (window, ws) = open(cx, home.path());
     wait_has(cx, window, project_row(w.project));
-    assert!(!has(cx, window, format!("channel-{}", w.channel)));
+    // Its one channel shows under it, with a chevron, as with more.
+    assert!(has(cx, window, format!("channel-{}", w.channel)));
+    assert!(has(cx, window, format!("project-chevron-{}", w.project)));
     // New thread with nothing open starts one in the first channel.
     click(cx, window, "sidebar-new-thread");
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.nav.channel, Some(w.channel));
         assert!(ws.nav.drafting);
     });
+    // The project's row opens its overview, not the channel.
     click(cx, window, project_row(w.project));
+    wait_until(cx, "the overview", |cx| has(cx, window, "overview-page"));
+    assert!(is_selected(cx, window, project_row(w.project)));
+    click(cx, window, format!("channel-{}", w.channel));
     wait_until(cx, "general to open", |cx| {
         shown_channel(cx, &ws) == Some(w.channel) && has(cx, window, "channel-view")
     });
-    assert!(is_selected(cx, window, project_row(w.project)));
-    // It stays selected while a thread in it is open.
-    cx.update_window(window, |_, window, cx| {
-        ws.update(cx, |ws, cx| {
-            ws.open_place(super::workspace::Place::Thread(w.thread), window, cx)
-        });
-    })
-    .unwrap();
-    wait_until(cx, "the thread", |cx| {
-        ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(w.thread))
-    });
-    assert!(is_selected(cx, window, project_row(w.project)));
-
-    // A second channel: the project opens out into its channels.
-    let bugs = add_channel(&w, w.project, "bugs");
-    wait_has(cx, window, format!("channel-{bugs}"));
-    assert!(has(cx, window, format!("channel-{}", w.channel)));
     assert!(is_selected(cx, window, format!("channel-{}", w.channel)));
     // Open, the project row carries no status of its own.
     assert_eq!(
@@ -246,7 +236,10 @@ fn a_single_channel_project_is_one_row_that_opens_it(cx: &mut TestAppContext) {
         Some("")
     );
     click(cx, window, format!("project-chevron-{}", w.project));
-    assert!(!has(cx, window, format!("channel-{bugs}")), "it closes");
+    assert!(
+        !has(cx, window, format!("channel-{}", w.channel)),
+        "it closes"
+    );
 }
 
 #[gpui_kit::test]
@@ -302,9 +295,10 @@ fn the_filter_finds_projects_and_channels_and_keys_move_through_them(cx: &mut Te
     assert!(!is_selected(cx, window, project_row(supa)));
     press(cx, window, "up");
     assert!(is_selected(cx, window, project_row(supa)));
+    // ↵ on a project opens its overview, as a click on its row.
     press(cx, window, "enter");
-    wait_until(cx, "supa-app's channel", |cx| {
-        shown_channel(cx, &ws) == Some(supa_general)
+    wait_until(cx, "supa-app's overview", |cx| {
+        ws.read_with(cx, |ws, _| ws.page_project() == Some(supa))
     });
     press(cx, window, "down enter");
     wait_until(cx, "#support", |cx| shown_channel(cx, &ws) == Some(support));
