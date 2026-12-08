@@ -53,17 +53,8 @@ pub(crate) struct Groups {
     pub(crate) other: Vec<ProjectId>,
 }
 
-impl Groups {
-    /// Whether the quiet projects fold under "Other projects" or "{n}
-    /// more". Only when Pinned or Active shows above them: with nothing
-    /// there, folding would hide every project.
-    pub(crate) fn folds_other(&self) -> bool {
-        !self.other.is_empty() && !(self.pinned.is_empty() && self.active.is_empty())
-    }
-}
-
 /// Puts each project in Pinned, Active (live, or thread activity in
-/// the last 7 days) or Other, ordered by `sort`, and keeps only what
+/// the last 7 days) or the rest, ordered by `sort`, and keeps only what
 /// `show` asks for, except `keep` (the open channel's project), which
 /// always stays so the selection shows.
 pub(crate) fn group_projects(
@@ -662,32 +653,6 @@ mod tests {
         let kept = group(ShowProjects::Pinned, SortProjects::Name, Some(old.id));
         assert_eq!(kept.other, vec![old.id]);
         assert!(kept.active.is_empty());
-    }
-
-    #[test]
-    fn quiet_projects_fold_only_under_pinned_or_active() {
-        let groups =
-            |projects| group_projects(projects, ShowProjects::All, SortProjects::Recent, NOW, None);
-        // Everything quiet: folding would hide every project.
-        let all_quiet = groups(vec![
-            info("a", false, false, Some(30)),
-            info("b", false, false, None),
-        ]);
-        assert_eq!(all_quiet.other.len(), 2);
-        assert!(!all_quiet.folds_other());
-        // Something above them: the quiet ones fold.
-        let with_active = groups(vec![
-            info("a", false, false, Some(30)),
-            info("b", false, false, Some(1)),
-        ]);
-        assert!(with_active.folds_other());
-        let with_pinned = groups(vec![
-            info("a", false, false, Some(30)),
-            info("b", true, false, Some(30)),
-        ]);
-        assert!(with_pinned.folds_other());
-        // Nothing quiet: nothing to fold.
-        assert!(!groups(vec![info("a", false, true, None)]).folds_other());
     }
 
     #[test]

@@ -548,14 +548,16 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(is_selected(cx, window, "switcher-all".into()));
     assert!(has(cx, window, format!("switcher-project-{shop}")));
     assert!(has(cx, window, format!("switcher-project-{}", w.project)));
-    // quiet has no threads: it waits under "1 more".
-    assert!(!has(cx, window, format!("switcher-project-{quiet}")));
-    assert_eq!(
-        label_of(cx, window, "switcher-more").as_deref(),
-        Some("1 more")
-    );
-    click(cx, window, "switcher-more");
+    // quiet has no threads: it's listed under Projects, nothing folded.
+    assert!(!has(cx, window, "switcher-more"));
     assert!(has(cx, window, format!("switcher-project-{quiet}")));
+    assert_eq!(
+        label_of(cx, window, "switcher-heading-Projects").as_deref(),
+        Some("Projects")
+    );
+    let heading = bounds_of(cx, window, "switcher-heading-Projects").unwrap();
+    let quiet_row = bounds_of(cx, window, format!("switcher-project-{quiet}")).unwrap();
+    assert!(heading.origin.y < quiet_row.origin.y);
     assert!(has(cx, window, "switcher-add"));
 
     // Finding narrows the projects; the keys pick one.
