@@ -33,14 +33,17 @@ actions!(
 
 /// Where the switcher opens in the sidebar, as the board has it.
 const SWITCHER_TOP: f32 = 82.;
+/// The tallest the switcher's choices get before they scroll: about a
+/// dozen rows, so the menu stays inside the sidebar.
+const CHOICES_MAX: f32 = 400.;
 
 /// The switcher's state, kept in memory.
 pub(crate) struct Switcher {
     pub(crate) open: bool,
-    /// The projects past Pinned and Active are listed.
-    more: bool,
     /// The highlighted choice.
     pub(crate) cursor: usize,
+    /// The choices' scroll, kept on the highlighted one.
+    scroll: ScrollHandle,
     pub(super) find: Entity<InputState>,
     query: String,
     /// Where the press that closed it was, so the button under it
@@ -66,8 +69,8 @@ impl Switcher {
         });
         Self {
             open: false,
-            more: false,
             cursor: 0,
+            scroll: ScrollHandle::new(),
             find,
             query: String::new(),
             closed_at: None,
@@ -81,8 +84,6 @@ impl Switcher {
 enum Choice {
     All,
     Project(ProjectId),
-    /// "{n} more": lists the rest.
-    More(usize),
     Add,
 }
 
@@ -96,7 +97,7 @@ enum Line {
 
 impl Workspace {
     /// The switcher's lines: All projects, Pinned, Active, the rest under
-    /// "{n} more", then Add project. Finding lists every project whose
+    /// Projects, then Add project. Finding lists every project whose
     /// name holds the text.
     fn switcher_lines(&self) -> Vec<Line> {
         let state = self.state();
@@ -141,16 +142,13 @@ impl Workspace {
                 );
             }
             if !groups.other.is_empty() {
-                if s.more {
-                    lines.extend(
-                        groups
-                            .other
-                            .iter()
-                            .map(|p| Line::Choice(Choice::Project(*p))),
-                    );
-                } else {
-                    lines.push(Line::Choice(Choice::More(groups.other.len())));
-                }
+                lines.push(Line::Heading("Projects"));
+                lines.extend(
+                    groups
+                        .other
+                        .iter()
+                        .map(|p| Line::Choice(Choice::Project(*p))),
+                );
             }
         }
         lines.push(Line::Rule);
@@ -186,8 +184,8 @@ impl Workspace {
         self.sidebar.threads.hovered = None;
         let s = &mut self.sidebar.threads.switcher;
         s.open = true;
-        s.more = false;
         s.query.clear();
+        s.scroll.set_offset(point(px(0.), px(0.)));
         let find = s.find.clone();
         find.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -223,6 +221,18 @@ impl Workspace {
             .cursor
             .saturating_add_signed(by)
             .min(count.saturating_sub(1));
+        let cursor = s.cursor;
+        // Headings and rules sit between the choices: find the line.
+        let line = self
+            .switcher_lines()
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| matches!(l, Line::Choice(_)))
+            .nth(cursor)
+            .map(|(ix, _)| ix);
+        if let Some(line) = line {
+            self.sidebar.threads.switcher.scroll.scroll_to_item(line);
+        }
         cx.notify();
     }
 
@@ -235,10 +245,6 @@ impl Workspace {
 
     fn take_choice(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match choice {
-            Choice::More(_) => {
-                self.sidebar.threads.switcher.more = true;
-                cx.notify();
-            }
             Choice::Add => {
                 self.close_switcher(window, cx);
                 self.open_add_project(window, cx);
@@ -325,6 +331,8 @@ impl Workspace {
         for line in self.switcher_lines() {
             let el = match line {
                 Line::Heading(text) => div()
+                    .id(SharedString::from(format!("switcher-heading-{text}")))
+                    .aria_label(text)
                     .px(ui_px(8.))
                     .pt(scale::row(6.))
                     .pb(scale::row(2.))
@@ -332,6 +340,7 @@ impl Workspace {
                     .font_weight(weight(FontWeight::MEDIUM))
                     .text_color(color("text-tertiary"))
                     .child(text.to_uppercase())
+                    .test_support()
                     .into_any_element(),
                 Line::Rule => div()
                     .my(scale::row(4.))
@@ -389,13 +398,6 @@ impl Workspace {
                                         .child(dot(token))
                                         .test_support()
                                 }))
-                        }
-                        Choice::More(n) => {
-                            let text = format!("{n} more");
-                            row.aria_label(text.clone())
-                                .text_color(color("text-tertiary"))
-                                .child(div().flex_none().w(ui_px(16.)))
-                                .child(text)
                         }
                         Choice::Add => row
                             .aria_label("Add project…")
@@ -465,7 +467,17 @@ impl Workspace {
                         ),
                     ),
             )
-            .children(children)
+            .child(
+                div()
+                    .id("switcher-choices")
+                    .flex()
+                    .flex_col()
+                    .max_h(scale::row(CHOICES_MAX))
+                    .overflow_y_scroll()
+                    .track_scroll(&s.scroll)
+                    .children(children)
+                    .test_support(),
+            )
             .child(
                 div()
                     .px(ui_px(8.))
@@ -483,7 +495,6 @@ fn option(choice: Choice, highlighted: bool) -> Stateful<Div> {
     let id = match choice {
         Choice::All => "switcher-all".to_string(),
         Choice::Project(p) => format!("switcher-project-{p}"),
-        Choice::More(_) => "switcher-more".to_string(),
         Choice::Add => "switcher-add".to_string(),
     };
     div()

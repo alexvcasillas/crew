@@ -479,6 +479,45 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_long_project_switcher_scrolls_and_keeps_the_keys_in_view(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    for i in 0..30 {
+        let root = tmp.path().join(format!("p{i:02}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let _: ProjectId = w.ask(Request::CreateProject {
+            name: format!("p{i:02}"),
+            root: root.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        });
+    }
+    let (window, _ws) = open(cx, home.path());
+    wait_until(cx, "the projects", |cx| has(cx, window, row_of(w.channel)));
+    to_threads(cx, window);
+    click(cx, window, "threads-switcher");
+    assert!(has(cx, window, "threads-switcher-menu"));
+
+    // The menu fits in the sidebar, however many projects there are.
+    let sidebar = bounds_of(cx, window, "sidebar").unwrap();
+    let menu = bounds_of(cx, window, "threads-switcher-menu").unwrap();
+    assert!(menu.origin.y + menu.size.height <= sidebar.origin.y + sidebar.size.height);
+
+    // The keys reach the last choice, and it scrolls into view.
+    for _ in 0..40 {
+        press(cx, window, "down");
+    }
+    let list = bounds_of(cx, window, "switcher-choices").unwrap();
+    let add = bounds_of(cx, window, "switcher-add").unwrap();
+    assert!(add.origin.y >= list.origin.y);
+    assert!(add.origin.y + add.size.height <= list.origin.y + list.size.height);
+}
+
+#[gpui_kit::test]
 fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
@@ -548,14 +587,16 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(is_selected(cx, window, "switcher-all".into()));
     assert!(has(cx, window, format!("switcher-project-{shop}")));
     assert!(has(cx, window, format!("switcher-project-{}", w.project)));
-    // quiet has no threads: it waits under "1 more".
-    assert!(!has(cx, window, format!("switcher-project-{quiet}")));
-    assert_eq!(
-        label_of(cx, window, "switcher-more").as_deref(),
-        Some("1 more")
-    );
-    click(cx, window, "switcher-more");
+    // quiet has no threads: it's listed under Projects, nothing folded.
+    assert!(!has(cx, window, "switcher-more"));
     assert!(has(cx, window, format!("switcher-project-{quiet}")));
+    assert_eq!(
+        label_of(cx, window, "switcher-heading-Projects").as_deref(),
+        Some("Projects")
+    );
+    let heading = bounds_of(cx, window, "switcher-heading-Projects").unwrap();
+    let quiet_row = bounds_of(cx, window, format!("switcher-project-{quiet}")).unwrap();
+    assert!(heading.origin.y < quiet_row.origin.y);
     assert!(has(cx, window, "switcher-add"));
 
     // Finding narrows the projects; the keys pick one.

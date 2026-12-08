@@ -54,7 +54,7 @@ pub(crate) struct Groups {
 }
 
 /// Puts each project in Pinned, Active (live, or thread activity in
-/// the last 7 days) or Other, ordered by `sort`, and keeps only what
+/// the last 7 days) or the rest, ordered by `sort`, and keeps only what
 /// `show` asks for, except `keep` (the open channel's project), which
 /// always stays so the selection shows.
 pub(crate) fn group_projects(

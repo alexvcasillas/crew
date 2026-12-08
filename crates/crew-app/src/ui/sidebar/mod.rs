@@ -1,6 +1,6 @@
 //! The sidebar, in one of two forms you switch between. Projects: a
-//! filter bar, the projects grouped into Pinned, Active and Other
-//! projects with their channels and terminal sessions, then the agents.
+//! filter bar, the projects under Pinned, Active and Projects headings,
+//! with their channels and terminal sessions, then the agents.
 //! Threads: every project's threads in one list (see [`threads`]). Rows
 //! sit in virtual lists, so many projects and threads stay smooth.
 
@@ -63,6 +63,8 @@ impl ChannelBadge {
 pub(super) enum Heading {
     Pinned,
     Active,
+    /// The rest: "Projects". Never folded away.
+    Others,
     /// Filter results: "Projects · {n}".
     Projects(usize),
     /// Filter results: "Channels · {n}".
@@ -74,6 +76,7 @@ impl Heading {
         match self {
             Self::Pinned => "Pinned".into(),
             Self::Active => "Active".into(),
+            Self::Others => "Projects".into(),
             Self::Projects(n) => format!("Projects · {n}"),
             Self::Channels(n) => format!("Channels · {n}"),
         }
@@ -83,6 +86,7 @@ impl Heading {
         match self {
             Self::Pinned => "pinned",
             Self::Active => "active",
+            Self::Others => "others",
             Self::Projects(_) => "projects",
             Self::Channels(_) => "channels",
         }
@@ -97,11 +101,6 @@ pub(super) enum Row {
     Channel(ChannelId),
     TerminalGroup(ProjectId),
     TerminalSession(String),
-    /// "Other projects · {n}", open or closed.
-    Other {
-        count: usize,
-        open: bool,
-    },
     /// A channel the filter found, with its result number.
     ChannelHit {
         channel: ChannelId,
@@ -122,7 +121,6 @@ struct SidebarKey {
     channel: Option<ChannelId>,
     query: String,
     prefs: SidebarPrefs,
-    other_open: bool,
     agents_open: bool,
     /// Projects go quiet as time passes.
     minute: i64,
@@ -165,8 +163,6 @@ pub(super) struct Sidebar {
     pub(super) prefs: SidebarPrefs,
     /// Writing the prefs.
     prefs_task: Option<Task<()>>,
-    /// Other projects are listed.
-    pub(super) other_open: bool,
     /// The agents are listed under their heading.
     pub(super) agents_open: bool,
     pub(super) list: ListState,
@@ -206,7 +202,6 @@ impl Sidebar {
             menu_focus: cx.focus_handle(),
             prefs: SidebarPrefs::load(crew_home),
             prefs_task: None,
-            other_open: false,
             agents_open: true,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             rows: Vec::new(),
@@ -251,7 +246,7 @@ impl Workspace {
     /// position when they change.
     pub(super) fn refresh_sidebar(&mut self) {
         let now = self.sidebar_now();
-        self.reveal_open_channel(now);
+        self.reveal_open_channel();
         let key = SidebarKey {
             revision: self.state().revision(),
             collapsed: sorted_ids(&self.nav.collapsed),
@@ -259,7 +254,6 @@ impl Workspace {
             channel: self.nav.channel,
             query: self.sidebar.query.clone(),
             prefs: self.sidebar.prefs,
-            other_open: self.sidebar.other_open,
             agents_open: self.sidebar.agents_open,
             minute: now / 60_000,
         };
@@ -325,10 +319,10 @@ impl Workspace {
         now_ms()
     }
 
-    /// A channel just opened shows in the list: its project opens, and
-    /// so does Other projects if it is there. Shown by Show or not, its
-    /// project stays listed (see [`group_projects`]).
-    fn reveal_open_channel(&mut self, now: i64) {
+    /// A channel just opened shows in the list: its project opens.
+    /// Shown by Show or not, its project stays listed (see
+    /// [`group_projects`]).
+    fn reveal_open_channel(&mut self) {
         if self.nav.channel == self.sidebar.revealed {
             return;
         }
@@ -340,17 +334,11 @@ impl Workspace {
             .channel
             .and_then(|c| state.channel(c))
             .and_then(|c| state.project(c.project))
+            .map(|p| p.id)
         else {
             return;
         };
-        let id = project.id;
-        let facts = state.project_facts().get(&id).copied();
-        let info = project_info(project, facts.as_ref());
-        let in_other = !info.pinned && !info.is_active(now);
-        self.nav.collapsed.remove(&id);
-        if in_other {
-            self.sidebar.other_open = true;
-        }
+        self.nav.collapsed.remove(&project);
     }
 
     /// The rows to show, and the filter results among them.
@@ -417,15 +405,9 @@ impl Workspace {
             }
         }
         if !groups.other.is_empty() {
-            let open = self.sidebar.other_open;
-            rows.push(Row::Other {
-                count: groups.other.len(),
-                open,
-            });
-            if open {
-                for project in groups.other {
-                    self.push_project(&mut rows, project, None);
-                }
+            rows.push(Row::Heading(Heading::Others));
+            for project in groups.other {
+                self.push_project(&mut rows, project, None);
             }
         }
         if prefs.agents {
@@ -539,7 +521,6 @@ impl Workspace {
             Row::Channel(channel) => self.render_channel(channel, cx),
             Row::TerminalGroup(project) => self.render_terminal_group(project, cx),
             Row::TerminalSession(id) => self.render_terminal_session(&id, cx),
-            Row::Other { count, open } => render_other(count, open, cx).into_any_element(),
             Row::ChannelHit { channel, hit } => self.render_channel_hit(channel, hit, cx),
             Row::NoMatches => div()
                 .id("sidebar-no-matches")
@@ -802,12 +783,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens or closes Other projects.
-    fn toggle_other(&mut self, cx: &mut Context<Self>) {
-        self.sidebar.other_open = !self.sidebar.other_open;
-        cx.notify();
-    }
-
     /// Saves the filter menu's choices, off the UI thread, after any
     /// write still pending.
     pub(super) fn save_sidebar_prefs(&mut self, cx: &mut Context<Self>) {
@@ -905,37 +880,6 @@ fn render_heading(heading: Heading) -> impl IntoElement {
             )
         })
         .child(text)
-        .test_support()
-}
-
-/// "Other projects · {n}", which opens and closes the rest.
-fn render_other(count: usize, open: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let text = format!("Other projects · {count}");
-    sidebar_row("sidebar-other".into())
-        .mt(scale::row(6.))
-        .gap(ui_px(8.))
-        .aria_label(text.clone())
-        .aria_expanded(open)
-        .child(
-            Icon::new(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(ui_px(12.))
-            .text_color(color("text-tertiary")),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(scale::text(12.))
-                .font_weight(weight(FontWeight::MEDIUM))
-                .text_color(color("text-tertiary"))
-                .child(text),
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_other(cx)))
         .test_support()
 }
 
