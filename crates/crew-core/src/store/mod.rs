@@ -4,9 +4,11 @@
 mod approval;
 mod job;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -27,7 +29,7 @@ pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 const SCHEMA: &str = include_str!("schema.sql");
 /// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -45,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v14.sql"),
     include_str!("migrate_v15.sql"),
     include_str!("migrate_v16.sql"),
+    include_str!("migrate_v17.sql"),
 ];
 
 /// How a new thread gets its title.
@@ -367,6 +370,19 @@ pub struct StoredRun {
     /// For a job's run: how many due slots it stands for after a wake.
     #[serde(default)]
     pub missed: u32,
+    /// How long the Mac was awake while it ran, in ms. Unknown for runs
+    /// crewd didn't see both start and end.
+    #[serde(default)]
+    pub awake_ms: Option<i64>,
+}
+
+impl StoredRun {
+    /// How long an ended run took: the time the Mac was awake for it when
+    /// known, else from start to end. `None` while it goes on.
+    pub fn took_ms(&self) -> Option<i64> {
+        let ended = self.ended_at?;
+        Some(self.awake_ms.unwrap_or(ended - self.started_at).max(0))
+    }
 }
 
 fn claude_code() -> Runtime {
@@ -383,6 +399,10 @@ pub struct RunFilter {
 /// The crew database.
 pub struct Store {
     conn: Connection,
+    /// When each run crewd is running started, on a clock that stops
+    /// while the Mac sleeps (`Instant` on macOS), so a run that slept
+    /// counts only its awake time.
+    starts: Mutex<HashMap<RunId, Instant>>,
 }
 
 fn now_ms() -> i64 {
@@ -445,6 +465,21 @@ fn uuid_col(row: &Row, idx: usize) -> rusqlite::Result<Uuid> {
 }
 
 impl Store {
+    fn with(conn: Connection) -> Store {
+        Store {
+            conn,
+            starts: Mutex::default(),
+        }
+    }
+
+    /// Notes that `r` starts now, for its awake time.
+    fn started(&self, r: RunId) {
+        self.starts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(r, Instant::now());
+    }
+
     /// Opens (creating if needed) the database file.
     pub fn open(path: &Path) -> Result<Store> {
         Self::init(Connection::open(path)?)
@@ -480,7 +515,7 @@ impl Store {
             tx.commit()?;
         }
         conn.pragma_update(None, "foreign_keys", true)?;
-        Ok(Store { conn })
+        Ok(Store::with(conn))
     }
 
     /// A second, read-only connection to the same database file, for
@@ -498,7 +533,7 @@ impl Store {
         conn.pragma_update(None, "query_only", true)?;
         // A checkpoint can hold the file for a moment.
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        Ok(Some(Store { conn }))
+        Ok(Some(Store::with(conn)))
     }
 
     fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -1525,6 +1560,7 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound("run"));
         }
+        self.started(r);
         Ok(())
     }
 
@@ -1539,6 +1575,7 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound("run"));
         }
+        self.started(r);
         Ok(())
     }
 
@@ -1599,10 +1636,20 @@ impl Store {
     /// queued run waits for another.
     pub fn set_run_status(&self, r: RunId, s: RunStatus) -> Result<()> {
         let ended = is_terminal(&s).then(now_ms);
+        let awake = if ended.is_some() {
+            let start = self
+                .starts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&r);
+            start.map(|at| i64::try_from(at.elapsed().as_millis()).unwrap_or(i64::MAX))
+        } else {
+            None
+        };
         let changed = self.conn.execute(
-            "UPDATE runs SET status = ?2, ended_at = ?3,
+            "UPDATE runs SET status = ?2, ended_at = ?3, awake_ms = ?4,
              waiting_for = CASE WHEN ?2 = 'queued' THEN waiting_for END WHERE id = ?1",
-            params![r.to_string(), status_text(&s)?, ended],
+            params![r.to_string(), status_text(&s)?, ended, awake],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound("run"));
@@ -1660,8 +1707,8 @@ impl Store {
         let mut usage: Vec<RuntimeUsage> = Vec::new();
         for run in runs {
             let run = run??;
+            let ms = run.took_ms().unwrap_or((now_ms - run.started_at).max(0));
             let runtime = run.runtime;
-            let ms = (run.ended_at.unwrap_or(now_ms) - run.started_at).max(0);
             match usage.iter_mut().find(|u| u.runtime == runtime) {
                 Some(u) => {
                     u.runs += 1;
@@ -1912,7 +1959,8 @@ const USAGE_RUNS: &str = "(status = ?1 OR (ended_at >= ?2 AND session_id <> ''))
 
 const RUN_COLUMNS: &str =
     "SELECT id, thread_id, agent_id, session_id, status, started_at, ended_at, runtime,
-     waiting_for, skill, model_override, message_id, job_id, found, summary, missed
+     waiting_for, skill, model_override, message_id, job_id, found, summary, missed,
+     awake_ms
      FROM runs";
 
 fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
@@ -1943,6 +1991,7 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
         found: r.get(13)?,
         summary: r.get(14)?,
         missed: r.get(15)?,
+        awake_ms: r.get(16)?,
     };
     let runtime: String = r.get(7)?;
     Ok(parse_status(&status).and_then(|status| {

@@ -101,10 +101,7 @@ impl Workspace {
                 } else if queued {
                     ("Queued".to_string(), "text-tertiary")
                 } else {
-                    let ms: i64 = mine
-                        .iter()
-                        .filter_map(|r| r.ended_at.map(|end| end - r.started_at))
-                        .sum();
+                    let ms: i64 = mine.iter().filter_map(|r| r.took_ms()).sum();
                     (elapsed(ms), "text-secondary")
                 };
                 Participant {

@@ -1736,6 +1736,7 @@ mod tests {
             found: None,
             summary: None,
             missed: 0,
+            awake_ms: None,
         };
         let (a, b, c) = (run(30), run(20), run(20));
         let mut known = vec![a.clone(), b.clone()];

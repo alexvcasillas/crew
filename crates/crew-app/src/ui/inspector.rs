@@ -205,19 +205,16 @@ pub(super) fn context_label(events: &[LoggedEvent], run: RunId) -> Option<String
 
 /// Where a run is, as a word, its colour token and how long it took.
 pub(super) fn run_state(run: &StoredRun) -> (String, &'static str) {
-    let took = |end: i64| elapsed(end - run.started_at);
+    let took = || elapsed(run.took_ms().unwrap_or(0));
     match run.status {
         RunStatus::Queued => ("Queued".into(), "text-tertiary"),
-        RunStatus::Working => (format!("Working · {}", took(now_ms())), "accent-blue"),
-        RunStatus::Done => (
-            format!("Done · {}", took(run.ended_at.unwrap_or(run.started_at))),
-            "success",
+        RunStatus::Working => (
+            format!("Working · {}", elapsed(now_ms() - run.started_at)),
+            "accent-blue",
         ),
+        RunStatus::Done => (format!("Done · {}", took()), "success"),
         RunStatus::Failed => ("Failed".into(), "danger"),
-        RunStatus::Stopped => (
-            format!("Stopped · {}", took(run.ended_at.unwrap_or(run.started_at))),
-            "text-secondary",
-        ),
+        RunStatus::Stopped => (format!("Stopped · {}", took()), "text-secondary"),
         RunStatus::Interrupted => ("Interrupted".into(), "text-secondary"),
     }
 }
@@ -893,6 +890,36 @@ mod tests {
     use crate::ui::run_card::FileChange;
     use crew_core::event::Event;
     use crew_core::ids::RunId;
+
+    #[test]
+    fn a_run_that_slept_shows_its_awake_time() {
+        use crew_core::event::RunStatus;
+        use crew_core::ids::{AgentId, ThreadId};
+        let run = crew_core::store::StoredRun {
+            id: RunId::new(),
+            thread: ThreadId::new(),
+            agent: AgentId::new(),
+            session_id: "s".into(),
+            status: RunStatus::Done,
+            started_at: 0,
+            // 09:08:36 to 09:55:33, two minutes of it awake.
+            ended_at: Some(2_817_000),
+            runtime: crew_core::agent::Runtime::ClaudeCode,
+            waiting_for: None,
+            skill: None,
+            model_override: None,
+            message: None,
+            job: None,
+            found: None,
+            summary: None,
+            missed: 0,
+            awake_ms: Some(125_000),
+        };
+        assert_eq!(
+            super::run_state(&run).0,
+            format!("Done · {}", crate::ui::common::elapsed(125_000))
+        );
+    }
 
     #[test]
     fn changes_merge_by_path_and_events_count_per_run() {

@@ -295,10 +295,8 @@ impl Workspace {
         let state = self.state();
         let id = message.id;
         let mut time = clock(message.created_at);
-        if let Some(run) = message.run.and_then(|r| state.run(r))
-            && let Some(ended) = run.ended_at
-        {
-            time = format!("{time} · {}", elapsed(ended - run.started_at));
+        if let Some(took) = message.run.and_then(|r| state.run(r)?.took_ms()) {
+            time = format!("{time} · {}", elapsed(took));
         }
         if message.author == Author::System {
             return div()
