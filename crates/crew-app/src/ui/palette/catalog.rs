@@ -102,6 +102,16 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
         Scope::Global,
+        "field-general-pull-requests",
+        "Pull requests",
+        &[
+            "pr", "github", "merge", "merged", "clean up", "cleanup", "worktree", "branch",
+        ],
+        &["On", "Off"],
+    ),
+    entry(
+        Page::General,
+        Scope::Global,
         "field-general-home",
         "Crew home",
         &["folder", "directory", "database", "socket", "worktrees"],
@@ -481,6 +491,14 @@ pub fn current_value(
             match ws.state().titles().mode {
                 TitleMode::Generated => "Generated",
                 TitleMode::FirstLine => "First line of the message",
+            }
+            .into(),
+        ),
+        "field-general-pull-requests" => Some(
+            if ws.state().pr_settings().auto_cleanup {
+                "On"
+            } else {
+                "Off"
             }
             .into(),
         ),

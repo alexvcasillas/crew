@@ -187,6 +187,10 @@ fn current_value_reads_the_page_state(cx: &mut TestAppContext) {
         value(cx, "field-general-thread-titles", None).as_deref(),
         Some("Generated")
     );
+    assert_eq!(
+        value(cx, "field-general-pull-requests", None).as_deref(),
+        Some("On")
+    );
     // Finder, or the editor this Mac has.
     assert!(value(cx, "field-general-editor", None).is_some());
     assert_eq!(

@@ -694,22 +694,26 @@ impl Service {
         blocking(move || worktree::delete_branch_and_tracking(&src, &branch))
             .await
             .map_err(|e| e.to_string())?;
+        // The note comes first: the app settles the thread when it
+        // hears of the cleanup, and anything newer would unsettle it.
+        let body = format!(
+            "PR #{} merged into {} · worktree and branch removed",
+            pr.number, pr.base
+        );
+        {
+            let mut db = self.db();
+            if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
+                log(format!(
+                    "couldn't tell thread {} of its cleanup: {e}",
+                    pr.thread
+                ));
+            }
+        }
         let done = ThreadPr {
             cleanup: Some(Cleanup::Done { at: now_ms() }),
             ..pr.clone()
         };
         self.save_pr(&done, Some(pr));
-        let body = format!(
-            "PR #{} merged into {} · worktree and branch removed",
-            pr.number, pr.base
-        );
-        let mut db = self.db();
-        if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
-            log(format!(
-                "couldn't tell thread {} of its cleanup: {e}",
-                pr.thread
-            ));
-        }
         Ok(None)
     }
 

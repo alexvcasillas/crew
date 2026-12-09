@@ -249,6 +249,21 @@ impl Workspace {
             .iter()
             .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr).into_any_element())
             .collect();
+        if let Some(reason) = self.state().cleanup_waiting(thread) {
+            controls.push(self.render_clean_up("thread-clean-up".into(), thread, cx));
+            controls.extend(reason.map(|reason| {
+                div()
+                    .id("thread-clean-up-reason")
+                    .min_w_0()
+                    .truncate()
+                    .text_size(scale::text(12.))
+                    .text_color(color("text-tertiary"))
+                    .aria_label(reason.clone())
+                    .child(reason)
+                    .test_support()
+                    .into_any_element()
+            }));
+        }
         controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
         controls.push(self.render_activity_toggle(cx).into_any_element());

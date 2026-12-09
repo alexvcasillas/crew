@@ -360,3 +360,196 @@ fn without_gh_there_is_a_hint(cx: &mut TestAppContext) {
     );
     assert!(!has(cx, window, "review-open-pr"));
 }
+
+const REMOVED: &str = "PR #42 merged into development · worktree and branch removed";
+
+/// Forge's work is pushed and its pull request #42 into `development` is
+/// seen open. Returns the branch, its head and the worktree's folder.
+fn open_pr_42(
+    s: &Setup,
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+) -> (String, String, PathBuf) {
+    let branch = s.work(cx, ws);
+    let head = s.push(cx, ws);
+    s.set_pr(&branch, 42, "OPEN", "development", &head);
+    s.check();
+    wait_until(cx, "the PR", |cx| has(cx, window, "thread-header-pr"));
+    (branch, head, s.worktree(cx, ws))
+}
+
+/// The thread's pull request merged and crewd cleaned up after it.
+fn cleaned_up(cx: &mut TestAppContext) -> (Setup, AnyWindowHandle, Entity<Workspace>) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    let (branch, head, dir) = open_pr_42(&s, cx, window, &ws);
+    s.set_pr(&branch, 42, "MERGED", "development", &head);
+    reactivate(cx, window, &ws);
+    wait_until(cx, "the cleanup", |cx| {
+        !dir.exists() && shows(cx, window, REMOVED)
+    });
+    (s, window, ws)
+}
+
+#[gpui_kit::test]
+fn a_merged_pr_cleans_up_and_settles(cx: &mut TestAppContext) {
+    let (s, window, _ws) = cleaned_up(cx);
+    assert!(!has(cx, window, "thread-clean-up"));
+    assert_eq!(
+        description_of(cx, window, "thread-header-pr").as_deref(),
+        Some("merged")
+    );
+    click(cx, window, "sidebar-switch");
+    wait_until(cx, "the thread in Settled", |cx| {
+        label_of(cx, window, "threads-settled").as_deref() == Some("Settled · 1")
+    });
+    // Kept for the next launch, so it isn't settled a second time.
+    let thread = s.w.thread;
+    wait_until(cx, "the cleanup saved", |_| {
+        crate::seen::Seen::load(s.home.path())
+            .cleaned
+            .contains_key(&thread)
+    });
+}
+
+#[gpui_kit::test]
+fn unsettling_after_a_cleanup_sticks(cx: &mut TestAppContext) {
+    let (s, window, ws) = cleaned_up(cx);
+    click(cx, window, "sidebar-switch");
+    wait_until(cx, "the thread in Settled", |cx| {
+        has(cx, window, "threads-settled")
+    });
+    let thread = s.w.thread;
+    ws.update(cx, |ws, cx| ws.settle_thread(thread, false, cx));
+    wait_until(cx, "the thread back", |cx| {
+        !has(cx, window, "threads-settled")
+    });
+
+    // Something else changes: the cleanup isn't settled again.
+    let _: serde_json::Value = s.w.ask(Request::RenameThread {
+        thread,
+        title: "fix the login again".into(),
+    });
+    wait_until(cx, "the new title", |cx| {
+        label_of(cx, window, "thread-title").as_deref() == Some("fix the login again")
+    });
+    s.check();
+    cx.run_until_parked();
+    assert!(!has(cx, window, "threads-settled"));
+
+    // Nor at the next launch.
+    wait_until(cx, "what you settled saved", |_| {
+        let seen = crate::seen::Seen::load(s.home.path());
+        seen.cleaned.contains_key(&thread) && !seen.settled.contains_key(&thread)
+    });
+    let (window2, _ws2) = open(cx, s.home.path());
+    wait_until(cx, "the second window", |cx| {
+        has(cx, window2, "sidebar-switch")
+    });
+    if !has(cx, window2, "threads-search") {
+        click(cx, window2, "sidebar-switch");
+    }
+    let row = format!("thread-row-{thread}");
+    wait_until(cx, "the thread's row", |cx| has(cx, window2, row.clone()));
+    assert!(!has(cx, window2, "threads-settled"));
+}
+
+/// Turns the automatic cleanup off from Settings › General, in a window
+/// of its own.
+fn turn_auto_cleanup_off(cx: &mut TestAppContext, s: &Setup) {
+    let (window, ws) = open(cx, s.home.path());
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_settings(super::settings::Page::General, window, cx)
+        });
+    })
+    .unwrap();
+    wait_until(cx, "the setting", |cx| {
+        has(cx, window, "settings-pr-auto-cleanup")
+    });
+    assert_eq!(
+        label_of(cx, window, "settings-pr-auto-cleanup").as_deref(),
+        Some("Clean up a thread when its PR is merged")
+    );
+    assert_eq!(
+        description_of(cx, window, "settings-pr-auto-cleanup").as_deref(),
+        Some("on")
+    );
+    click(cx, window, "settings-pr-auto-cleanup");
+    wait_until(cx, "the setting off", |cx| {
+        description_of(cx, window, "settings-pr-auto-cleanup").as_deref() == Some("off")
+    });
+}
+
+#[gpui_kit::test]
+fn clean_up_by_hand_asks_before_losing_work(cx: &mut TestAppContext) {
+    let s = setup();
+    turn_auto_cleanup_off(cx, &s);
+    // A window opened afterwards has it from crewd.
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    wait_until(cx, "crewd's setting", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().pr_settings().auto_cleanup)
+    });
+    let (branch, head, dir) = open_pr_42(&s, cx, window, &ws);
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    s.set_pr(&branch, 42, "MERGED", "development", &head);
+    reactivate(cx, window, &ws);
+
+    wait_until(cx, "Clean up", |cx| has(cx, window, "thread-clean-up"));
+    assert!(dir.exists(), "nothing by itself");
+    assert!(!has(cx, window, "thread-clean-up-reason"));
+    click(cx, window, "thread-clean-up");
+    wait_until(cx, "the question", |cx| has(cx, window, "clean-up-dialog"));
+    assert_eq!(
+        label_of(cx, window, "clean-up-dialog").as_deref(),
+        Some("Clean up anyway? This removes 1 uncommitted file. It can't be recovered.")
+    );
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Remove anyway")
+    );
+    assert!(dir.exists());
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the worktree to go", |cx| {
+        !dir.exists() && !has(cx, window, "thread-clean-up") && !has(cx, window, "clean-up-dialog")
+    });
+    assert!(shows(cx, window, REMOVED));
+}
+
+#[gpui_kit::test]
+fn a_skipped_cleanup_says_why(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    let (branch, head, dir) = open_pr_42(&s, cx, window, &ws);
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    s.set_pr(&branch, 42, "MERGED", "development", &head);
+    reactivate(cx, window, &ws);
+    wait_until(cx, "why", |cx| has(cx, window, "thread-clean-up-reason"));
+    assert_eq!(
+        label_of(cx, window, "thread-clean-up-reason").as_deref(),
+        Some("1 uncommitted file")
+    );
+    assert!(has(cx, window, "thread-clean-up"));
+    assert!(dir.exists());
+
+    // The card offers it too, and asks the same.
+    let (window2, _ws2) = open(cx, s.home.path());
+    open_channel(cx, window2, s.w.channel);
+    let card = format!("thread-{}", s.w.thread);
+    wait_until(cx, "the card", |cx| has(cx, window2, card.clone()));
+    let button = format!("thread-clean-up-{}", s.w.thread);
+    wait_until(cx, "the card's Clean up", |cx| {
+        cx.update_window(window2, |_, window, cx| {
+            use gpui_kit::test::TestWindowExt as _;
+            window.render_frame(cx);
+            window.hover(card.clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        has(cx, window2, button.clone())
+    });
+    click(cx, window2, button);
+    wait_until(cx, "the question", |cx| has(cx, window2, "clean-up-dialog"));
+    assert!(dir.exists());
+}

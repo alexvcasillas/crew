@@ -5,6 +5,7 @@
 mod add_project;
 mod archive;
 mod channel_settings;
+mod clean_up;
 mod discard;
 mod job;
 mod open_pr;
@@ -85,6 +86,11 @@ pub(super) enum DialogKind {
     RemoveProject {
         project: ProjectId,
     },
+    /// Cleaning up would lose work: what, to confirm.
+    CleanUp {
+        thread: ThreadId,
+        blocked: String,
+    },
     OpenPr {
         thread: ThreadId,
         title: Entity<InputState>,
@@ -161,6 +167,7 @@ impl Workspace {
             } => self.new_channel_body(*project, name, description),
             DialogKind::RenameProject { name, .. } => self.rename_project_body(name),
             DialogKind::RemoveProject { project } => self.remove_project_body(*project),
+            DialogKind::CleanUp { blocked, .. } => clean_up::body(blocked),
             DialogKind::OpenPr {
                 title, base, repos, ..
             } => self.open_pr_body(title, base, repos, this.clone(), cx),
@@ -178,6 +185,7 @@ impl Workspace {
             DialogKind::NewChannel { .. } => ("Create channel".to_string(), false),
             DialogKind::RenameProject { .. } => ("Rename".to_string(), false),
             DialogKind::RemoveProject { .. } => ("Remove".to_string(), true),
+            DialogKind::CleanUp { .. } => ("Remove anyway".to_string(), true),
             DialogKind::OpenPr { .. } => ("Open PR".to_string(), false),
             DialogKind::Job(form) if form.editing().is_some() => ("Save".to_string(), false),
             DialogKind::Job(_) => ("Create job".to_string(), false),
@@ -354,6 +362,10 @@ impl Workspace {
             DialogKind::RemoveProject { project } => {
                 Ok(Request::RemoveProject { project: *project })
             }
+            DialogKind::CleanUp { thread, .. } => Ok(Request::CleanUp {
+                thread: *thread,
+                force: true,
+            }),
             DialogKind::OpenPr {
                 thread,
                 title,

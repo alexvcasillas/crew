@@ -555,6 +555,7 @@ impl Workspace {
                             .child("General"),
                     )
                     .child(self.render_title_fields(cx))
+                    .child(self.render_pr_fields(cx))
                     .child(general::board_row(field(
                         &jump,
                         "field-general-home",

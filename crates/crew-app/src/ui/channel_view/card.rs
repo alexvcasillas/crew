@@ -456,6 +456,11 @@ impl Workspace {
         };
         let this = cx.entity().downgrade();
         let opened = this.clone();
+        let clean_up = self
+            .state()
+            .cleanup_waiting(id)
+            .is_some()
+            .then(|| self.render_clean_up(format!("thread-clean-up-{id}").into(), id, cx));
         div()
             .id(SharedString::from(format!("thread-actions-{id}")))
             .flex()
@@ -487,6 +492,7 @@ impl Workspace {
                         })),
                 )
             })
+            .children(clean_up)
             .when(working, |row| {
                 row.child(
                     Button::new(SharedString::from(format!("thread-stop-{id}")))

@@ -1,7 +1,7 @@
 //! Settings › General: how new threads get their titles, where crewd
 //! keeps its data and the editor Open in editor uses.
 
-use crew_proto::{Request, TitleMode, TitleModel, TitleSettings};
+use crew_proto::{PrSettings, Request, TitleMode, TitleModel, TitleSettings};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::*;
@@ -9,6 +9,7 @@ use gpui_kit::*;
 use super::{control, field, segment, segmented};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
+use crate::ui::common::switch;
 use crate::ui::workspace::Workspace;
 
 /// How wide the page gets.
@@ -49,6 +50,9 @@ fn model_index(model: TitleModel) -> Option<IndexPath> {
         .position(|(m, _)| *m == model)
         .map(IndexPath::new)
 }
+
+/// What the Pull requests switch says.
+const PR_CLEANUP: &str = "Clean up a thread when its PR is merged";
 
 /// A form row as the boards draw them: 16 above and below, a rule on top.
 pub(super) fn board_row(row: impl Styled + IntoElement) -> impl IntoElement {
@@ -126,6 +130,67 @@ impl Workspace {
             Err((error, None))
         });
         cx.notify();
+    }
+
+    /// Saves what happens once a pull request merges. It shows at once;
+    /// crewd's refusal puts it back.
+    pub(crate) fn set_pr_settings(
+        &mut self,
+        settings: PrSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state().pr_settings() == settings {
+            return;
+        }
+        self.state_mut().expect_pr_settings(settings);
+        let answer = self.client.request(Request::SetPrSettings { settings });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let Err(error) = answer.await else {
+                return Ok(());
+            };
+            this.update(cx, |this, cx| {
+                this.state_mut().drop_pr_settings();
+                cx.notify();
+            })
+            .ok();
+            Err((error, None))
+        });
+        cx.notify();
+    }
+
+    /// The Pull requests row: whether a merge cleans its thread up.
+    pub(super) fn render_pr_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let jump = self.jump(cx);
+        let on = self.state().pr_settings().auto_cleanup;
+        board_row(field(
+            &jump,
+            "field-general-pull-requests",
+            "Pull requests",
+            Some(
+                "Removes the worktree and the branch. Work the PR doesn't have stays until you say so.",
+            ),
+            div().flex().child(
+                div()
+                    .id("settings-pr-auto-cleanup")
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .cursor_pointer()
+                    .text_size(scale::text(13.))
+                    .role(Role::Switch)
+                    .aria_label(PR_CLEANUP)
+                    .aria_description(if on { "on" } else { "off" })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let settings = PrSettings { auto_cleanup: !on };
+                        this.set_pr_settings(settings, window, cx);
+                    }))
+                    .child(switch(on))
+                    .child(PR_CLEANUP)
+                    .test_support(),
+            ),
+        ))
+        .into_any_element()
     }
 
     /// The board's Thread titles row and the comparison under it.

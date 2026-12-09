@@ -137,17 +137,6 @@ impl World {
         self.set_pr(7, "MERGED", base, sha);
     }
 
-    /// Reads on until the thread is told its worktree was removed.
-    async fn noted(&mut self) {
-        self.c
-            .until(|m| {
-                system_notes(std::slice::from_ref(m))
-                    .iter()
-                    .any(|n| n == REMOVED)
-            })
-            .await;
-    }
-
     fn branches(&self) -> String {
         git(
             &self.root,
@@ -506,10 +495,15 @@ async fn a_watched_merge_cleans_up() {
     let head = w.head();
     w.open_then_merged("development", &head).await;
     w.check().await;
-    let (pr, _) = w.settled().await;
+    let (pr, seen) = w.settled().await;
     assert_eq!(pr.state, PrState::Merged);
     assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
-    w.noted().await;
+    // The thread is told first, so nothing newer follows the cleanup.
+    assert!(
+        system_notes(&seen).iter().any(|n| n == REMOVED),
+        "{:?}",
+        system_notes(&seen)
+    );
     assert!(!w.wt.path.exists());
     assert_eq!(w.branches(), "", "the branch and what is remembered of it");
     assert_eq!(
@@ -751,10 +745,10 @@ async fn a_worktree_removed_by_hand_still_loses_its_branch() {
     assert_ne!(w.branches(), "");
 
     w.check().await;
-    let (pr, _) = w.settled().await;
+    let (pr, seen) = w.settled().await;
     assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
     assert_eq!(w.branches(), "");
-    w.noted().await;
+    assert!(system_notes(&seen).iter().any(|n| n == REMOVED));
 }
 
 /// crewd with the fake gh, and `platform/` whose repos `api` and `web`

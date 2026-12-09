@@ -66,6 +66,9 @@ pub(super) struct Nav {
     pub(super) thread_viewed: HashMap<ThreadId, i64>,
     /// When you settled each thread, in Unix ms.
     pub(super) settled: HashMap<ThreadId, i64>,
+    /// The cleanup each thread was last settled for, by when crewd did
+    /// it.
+    pub(super) cleaned: HashMap<ThreadId, i64>,
     pub(super) scroll: ScrollHandle,
     /// Messages in the open thread when last drawn, to scroll on new ones.
     seen_messages: usize,
@@ -133,6 +136,8 @@ pub struct Workspace {
     ticker: Option<Task<()>>,
     /// Requests waiting for their answers, by a number of their own.
     requests: HashMap<u64, Task<()>>,
+    /// Threads whose Clean up is on its way to crewd.
+    pub(super) cleaning: HashSet<ThreadId>,
     next_request: u64,
     /// Starting crewd and waiting for it to answer.
     pub(super) service_task: Option<Task<()>>,
@@ -356,6 +361,7 @@ impl Workspace {
                 viewed: seen.channels,
                 thread_viewed: seen.threads,
                 settled: seen.settled,
+                cleaned: seen.cleaned,
                 ..Nav::default()
             },
             drafts: HashMap::new(),
@@ -370,6 +376,7 @@ impl Workspace {
             job_form_pending: hooks.job_form,
             ticker: None,
             requests: HashMap::new(),
+            cleaning: HashSet::new(),
             next_request: 0,
             service_task: None,
             bundled_crewd,
@@ -609,7 +616,15 @@ impl Workspace {
         let mut touched = Vec::new();
         let mut stale = Vec::new();
         let mut job_runs_ended = Vec::new();
+        let mut prs_changed = false;
         for event in events {
+            prs_changed |= matches!(
+                event,
+                ClientEvent::Msg(
+                    crew_proto::ServerMsg::ThreadPrChanged { .. }
+                        | crew_proto::ServerMsg::Snapshot { .. }
+                )
+            );
             if let ClientEvent::Msg(msg) = &event {
                 touched.extend(touched_thread(msg));
                 job_runs_ended.extend(self.job_runs_ending(msg));
@@ -646,6 +661,9 @@ impl Workspace {
             self.watch_runtimes(cx);
             self.prs_checked = None;
             self.check_prs(cx);
+        }
+        if prs_changed {
+            self.settle_cleaned(cx);
         }
         if matches!(
             self.state.connection(),
@@ -1061,6 +1079,7 @@ impl Workspace {
             channels: self.nav.viewed.clone(),
             threads: self.nav.thread_viewed.clone(),
             settled: self.nav.settled.clone(),
+            cleaned: self.nav.cleaned.clone(),
         };
         let home = self.conn.crew_home.clone();
         let pending = self.seen_task.take();
@@ -1463,6 +1482,22 @@ impl Workspace {
             let _ = answer.await;
         })
         .detach();
+    }
+
+    /// Settles each thread crewd cleaned up after, once per cleanup:
+    /// also one that happened while the app was closed. Unsettling it
+    /// afterwards sticks.
+    fn settle_cleaned(&mut self, cx: &mut Context<Self>) {
+        let new: Vec<(ThreadId, i64)> = self
+            .state
+            .cleanups()
+            .into_iter()
+            .filter(|(thread, at)| self.nav.cleaned.get(thread).is_none_or(|seen| at > seen))
+            .collect();
+        for (thread, at) in new {
+            self.nav.cleaned.insert(thread, at);
+            self.settle_thread(thread, true, cx);
+        }
     }
 
     /// Forgets when pull requests were last looked at, for tests.
@@ -2264,6 +2299,7 @@ fn seen_mark(nav: &Nav) -> i64 {
         .chain(nav.thread_viewed.values())
         .fold(0i64, |sum, t| sum.wrapping_add(*t))
         .wrapping_add(settled_mark(&nav.settled))
+        .wrapping_add(settled_mark(&nav.cleaned))
 }
 
 /// Changes whenever a thread is settled or unsettled.

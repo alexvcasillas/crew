@@ -9,8 +9,9 @@ use crew_core::event::{Event, RunStatus, ToolKind};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
-    ApprovalStatus, Author, Limits, StoredAgent, StoredApproval, StoredChannel, StoredJob,
-    StoredMessage, StoredProject, StoredRun, StoredThread, ThreadPr, TitleSettings, TitleSource,
+    ApprovalStatus, Author, Cleanup, Limits, PrState, StoredAgent, StoredApproval, StoredChannel,
+    StoredJob, StoredMessage, StoredProject, StoredRun, StoredThread, ThreadPr, TitleSettings,
+    TitleSource,
 };
 use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
 
@@ -683,6 +684,46 @@ impl State {
     /// folder of repos.
     pub fn thread_prs(&self, thread: ThreadId) -> &[ThreadPr] {
         self.prs.get(&thread).map_or(&[], Vec::as_slice)
+    }
+
+    /// Each thread whose merged pull requests are all cleaned up, with
+    /// when the last of them was.
+    pub fn cleanups(&self) -> Vec<(ThreadId, i64)> {
+        self.prs
+            .iter()
+            .filter_map(|(thread, prs)| {
+                let mut newest: Option<i64> = None;
+                for pr in prs.iter().filter(|pr| pr.state == PrState::Merged) {
+                    let Some(Cleanup::Done { at }) = pr.cleanup else {
+                        return None;
+                    };
+                    newest = Some(newest.map_or(at, |n| n.max(at)));
+                }
+                Some((*thread, newest?))
+            })
+            .collect()
+    }
+
+    /// Whether a merged pull request of the thread still waits for its
+    /// cleanup, and why crewd left it, if it said.
+    pub fn cleanup_waiting(&self, thread: ThreadId) -> Option<Option<String>> {
+        let waiting: Vec<&ThreadPr> = self
+            .thread_prs(thread)
+            .iter()
+            .filter(|pr| pr.state == PrState::Merged)
+            .filter(|pr| !matches!(pr.cleanup, Some(Cleanup::Done { .. })))
+            .collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        let reasons: Vec<&str> = waiting
+            .iter()
+            .filter_map(|pr| match &pr.cleanup {
+                Some(Cleanup::Skipped { reason }) => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        Some((!reasons.is_empty()).then(|| reasons.join("; ")))
     }
 
     /// What happens once a pull request merges: the settings last sent,
@@ -2436,5 +2477,54 @@ pub(crate) mod tests {
             status: GhStatus::SignedOut,
         });
         assert_eq!(state.gh(), GhStatus::SignedOut);
+    }
+
+    #[test]
+    fn cleanups_are_threads_whose_merges_are_all_cleaned() {
+        use crew_core::store::{Cleanup, PrState};
+        let (mut state, _p, _c, t) = one_thread();
+        let change = |state: &mut State, pr: ThreadPr| {
+            state.apply(ServerMsg::ThreadPrChanged { pr: Box::new(pr) });
+        };
+        let with = |repo: &str, pr_state: PrState, cleanup: Option<Cleanup>| ThreadPr {
+            cleanup,
+            ..pr(t.id, repo, pr_state)
+        };
+        // Open: nothing to clean, nothing cleaned.
+        change(&mut state, with("api", PrState::Open, None));
+        assert_eq!(state.cleanups(), []);
+        assert_eq!(state.cleanup_waiting(t.id), None);
+
+        // Merged and waiting.
+        change(&mut state, with("api", PrState::Merged, None));
+        assert_eq!(state.cleanups(), []);
+        assert_eq!(state.cleanup_waiting(t.id), Some(None));
+        let skipped = Cleanup::Skipped {
+            reason: "1 uncommitted file".into(),
+        };
+        change(&mut state, with("api", PrState::Merged, Some(skipped)));
+        assert_eq!(
+            state.cleanup_waiting(t.id),
+            Some(Some("1 uncommitted file".to_string()))
+        );
+
+        // Cleaned, while another repo's is still open: that one doesn't
+        // hold it back.
+        change(&mut state, with("web", PrState::Open, None));
+        change(
+            &mut state,
+            with("api", PrState::Merged, Some(Cleanup::Done { at: 50 })),
+        );
+        assert_eq!(state.cleanups(), [(t.id, 50)]);
+        assert_eq!(state.cleanup_waiting(t.id), None);
+
+        // A second merge waits: the thread isn't all cleaned any more.
+        change(&mut state, with("web", PrState::Merged, None));
+        assert_eq!(state.cleanups(), []);
+        change(
+            &mut state,
+            with("web", PrState::Merged, Some(Cleanup::Done { at: 70 })),
+        );
+        assert_eq!(state.cleanups(), [(t.id, 70)], "the newest");
     }
 }
