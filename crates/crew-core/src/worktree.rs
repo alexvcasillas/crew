@@ -694,6 +694,90 @@ fn config(dir: &Path, key: &str) -> Result<Option<String>> {
     }
 }
 
+/// Whether `branch` has an upstream set.
+pub fn has_upstream(dir: &Path, branch: &str) -> bool {
+    let name = format!("{branch}@{{upstream}}");
+    command(dir)
+        .args(["rev-parse", "--verify", "--quiet", name.as_str()])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Pushes `branch` to `origin` and sets it as its upstream.
+pub fn push_upstream(dir: &Path, branch: &str) -> Result<()> {
+    git(dir, ["push", "-q", "-u", "origin", branch]).map(drop)
+}
+
+/// Fetches from `origin`.
+pub fn fetch(dir: &Path) -> Result<()> {
+    git(dir, ["fetch", "-q", "origin"]).map(drop)
+}
+
+/// Whether `ancestor` is `descendant` or one of its ancestors. A sha the
+/// repo doesn't have is an error.
+pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+    let out = command(dir).args(args).output()?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(git_error(args, &out.stderr)),
+    }
+}
+
+/// The sha `branch` points at in the repo at `root`, `None` when it has
+/// no such branch.
+pub fn branch_sha(root: &Path, branch: &str) -> Result<Option<String>> {
+    if !branch_exists(root, branch)? {
+        return Ok(None);
+    }
+    let refname = format!("refs/heads/{branch}");
+    let sha = git(root, ["rev-parse", refname.as_str()])?;
+    Ok(Some(sha.trim().to_string()))
+}
+
+/// Subjects of the commits on `HEAD` since `base`, oldest first.
+pub fn commit_subjects(dir: &Path, base: &str) -> Result<Vec<String>> {
+    let range = format!("{base}..HEAD");
+    let log = git(dir, ["log", "--reverse", "--format=%s", range.as_str()])?;
+    Ok(log.lines().map(str::to_string).collect())
+}
+
+/// Deletes `branch`, merged or not, and what is remembered of it on
+/// `origin`, in the repo at `root`. Either may be gone already. The
+/// remote's own branch is left alone.
+pub fn delete_branch_and_tracking(root: &Path, branch: &str) -> Result<()> {
+    if branch_exists(root, branch)? {
+        git(root, ["branch", "-q", "-D", branch])?;
+    }
+    let tracking = format!("refs/remotes/origin/{branch}");
+    git(root, ["update-ref", "-d", tracking.as_str()]).map(drop)
+}
+
+/// Files that would be lost with the checkout at `dir`: tracked files
+/// that changed and files git neither tracks nor ignores, relative to
+/// `dir`.
+pub fn unsaved_files(dir: &Path) -> Result<Vec<String>> {
+    let prefix = show_prefix(dir)?;
+    let status = git(
+        dir,
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--",
+            ".",
+        ],
+    )?;
+    Ok(status
+        .split('\0')
+        .filter(|e| e.len() > 3)
+        .filter_map(|e| e[3..].strip_prefix(&prefix).map(str::to_string))
+        .collect())
+}
+
 /// `git -C <dir>` with no inherited repo overrides.
 fn command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
