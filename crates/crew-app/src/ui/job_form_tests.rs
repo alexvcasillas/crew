@@ -12,7 +12,6 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::dialogs::{ROW_PAD, TITLE_GAP, TITLE_LINE, next_times};
 use super::scheduled_view::JobPrefill;
-use super::sidebar::row_probe::row_of;
 use super::test_ui::{bounds_of, click, has, label_of, open_tall, press, type_text, wait_until};
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -134,9 +133,8 @@ fn create_sends_the_job(cx: &mut TestAppContext) {
         name: "watchers".into(),
     });
     let (window, ws) = open_world(cx, home.path(), &w);
-    wait_until(cx, "#watchers", |cx| has(cx, window, row_of(watchers)));
     // The channel you are in is where the job goes.
-    click(cx, window, row_of(watchers));
+    super::test_ui::open_channel(cx, window, watchers);
     open_form(cx, window, &ws, None, None);
 
     assert_eq!(label(cx, window, "job-title"), "New scheduled job");

@@ -18,7 +18,6 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use super::common::{clock, now_ms};
 use super::job_runs::ended_words;
 use super::scheduled_view::{next_lines, run_time, summary_line};
-use super::sidebar::row_probe::status_of;
 use super::test_ui::{bounds_of, click, has, label_of, open, press, shows, type_text, wait_until};
 use super::thread_tests::{World, go_to, world};
 use super::workspace::Workspace;
@@ -862,7 +861,10 @@ fn quiet_replies_dont_count_unread(cx: &mut TestAppContext) {
         first_line: false,
     });
     let (window, ws) = open_world(cx, home.path(), &w);
-    wait_until(cx, "#watchers", |cx| has(cx, window, status_of(watchers)));
+    let unread = format!("project-unread-{}", w.project);
+    wait_until(cx, "the project", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
     let scout = Author::Agent(w.agents[0]);
 
     send(
@@ -870,13 +872,14 @@ fn quiet_replies_dont_count_unread(cx: &mut TestAppContext) {
         &ws,
         vec![message(thread, scout.clone(), "Nothing new.", None, true)],
     );
-    assert_eq!(label(cx, window, status_of(watchers)), "");
+    assert!(!has(cx, window, unread.clone()), "a quiet run is read");
     send(
         cx,
         &ws,
         vec![message(thread, scout, "A VPS-2 is in stock.", None, false)],
     );
-    assert_eq!(label(cx, window, status_of(watchers)), "1 unread");
+    wait_until(cx, "the unread count", |cx| has(cx, window, unread.clone()));
+    assert_eq!(label(cx, window, unread), "1 unread");
 }
 
 /// A job that doesn't come due during a test.

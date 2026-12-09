@@ -9,7 +9,6 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::Page;
 use super::settings::general::{CODEX_FALLBACK, cost_hint};
-use super::sidebar::row_probe::row_of;
 use super::test_ui::{click, description_of, has, label_of, shows, wait_until};
 use super::thread_tests::{open_thread, world};
 use super::workspace::Workspace;
@@ -167,7 +166,7 @@ fn a_title_shimmers_while_it_is_generated_then_comes_in(cx: &mut TestAppContext)
         title: "second one".into(),
         first_line: true,
     });
-    click(cx, window, row_of(w.channel));
+    super::test_ui::open_channel(cx, window, w.channel);
     let card = format!("thread-title-{second}");
     wait_until(cx, "the second card", |cx| has(cx, window, card.clone()));
     let _: crew_core::ids::MessageId = w.ask(Request::PostMessage {

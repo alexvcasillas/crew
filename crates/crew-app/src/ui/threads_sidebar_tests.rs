@@ -14,7 +14,6 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestApp
 use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
 use super::settings::Page;
-use super::sidebar::row_probe::row_of;
 use super::test_ui::{bounds_of, click, has, label_of, open, press, type_text, wait_until};
 use super::thread_tests::{World, agent, open_thread, world};
 use super::workspace::Workspace;
@@ -181,7 +180,9 @@ fn the_threads_sidebar_has_the_scheduled_row(cx: &mut TestAppContext) {
     let _daemon = Daemon::start(home.path().to_path_buf());
     let w = world(home.path(), &tmp.path().join("repo"), &[]);
     let (window, _ws) = open(cx, home.path());
-    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+    wait_until(cx, "the project", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
     to_threads(cx, window);
 
     assert_eq!(
@@ -208,7 +209,9 @@ fn the_scheduled_row_has_the_same_spacing_in_both_sidebars(cx: &mut TestAppConte
     let _daemon = Daemon::start(home.path().to_path_buf());
     let w = world(home.path(), &tmp.path().join("repo"), &[]);
     let (window, _ws) = open(cx, home.path());
-    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+    wait_until(cx, "the project", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
 
     // Space from the sidebar's top to the row, and from the row to what's
     // under it: the Active heading here, the project switcher in threads.
@@ -234,7 +237,9 @@ fn the_switch_and_appearance_change_the_sidebar_and_keep_it(cx: &mut TestAppCont
     let _daemon = Daemon::start(home.path().to_path_buf());
     let w = world(home.path(), &tmp.path().join("repo"), &[]);
     let (window, ws) = open(cx, home.path());
-    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+    wait_until(cx, "the project", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
 
     // The switch's tip sits under it, as on the board.
     hover(cx, window, "sidebar-switch".into());
@@ -514,7 +519,9 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
         pinned: true,
     });
     let (window, ws) = open(cx, home.path());
-    wait_until(cx, "the projects", |cx| has(cx, window, row_of(w.channel)));
+    wait_until(cx, "the projects", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
     to_threads(cx, window);
     wait_has(cx, window, row(cart));
     assert!(has(cx, window, row(w.thread)));
@@ -620,8 +627,10 @@ fn keys_move_through_the_threads_and_the_selection_survives_the_switch(cx: &mut 
     assert!(is_selected(cx, window, row(w.thread)));
     assert!(!is_selected(cx, window, row(docs)));
     click(cx, window, "sidebar-switch");
-    wait_until(cx, "the projects", |cx| has(cx, window, row_of(w.channel)));
-    assert!(is_selected(cx, window, row_of(w.channel)));
+    wait_until(cx, "the projects", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
+    assert!(is_selected(cx, window, format!("project-{}", w.project)));
     click(cx, window, "sidebar-switch");
     wait_has(cx, window, row(docs));
 
@@ -693,7 +702,9 @@ fn changes_ask_again_for_their_channels_only_once_they_pause(cx: &mut TestAppCon
     });
     let crash = thread(&w, bugs, "fix the crash");
     let (window, ws) = open(cx, home.path());
-    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
+    wait_until(cx, "the project", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
     to_threads(cx, window);
     wait_has(cx, window, row(crash));
     let asked = || -> Vec<Option<Vec<ChannelId>>> {

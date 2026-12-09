@@ -404,7 +404,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the project's overview, its channels shown in the sidebar.
+    /// Opens the project's overview.
     /// With `setup`, it scrolls to the setup files.
     pub(super) fn open_project_page(
         &mut self,
@@ -420,32 +420,12 @@ impl Workspace {
         if self.recents.visited_project(project) {
             self.save_recents(cx);
         }
-        self.nav.collapsed.remove(&project);
         self.open_page(PageKind::Project(project), window, cx);
         if let Some(page) = &self.page {
             page.to_setup.set(setup);
             if !setup {
                 page.scroll.set_offset(point(px(0.), px(0.)));
             }
-        }
-    }
-
-    /// A click on a project's row: its overview, or, while that is open,
-    /// folding the project.
-    pub(super) fn click_project(
-        &mut self,
-        project: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let shown = self.page_project() == Some(project)
-            && self.settings.is_none()
-            && self.running.is_none()
-            && self.review.is_none();
-        if shown {
-            self.toggle_project(project, cx);
-        } else {
-            self.open_place(Place::Project(project), window, cx);
         }
     }
 
@@ -1167,15 +1147,13 @@ impl Workspace {
         .test_support()
     }
 
-    /// Live terminal sessions in the project, each with Focus. `None`
-    /// when none is live.
+    /// The project's terminal sessions, live ones first, each with
+    /// Focus. `None` when it has none.
     fn render_in_terminal(&self, project: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state();
-        let sessions: Vec<_> = state
-            .terminal_sessions(project)
-            .into_iter()
-            .filter(|s| s.live)
-            .collect();
+        let mut sessions: Vec<_> = state.terminal_sessions(project);
+        sessions.sort_by_key(|s| (!s.live, std::cmp::Reverse(s.last_active_at)));
+        let live = sessions.iter().filter(|s| s.live).count();
         if sessions.is_empty() {
             return None;
         }
@@ -1193,6 +1171,11 @@ impl Workspace {
                     .unwrap_or_else(|| home_relative(&cwd));
                 let age = usage_time(now - s.started_at);
                 let focus = id.clone();
+                let title = if s.title.is_empty() {
+                    "Untitled session".to_string()
+                } else {
+                    s.title.clone()
+                };
                 div()
                     .id(SharedString::from(format!("overview-session-{id}")))
                     .flex()
@@ -1202,8 +1185,17 @@ impl Workspace {
                     .px(ui_px(16.))
                     .text_size(scale::text(12.))
                     .text_color(color("text-secondary"))
-                    .aria_label(place.clone())
+                    .aria_label(title.clone())
+                    .aria_description(place.clone())
                     .child(Icon::default().data(TERMINAL_SVG).size(ui_px(12.)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(ui_px(240.))
+                            .truncate()
+                            .text_color(color("text-primary"))
+                            .child(title),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1211,9 +1203,19 @@ impl Workspace {
                             .truncate()
                             .font_family(code_family())
                             .text_size(scale::mono(12.))
-                            .text_color(color("text-primary"))
                             .child(place),
                     )
+                    .when(s.live, |row| {
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!("overview-session-{id}-live")))
+                                .flex_none()
+                                .p(ui_px(2.))
+                                .aria_label("live")
+                                .child(super::common::dot("accent-blue"))
+                                .test_support(),
+                        )
+                    })
                     .child(div().flex_none().child(format!("claude · {age}")))
                     .child(
                         page_button(
@@ -1229,7 +1231,10 @@ impl Workspace {
                     .test_support()
             })
             .collect();
-        let open = format!("{} open", rows.len());
+        let open = match live {
+            0 => format!("{} idle", rows.len()),
+            n => format!("{n} live"),
+        };
         Some(
             section(
                 "overview-terminal",

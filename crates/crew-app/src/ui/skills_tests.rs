@@ -10,7 +10,6 @@ use crew_core::store::Author;
 use crew_proto::{Request, SkillSource};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
-use super::sidebar::row_probe::row_of;
 use super::test_ui::{
     click, has, label_of, open, press, shows, shows_within, type_text, wait_to_show, wait_until,
 };
@@ -487,10 +486,7 @@ fn an_empty_channel_starts_a_thread_with_a_skill(cx: &mut TestAppContext) {
         name: "design".into(),
     });
     let (window, ws) = open(cx, home.path());
-    wait_until(cx, "the channel in the sidebar", |cx| {
-        has(cx, window, row_of(design))
-    });
-    click(cx, window, row_of(design));
+    super::test_ui::open_channel(cx, window, design);
     wait_until(cx, "the empty channel's composer", |cx| {
         ws.read_with(cx, |ws, cx| {
             ws.composer.read(cx).mode() == super::composer::ComposerMode::Empty

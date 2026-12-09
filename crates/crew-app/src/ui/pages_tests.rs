@@ -196,7 +196,7 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
         "Removes it from Crew. Your folder, branches and worktrees stay on disk."
     ));
 
-    // Its row is the selected one; clicking it again folds it.
+    // Its card is the selected one.
     let selected = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -204,14 +204,9 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(selected, Some(true));
-    assert!(has(cx, window, format!("channel-{bugs}")));
-    click(cx, window, row.clone());
-    assert!(!has(cx, window, format!("channel-{bugs}")), "folded");
-    assert!(has(cx, window, "overview-page"), "the overview stays");
-    click(cx, window, format!("project-chevron-{}", w.project));
     assert!(
-        has(cx, window, format!("channel-{bugs}")),
-        "the chevron opens it"
+        !has(cx, window, format!("channel-{bugs}")),
+        "no channel rows"
     );
 
     // Each row goes where it says.

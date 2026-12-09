@@ -27,7 +27,6 @@ struct Setup {
     claude_home: PathBuf,
     root: PathBuf,
     project: ProjectId,
-    channel: ChannelId,
     _client: ClientHandle,
     _events: UnboundedReceiver<ClientEvent>,
 }
@@ -85,7 +84,6 @@ impl Setup {
             claude_home,
             root,
             project,
-            channel,
             _client: client,
             _events: events,
         }
@@ -222,16 +220,19 @@ fn append(path: &Path, lines: &[String]) {
     }
 }
 
-/// Waits for the project's "In terminal" row and opens it.
-fn expand(cx: &mut TestAppContext, window: AnyWindowHandle, s: &Setup, label: &str) {
-    let group = format!("terminal-group-{}", s.project);
-    wait_until(cx, label, |cx| {
-        label_of(cx, window, group.clone()).as_deref() == Some(label)
+/// Opens the project's overview from its card and waits for the session
+/// `id` in its "In terminal" list.
+fn expand(cx: &mut TestAppContext, window: AnyWindowHandle, s: &Setup, id: &str) {
+    let card = format!("project-{}", s.project);
+    wait_until(cx, "the project's card", |cx| has(cx, window, card.clone()));
+    click(cx, window, card);
+    let row = format!("overview-session-{id}");
+    wait_until(cx, "the session in the overview", |cx| {
+        has(cx, window, row.clone())
     });
-    click(cx, window, group);
 }
 
-/// Opens a window on `home` and the session from its sidebar.
+/// Opens a window on `home` and the session from its project's overview.
 fn open_session(
     cx: &mut TestAppContext,
     home: &Path,
@@ -239,8 +240,8 @@ fn open_session(
     id: &str,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
     let (window, ws) = open(cx, home);
-    expand(cx, window, s, "In terminal · 1");
-    click(cx, window, format!("terminal-session-{id}"));
+    expand(cx, window, s, id);
+    click(cx, window, format!("overview-session-{id}-focus"));
     wait_until(cx, "the session view", |cx| {
         has(cx, window, "terminal-view")
     });
@@ -248,31 +249,29 @@ fn open_session(
 }
 
 #[gpui_kit::test]
-fn a_terminal_session_is_listed_under_its_project(cx: &mut TestAppContext) {
+fn a_terminal_session_shows_on_its_card_and_in_the_overview(cx: &mut TestAppContext) {
     let home = short_home();
     let s = Setup::new(home.path());
     s.session("s-one", "Fix the flaky test\nIt fails on CI");
-    let (window, ws) = open(cx, home.path());
-    let ticking = |cx: &mut TestAppContext| ws.read_with(cx, |ws, _| ws.terminal_ticking());
-    let group = format!("terminal-group-{}", s.project);
-    wait_until(cx, "the terminal row", |cx| has(cx, window, group.clone()));
-    assert!(!ticking(cx), "nothing listed, nothing to refresh");
-    expand(cx, window, &s, "In terminal · 1");
+    let (window, _ws) = open(cx, home.path());
+    let counts = format!("project-counts-{}", s.project);
+    wait_until(cx, "the session on the card", |cx| {
+        label_of(cx, window, counts.clone()).is_some_and(|l| l.ends_with(" · 1 in terminal"))
+    });
+    expand(cx, window, &s, "s-one");
     assert_eq!(
-        label_of(cx, window, "terminal-session-s-one").as_deref(),
+        label_of(cx, window, "overview-session-s-one").as_deref(),
         Some("Fix the flaky test")
     );
-    assert!(!has(cx, window, "terminal-live-s-one"), "not live");
-    assert!(ticking(cx), "times refresh while listed");
-
-    // Collapsed again, the sessions are hidden.
-    click(cx, window, group);
-    assert!(!has(cx, window, "terminal-session-s-one"));
-    assert!(!ticking(cx));
+    assert!(!has(cx, window, "overview-session-s-one-live"), "not live");
+    assert_eq!(
+        label_of(cx, window, "overview-terminal-caption").as_deref(),
+        Some("1 idle")
+    );
 }
 
 #[gpui_kit::test]
-fn a_project_without_terminal_sessions_has_no_terminal_row(cx: &mut TestAppContext) {
+fn a_project_without_terminal_sessions_lists_none(cx: &mut TestAppContext) {
     let home = short_home();
     let s = Setup::new(home.path());
     let (window, ws) = open(cx, home.path());
@@ -282,7 +281,13 @@ fn a_project_without_terminal_sessions_has_no_terminal_row(cx: &mut TestAppConte
     ws.read_with(cx, |ws, _| {
         assert!(ws.state().terminal_sessions(s.project).is_empty())
     });
-    assert!(!has(cx, window, format!("terminal-group-{}", s.project)));
+    click(cx, window, format!("project-{}", s.project));
+    wait_until(cx, "the overview", |cx| has(cx, window, "overview-page"));
+    assert!(!has(cx, window, "overview-terminal"));
+    assert!(
+        label_of(cx, window, format!("project-counts-{}", s.project))
+            .is_some_and(|l| !l.contains("in terminal"))
+    );
 }
 
 #[gpui_kit::test]
@@ -360,7 +365,7 @@ fn opening_a_terminal_session_streams_its_lines_read_only(cx: &mut TestAppContex
     ));
 
     // Leaving unsubscribes.
-    click(cx, window, format!("channel-{}", s.channel));
+    click(cx, window, format!("project-{}", s.project));
     assert!(!has(cx, window, "terminal-view"));
     ws.read_with(cx, |ws, _| {
         assert!(!ws.state().is_terminal_watched("s-one"));
@@ -432,12 +437,12 @@ fn the_live_dot_clears_when_the_session_goes_idle(cx: &mut TestAppContext) {
     s.register("s-one", "busy");
     s.session("s-one", "Fix the flaky test");
     let (window, ws) = open(cx, home.path());
-    expand(cx, window, &s, "In terminal · 1");
+    expand(cx, window, &s, "s-one");
     wait_until(cx, "the live dot", |cx| {
-        has(cx, window, "terminal-live-s-one")
+        has(cx, window, "overview-session-s-one-live")
     });
     assert_eq!(
-        label_of(cx, window, "terminal-live-s-one").as_deref(),
+        label_of(cx, window, "overview-session-s-one-live").as_deref(),
         Some("live")
     );
     assert_eq!(
@@ -458,9 +463,9 @@ fn the_live_dot_clears_when_the_session_goes_idle(cx: &mut TestAppContext) {
 
     s.register("s-one", "idle");
     wait_until(cx, "the dot to clear", |cx| {
-        !has(cx, window, "terminal-live-s-one")
+        !has(cx, window, "overview-session-s-one-live")
     });
-    assert!(has(cx, window, "terminal-session-s-one"), "still listed");
+    assert!(has(cx, window, "overview-session-s-one"), "still listed");
     assert!(!has(cx, window, "status-terminal"));
 }
 
@@ -513,11 +518,11 @@ fn a_deleted_terminal_session_goes_away(cx: &mut TestAppContext) {
     let (window, ws) = open_session(cx, home.path(), &s, "s-one");
 
     std::fs::remove_file(&path).unwrap();
+    let counts = format!("project-counts-{}", s.project);
     wait_until(cx, "the session to go", |cx| {
-        !has(cx, window, "terminal-session-s-one")
+        label_of(cx, window, counts.clone()).is_some_and(|l| !l.contains("in terminal"))
     });
     assert!(!has(cx, window, "terminal-view"), "its view closes");
-    assert!(!has(cx, window, format!("terminal-group-{}", s.project)));
     ws.read_with(cx, |ws, _| {
         assert!(!ws.state().is_terminal_watched("s-one"));
     });

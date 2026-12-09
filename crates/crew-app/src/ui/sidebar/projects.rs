@@ -6,17 +6,17 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path};
 
-use crew_core::ids::{ChannelId, ProjectId};
+use crew_core::ids::ProjectId;
 use crew_proto::Request;
+use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::common::with_font_probe;
+use super::super::common::{now_ms, provider_icon, with_font_probe};
 use super::super::palette::highlighted;
 use super::super::workspace::{Place, Workspace};
-use super::{ChannelBadge, render_badge, sidebar_row, status_dot};
+use super::sidebar_row;
 use crate::prefs::{ShowProjects, SortProjects};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
@@ -201,9 +201,6 @@ fn names(path: &Path) -> Vec<OsString> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ProjectLook {
     pub(crate) project: ProjectId,
-    /// Its one channel, when the row stands for it.
-    pub(crate) single: Option<ChannelId>,
-    pub(crate) open: bool,
     /// The filter result it is, if the filter is on.
     pub(crate) hit: Option<usize>,
 }
@@ -278,12 +275,31 @@ impl Workspace {
         )
     }
 
-    /// A project's row: a chevron (or room for one when it has a single
-    /// channel), its name, the hint for a clashing name, and its status.
-    /// It opens and closes, or opens its one channel.
+    /// The project the open page, channel, thread or terminal session
+    /// belongs to.
+    pub(super) fn open_project(&self) -> Option<ProjectId> {
+        let state = self.state();
+        if self.page.is_some() {
+            return self.page_project();
+        }
+        if let Some(session) = self.terminal.as_ref() {
+            return state.terminal_session(&session.session).map(|s| s.project);
+        }
+        self.nav
+            .channel
+            .and_then(|c| state.channel(c))
+            .map(|c| c.project)
+    }
+
+    /// A project's card, built like a thread row: its badge, folder and
+    /// what is live; its name; its branch, counts and runtimes. It opens
+    /// the project's overview.
     pub(super) fn render_project(&self, look: ProjectLook, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
-        let Some(project) = state.project(look.project) else {
+        let (Some(project), Some(card)) = (
+            state.project(look.project),
+            self.sidebar.cards.get(&look.project),
+        ) else {
             return div().into_any_element();
         };
         let id = look.project;
@@ -292,112 +308,201 @@ impl Workspace {
         let range = super::super::palette::match_range(&name, &query);
         let matched = range.clone().map(|r| format!("Matches “{}”", &name[r]));
         let hint = self.sidebar.hints.get(&id).cloned();
-        #[cfg(test)]
-        if let Some(channel) = look.single {
-            super::row_probe::single(channel, id);
-        }
-        let selected = match look.single {
-            Some(channel) => self.nav.channel == Some(channel),
-            None => false,
-        } || self.page_project() == Some(id)
+        let selected = self.open_project() == Some(id)
             || look.hit.is_some_and(|hit| hit == self.sidebar.selected);
-        let badge = match look.single {
-            Some(channel) => self.channel_badge(channel),
-            // Open, its channels carry their own dots.
-            None if look.open => ChannelBadge::None,
-            None => match status_dot(state.project_status(id)) {
-                Some(_) => ChannelBadge::Status(state.project_status(id)),
-                None => ChannelBadge::None,
-            },
-        };
-        let lead = if look.single.is_some() {
-            div().flex_none().w(ui_px(12.)).into_any_element()
-        } else {
-            // The chevron only opens and closes; the rest of the row
-            // opens the overview.
-            div()
-                .id(SharedString::from(format!("project-chevron-{id}")))
-                .flex()
-                .flex_none()
+        let live = live_words(card.needs_you, card.working);
+        // Messages you haven't seen, the open channel's left out.
+        let unread: usize = state
+            .channels(id)
+            .into_iter()
+            .filter(|c| self.nav.channel != Some(c.id))
+            .map(|c| {
+                let since = self.nav.viewed.get(&c.id).copied().unwrap_or(0);
+                state.unread(c.id, since)
+            })
+            .sum();
+        let ago = (live.is_none())
+            .then_some(card.last)
+            .flatten()
+            .map(|last| super::super::common::ago(last, now_ms()));
+        let counts = card_counts(card.channels, card.threads, card.terminals);
+        let status = live.clone().unwrap_or_else(|| match unread {
+            0 => "idle".into(),
+            n => format!("{n} unread"),
+        });
+        let description = format!("{status} · {} · {counts}", card.folder);
+        let small = |el: Div| {
+            el.flex()
                 .items_center()
-                .justify_center()
-                .size(ui_px(16.))
-                .mx(ui_px(-2.))
-                .rounded(ui_px(4.))
-                .hover(|c| c.bg(color("border-200")))
-                .aria_label(if look.open { "Close" } else { "Open" })
-                .child(
-                    Icon::new(if look.open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(ui_px(12.))
-                    .text_color(color("text-secondary")),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_project(id, cx);
-                }))
-                .test_support()
-                .into_any_element()
+                .gap(ui_px(6.))
+                .min_w_0()
+                .text_size(scale::text(11.))
+                .line_height(scale::line(16.))
+                .text_color(color("text-tertiary"))
+                .whitespace_nowrap()
         };
         let this = cx.entity().downgrade();
         let pinned = project.pinned_at.is_some();
         let first = state.channels(id).first().map(|c| c.name.clone());
-        sidebar_row(format!("project-{id}"))
-            .gap(ui_px(8.))
+        div()
+            .id(SharedString::from(format!("project-{id}")))
+            .flex()
+            .flex_col()
+            .gap(scale::row(2.))
+            .px(ui_px(10.))
+            .py(scale::row(8.))
+            .rounded(ui_px(6.))
+            .cursor_pointer()
             .when(selected, |row| row.bg(color("surface-300")))
-            .text_color(color("text-primary"))
+            .when(!selected, |row| {
+                row.hover(|row| row.bg(color("surface-100")))
+            })
             .aria_label(name.clone())
+            .aria_description(description)
             .aria_selected(selected)
-            .child(lead)
             .child(
-                div()
-                    .id(SharedString::from(format!("project-name-{id}")))
-                    .min_w_0()
-                    .truncate()
-                    .when(hint.is_none(), |name| name.flex_1())
-                    .font_weight(weight(FontWeight::MEDIUM))
-                    .when_some(matched, |name, matched| name.aria_description(matched))
-                    .child(highlighted(&name, range))
-                    .map(|label| {
-                        // Tests read it as the label of the channel it opens.
-                        with_font_probe(label, || match look.single {
-                            Some(channel) => format!("channel-label-{channel}"),
-                            None => format!("project-label-{id}"),
-                        })
-                    })
-                    .test_support(),
-            )
-            .children(hint.map(|hint| {
-                // Cut at the start if it must be: the end tells them apart.
-                div()
-                    .id(SharedString::from(format!("project-hint-{id}")))
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(ui_px(4.))
-                    .font_family(code_family())
-                    .text_size(scale::mono(11.))
-                    .text_color(color("text-tertiary"))
-                    .aria_label(format!("· {hint}"))
-                    .child(div().flex_none().child("·"))
+                small(div())
+                    .children(
+                        self.sidebar
+                            .badges
+                            .get(&id)
+                            .map(super::threads::project_badge),
+                    )
                     .child(
                         div()
+                            .id(SharedString::from(format!("project-folder-{id}")))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis_start()
-                            .child(hint),
+                            .font_family(code_family())
+                            .text_size(scale::mono(11.))
+                            .aria_label(card.folder.clone())
+                            .child(card.folder.clone())
+                            .test_support(),
                     )
-                    .test_support()
-            }))
-            .child(render_badge(format!("project-status-{id}"), &badge))
-            .on_click(cx.listener(move |this, _, window, cx| match look.single {
-                Some(channel) => this.select_channel(channel, window, cx),
-                None => this.click_project(id, window, cx),
+                    .children(live.clone().map(|live| {
+                        div()
+                            .id(SharedString::from(format!("project-live-{id}")))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(ui_px(6.))
+                            .aria_label(live)
+                            .when(card.needs_you > 0, |el| {
+                                el.child(live_count(
+                                    super::threads::ALERT_SVG,
+                                    "warning",
+                                    card.needs_you,
+                                ))
+                            })
+                            .when(card.working > 0, |el| {
+                                el.child(live_count(
+                                    super::threads::ARC_SVG,
+                                    "accent-blue",
+                                    card.working,
+                                ))
+                            })
+                            .test_support()
+                    }))
+                    .when(live.is_none() && unread > 0, |line| {
+                        line.child(
+                            div()
+                                .id(SharedString::from(format!("project-unread-{id}")))
+                                .flex_none()
+                                .px(ui_px(6.))
+                                .rounded_full()
+                                .bg(color("surface-300"))
+                                .font_weight(weight(FontWeight::MEDIUM))
+                                .text_color(color("text-primary"))
+                                .aria_label(format!("{unread} unread"))
+                                .child(unread.to_string())
+                                .test_support(),
+                        )
+                    })
+                    .children(ago.map(|ago| {
+                        div()
+                            .id(SharedString::from(format!("project-ago-{id}")))
+                            .flex_none()
+                            .aria_label(ago.clone())
+                            .child(ago)
+                            .test_support()
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(6.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("project-name-{id}")))
+                            .min_w_0()
+                            .truncate()
+                            .when(hint.is_none(), |name| name.flex_1())
+                            .text_size(scale::text(13.))
+                            .line_height(scale::line(18.))
+                            .font_weight(weight(FontWeight::MEDIUM))
+                            .text_color(color("text-primary"))
+                            .when_some(matched, |name, matched| name.aria_description(matched))
+                            .child(highlighted(&name, range))
+                            .map(|label| with_font_probe(label, || format!("project-label-{id}")))
+                            .test_support(),
+                    )
+                    .children(hint.map(|hint| {
+                        // Cut at the start if it must be: the end tells them apart.
+                        div()
+                            .id(SharedString::from(format!("project-hint-{id}")))
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(ui_px(4.))
+                            .font_family(code_family())
+                            .text_size(scale::mono(11.))
+                            .text_color(color("text-tertiary"))
+                            .aria_label(format!("· {hint}"))
+                            .child(div().flex_none().child("·"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_start()
+                                    .child(hint),
+                            )
+                            .test_support()
+                    })),
+            )
+            .child(
+                small(div())
+                    .children(card.branch.clone().map(|b| {
+                        div()
+                            .id(SharedString::from(format!("project-branch-{id}")))
+                            .flex_none()
+                            .font_family(code_family())
+                            .text_size(scale::mono(11.))
+                            .aria_label(b.clone())
+                            .child(b)
+                            .test_support()
+                    }))
+                    .when(card.branch.is_some(), |l| l.child("·"))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("project-counts-{id}")))
+                            .min_w_0()
+                            .truncate()
+                            .aria_label(counts.clone())
+                            .child(counts)
+                            .test_support(),
+                    )
+                    .child(div().flex_1())
+                    .children(card.runtimes.iter().map(|r| provider_icon(r, 12.))),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_place(Place::Project(id), window, cx);
             }))
             .test_support()
             .context_menu(move |menu, _, _| project_menu(menu, this.clone(), id, pinned, &first))
@@ -589,6 +694,43 @@ fn project_menu(
             this.open_remove_project_dialog(p, window, cx)
         })),
     )
+}
+
+/// "1 needs you, 2 working", or `None` with nothing live.
+pub(crate) fn live_words(needs_you: usize, working: usize) -> Option<String> {
+    let mut words = Vec::new();
+    if needs_you > 0 {
+        words.push(format!("{needs_you} needs you"));
+    }
+    if working > 0 {
+        words.push(format!("{working} working"));
+    }
+    (!words.is_empty()).then(|| words.join(", "))
+}
+
+/// "2 channels · 1 thread", then " · 1 in terminal" with sessions.
+pub(crate) fn card_counts(channels: usize, threads: usize, terminals: usize) -> String {
+    let n = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut text = format!(
+        "{} · {}",
+        n(channels, "channel", "channels"),
+        n(threads, "thread", "threads")
+    );
+    if terminals > 0 {
+        text.push_str(&format!(" · {terminals} in terminal"));
+    }
+    text
+}
+
+/// A status icon and its count, in its colour.
+fn live_count(svg: &'static [u8], token: &str, n: usize) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(ui_px(3.))
+        .text_color(color(token))
+        .child(Icon::default().data(svg).size(ui_px(11.)))
+        .child(n.to_string())
 }
 
 #[cfg(test)]

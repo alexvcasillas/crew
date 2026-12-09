@@ -53,10 +53,6 @@ pub const TITLE_MAX: usize = 80;
 /// What is selected and open, kept in memory only.
 #[derive(Default)]
 pub(super) struct Nav {
-    /// Projects whose channels are hidden.
-    pub(super) collapsed: HashSet<ProjectId>,
-    /// Projects whose "In terminal" sessions are listed.
-    pub(super) terminal_groups: HashSet<ProjectId>,
     pub(super) channel: Option<ChannelId>,
     /// The open, watched thread.
     pub(super) thread: Option<ThreadId>,
@@ -80,9 +76,6 @@ pub(super) enum DraftKey {
     /// The first message of a new thread in the channel.
     NewThread(ChannelId),
 }
-
-/// How often the sidebar redraws terminal sessions' "5m ago".
-const TERMINAL_TIMES_EVERY: Duration = Duration::from_secs(30);
 
 /// How often the status bar asks which agent CLIs are ready.
 const RUNTIMES_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -130,9 +123,6 @@ pub struct Workspace {
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
     /// Redraws the open thread's timers once a second while a run works.
     ticker: Option<Task<()>>,
-    /// Redraws the sidebar's terminal session times while a project's
-    /// "In terminal" list is open.
-    terminal_ticker: Option<Task<()>>,
     /// Requests waiting for their answers, by a number of their own.
     requests: HashMap<u64, Task<()>>,
     next_request: u64,
@@ -345,7 +335,6 @@ impl Workspace {
             setting_pending: hooks.setting,
             job_form_pending: hooks.job_form,
             ticker: None,
-            terminal_ticker: None,
             requests: HashMap::new(),
             next_request: 0,
             service_task: None,
@@ -451,32 +440,6 @@ impl Workspace {
 
     pub(super) fn state_mut(&mut self) -> &mut State {
         &mut self.state
-    }
-
-    /// Runs the sidebar's 30 s redraw only while an open "In terminal"
-    /// list has sessions to show.
-    pub(super) fn sync_terminal_ticker(&mut self, cx: &mut Context<Self>) {
-        let shown = self.nav.terminal_groups.iter().any(|p| {
-            !self.nav.collapsed.contains(p) && !self.state.terminal_sessions(*p).is_empty()
-        });
-        if !shown {
-            self.terminal_ticker = None;
-        } else if self.terminal_ticker.is_none() {
-            self.terminal_ticker = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(TERMINAL_TIMES_EVERY).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-    }
-
-    /// Whether the sidebar's terminal session times are kept fresh.
-    #[cfg(test)]
-    pub(super) fn terminal_ticking(&self) -> bool {
-        self.terminal_ticker.is_some()
     }
 
     /// Opens the job dialog, New or Edit for `job`, as soon as the state
@@ -684,7 +647,6 @@ impl Workspace {
             self.close_terminal();
         }
         self.sync_terminal();
-        self.sync_terminal_ticker(cx);
         cx.notify();
     }
 

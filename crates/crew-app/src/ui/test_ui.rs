@@ -10,6 +10,8 @@ use gpui_kit::{
     WindowBounds, WindowOptions, px, size,
 };
 
+use crew_core::ids::ChannelId;
+
 use super::workspace::Workspace;
 use crate::connection::ConnectionConfig;
 
@@ -62,7 +64,25 @@ pub fn open_sized_tall(
         .unwrap()
     });
     cx.run_until_parked();
+    OPENED.with(|o| o.borrow_mut().push((window, ws.clone())));
     (window, ws)
+}
+
+thread_local! {
+    /// The workspace of each window this test opened.
+    static OPENED: std::cell::RefCell<Vec<(AnyWindowHandle, Entity<Workspace>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The workspace `window` shows.
+fn workspace_of(window: AnyWindowHandle) -> Entity<Workspace> {
+    OPENED.with(|o| {
+        o.borrow()
+            .iter()
+            .find(|(w, _)| *w == window)
+            .map(|(_, ws)| ws.clone())
+            .expect("a window opened with test_ui::open")
+    })
 }
 
 /// Runs the app until `done` holds, in real time. Panics after [`WAIT`].
@@ -241,4 +261,24 @@ pub fn notifications(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize 
     use gpui_kit::component::WindowExt as _;
     cx.update_window(window, |_, window, cx| window.notifications(cx).len())
         .unwrap()
+}
+
+/// Opens `channel` as a person would: its project's card, then the
+/// channel in the overview.
+pub fn open_channel(cx: &mut TestAppContext, window: AnyWindowHandle, channel: ChannelId) {
+    let ws = workspace_of(window);
+    let project_of = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, _| ws.state().channel(channel).map(|c| c.project))
+    };
+    wait_until(cx, "the channel's project", |cx| {
+        project_of(cx).is_some_and(|p| has(cx, window, format!("project-{p}")))
+    });
+    let project = project_of(cx).unwrap();
+    click(cx, window, format!("project-{project}"));
+    let row = format!("overview-channel-{channel}");
+    wait_until(cx, "the channel in the overview", |cx| {
+        has(cx, window, row.clone())
+    });
+    click(cx, window, row);
+    wait_until(cx, "the channel view", |cx| has(cx, window, "channel-view"));
 }

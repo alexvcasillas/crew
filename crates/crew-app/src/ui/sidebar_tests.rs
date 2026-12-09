@@ -200,25 +200,59 @@ fn projects_group_into_pinned_active_and_other(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_single_channel_project_is_one_row_that_opens_it(cx: &mut TestAppContext) {
+fn a_project_is_a_card_that_opens_its_overview(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
     let w = world(home.path(), &tmp.path().join("repo"), &[]);
     let (window, ws) = open(cx, home.path());
     wait_has(cx, window, project_row(w.project));
+    let p = w.project;
+    assert_eq!(
+        label_of(cx, window, format!("project-counts-{p}")).as_deref(),
+        Some("1 channel · 1 thread")
+    );
+    let root = ws.read_with(cx, |ws, _| ws.state().project(p).unwrap().root.clone());
+    let folder = super::sidebar::project_card::short_folder(&root, dirs_home().as_deref());
+    assert_eq!(
+        label_of(cx, window, format!("project-folder-{p}")).as_deref(),
+        Some(folder.as_str())
+    );
+    assert!(
+        !has(cx, window, format!("project-live-{p}")),
+        "nothing live"
+    );
+    assert!(has(cx, window, format!("project-ago-{p}")));
     assert!(!has(cx, window, format!("channel-{}", w.channel)));
+    assert!(!has(cx, window, format!("project-chevron-{p}")));
     // New thread with nothing open starts one in the first channel.
     click(cx, window, "sidebar-new-thread");
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.nav.channel, Some(w.channel));
         assert!(ws.nav.drafting);
     });
-    click(cx, window, project_row(w.project));
-    wait_until(cx, "general to open", |cx| {
-        shown_channel(cx, &ws) == Some(w.channel) && has(cx, window, "channel-view")
+
+    // A second channel shows in its counts, not as a row.
+    let bugs = add_channel(&w, p, "bugs");
+    wait_until(cx, "two channels", |cx| {
+        label_of(cx, window, format!("project-counts-{p}")).as_deref()
+            == Some("2 channels · 1 thread")
     });
-    assert!(is_selected(cx, window, project_row(w.project)));
+    assert!(!has(cx, window, format!("channel-{bugs}")));
+
+    // A click opens the overview, even with one channel; its channels
+    // are there.
+    click(cx, window, project_row(p));
+    wait_has(cx, window, format!("overview-channel-{bugs}"));
+    assert!(is_selected(cx, window, project_row(p)));
+    click(cx, window, format!("overview-channel-{bugs}"));
+    wait_until(cx, "#bugs", |cx| {
+        shown_channel(cx, &ws) == Some(bugs) && has(cx, window, "channel-view")
+    });
+    assert!(
+        is_selected(cx, window, project_row(p)),
+        "its channel is open"
+    );
     // It stays selected while a thread in it is open.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
@@ -229,20 +263,32 @@ fn a_single_channel_project_is_one_row_that_opens_it(cx: &mut TestAppContext) {
     wait_until(cx, "the thread", |cx| {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(w.thread))
     });
-    assert!(is_selected(cx, window, project_row(w.project)));
+    assert!(is_selected(cx, window, project_row(p)));
+}
 
-    // A second channel: the project opens out into its channels.
-    let bugs = add_channel(&w, w.project, "bugs");
-    wait_has(cx, window, format!("channel-{bugs}"));
-    assert!(has(cx, window, format!("channel-{}", w.channel)));
-    assert!(is_selected(cx, window, format!("channel-{}", w.channel)));
-    // Open, the project row carries no status of its own.
-    assert_eq!(
-        label_of(cx, window, format!("project-status-{}", w.project)).as_deref(),
-        Some("")
+#[gpui_kit::test]
+fn a_card_shows_live_counts(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = crate::test_support::fake_claude(tmp.path(), "exec sleep 60");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, _ws) = open(cx, home.path());
+    let p = w.project;
+    wait_has(cx, window, project_row(p));
+    w.post("@Forge look at the tests");
+    wait_until(cx, "the working count", |cx| {
+        label_of(cx, window, format!("project-live-{p}")).as_deref() == Some("1 working")
+    });
+    assert!(!has(cx, window, format!("project-ago-{p}")), "live wins");
+    assert!(
+        description_of(cx, window, project_row(p)).is_some_and(|d| d.starts_with("1 working · ")),
+        "its description leads with what is live"
     );
-    click(cx, window, format!("project-chevron-{}", w.project));
-    assert!(!has(cx, window, format!("channel-{bugs}")), "it closes");
+}
+
+fn dirs_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(std::path::PathBuf::from)
 }
 
 #[gpui_kit::test]
@@ -299,9 +345,8 @@ fn the_filter_finds_projects_and_channels_and_keys_move_through_them(cx: &mut Te
     press(cx, window, "up");
     assert!(is_selected(cx, window, project_row(supa)));
     press(cx, window, "enter");
-    wait_until(cx, "supa-app's channel", |cx| {
-        shown_channel(cx, &ws) == Some(supa_general)
-    });
+    wait_has(cx, window, format!("overview-channel-{supa_general}"));
+    assert_eq!(shown_channel(cx, &ws), None, "a project opens its overview");
     press(cx, window, "down enter");
     wait_until(cx, "#support", |cx| shown_channel(cx, &ws) == Some(support));
 
@@ -589,9 +634,9 @@ fn new_channel_checks_the_name_then_creates_and_opens_it(cx: &mut TestAppContext
                 && ws.dialog.is_none()
         })
     });
-    let design = shown_channel(cx, &ws).unwrap();
-    wait_has(cx, window, format!("channel-{design}"));
-    assert!(is_selected(cx, window, format!("channel-{design}")));
+    assert!(shown_channel(cx, &ws).is_some());
+    wait_has(cx, window, "channel-view".into());
+    assert!(is_selected(cx, window, project_row(w.project)));
 }
 
 #[gpui_kit::test]

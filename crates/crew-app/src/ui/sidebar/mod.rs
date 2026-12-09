@@ -6,7 +6,7 @@
 
 mod filter;
 mod footer;
-mod project_card;
+pub(crate) mod project_card;
 mod projects;
 mod summaries;
 mod switcher;
@@ -17,13 +17,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crew_core::ids::{ChannelId, ProjectId};
-use crew_proto::TerminalSession;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::common::{ago, dot, now_ms, status_word, with_font_probe};
+use super::common::{dot, now_ms, status_word, with_font_probe};
 use super::palette::{highlighted, match_range};
 
 use super::workspace::Workspace;
@@ -93,9 +92,6 @@ impl Heading {
 pub(super) enum Row {
     Heading(Heading),
     Project(ProjectLook),
-    Channel(ChannelId),
-    TerminalGroup(ProjectId),
-    TerminalSession(String),
     /// "Other projects · {n}", open or closed.
     Other {
         count: usize,
@@ -113,20 +109,12 @@ pub(super) enum Row {
 #[derive(Debug, Clone, PartialEq)]
 struct SidebarKey {
     revision: u64,
-    collapsed: Vec<ProjectId>,
-    terminal_groups: Vec<ProjectId>,
     channel: Option<ChannelId>,
     query: String,
     prefs: SidebarPrefs,
     other_open: bool,
     /// Projects go quiet as time passes.
     minute: i64,
-}
-
-fn sorted_ids(ids: &std::collections::HashSet<ProjectId>) -> Vec<ProjectId> {
-    let mut ids: Vec<ProjectId> = ids.iter().copied().collect();
-    ids.sort_by_key(|p| p.0);
-    ids
 }
 
 /// What grouping needs to know about `project`.
@@ -168,6 +156,10 @@ pub(super) struct Sidebar {
     pub(super) hits: Vec<Hit>,
     /// Hints for projects whose names clash.
     pub(super) hints: HashMap<ProjectId, String>,
+    /// What each project's card shows, built with the rows.
+    pub(super) cards: HashMap<ProjectId, project_card::ProjectCard>,
+    /// Each project's badge, as the threads sidebar gives it.
+    pub(super) badges: HashMap<ProjectId, threads::Badge>,
     /// What the rows were last built from.
     built: Option<SidebarKey>,
     /// The open channel the list last made visible.
@@ -204,6 +196,8 @@ impl Sidebar {
             rows: Vec::new(),
             hits: Vec::new(),
             hints: HashMap::new(),
+            cards: HashMap::new(),
+            badges: HashMap::new(),
             built: None,
             revealed: None,
             scroll_pending: false,
@@ -246,8 +240,6 @@ impl Workspace {
         self.reveal_open_channel(now);
         let key = SidebarKey {
             revision: self.state().revision(),
-            collapsed: sorted_ids(&self.nav.collapsed),
-            terminal_groups: sorted_ids(&self.nav.terminal_groups),
             channel: self.nav.channel,
             query: self.sidebar.query.clone(),
             prefs: self.sidebar.prefs,
@@ -266,9 +258,24 @@ impl Workspace {
             .map(|p| (p.id, p.name.as_str(), p.root.as_path()))
             .collect();
         let hints = duplicate_hints(&named, home.as_deref());
+        let badges = threads::badges(
+            &named
+                .iter()
+                .map(|(id, name, _)| (*id, *name))
+                .collect::<Vec<_>>(),
+        );
+        let facts = state.thread_facts();
+        let cards = named
+            .iter()
+            .filter_map(|(id, _, _)| {
+                project_card::project_card(state, &facts, *id, home.as_deref()).map(|c| (*id, c))
+            })
+            .collect();
         let sidebar = &mut self.sidebar;
         sidebar.built = Some(key);
         sidebar.hints = hints;
+        sidebar.cards = cards;
+        sidebar.badges = badges;
         sidebar.hits = hits;
         if sidebar.selected >= sidebar.hits.len() {
             sidebar.selected = 0;
@@ -287,8 +294,7 @@ impl Workspace {
         }
     }
 
-    /// Scrolls the list so the open channel's row, or its project's,
-    /// shows.
+    /// Scrolls the list so the open channel's project shows.
     fn scroll_to_open_channel(&mut self) {
         let Some(channel) = self.nav.channel else {
             return;
@@ -297,11 +303,7 @@ impl Workspace {
         let rows = &self.sidebar.rows;
         let row = rows
             .iter()
-            .position(|r| *r == Row::Channel(channel))
-            .or_else(|| {
-                rows.iter()
-                    .position(|r| matches!(r, Row::Project(look) if Some(look.project) == project))
-            });
+            .position(|r| matches!(r, Row::Project(look) if Some(look.project) == project));
         if let Some(row) = row {
             self.sidebar.list.scroll_to_reveal_item(row);
         }
@@ -316,8 +318,8 @@ impl Workspace {
         now_ms()
     }
 
-    /// A channel just opened shows in the list: its project opens, and
-    /// so does Other projects if it is there. Shown by Show or not, its
+    /// A channel just opened shows in the list: Other projects opens if
+    /// its project is there. Shown by Show or not, its
     /// project stays listed (see [`group_projects`]).
     fn reveal_open_channel(&mut self, now: i64) {
         if self.nav.channel == self.sidebar.revealed {
@@ -338,7 +340,6 @@ impl Workspace {
         let facts = state.project_facts().get(&id).copied();
         let info = project_info(project, facts.as_ref());
         let in_other = !info.pinned && !info.is_active(now);
-        self.nav.collapsed.remove(&id);
         if in_other {
             self.sidebar.other_open = true;
         }
@@ -422,44 +423,9 @@ impl Workspace {
         (rows, Vec::new())
     }
 
-    /// The one channel a project's row stands for: its only channel,
-    /// when it has no terminal sessions either.
-    pub(super) fn single_channel(&self, project: ProjectId) -> Option<ChannelId> {
-        let state = self.state();
-        match state.channels(project).as_slice() {
-            [only] if state.terminal_sessions(project).is_empty() => Some(only.id),
-            _ => None,
-        }
-    }
-
-    /// A project's row and, while it is open, its channels and terminal
-    /// sessions. A project with one channel and no sessions is one row.
+    /// A project's card, the filter result it is if any.
     fn push_project(&self, rows: &mut Vec<Row>, project: ProjectId, hit: Option<usize>) {
-        let single = self.single_channel(project);
-        let state = self.state();
-        let channels = state.channels(project);
-        let sessions = state.terminal_sessions(project);
-        let open = single.is_none() && !self.nav.collapsed.contains(&project);
-        rows.push(Row::Project(ProjectLook {
-            project,
-            single,
-            open,
-            hit,
-        }));
-        if !open {
-            return;
-        }
-        rows.extend(channels.into_iter().map(|c| Row::Channel(c.id)));
-        if !sessions.is_empty() {
-            rows.push(Row::TerminalGroup(project));
-            if self.nav.terminal_groups.contains(&project) {
-                rows.extend(
-                    sessions
-                        .into_iter()
-                        .map(|s| Row::TerminalSession(s.id.clone())),
-                );
-            }
-        }
+        rows.push(Row::Project(ProjectLook { project, hit }));
     }
 
     /// The sidebar in the form chosen.
@@ -517,9 +483,6 @@ impl Workspace {
         let el = match row {
             Row::Heading(heading) => render_heading(heading).into_any_element(),
             Row::Project(look) => self.render_project(look, cx),
-            Row::Channel(channel) => self.render_channel(channel, cx),
-            Row::TerminalGroup(project) => self.render_terminal_group(project, cx),
-            Row::TerminalSession(id) => self.render_terminal_session(&id, cx),
             Row::Other { count, open } => render_other(count, open, cx).into_any_element(),
             Row::ChannelHit { channel, hit } => self.render_channel_hit(channel, hit, cx),
             Row::NoMatches => div()
@@ -540,31 +503,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_channel(&self, channel: ChannelId, cx: &mut Context<Self>) -> AnyElement {
-        let Some(name) = self.state().channel(channel).map(|c| c.name.clone()) else {
-            return div().into_any_element();
-        };
-        #[cfg(test)]
-        row_probe::own(channel);
-        let selected = self.nav.channel == Some(channel);
-        let badge = self.channel_badge(channel);
-        channel_row(
-            format!("channel-{channel}"),
-            name,
-            selected || matches!(badge, ChannelBadge::Unread(_)),
-            selected,
-            format!("channel-label-{channel}"),
-        )
-        .child(render_badge(format!("channel-status-{channel}"), &badge))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.select_channel(channel, window, cx);
-        }))
-        .test_support()
-        .into_any_element()
-    }
-
-    /// A channel the filter found: `#name`, "in {project}" and its
-    /// status.
     fn render_channel_hit(
         &self,
         channel: ChannelId,
@@ -624,52 +562,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// "In terminal · N" under a project with terminal sessions.
-    fn render_terminal_group(&self, project: ProjectId, cx: &mut Context<Self>) -> AnyElement {
-        let sessions = self.state().terminal_sessions(project).len();
-        let open = self.nav.terminal_groups.contains(&project);
-        let label = format!("In terminal · {sessions}");
-        sidebar_row(format!("terminal-group-{project}"))
-            .pl(ui_px(28.))
-            .gap(ui_px(4.))
-            .text_color(color("text-secondary"))
-            .aria_label(label.clone())
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(ui_px(12.))
-                .text_color(color("text-tertiary")),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_terminal_group(project, cx);
-            }))
-            .test_support()
-            .into_any_element()
-    }
-
-    fn render_terminal_session(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some(session) = self.state().terminal_session(id).cloned() else {
-            return div().into_any_element();
-        };
-        render_session(
-            &session,
-            self.terminal.as_ref().map(|t| t.session.as_str()),
-            cx,
-        )
-    }
-
-    fn toggle_terminal_group(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if !self.nav.terminal_groups.remove(&project) {
-            self.nav.terminal_groups.insert(project);
-        }
-        self.sync_terminal_ticker(cx);
-        cx.notify();
-    }
-
     /// The badge of `channel`'s row: urgent states first, then unread
     /// messages. The open channel has none unread.
     pub(super) fn channel_badge(&self, channel: ChannelId) -> ChannelBadge {
@@ -686,14 +578,6 @@ impl Workspace {
             0 => ChannelBadge::None,
             n => ChannelBadge::Unread(n),
         }
-    }
-
-    pub(super) fn toggle_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if !self.nav.collapsed.remove(&project) {
-            self.nav.collapsed.insert(project);
-        }
-        self.sync_terminal_ticker(cx);
-        cx.notify();
     }
 
     /// Opens or closes Other projects.
@@ -717,59 +601,6 @@ impl Workspace {
             }
         }));
     }
-}
-
-/// A terminal session under its project.
-fn render_session(
-    session: &TerminalSession,
-    open: Option<&str>,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let id = session.id.clone();
-    let selected = open == Some(id.as_str());
-    let title = if session.title.is_empty() {
-        "Untitled session".to_string()
-    } else {
-        session.title.clone()
-    };
-    let target = id.clone();
-    sidebar_row(format!("terminal-session-{id}"))
-        .pl(ui_px(44.))
-        .gap(ui_px(6.))
-        .when(selected, |row| row.bg(color("surface-300")))
-        .text_color(color(if selected {
-            "text-primary"
-        } else {
-            "text-secondary"
-        }))
-        .aria_label(title.clone())
-        .child(div().flex_1().min_w_0().truncate().child(title))
-        .child(
-            div()
-                .flex_none()
-                .text_size(scale::text(11.))
-                .text_color(color("text-tertiary"))
-                .child(ago(session.last_active_at, now_ms())),
-        )
-        .when(session.live, |row| {
-            row.child(
-                div()
-                    .id(SharedString::from(format!("terminal-live-{id}")))
-                    .flex_none()
-                    .p(ui_px(2.))
-                    .aria_label("live")
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("live").build(window, cx)
-                    })
-                    .child(dot("accent-blue"))
-                    .test_support(),
-            )
-        })
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_terminal(target.clone(), window, cx);
-        }))
-        .test_support()
-        .into_any_element()
 }
 
 /// "Pinned", "Active", "Projects · 3" or "Channels · 1".
@@ -944,44 +775,4 @@ fn render_badge(id: String, badge: &ChannelBadge) -> impl IntoElement {
         ChannelBadge::None => el,
     }
     .test_support()
-}
-
-/// "N agents running" and Stop all.
-/// Which channels a project's single row stands for, as last drawn, so
-/// tests find the row that opens a channel.
-#[cfg(test)]
-pub(crate) mod row_probe {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    use crew_core::ids::{ChannelId, ProjectId};
-
-    thread_local! {
-        static SINGLE: RefCell<HashMap<ChannelId, ProjectId>> = RefCell::new(HashMap::new());
-    }
-
-    pub(crate) fn single(channel: ChannelId, project: ProjectId) {
-        SINGLE.with(|s| s.borrow_mut().insert(channel, project));
-    }
-
-    pub(crate) fn own(channel: ChannelId) {
-        SINGLE.with(|s| s.borrow_mut().remove(&channel));
-    }
-
-    /// The id of the row that opens `channel`: its own, or its project's
-    /// when that row stands for it.
-    pub(crate) fn row_of(channel: ChannelId) -> String {
-        match SINGLE.with(|s| s.borrow().get(&channel).copied()) {
-            Some(project) => format!("project-{project}"),
-            None => format!("channel-{channel}"),
-        }
-    }
-
-    /// The id of the status that row shows.
-    pub(crate) fn status_of(channel: ChannelId) -> String {
-        match SINGLE.with(|s| s.borrow().get(&channel).copied()) {
-            Some(project) => format!("project-status-{project}"),
-            None => format!("channel-status-{channel}"),
-        }
-    }
 }

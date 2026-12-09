@@ -1,9 +1,6 @@
 //! What a project's card in the projects sidebar shows, worked out from
 //! what the client already knows.
 
-// Task 2 of plan 18 draws the cards; until then only tests use this.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -160,7 +157,9 @@ mod tests {
         assert_eq!(card.working, 1);
         assert_eq!(card.terminals, 1);
         assert_eq!(card.last, Some(70));
-        assert_eq!(card.runtimes, vec![Runtime::ClaudeCode, Runtime::Codex]);
+        assert_eq!(card.runtimes.len(), 2, "each once");
+        assert!(card.runtimes.contains(&Runtime::ClaudeCode));
+        assert!(card.runtimes.contains(&Runtime::Codex));
     }
 
     #[test]

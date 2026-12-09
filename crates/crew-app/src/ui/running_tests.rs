@@ -737,7 +737,7 @@ fn running_now_sits_beside_the_sidebar(cx: &mut TestAppContext) {
     let _daemon = Daemon::start(home.path().to_path_buf());
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let (window, _ws) = open(cx, home.path());
-    let channel_row = super::sidebar::row_probe::row_of(w.channel);
+    let channel_row = format!("project-{}", w.project);
     wait_until(cx, "the sidebar", |cx| has(cx, window, channel_row.clone()));
 
     press(cx, window, "cmd-2");
@@ -749,10 +749,10 @@ fn running_now_sits_beside_the_sidebar(cx: &mut TestAppContext) {
     click(cx, window, "sidebar-footer-running");
     assert!(has(cx, window, "running"));
 
-    // Any sidebar row is the way out.
+    // Any sidebar card is the way out.
     click(cx, window, channel_row.clone());
     assert!(!has(cx, window, "running"));
-    assert!(has(cx, window, "channel-view"));
+    assert!(has(cx, window, "overview-page"));
     assert!(!is_selected(cx, window, "sidebar-footer-running"));
 
     press(cx, window, "cmd-2");

@@ -14,7 +14,6 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use serde::de::DeserializeOwned;
 
 use super::mention_menu::NO_AGENTS;
-use super::sidebar::row_probe::{row_of, status_of};
 use super::test_ui::{
     click, has, label_of, open, press, shows, shows_within, type_text, wait_to_show, wait_until,
 };
@@ -162,10 +161,7 @@ pub(super) fn go_to(
     channel: ChannelId,
     thread: ThreadId,
 ) {
-    wait_until(cx, "the channel in the sidebar", |cx| {
-        has(cx, window, row_of(channel))
-    });
-    click(cx, window, row_of(channel));
+    super::test_ui::open_channel(cx, window, channel);
     let row = format!("thread-{thread}");
     wait_until(cx, "the thread in the list", |cx| {
         has(cx, window, row.clone())
@@ -519,21 +515,18 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
     let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let (window, ws) = open(cx, home.path());
-    wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
-    let channel_status = status_of(w.channel);
+    let channel_status = format!("project-live-{}", w.project);
+    let unread = format!("project-unread-{}", w.project);
     let forge = w.agents[0];
     wait_until(cx, "the sidebar", |cx| {
-        has(cx, window, channel_status.clone())
+        has(cx, window, format!("project-{}", w.project))
     });
     assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Idle);
-    assert_eq!(
-        label_of(cx, window, channel_status.clone()).as_deref(),
-        Some("")
-    );
+    assert!(!has(cx, window, channel_status.clone()));
 
     w.post("@Forge look around");
     wait_until(cx, "the working dot", |cx| {
-        label_of(cx, window, channel_status.clone()).as_deref() == Some("Working")
+        label_of(cx, window, channel_status.clone()).as_deref() == Some("1 working")
     });
     assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Working);
     assert_eq!(
@@ -545,7 +538,7 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
     let () = w.ask(Request::StopRun { run });
     // The dot goes; "Forge stopped." is one message you haven't seen.
     wait_until(cx, "the unread count", |cx| {
-        label_of(cx, window, channel_status.clone()).as_deref() == Some("1 unread")
+        label_of(cx, window, unread.clone()).as_deref() == Some("1 unread")
     });
     assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Idle);
 }
@@ -650,12 +643,7 @@ fn a_new_thread_send_waits_and_stays_put_if_you_left(cx: &mut TestAppContext) {
         name: "bugs".into(),
     });
     let (window, ws) = open(cx, home.path());
-    let general = format!("channel-{}", w.channel);
-    let bugs_row = format!("channel-{bugs}");
-    wait_until(cx, "the channels", |cx| {
-        has(cx, window, general.clone()) && has(cx, window, bugs_row.clone())
-    });
-    click(cx, window, general.clone());
+    super::test_ui::open_channel(cx, window, w.channel);
     press(cx, window, "cmd-n");
     type_text(cx, window, "Draft one");
 
@@ -670,7 +658,13 @@ fn a_new_thread_send_waits_and_stays_put_if_you_left(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(composer_text(cx, &ws), "more", "↵ is ignored meanwhile");
-    click(cx, window, bugs_row);
+    // As a click would: no app tasks run.
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(super::workspace::Place::Channel(bugs), window, cx)
+        });
+    })
+    .unwrap();
 
     let mut created = None;
     wait_until(cx, "the new thread and its message", |cx| {
@@ -690,7 +684,7 @@ fn a_new_thread_send_waits_and_stays_put_if_you_left(cx: &mut TestAppContext) {
         assert_eq!(ws.nav.channel, Some(bugs));
     });
 
-    click(cx, window, general);
+    super::test_ui::open_channel(cx, window, w.channel);
     press(cx, window, "cmd-n");
     assert_eq!(composer_text(cx, &ws), "more", "the draft you left is kept");
 }
