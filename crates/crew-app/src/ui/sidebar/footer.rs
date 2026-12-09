@@ -1,5 +1,5 @@
-//! The threads sidebar's footer: Settings, Running now with its count,
-//! Agents and the palette's shortcut.
+//! Both sidebars' footer: Settings, Running now with its count, Agents
+//! and the palette's shortcut.
 
 use gpui_kit::component::Icon;
 use gpui_kit::*;
@@ -19,7 +19,7 @@ const PEOPLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16"
 impl Workspace {
     /// Settings, Running now with its count, Agents and the palette's
     /// shortcut.
-    pub(super) fn render_threads_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.state().working_runs().len();
         let label = format!("Running now, {running} running");
         div()
@@ -31,7 +31,7 @@ impl Workspace {
             .border_t_1()
             .border_color(color("border-100"))
             .child(
-                footer_button("threads-footer-settings", GEAR_SVG, "Settings")
+                footer_button("sidebar-footer-settings", GEAR_SVG, "Settings")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(Page::General, window, cx)
                     }))
@@ -39,7 +39,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .id("threads-footer-running")
+                    .id("sidebar-footer-running")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -70,7 +70,7 @@ impl Workspace {
                     .test_support(),
             )
             .child(
-                footer_button("threads-footer-agents", PEOPLE_SVG, "Agents")
+                footer_button("sidebar-footer-agents", PEOPLE_SVG, "Agents")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(Page::Agents, window, cx)
                     }))

@@ -417,8 +417,8 @@ fn run_card_shows_steps_live_and_stop_stops_it(cx: &mut TestAppContext) {
         "no timer yet"
     );
     assert_eq!(
-        label_of(cx, window, "sidebar-running").as_deref(),
-        Some("1 agent running")
+        label_of(cx, window, "sidebar-footer-running").as_deref(),
+        Some("Running now, 1 running")
     );
 
     click(cx, window, format!("run-stop-{run}"));
@@ -541,7 +541,10 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
         label_of(cx, window, agent_status.clone()).as_deref(),
         Some("Working")
     );
-    assert!(shows(cx, window, "1 agent running"));
+    assert_eq!(
+        label_of(cx, window, "sidebar-footer-running").as_deref(),
+        Some("Running now, 1 running")
+    );
 
     let run = live_run(cx, &ws, w.thread);
     let () = w.ask(Request::StopRun { run });
@@ -742,7 +745,10 @@ fn a_queued_agent_shows_queued_not_working(cx: &mut TestAppContext) {
         label_of(cx, window, format!("agent-status-{forge}")).as_deref(),
         Some("Working")
     );
-    assert!(shows(cx, window, "1 agent running"));
+    assert_eq!(
+        label_of(cx, window, "sidebar-footer-running").as_deref(),
+        Some("Running now, 1 running")
+    );
 
     click(cx, window, "composer-input");
     type_text(cx, window, "@");

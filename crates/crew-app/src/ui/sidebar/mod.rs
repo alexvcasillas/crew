@@ -10,7 +10,7 @@ mod summaries;
 mod switcher;
 mod thread_popover;
 pub(crate) mod threads;
-mod threads_footer;
+mod footer;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,9 +18,8 @@ use std::path::Path;
 use crew_core::ids::{AgentId, ChannelId, ProjectId};
 use crew_core::store::StoredAgent;
 use crew_proto::TerminalSession;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -487,7 +486,6 @@ impl Workspace {
     }
 
     fn render_projects_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let running = self.state().working_runs().len();
         let filtering = !self.sidebar.query.trim().is_empty();
         div()
             .id("sidebar")
@@ -517,9 +515,7 @@ impl Workspace {
                     .test_support(),
             )
             .when(filtering, |sidebar| sidebar.child(filter::render_hints()))
-            .when(running > 0 && !filtering, |sidebar| {
-                sidebar.child(render_footer(running, self.stopping_all, cx))
-            })
+            .child(self.render_sidebar_footer(cx))
             .when(self.sidebar.menu_open, |sidebar| {
                 sidebar.child(deferred(self.render_filter_menu(false, cx)).with_priority(1))
             })
@@ -1053,41 +1049,6 @@ fn render_badge(id: String, badge: &ChannelBadge) -> impl IntoElement {
 }
 
 /// "N agents running" and Stop all.
-fn render_footer(running: usize, stopping: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let agents = if running == 1 { "agent" } else { "agents" };
-    div()
-        .flex()
-        .items_center()
-        .gap(ui_px(8.))
-        .h(scale::row(44.))
-        .pl(ui_px(16.))
-        .pr(ui_px(12.))
-        .border_t_1()
-        .border_color(color("border-100"))
-        .text_size(scale::text(12.))
-        .text_color(color("text-secondary"))
-        .child(dot("accent-blue"))
-        .child({
-            let text = format!("{running} {agents} running");
-            div()
-                .id("sidebar-running")
-                .flex_1()
-                .aria_label(text.clone())
-                .child(text)
-                .test_support()
-        })
-        .child(
-            Button::new("sidebar-stop-all")
-                .outline()
-                .xsmall()
-                .text_color(color(super::running_view::stop_all_look(true, stopping).1))
-                .icon(IconName::Square)
-                .label("Stop all")
-                .disabled(stopping)
-                .on_click(cx.listener(|this, _, window, cx| this.stop_all(window, cx))),
-        )
-}
-
 /// Which channels a project's single row stands for, as last drawn, so
 /// tests find the row that opens a channel.
 #[cfg(test)]

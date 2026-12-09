@@ -672,7 +672,7 @@ fn keys_move_through_the_threads_and_the_selection_survives_the_switch(cx: &mut 
     assert!(!search_focused(cx, window, &ws));
 
     // The footer opens Running now and settings.
-    click(cx, window, "threads-footer-running");
+    click(cx, window, "sidebar-footer-running");
     assert!(ws.read_with(cx, |ws, _| ws.running.is_some()));
 }
 

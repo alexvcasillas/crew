@@ -844,7 +844,7 @@ impl Workspace {
                     )
                     .test_support(),
             )
-            .child(self.render_threads_footer(cx))
+            .child(self.render_sidebar_footer(cx))
             .when(switcher_open, |sidebar| {
                 sidebar.child(deferred(self.render_switcher(cx)).with_priority(1))
             })

@@ -598,3 +598,46 @@ fn new_channel_checks_the_name_then_creates_and_opens_it(cx: &mut TestAppContext
     wait_has(cx, window, format!("channel-{design}"));
     assert!(is_selected(cx, window, format!("channel-{design}")));
 }
+
+#[gpui_kit::test]
+fn projects_sidebar_has_the_footer(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = crate::test_support::fake_claude(tmp.path(), "exec sleep 60");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open(cx, home.path());
+    wait_has(cx, window, project_row(w.project));
+
+    assert!(has(cx, window, "sidebar-footer-settings"));
+    assert!(has(cx, window, "sidebar-footer-agents"));
+    assert_eq!(
+        label_of(cx, window, "sidebar-footer-running").as_deref(),
+        Some("Running now, 0 running")
+    );
+
+    // The count follows runs; the old running bar is gone.
+    w.post("@Forge look around");
+    wait_until(cx, "the run", |cx| {
+        label_of(cx, window, "sidebar-footer-running").as_deref()
+            == Some("Running now, 1 running")
+    });
+    assert!(!has(cx, window, "sidebar-running"));
+    assert!(!has(cx, window, "sidebar-stop-all"));
+
+    // Filtering: the hints sit above the footer, which stays.
+    focus_filter(cx, window, &ws);
+    type_text(cx, window, "x");
+    wait_has(cx, window, "sidebar-filter-hints".into());
+    assert!(has(cx, window, "sidebar-footer-settings"));
+    assert!(
+        top(cx, window, "sidebar-filter-hints".into())
+            < top(cx, window, "sidebar-footer-settings".into())
+    );
+
+    click(cx, window, "sidebar-footer-agents");
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.settings.as_ref().map(|s| s.page)),
+        Some(super::settings::Page::Agents)
+    );
+}
