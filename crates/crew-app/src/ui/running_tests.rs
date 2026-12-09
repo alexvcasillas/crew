@@ -791,3 +791,45 @@ fn a_removed_project_drops_out_of_the_filter(cx: &mut TestAppContext) {
     });
     wait_label(cx, window, "running-filter".into(), "All projects");
 }
+
+#[gpui_kit::test]
+fn the_filter_button_closes_its_own_menu(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let _w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open(cx, home.path());
+    wait_until(cx, "the connection", |cx| {
+        ws.read_with(cx, |ws, _| ws.connected())
+    });
+    press(cx, window, "cmd-2");
+    click(cx, window, "running-filter");
+    assert!(has(cx, window, "running-filter-menu"));
+    click(cx, window, "running-filter");
+    assert!(!has(cx, window, "running-filter-menu"));
+}
+
+#[gpui_kit::test]
+fn the_tabs_sit_as_far_below_the_title_in_history(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let _w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open(cx, home.path());
+    wait_until(cx, "the connection", |cx| {
+        ws.read_with(cx, |ws, _| ws.connected())
+    });
+    let gap = |cx: &mut TestAppContext, above: &'static str| {
+        let above = super::test_ui::bounds_of(cx, window, above).unwrap();
+        let tab = super::test_ui::bounds_of(cx, window, "running-tab-all").unwrap();
+        f32::from(tab.origin.y) - f32::from(above.origin.y + above.size.height)
+    };
+    press(cx, window, "cmd-2");
+    let running = gap(cx, "running-summary");
+    click(cx, window, "running-tab-history");
+    let history = gap(cx, "history-title");
+    assert!(
+        (running - history).abs() < 0.5,
+        "{running} under the summary, {history} under History"
+    );
+}

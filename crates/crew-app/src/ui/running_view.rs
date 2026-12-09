@@ -82,6 +82,9 @@ pub(super) struct RunningView {
     pub(super) section: Section,
     /// The project filter's menu is open.
     pub(super) filter_open: bool,
+    /// Where the press that last closed the menu went down, so the same
+    /// press ending on the filter button doesn't open it again.
+    filter_closed_at: Option<Point<Pixels>>,
     pub(super) focus: FocusHandle,
     /// Today's runs per runtime, as crewd last said. `None` until it
     /// answers.
@@ -105,6 +108,7 @@ impl RunningView {
             project: None,
             section: Section::All,
             filter_open: false,
+            filter_closed_at: None,
             focus,
             usage: None,
             usage_task: None,
@@ -737,8 +741,19 @@ impl Workspace {
                             .aria_label(name.clone())
                             .child(name)
                             .child(Icon::new(IconName::ChevronDown).size(ui_px(12.)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                                let pressed_at = match click {
+                                    ClickEvent::Mouse(m) => Some(m.down.position),
+                                    _ => None,
+                                };
                                 if let Some(view) = this.running.as_mut() {
+                                    // The press that closed the menu ends here:
+                                    // it stays closed.
+                                    if pressed_at.is_some()
+                                        && view.filter_closed_at.take() == pressed_at
+                                    {
+                                        return;
+                                    }
                                     view.filter_open = !view.filter_open;
                                 }
                                 cx.notify();
@@ -796,9 +811,10 @@ impl Workspace {
             .shadow_lg()
             .occlude()
             .aria_label("Projects")
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 if let Some(view) = this.running.as_mut() {
                     view.filter_open = false;
+                    view.filter_closed_at = Some(e.position);
                 }
                 cx.notify();
             }))
@@ -956,11 +972,12 @@ impl Workspace {
             .py(ui_px(24.))
             .child(
                 div()
-                    .mb(ui_px(16.))
+                    .id("history-title")
                     .text_size(scale::text(20.))
                     .line_height(scale::line(28.))
                     .font_weight(weight(FontWeight::SEMIBOLD))
-                    .child("History"),
+                    .child("History")
+                    .test_support(),
             )
             .child(
                 div()
