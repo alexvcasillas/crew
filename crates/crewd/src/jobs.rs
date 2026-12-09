@@ -28,6 +28,8 @@ const LONGEST_SLEEP: Duration = Duration::from_secs(60);
 const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
 /// Waking this much later than planned means the Mac slept.
 const SLEEP_GAP: Duration = Duration::from_secs(90);
+/// How often due jobs check again while the Mac is in a dark wake.
+const DARK_WAKE_WAIT: Duration = Duration::from_secs(15);
 /// How many earlier found reports a run is shown.
 const REPORTS_SHOWN: u32 = 3;
 /// Why a job of a deleted agent was turned off.
@@ -48,6 +50,8 @@ const REPORT_LINE: &str = "When you're done, call the `report` tool once: found=
 #[derive(Default)]
 pub(crate) struct Clock {
     fixed: Mutex<Option<DateTime<Local>>>,
+    /// Whether the Mac is fully awake, as tests set it.
+    awake: Mutex<Option<bool>>,
     changed: Notify,
 }
 
@@ -63,6 +67,21 @@ impl Clock {
     #[cfg(test)]
     pub(crate) fn set(&self, now: DateTime<Local>) {
         *self.fixed.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+    }
+
+    /// Whether the Mac is fully awake, not in a dark wake: the few
+    /// seconds macOS wakes with the lid closed and the screen off to sync
+    /// mail and the like, then sleeps again. A run started then stalls
+    /// until the Mac really wakes.
+    pub(crate) fn fully_awake(&self) -> bool {
+        let set = *self.awake.lock().unwrap_or_else(PoisonError::into_inner);
+        set.unwrap_or_else(crate::power::fully_awake)
+    }
+
+    /// Sets whether the Mac is fully awake, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_awake(&self, awake: bool) {
+        *self.awake.lock().unwrap_or_else(PoisonError::into_inner) = Some(awake);
     }
 }
 
@@ -225,8 +244,11 @@ impl Service {
             loop {
                 let now = svc.clock().now();
                 svc.find_skills_due(now).await;
-                svc.fire_due(now);
-                let wait = svc.until_next_due(now);
+                let wait = if svc.fire_due(now) {
+                    svc.until_next_due(now)
+                } else {
+                    DARK_WAKE_WAIT
+                };
                 tokio::select! {
                     () = tokio::time::sleep(wait) => {
                         let woke = svc.clock().now();
@@ -324,17 +346,30 @@ impl Service {
     /// came due while the Mac slept runs once, noting how many more it
     /// missed, or with `Skip` just moves on. One still running, or
     /// waiting on you, skips the slot and counts it.
-    pub fn fire_due(&self, now: DateTime<Local>) {
+    ///
+    /// Due jobs wait while the Mac is in a dark wake; then this says
+    /// false, and they run once it is fully awake.
+    pub fn fire_due(&self, now: DateTime<Local>) -> bool {
+        let jobs = match self.db().store.jobs() {
+            Ok(jobs) => jobs,
+            Err(e) => {
+                log(format!("couldn't read the jobs: {e}"));
+                return true;
+            }
+        };
+        let due = jobs
+            .iter()
+            .any(|j| j.enabled && j.next_due.is_some_and(|due| due <= now.timestamp_millis()));
+        if !due {
+            return true;
+        }
+        if !self.clock().fully_awake() {
+            log("jobs: due, but the Mac is in a dark wake; waiting for it to wake up");
+            return false;
+        }
         let queued = {
             let mut state = self.state();
             let mut db = self.db();
-            let jobs = match db.store.jobs() {
-                Ok(jobs) => jobs,
-                Err(e) => {
-                    log(format!("couldn't read the jobs: {e}"));
-                    return;
-                }
-            };
             let mut queued = false;
             for job in &jobs {
                 match self.fire_one(&mut state, &mut db, job, now) {
@@ -347,6 +382,7 @@ impl Service {
         if queued {
             self.start_ready();
         }
+        true
     }
 
     /// Fires the job if it is due. Says whether a run was queued.
