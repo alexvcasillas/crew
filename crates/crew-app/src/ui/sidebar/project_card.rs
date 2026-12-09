@@ -28,26 +28,50 @@ pub(crate) struct ProjectCard {
     pub(crate) runtimes: Vec<Runtime>,
 }
 
-pub(crate) fn project_card(
+/// Every project's card, in one pass over channels, threads and terminal
+/// sessions: it is worked out again on each change crewd sends.
+pub(crate) fn project_cards(
     state: &State,
     facts: &HashMap<ThreadId, ThreadFacts>,
-    project: ProjectId,
     home: Option<&Path>,
-) -> Option<ProjectCard> {
-    let stored = state.project(project)?;
-    let channels = state.channels(project);
-    let mut card = ProjectCard {
-        folder: short_folder(&stored.root, home),
-        branch: Some(stored.main_branch.clone()).filter(|b| !b.is_empty()),
-        channels: channels.len(),
-        threads: 0,
-        needs_you: 0,
-        working: 0,
-        terminals: state.terminal_sessions(project).len(),
-        last: None,
-        runtimes: Vec::new(),
-    };
-    for thread in channels.iter().flat_map(|c| state.threads(c.id)) {
+) -> HashMap<ProjectId, ProjectCard> {
+    let mut cards: HashMap<ProjectId, ProjectCard> = state
+        .projects()
+        .into_iter()
+        .map(|p| {
+            let card = ProjectCard {
+                folder: short_folder(&p.root, home),
+                branch: Some(p.main_branch.clone()).filter(|b| !b.is_empty()),
+                channels: 0,
+                threads: 0,
+                needs_you: 0,
+                working: 0,
+                terminals: 0,
+                last: None,
+                runtimes: Vec::new(),
+            };
+            (p.id, card)
+        })
+        .collect();
+    let mut project_of = HashMap::new();
+    for c in state.all_channels() {
+        if let Some(card) = cards.get_mut(&c.project) {
+            card.channels += 1;
+            project_of.insert(c.id, c.project);
+        }
+    }
+    for s in state.all_terminal_sessions() {
+        if let Some(card) = cards.get_mut(&s.project) {
+            card.terminals += 1;
+        }
+    }
+    for thread in state.all_threads() {
+        let Some(card) = project_of
+            .get(&thread.channel)
+            .and_then(|p| cards.get_mut(p))
+        else {
+            continue;
+        };
         card.threads += 1;
         let Some(f) = facts.get(&thread.id) else {
             continue;
@@ -64,7 +88,11 @@ pub(crate) fn project_card(
             card.runtimes.push(r.clone());
         }
     }
-    Some(card)
+    // Threads come in no order: keep the icons from moving about.
+    for card in cards.values_mut() {
+        card.runtimes.sort_by_key(|r| matches!(r, Runtime::Codex));
+    }
+    cards
 }
 
 /// `root` with `home` as `~`, when it is inside it.
@@ -148,7 +176,9 @@ mod tests {
             ),
             (archived.id, facts(ThreadStatus::Working, 90, None)),
         ]);
-        let card = project_card(&state, &facts, p.id, Some(Path::new("/Users/a"))).unwrap();
+        let card = project_cards(&state, &facts, Some(Path::new("/Users/a")))
+            .remove(&p.id)
+            .unwrap();
         assert_eq!(card.folder, "~/code/demo");
         assert_eq!(card.branch.as_deref(), Some("main"));
         assert_eq!(card.channels, 2);
@@ -157,9 +187,58 @@ mod tests {
         assert_eq!(card.working, 1);
         assert_eq!(card.terminals, 1);
         assert_eq!(card.last, Some(70));
-        assert_eq!(card.runtimes.len(), 2, "each once");
-        assert!(card.runtimes.contains(&Runtime::ClaudeCode));
-        assert!(card.runtimes.contains(&Runtime::Codex));
+        assert_eq!(card.runtimes, vec![Runtime::ClaudeCode, Runtime::Codex]);
+    }
+
+    #[test]
+    fn every_card_comes_from_one_pass() {
+        let (a, b) = (project(1), project(2));
+        let (ca, cb) = (channel(a.id), channel(b.id));
+        let (ta, tb) = (thread(ca.id, "a", 1), thread(cb.id, "b", 1));
+        let mut state = State::default();
+        state.apply(ServerMsg::Snapshot {
+            projects: vec![a.clone(), b.clone()],
+            channels: vec![ca, cb],
+            threads: vec![ta.clone(), tb.clone()],
+            agents: vec![],
+            runs: vec![],
+            approvals: vec![],
+            terminal_sessions: vec![],
+            limits: Default::default(),
+            titles: Default::default(),
+            jobs: vec![],
+            job_history: Default::default(),
+        });
+        let facts = HashMap::from([
+            (
+                ta.id,
+                facts(ThreadStatus::Working, 10, Some(Runtime::Codex)),
+            ),
+            (
+                tb.id,
+                facts(ThreadStatus::NeedsYou, 20, Some(Runtime::ClaudeCode)),
+            ),
+        ]);
+        let cards = project_cards(&state, &facts, None);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(
+            (
+                cards[&a.id].working,
+                cards[&a.id].needs_you,
+                cards[&a.id].last
+            ),
+            (1, 0, Some(10))
+        );
+        assert_eq!(
+            (
+                cards[&b.id].working,
+                cards[&b.id].needs_you,
+                cards[&b.id].last
+            ),
+            (0, 1, Some(20))
+        );
+        assert_eq!(cards[&a.id].runtimes, vec![Runtime::Codex]);
+        assert_eq!(cards[&b.id].runtimes, vec![Runtime::ClaudeCode]);
     }
 
     #[test]
@@ -180,7 +259,9 @@ mod tests {
             jobs: vec![],
             job_history: Default::default(),
         });
-        let card = project_card(&state, &HashMap::new(), p.id, None).unwrap();
+        let card = project_cards(&state, &HashMap::new(), None)
+            .remove(&p.id)
+            .unwrap();
         assert_eq!(card.threads, 0);
         assert_eq!(card.last, None);
         assert!(card.runtimes.is_empty());

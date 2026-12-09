@@ -281,12 +281,7 @@ impl Workspace {
                 .collect::<Vec<_>>(),
         );
         let facts = state.thread_facts();
-        let cards = named
-            .iter()
-            .filter_map(|(id, _, _)| {
-                project_card::project_card(state, &facts, *id, home.as_deref()).map(|c| (*id, c))
-            })
-            .collect();
+        let cards = project_card::project_cards(state, &facts, home.as_deref());
         let sidebar = &mut self.sidebar;
         sidebar.built = Some(key);
         sidebar.hints = hints;

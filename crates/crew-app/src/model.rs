@@ -556,6 +556,21 @@ impl State {
         self.runs.values()
     }
 
+    /// Every channel, in no order.
+    pub fn all_channels(&self) -> impl Iterator<Item = &StoredChannel> {
+        self.channels.values()
+    }
+
+    /// Every thread that isn't archived, in no order.
+    pub fn all_threads(&self) -> impl Iterator<Item = &StoredThread> {
+        self.threads.values().filter(|t| t.archived_at.is_none())
+    }
+
+    /// Every terminal session, in no order.
+    pub fn all_terminal_sessions(&self) -> impl Iterator<Item = &TerminalSession> {
+        self.terminal.values()
+    }
+
     pub fn run(&self, run: RunId) -> Option<&StoredRun> {
         self.runs.get(&run)
     }
