@@ -7,6 +7,7 @@
 mod filter;
 mod footer;
 pub(crate) mod project_card;
+mod project_popover;
 mod projects;
 mod summaries;
 mod switcher;
@@ -160,6 +161,16 @@ pub(super) struct Sidebar {
     pub(super) cards: HashMap<ProjectId, project_card::ProjectCard>,
     /// Each project's badge, as the threads sidebar gives it.
     pub(super) badges: HashMap<ProjectId, threads::Badge>,
+    /// The card whose popover shows, and its row.
+    pub(super) hovered_project: Option<(ProjectId, usize)>,
+    /// The pointer is on the project popover.
+    pub(super) project_popover_hovered: bool,
+    /// Closes the project popover a moment after the pointer leaves.
+    pub(super) project_linger: Option<Task<()>>,
+    /// crewd's light overview of each project hovered, for its popover.
+    pub(super) peeks: HashMap<ProjectId, crew_proto::ProjectOverview>,
+    /// Asking crewd for the hovered project's overview.
+    pub(super) peek_task: Option<Task<()>>,
     /// What the rows were last built from.
     built: Option<SidebarKey>,
     /// The open channel the list last made visible.
@@ -198,6 +209,11 @@ impl Sidebar {
             hints: HashMap::new(),
             cards: HashMap::new(),
             badges: HashMap::new(),
+            hovered_project: None,
+            project_popover_hovered: false,
+            project_linger: None,
+            peeks: HashMap::new(),
+            peek_task: None,
             built: None,
             revealed: None,
             scroll_pending: false,
@@ -473,6 +489,12 @@ impl Workspace {
             .when(self.sidebar.switch_hovered, |sidebar| {
                 sidebar.child(filter::switch_tip("Show threads"))
             })
+            .children(
+                self.sidebar
+                    .hovered_project
+                    .filter(|_| !self.sidebar.menu_open)
+                    .and_then(|(project, ix)| self.render_project_popover(project, ix, cx)),
+            )
             .test_support()
     }
 
@@ -482,7 +504,7 @@ impl Workspace {
         };
         let el = match row {
             Row::Heading(heading) => render_heading(heading).into_any_element(),
-            Row::Project(look) => self.render_project(look, cx),
+            Row::Project(look) => self.render_project(look, ix, cx),
             Row::Other { count, open } => render_other(count, open, cx).into_any_element(),
             Row::ChannelHit { channel, hit } => self.render_channel_hit(channel, hit, cx),
             Row::NoMatches => div()

@@ -294,7 +294,12 @@ impl Workspace {
     /// A project's card, built like a thread row: its badge, folder and
     /// what is live; its name; its branch, counts and runtimes. It opens
     /// the project's overview.
-    pub(super) fn render_project(&self, look: ProjectLook, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_project(
+        &self,
+        look: ProjectLook,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let state = self.state();
         let (Some(project), Some(card)) = (
             state.project(look.project),
@@ -501,7 +506,11 @@ impl Workspace {
                     .child(div().flex_1())
                     .children(card.runtimes.iter().map(|r| provider_icon(r, 12.))),
             )
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.project_card_hovered(id, ix, *hovered, cx);
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.sidebar.hovered_project = None;
                 this.open_place(Place::Project(id), window, cx);
             }))
             .test_support()
@@ -521,7 +530,7 @@ impl Workspace {
     }
 
     /// Starts a new thread in the project's first channel.
-    fn new_thread_in_project(
+    pub(super) fn new_thread_in_project(
         &mut self,
         project: ProjectId,
         window: &mut Window,
@@ -568,7 +577,7 @@ impl Workspace {
         self.run_open(args, failed, window, cx);
     }
 
-    fn open_project_in_terminal(
+    pub(super) fn open_project_in_terminal(
         &mut self,
         project: ProjectId,
         window: &mut Window,

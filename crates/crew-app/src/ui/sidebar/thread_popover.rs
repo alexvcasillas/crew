@@ -18,12 +18,12 @@ use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
 /// How long the popover stays once the pointer leaves its row.
-const POPOVER_LINGER: Duration = Duration::from_millis(150);
+pub(super) const POPOVER_LINGER: Duration = Duration::from_millis(150);
 /// How far above its row's top the popover starts, from the board: level
 /// with the group heading over the first row.
-const POPOVER_ABOVE: f32 = 27.;
+pub(super) const POPOVER_ABOVE: f32 = 27.;
 /// The popover's width, from the board.
-const POPOVER_WIDTH: f32 = 300.;
+pub(super) const POPOVER_WIDTH: f32 = 300.;
 
 impl Workspace {
     pub(super) fn thread_row_hovered(
@@ -378,7 +378,7 @@ fn changes_value(files: u32, added: u32, removed: u32, tree: WorktreeState) -> D
 }
 
 /// The popover's 24 px button, outlined or ghost.
-fn small_button(id: &'static str, label: &'static str, ghost: bool) -> Stateful<Div> {
+pub(super) fn small_button(id: &'static str, label: &'static str, ghost: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()

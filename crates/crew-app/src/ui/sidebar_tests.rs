@@ -680,3 +680,105 @@ fn projects_sidebar_has_the_footer(cx: &mut TestAppContext) {
         Some(super::settings::Page::Agents)
     );
 }
+
+fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn hovering_a_card_shows_its_popover(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = crate::test_support::fake_claude(tmp.path(), "exit 0");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, _ws) = open(cx, home.path());
+    let p = w.project;
+    w.post("@Forge say hi");
+    wait_has(cx, window, project_row(p));
+    hover(cx, window, project_row(p));
+    wait_has(cx, window, "project-popover".into());
+    assert_eq!(
+        label_of(cx, window, "project-popover").as_deref(),
+        Some("demo")
+    );
+    assert_eq!(
+        label_of(cx, window, "project-popover-folder"),
+        label_of(cx, window, format!("project-folder-{p}"))
+    );
+    assert!(
+        label_of(cx, window, "project-popover-threads").is_some_and(|l| l.starts_with('1')),
+        "one thread"
+    );
+    assert!(has(cx, window, "project-popover-new-thread"));
+    assert!(has(cx, window, "project-popover-terminal"));
+    wait_until(cx, "the agents from crewd", |cx| {
+        label_of(cx, window, "project-popover-agents").is_some_and(|l| l.starts_with("Forge"))
+    });
+
+    click(cx, window, "project-popover-open");
+    wait_has(cx, window, format!("overview-channel-{}", w.channel));
+    assert!(!has(cx, window, "project-popover"));
+}
+
+#[gpui_kit::test]
+fn an_empty_project_has_no_new_thread_in_its_popover(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let empty = add_project(&w, "empty", &tmp.path().join("empty"));
+    let (window, _ws) = open(cx, home.path());
+    // Quiet, it is under Other projects.
+    wait_has(cx, window, "sidebar-other".into());
+    click(cx, window, "sidebar-other");
+    wait_has(cx, window, project_row(empty));
+    hover(cx, window, project_row(empty));
+    wait_has(cx, window, "project-popover".into());
+    assert!(!has(cx, window, "project-popover-new-thread"));
+    assert_eq!(
+        label_of(cx, window, "project-popover-threads").as_deref(),
+        Some("None yet")
+    );
+    assert_eq!(
+        label_of(cx, window, "project-popover-status").as_deref(),
+        Some("No threads yet")
+    );
+}
+
+#[gpui_kit::test]
+fn a_stale_peek_does_not_show_for_another_project(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let other = add_project(&w, "other", &tmp.path().join("other"));
+    let (window, ws) = open(cx, home.path());
+    // Quiet, it is under Other projects.
+    wait_has(cx, window, "sidebar-other".into());
+    click(cx, window, "sidebar-other");
+    wait_has(cx, window, project_row(other));
+    // Both before any answer is taken in.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(project_row(w.project), cx);
+        window.render_frame(cx);
+        window.hover(project_row(other), cx);
+    })
+    .unwrap();
+    wait_until(cx, "both answers", |cx| {
+        ws.read_with(cx, |ws, _| ws.sidebar_peeking().is_none())
+    });
+    assert_eq!(
+        label_of(cx, window, "project-popover").as_deref(),
+        Some("other")
+    );
+    ws.read_with(cx, |ws, _| {
+        assert!(!ws.has_peek(w.project), "the answer for demo came too late")
+    });
+}
