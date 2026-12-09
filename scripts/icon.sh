@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Render Crew's app icon: three overlapping speech bubbles, one with a blue
-# dot, on a dark rounded tile on the macOS icon grid (1024 px canvas,
+# Render Crew's app icon, Formation: three shapes moving together, on a
+# dark rounded tile on the macOS icon grid (1024 px canvas,
 # 824 px tile, 100 px inset, 185 px radius).
 # Writes crates/crew-app/assets/AppIcon-1024.png and AppIcon.icns.
 # Needs rsvg-convert (brew install librsvg), sips and iconutil.
@@ -20,21 +20,16 @@ done
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# One bubble, 360 x 250 with a tail at the lower left, drawn three times
-# from back to front. Each is filled with the tile colour so the one in
-# front hides the outline behind it.
+# Three rounded parallelograms moving together as a crew: a blue lead
+# and two green followers.
 cat > "$WORK/icon.svg" <<'SVG'
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <defs>
-    <path id="bubble" d="M70 0 H290 A70 70 0 0 1 360 70 V180 A70 70 0 0 1 290 250 H140 L70 320 L80 250 H70 A70 70 0 0 1 0 180 V70 A70 70 0 0 1 70 0 Z"/>
-  </defs>
-  <rect x="103" y="103" width="818" height="818" rx="182" fill="#0a0a0a" stroke="#1f1f1f" stroke-width="6"/>
-  <g fill="#0a0a0a" stroke="#ededed" stroke-width="28" stroke-linejoin="round">
-    <use xlink:href="#bubble" transform="translate(190 225)"/>
-    <use xlink:href="#bubble" transform="translate(330 355)"/>
-    <use xlink:href="#bubble" transform="translate(470 485)"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="103" y="103" width="818" height="818" rx="182" fill="#0a0a0a"/>
+  <g stroke-width="28" stroke-linejoin="round">
+    <path d="M327 461 L477 461 L406 587 L255 587 Z" fill="#62c073" stroke="#62c073"/>
+    <path d="M590 347 L769 347 L709 486 L531 486 Z" fill="#52a8ff" stroke="#52a8ff"/>
+    <path d="M523 544 L666 544 L587 677 L440 677 Z" fill="#62c073" stroke="#62c073"/>
   </g>
-  <circle cx="650" cy="610" r="36" fill="#52a8ff"/>
 </svg>
 SVG
 
