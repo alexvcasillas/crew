@@ -614,8 +614,7 @@ fn projects_sidebar_has_the_footer(cx: &mut TestAppContext) {
     // The count follows runs; the old running bar is gone.
     w.post("@Forge look around");
     wait_until(cx, "the run", |cx| {
-        label_of(cx, window, "sidebar-footer-running").as_deref()
-            == Some("Running now, 1 running")
+        label_of(cx, window, "sidebar-footer-running").as_deref() == Some("Running now, 1 running")
     });
     assert!(!has(cx, window, "sidebar-running"));
     assert!(!has(cx, window, "sidebar-stop-all"));

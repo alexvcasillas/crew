@@ -5,12 +5,12 @@
 //! sit in virtual lists, so many projects and threads stay smooth.
 
 mod filter;
+mod footer;
 mod projects;
 mod summaries;
 mod switcher;
 mod thread_popover;
 pub(crate) mod threads;
-mod footer;
 
 use std::collections::HashMap;
 use std::path::Path;

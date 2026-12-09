@@ -355,7 +355,12 @@ fn needs_you_row_approves_inline(cx: &mut TestAppContext) {
     wait_label(cx, window, "title-running".into(), "1 running · 1 need you");
     wait_label(cx, window, "status-needs".into(), "1 need you");
     assert!(has(cx, window, "status-working"));
-    wait_label(cx, window, "sidebar-footer-running".into(), "Running now, 1 running");
+    wait_label(
+        cx,
+        window,
+        "sidebar-footer-running".into(),
+        "Running now, 1 running",
+    );
     press(cx, window, "cmd-2");
     wait_label(cx, window, "running-group-needs".into(), "NEEDS YOU · 1");
     assert!(!has(cx, window, "running-group-working"), "it waits on you");
