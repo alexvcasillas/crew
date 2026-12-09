@@ -1,7 +1,7 @@
 //! Both sidebars' footer: Settings, Running now with its count, Agents
 //! and the palette's shortcut.
 
-use gpui_kit::component::Icon;
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
 
 use super::super::settings::Page;
@@ -9,8 +9,6 @@ use super::super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The footer's Settings.
-const GEAR_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>"#;
 /// The footer's Running now.
 const PULSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg>"#;
 /// The footer's Agents.
@@ -31,11 +29,17 @@ impl Workspace {
             .border_t_1()
             .border_color(color("border-100"))
             .child(
-                footer_button("sidebar-footer-settings", GEAR_SVG, "Settings")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                footer_button(
+                    "sidebar-footer-settings",
+                    Icon::new(IconName::Settings),
+                    "Settings",
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.open_settings(Page::General, window, cx)
-                    }))
-                    .test_support(),
+                    }),
+                )
+                .test_support(),
             )
             .child(
                 div()
@@ -70,11 +74,15 @@ impl Workspace {
                     .test_support(),
             )
             .child(
-                footer_button("sidebar-footer-agents", PEOPLE_SVG, "Agents")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(Page::Agents, window, cx)
-                    }))
-                    .test_support(),
+                footer_button(
+                    "sidebar-footer-agents",
+                    Icon::default().data(PEOPLE_SVG),
+                    "Agents",
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_settings(Page::Agents, window, cx)),
+                )
+                .test_support(),
             )
             .child(
                 div()
@@ -94,7 +102,8 @@ impl Workspace {
 }
 
 /// A 28 px icon button of the footer.
-fn footer_button(id: &'static str, svg: &'static [u8], label: &'static str) -> Stateful<Div> {
+/// The Settings one is the same cog the title bar uses.
+fn footer_button(id: &'static str, icon: Icon, label: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -110,5 +119,5 @@ fn footer_button(id: &'static str, svg: &'static [u8], label: &'static str) -> S
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
         })
-        .child(Icon::default().data(svg).size(ui_px(15.)))
+        .child(icon.size(ui_px(15.)))
 }
