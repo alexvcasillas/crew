@@ -293,6 +293,13 @@ impl Workspace {
         sidebar.cards = cards;
         sidebar.badges = badges;
         sidebar.hits = hits;
+        if sidebar
+            .hovered_project
+            .is_some_and(|(p, _)| !sidebar.cards.contains_key(&p))
+        {
+            self.close_project_popover();
+        }
+        let sidebar = &mut self.sidebar;
         if sidebar.selected >= sidebar.hits.len() {
             sidebar.selected = 0;
         }

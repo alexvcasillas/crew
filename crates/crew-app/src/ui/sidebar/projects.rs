@@ -510,7 +510,7 @@ impl Workspace {
                 this.project_card_hovered(id, ix, *hovered, cx);
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.sidebar.hovered_project = None;
+                this.close_project_popover();
                 this.open_place(Place::Project(id), window, cx);
             }))
             .test_support()

@@ -44,6 +44,15 @@ impl Workspace {
         }
     }
 
+    /// Closes the popover now. The pointer may be on it: once it is no
+    /// longer drawn no hover-out comes, so its hovered flag is cleared too.
+    pub(super) fn close_project_popover(&mut self) {
+        let s = &mut self.sidebar;
+        s.hovered_project = None;
+        s.project_popover_hovered = false;
+        s.project_linger = None;
+    }
+
     /// Closes the popover after [`POPOVER_LINGER`], unless the pointer
     /// went into it or onto another card.
     fn close_project_popover_later(&mut self, cx: &mut Context<Self>) {
@@ -336,7 +345,7 @@ impl Workspace {
                     .child(
                         small_button("project-popover-open", "Open overview", false)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sidebar.hovered_project = None;
+                                this.close_project_popover();
                                 this.open_place(Place::Project(project), window, cx);
                             }))
                             .test_support(),
@@ -345,7 +354,7 @@ impl Workspace {
                         bar.child(
                             small_button("project-popover-new-thread", "New thread", true)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.sidebar.hovered_project = None;
+                                    this.close_project_popover();
                                     this.new_thread_in_project(project, window, cx);
                                 }))
                                 .test_support(),
@@ -354,7 +363,7 @@ impl Workspace {
                     .child(
                         small_button("project-popover-terminal", "Terminal", true)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sidebar.hovered_project = None;
+                                this.close_project_popover();
                                 this.open_project_in_terminal(project, window, cx);
                             }))
                             .test_support(),

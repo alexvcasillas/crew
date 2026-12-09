@@ -782,3 +782,31 @@ fn a_stale_peek_does_not_show_for_another_project(cx: &mut TestAppContext) {
         assert!(!ws.has_peek(w.project), "the answer for demo came too late")
     });
 }
+
+#[gpui_kit::test]
+fn the_popover_closes_again_after_one_of_its_buttons_is_clicked(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, _ws) = open(cx, home.path());
+    let card = project_row(w.project);
+    wait_has(cx, window, card.clone());
+    hover(cx, window, card.clone());
+    wait_has(cx, window, "project-popover".into());
+    // The pointer goes into the popover and clicks: it goes away under it.
+    hover(cx, window, "project-popover-open".into());
+    click(cx, window, "project-popover-open");
+    assert!(!has(cx, window, "project-popover"));
+
+    hover(cx, window, card);
+    wait_has(cx, window, "project-popover".into());
+    hover(cx, window, "sidebar-scheduled".into());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(
+        !has(cx, window, "project-popover"),
+        "leaving the card closes it"
+    );
+}
