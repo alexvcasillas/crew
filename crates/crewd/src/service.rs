@@ -547,6 +547,7 @@ impl Service {
                 base,
                 repos,
             } => self.open_pr(thread, title, base, repos).await,
+            Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
             Request::Commit {
                 thread,
                 repo,
@@ -769,7 +770,15 @@ impl Service {
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
             Request::OpenPr { .. } => unreachable!("handled in `handle`"),
-            Request::CleanUp { .. } | Request::SetPrSettings { .. } => Err("not yet".to_string()),
+            Request::CleanUp { .. } => unreachable!("handled in `handle`"),
+            Request::SetPrSettings { settings } => {
+                let mut db = self.db();
+                db.store
+                    .set_auto_cleanup(settings.auto_cleanup)
+                    .map_err(|e| e.to_string())?;
+                self.publish_global(&mut db, ServerMsg::PrSettingsChanged { settings });
+                Ok(serde_json::Value::Null)
+            }
             Request::RunHistory { before, limit } => json(
                 self.db()
                     .store

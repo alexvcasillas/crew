@@ -713,6 +713,14 @@ pub fn fetch(dir: &Path) -> Result<()> {
     git(dir, ["fetch", "-q", "origin"]).map(drop)
 }
 
+/// Fetches the commits of pull request `number` from `origin`. GitHub
+/// keeps them under the pull request's own ref after its branch is
+/// deleted.
+pub fn fetch_pull_head(dir: &Path, number: u64) -> Result<()> {
+    let refname = format!("refs/pull/{number}/head");
+    git(dir, ["fetch", "-q", "origin", refname.as_str()]).map(drop)
+}
+
 /// Whether `ancestor` is `descendant` or one of its ancestors. A sha the
 /// repo doesn't have is an error.
 pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {

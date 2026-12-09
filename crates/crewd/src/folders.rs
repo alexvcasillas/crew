@@ -66,7 +66,7 @@ fn prefix(repo: &str) -> String {
 }
 
 /// Copied files that belong to `repo`, relative to it.
-fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
+pub(crate) fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
     if repo.is_empty() {
         return copied.to_vec();
     }
@@ -833,7 +833,7 @@ impl Service {
 
     /// Removes the chosen repo worktrees of a thread folder, and the
     /// folder once none is left.
-    async fn discard_repos(
+    pub(crate) async fn discard_repos(
         &self,
         thread: ThreadId,
         project: &StoredProject,

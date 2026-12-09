@@ -1,8 +1,8 @@
 //! Pull requests of threads: finding them through a fake `gh`, opening
 //! them, and cleaning up once they are merged.
 
-use crew_core::store::{PrState, ThreadPr, ThreadWorktree};
-use crew_proto::{GhStatus, PrSnapshot};
+use crew_core::store::{Cleanup, PrState, ThreadPr, ThreadWorktree};
+use crew_proto::{CleanUpAnswer, GhStatus, PrSettings, PrSnapshot};
 
 use super::*;
 
@@ -105,11 +105,54 @@ impl World {
 
     /// What the fake gh answers for the thread's branch from now on.
     fn set_pr(&self, number: u64, state: &str, base: &str, sha: &str) {
-        let key = format!("demo__{}", self.wt.branch.replace('/', "_"));
-        let json = format!(
-            r#"[{{"number":{number},"url":"https://github.com/demo/demo/pull/{number}","state":"{state}","baseRefName":"{base}","title":"Fix login","headRefOid":"{sha}"}}]"#
+        set_pr_in(
+            &self.state(),
+            "demo",
+            &self.wt.branch,
+            number,
+            state,
+            base,
+            sha,
         );
-        std::fs::write(self.state().join(format!("{key}.json")), json).unwrap();
+    }
+
+    /// Reads on until crewd tells of the thread's pull request with a
+    /// cleanup, and returns it with everything read meanwhile.
+    async fn settled(&mut self) -> (ThreadPr, Vec<ServerMsg>) {
+        let seen = self
+            .c
+            .until(|m| matches!(m, ServerMsg::ThreadPrChanged { pr } if pr.cleanup.is_some()))
+            .await;
+        match seen.last() {
+            Some(ServerMsg::ThreadPrChanged { pr }) => ((**pr).clone(), seen),
+            _ => unreachable!(),
+        }
+    }
+
+    /// The pull request is seen open, then merged into `base` at `sha`.
+    async fn open_then_merged(&mut self, base: &str, sha: &str) {
+        self.set_pr(7, "OPEN", base, sha);
+        self.check().await;
+        assert_eq!(self.told().await.state, PrState::Open);
+        self.set_pr(7, "MERGED", base, sha);
+    }
+
+    /// Reads on until the thread is told its worktree was removed.
+    async fn noted(&mut self) {
+        self.c
+            .until(|m| {
+                system_notes(std::slice::from_ref(m))
+                    .iter()
+                    .any(|n| n == REMOVED)
+            })
+            .await;
+    }
+
+    fn branches(&self) -> String {
+        git(
+            &self.root,
+            &["branch", "-a", "--list", &format!("*{}", self.wt.branch)],
+        )
     }
 
     fn gh_calls(&self) -> Vec<String> {
@@ -283,6 +326,24 @@ async fn a_hanging_gh_times_out() {
     assert!(w.snapshot().await.prs.is_empty());
 }
 
+/// What the fake gh in `state` answers for `branch` of the repo in
+/// `folder` from now on.
+fn set_pr_in(
+    state: &Path,
+    folder: &str,
+    branch: &str,
+    number: u64,
+    pr_state: &str,
+    base: &str,
+    sha: &str,
+) {
+    let key = format!("{folder}__{}", branch.replace('/', "_"));
+    let json = format!(
+        r#"[{{"number":{number},"url":"https://github.com/demo/{folder}/pull/{number}","state":"{pr_state}","baseRefName":"{base}","title":"Fix login","headRefOid":"{sha}"}}]"#
+    );
+    std::fs::write(state.join(format!("{key}.json")), json).unwrap();
+}
+
 fn created(w: &World) -> String {
     std::fs::read_to_string(w.state().join("created")).unwrap_or_default()
 }
@@ -425,4 +486,369 @@ async fn open_pr_needs_gh_and_something_to_open() {
         .await,
         Err("Write a title.".to_string())
     );
+}
+
+const REMOVED: &str = "PR #7 merged into development · worktree and branch removed";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watched_merge_cleans_up() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert_eq!(pr.state, PrState::Merged);
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    w.noted().await;
+    assert!(!w.wt.path.exists());
+    assert_eq!(w.branches(), "", "the branch and what is remembered of it");
+    assert_eq!(
+        stored_thread(&mut w.c, w.channel, w.thread).await.worktree,
+        None
+    );
+    // GitHub's own branch is not Crew's to delete.
+    assert_eq!(
+        git(&w.origin, &["branch", "--list", &w.wt.branch]),
+        w.wt.branch
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_first_seen_merged_is_left() {
+    let mut w = World::start().await;
+    w.push();
+    w.set_pr(7, "MERGED", "development", &w.head());
+    w.check().await;
+    let pr = w.told().await;
+    assert_eq!(pr.cleanup, None);
+    assert!(w.wt.path.exists());
+
+    let answer: CleanUpAnswer =
+        w.c.ok(Request::CleanUp {
+            thread: w.thread,
+            force: false,
+        })
+        .await;
+    assert_eq!(answer.blocked, None);
+    assert!(!w.wt.path.exists());
+    assert_eq!(w.branches(), "");
+    let (pr, _) = w.settled().await;
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unsaved_work_blocks_the_automatic_cleanup() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    std::fs::write(w.wt.path.join("notes.txt"), "mine\n").unwrap();
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert_eq!(
+        pr.cleanup,
+        Some(Cleanup::Skipped {
+            reason: "1 uncommitted file".into()
+        })
+    );
+    assert!(w.wt.path.join("notes.txt").exists());
+
+    let answer: CleanUpAnswer =
+        w.c.ok(Request::CleanUp {
+            thread: w.thread,
+            force: false,
+        })
+        .await;
+    assert_eq!(answer.blocked.as_deref(), Some("1 uncommitted file"));
+    assert!(w.wt.path.exists());
+
+    let answer: CleanUpAnswer =
+        w.c.ok(Request::CleanUp {
+            thread: w.thread,
+            force: true,
+        })
+        .await;
+    assert_eq!(answer.blocked, None);
+    assert!(!w.wt.path.exists());
+    assert_eq!(w.branches(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ignored_files_do_not_block() {
+    let mut w = World::start().await;
+    std::fs::write(w.wt.path.join(".gitignore"), "build/\n").unwrap();
+    git(&w.wt.path, &["add", "-A"]);
+    git(&w.wt.path, &["commit", "-q", "-m", "ignore build"]);
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    std::fs::create_dir_all(w.wt.path.join("build")).unwrap();
+    std::fs::write(w.wt.path.join("build/out.bin"), "x").unwrap();
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    assert!(!w.wt.path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_local_commits_block() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    std::fs::write(w.wt.path.join("later.txt"), "later\n").unwrap();
+    git(&w.wt.path, &["add", "-A"]);
+    git(&w.wt.path, &["commit", "-q", "-m", "later"]);
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert_eq!(
+        pr.cleanup,
+        Some(Cleanup::Skipped {
+            reason: "commits the PR doesn't have".into()
+        })
+    );
+    assert!(w.wt.path.exists());
+    assert_ne!(w.branches(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_added_on_github_do_not_block() {
+    let mut w = World::start().await;
+    w.push();
+    // Someone else adds a commit to the branch on the remote.
+    let other = w.d.tmp.path().join("other");
+    git(
+        w.d.tmp.path(),
+        &["clone", "-q", w.origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    git(&other, &["checkout", "-q", &w.wt.branch]);
+    std::fs::write(other.join("theirs.txt"), "theirs\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-q", "-m", "update branch"]);
+    git(&other, &["push", "-q"]);
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+    assert_ne!(theirs, w.head());
+
+    w.open_then_merged("development", &theirs).await;
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    assert!(!w.wt.path.exists());
+    assert_eq!(w.branches(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_github_deleted_after_its_own_commits_does_not_block() {
+    let mut w = World::start().await;
+    w.push();
+    // A commit added on GitHub, merged, and the branch deleted there:
+    // only the pull request's own ref still has it.
+    let other = w.d.tmp.path().join("other");
+    git(
+        w.d.tmp.path(),
+        &["clone", "-q", w.origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    git(&other, &["checkout", "-q", &w.wt.branch]);
+    std::fs::write(other.join("theirs.txt"), "theirs\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-q", "-m", "update branch"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+    let head = w.head();
+    w.set_pr(7, "OPEN", "development", &head);
+    w.check().await;
+    w.told().await;
+    git(&w.origin, &["branch", "-q", "-D", &w.wt.branch]);
+    w.set_pr(7, "MERGED", "development", &theirs);
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    assert!(!w.wt.path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_run_postpones_it() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    post(&mut w.c, w.thread, "@Sleeper wait").await;
+    let run = until_run(&mut w.c, w.thread, RunStatus::Working).await;
+    w.check().await;
+    let pr = w.told().await;
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(pr.cleanup, None, "not while Sleeper works there");
+    assert!(w.wt.path.exists());
+
+    w.c.call(Request::StopRun { run: run.id }).await.unwrap();
+    until_run(&mut w.c, w.thread, RunStatus::Stopped).await;
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    assert!(!w.wt.path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setting_off_leaves_it() {
+    let mut w = World::start().await;
+    w.c.call(Request::SetPrSettings {
+        settings: PrSettings {
+            auto_cleanup: false,
+        },
+    })
+    .await
+    .unwrap();
+    let seen =
+        w.c.until(|m| matches!(m, ServerMsg::PrSettingsChanged { .. }))
+            .await;
+    assert!(matches!(
+        seen.last(),
+        Some(ServerMsg::PrSettingsChanged { settings }) if !settings.auto_cleanup
+    ));
+    assert!(!w.snapshot().await.pr_settings.auto_cleanup);
+
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    w.check().await;
+    let pr = w.told().await;
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(pr.cleanup, None);
+    w.check().await;
+    assert!(w.wt.path.exists());
+    assert_ne!(w.branches(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_removed_by_hand_still_loses_its_branch() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    // Discard keeps a branch that has commits.
+    w.c.call(Request::Discard {
+        thread: w.thread,
+        repos: None,
+        delete_branch: false,
+    })
+    .await
+    .unwrap();
+    assert!(!w.wt.path.exists());
+    assert_ne!(w.branches(), "");
+
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    assert_eq!(w.branches(), "");
+    w.noted().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_repo_of_a_folder_is_cleaned_alone() {
+    let scripts = tempfile::tempdir().unwrap();
+    let gh = fake_gh(scripts.path());
+    let state = scripts.path().join("state");
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("crew");
+    let opts = ServeOptions {
+        no_title_runs: true,
+        claude_bin: Some(fake_claude(scripts.path())),
+        crew_mcp_bin: None,
+        gh_bin: Some(gh),
+        ..ServeOptions::default()
+    };
+    let d = Daemon::start_opts(tmp, home, opts).await;
+    let mut c = d.client().await;
+    agents(&mut c).await;
+    let root = platform(d.tmp.path());
+    for repo in ["api", "web"] {
+        let bare = format!("{repo}.git");
+        git(d.tmp.path(), &["init", "-q", "--bare", "-b", "main", &bare]);
+        let origin = d.tmp.path().join(&bare);
+        git(
+            &root.join(repo),
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&root.join(repo), &["push", "-q", "-u", "origin", "main"]);
+    }
+    let (_, channel) = add_project(&mut c, &root, None).await;
+    c.call(Request::SubscribeAll).await.unwrap();
+    let thread = new_thread(&mut c, channel, "Fix login").await;
+    set_edits(
+        scripts.path(),
+        &[("api/a.txt", "api change"), ("web/new.txt", "web file")],
+    );
+    post(&mut c, thread, "@Forge fix it").await;
+    until_run(&mut c, thread, RunStatus::Done).await;
+    let wt = stored_thread(&mut c, channel, thread)
+        .await
+        .worktree
+        .unwrap();
+    let mut heads = Vec::new();
+    for repo in ["api", "web"] {
+        let dir = wt.path.join(repo);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "fix login"]);
+        git(&dir, &["push", "-q", "-u", "origin", &wt.branch]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        set_pr_in(&state, repo, &wt.branch, 7, "OPEN", "development", &head);
+        heads.push(head);
+    }
+    c.call(Request::CheckPrs).await.unwrap();
+    set_pr_in(
+        &state,
+        "api",
+        &wt.branch,
+        7,
+        "MERGED",
+        "development",
+        &heads[0],
+    );
+    c.call(Request::CheckPrs).await.unwrap();
+    let seen = c
+        .until(|m| matches!(m, ServerMsg::ThreadPrChanged { pr } if pr.cleanup.is_some()))
+        .await;
+    let Some(ServerMsg::ThreadPrChanged { pr }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(pr.repo, "api");
+    assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
+    assert!(!wt.path.join("api").exists());
+    assert!(wt.path.join("web").exists(), "web's is still open");
+    let left = stored_thread(&mut c, channel, thread)
+        .await
+        .worktree
+        .unwrap();
+    let repos: Vec<&str> = left.repos.iter().map(|r| r.repo.as_str()).collect();
+    assert_eq!(repos, ["web"]);
+    assert_eq!(
+        git(&root.join("api"), &["branch", "-a", "--list", "*crew/*"]),
+        ""
+    );
+    assert_ne!(
+        git(&root.join("web"), &["branch", "--list", &wt.branch]),
+        ""
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clean_up_needs_a_merged_pr() {
+    let mut w = World::start().await;
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    w.check().await;
+    assert_eq!(
+        w.c.call(Request::CleanUp {
+            thread: w.thread,
+            force: true,
+        })
+        .await,
+        Err("This thread has no merged PR.".to_string())
+    );
+    assert!(w.wt.path.exists());
 }

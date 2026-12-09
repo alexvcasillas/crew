@@ -623,3 +623,32 @@ fn fetch_brings_what_the_remote_got() {
     worktree::fetch(&root).unwrap();
     assert!(worktree::is_ancestor(&root, &ours, &theirs).unwrap());
 }
+
+#[test]
+fn fetch_pull_head_brings_a_pull_request_whose_branch_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    worktree::push_upstream(&dest, "crew/t").unwrap();
+    // Someone else adds a commit; it is merged and the branch deleted,
+    // so only the pull request's own ref still has it.
+    let other = tmp.path().join("other");
+    git(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    git(&other, &["checkout", "-q", "crew/t"]);
+    fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    git(&other, &["commit", "-qam", "theirs"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    git(&origin, &["branch", "-q", "-D", "crew/t"]);
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+    let ours = worktree::head_sha(&dest).unwrap();
+    worktree::fetch(&root).unwrap();
+    assert!(worktree::is_ancestor(&root, &ours, &theirs).is_err());
+    worktree::fetch_pull_head(&root, 7).unwrap();
+    assert!(worktree::is_ancestor(&root, &ours, &theirs).unwrap());
+    assert!(worktree::fetch_pull_head(&root, 8).is_err());
+}

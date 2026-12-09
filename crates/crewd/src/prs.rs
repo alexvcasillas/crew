@@ -2,20 +2,20 @@
 //! a thread's branch has, keeps what it learns in the store and tells
 //! clients when it changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
-use crew_core::store::{PrState, StoredProject, ThreadPr};
+use crew_core::store::{Author, Cleanup, PrState, StoredProject, ThreadPr};
 use crew_core::worktree;
-use crew_proto::{GhStatus, ServerMsg};
+use crew_proto::{CleanUpAnswer, GhStatus, ServerMsg};
 use serde::Deserialize;
 use tokio::task::JoinHandle;
 
-use crate::folders::Work;
+use crate::folders::{Work, copied_in};
 use crate::service::{Reply, Service, blocking, json, log, now_ms};
 
 /// How long one `gh` call may take, unless set otherwise.
@@ -184,6 +184,39 @@ pub(crate) fn pr_body(subjects: &[String]) -> String {
         .join("\n")
 }
 
+/// Why a repo can't be cleaned without losing work, if so.
+pub(crate) fn blocked_reason(unsaved: usize, extra_commits: bool) -> Option<String> {
+    let files = match unsaved {
+        0 => None,
+        1 => Some("1 uncommitted file".to_string()),
+        n => Some(format!("{n} uncommitted files")),
+    };
+    let commits = extra_commits.then(|| "commits the PR doesn't have".to_string());
+    match (files, commits) {
+        (Some(files), Some(commits)) => Some(format!("{files} and {commits}")),
+        (files, commits) => files.or(commits),
+    }
+}
+
+/// Whether the pull request that ended at `head` has every commit up to
+/// `sha`. Looks at `origin` when the repo at `src` can't tell yet. Not
+/// being able to tell counts as no.
+fn pr_has(src: &Path, sha: &str, head: &str, number: u64) -> bool {
+    let has = || matches!(worktree::is_ancestor(src, sha, head), Ok(true));
+    if has() {
+        return true;
+    }
+    if let Err(e) = worktree::fetch(src) {
+        log(format!("couldn't fetch in {}: {e}", src.display()));
+    }
+    if has() {
+        return true;
+    }
+    // GitHub may have deleted the merged branch; the pull request's own
+    // ref still has its commits.
+    worktree::fetch_pull_head(src, number).is_ok() && has()
+}
+
 /// What crewd keeps about `gh` while it runs.
 pub(crate) struct Prs {
     gh: OnceLock<Gh>,
@@ -261,6 +294,17 @@ fn merged_with(
         cleanup: same.and_then(|k| k.cleanup.clone()),
         checked_at: now,
     }
+}
+
+/// Whether `file` is one of the `copied` files, or inside one of them.
+fn is_copied(copied: &[String], file: &str) -> bool {
+    copied.iter().any(|c| {
+        let c = c.trim_end_matches('/');
+        file == c
+            || file
+                .strip_prefix(c)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// Whether a client would show `a` and `b` differently.
@@ -352,6 +396,8 @@ impl Service {
             }
         };
         let now = now_ms();
+        let watched: HashSet<(ThreadId, String)> =
+            targets.iter().map(|t| (t.thread, t.repo.clone())).collect();
         for target in targets {
             let key = (target.thread, target.repo.clone());
             let asked = self.asked().get(&key).copied();
@@ -389,6 +435,7 @@ impl Service {
             );
             self.save_pr(&pr, target.known.as_ref());
         }
+        self.clean_up_merged(&watched).await;
     }
 
     /// Answers `OpenPr`.
@@ -526,6 +573,194 @@ impl Service {
             return Err("Nothing to open a PR for.".into());
         }
         Ok(opened)
+    }
+
+    /// Cleans one repo of a thread whose pull request is merged: its
+    /// worktree, its branch and what is remembered of the branch on
+    /// `origin`. `force` skips the checks for work that would be lost.
+    /// Returns what blocked it, if anything did.
+    pub(crate) async fn clean_up_repo(
+        &self,
+        pr: &ThreadPr,
+        force: bool,
+    ) -> Result<Option<String>, String> {
+        let (project, work) = self.claim_work(pr.thread, |name| format!("Stop {name} first."))?;
+        let result = self.clean_up_held(pr, &project, &work, force).await;
+        self.after_change(pr.thread, &project, &work);
+        self.thread_overview_stale(pr.thread);
+        result
+    }
+
+    /// [`Service::clean_up_repo`] for a thread the caller holds.
+    async fn clean_up_held(
+        &self,
+        pr: &ThreadPr,
+        project: &StoredProject,
+        work: &Work,
+        force: bool,
+    ) -> Result<Option<String>, String> {
+        let src = match pr.repo.as_str() {
+            "" => project.root.clone(),
+            repo => project.root.join(repo),
+        };
+        // The thread's worktree of this repo, while it is still on the
+        // pull request's branch.
+        let held = match work {
+            Work::Copy(wt) if wt.branch == pr.branch => {
+                let has_repo = match wt.repos.is_empty() {
+                    true => pr.repo.is_empty(),
+                    false => wt.repos.iter().any(|r| r.repo == pr.repo),
+                };
+                has_repo.then_some(wt)
+            }
+            _ => None,
+        };
+        if !force {
+            let dir = held.map(|wt| wt.path.join(&pr.repo));
+            let copied = copied_in(&project.copy_files, &pr.repo);
+            let (src, branch, head, number) = (
+                src.clone(),
+                pr.branch.clone(),
+                pr.head_sha.clone(),
+                pr.number,
+            );
+            let reason = blocking(move || {
+                let unsaved = match dir.filter(|d| d.exists()) {
+                    Some(dir) => worktree::unsaved_files(&dir)?
+                        .into_iter()
+                        .filter(|f| !is_copied(&copied, f))
+                        .count(),
+                    None => 0,
+                };
+                let extra = match worktree::branch_sha(&src, &branch)? {
+                    Some(sha) if sha != head => !pr_has(&src, &sha, &head, number),
+                    _ => false,
+                };
+                Ok::<_, worktree::WorktreeError>(blocked_reason(unsaved, extra))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if reason.is_some() {
+                return Ok(reason);
+            }
+        }
+        match held {
+            Some(wt) if wt.repos.is_empty() => {
+                self.discard_claimed(pr.thread, wt.clone(), true).await?;
+            }
+            Some(wt) => {
+                let repos = Some(vec![pr.repo.clone()]);
+                self.discard_repos(pr.thread, project, wt, repos, true)
+                    .await?;
+            }
+            None => {}
+        }
+        let branch = pr.branch.clone();
+        blocking(move || worktree::delete_branch_and_tracking(&src, &branch))
+            .await
+            .map_err(|e| e.to_string())?;
+        let done = ThreadPr {
+            cleanup: Some(Cleanup::Done { at: now_ms() }),
+            ..pr.clone()
+        };
+        self.save_pr(&done, Some(pr));
+        let body = format!(
+            "PR #{} merged into {} · worktree and branch removed",
+            pr.number, pr.base
+        );
+        let mut db = self.db();
+        if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
+            log(format!(
+                "couldn't tell thread {} of its cleanup: {e}",
+                pr.thread
+            ));
+        }
+        Ok(None)
+    }
+
+    /// Answers `CleanUp`: every merged, not yet cleaned repo of the
+    /// thread.
+    pub(crate) async fn clean_up(&self, thread: ThreadId, force: bool) -> Reply {
+        let merged: Vec<ThreadPr> = self
+            .db()
+            .store
+            .thread_prs_of(thread)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|pr| pr.state == PrState::Merged)
+            .filter(|pr| !matches!(pr.cleanup, Some(Cleanup::Done { .. })))
+            .collect();
+        if merged.is_empty() {
+            return Err("This thread has no merged PR.".into());
+        }
+        let mut blocked = Vec::new();
+        for pr in merged {
+            let Some(reason) = self.clean_up_repo(&pr, force).await? else {
+                continue;
+            };
+            let skipped = ThreadPr {
+                cleanup: Some(Cleanup::Skipped {
+                    reason: reason.clone(),
+                }),
+                ..pr.clone()
+            };
+            self.save_pr(&skipped, Some(&pr));
+            blocked.push(match pr.repo.as_str() {
+                "" => reason,
+                repo => format!("{repo}: {reason}"),
+            });
+        }
+        json(CleanUpAnswer {
+            blocked: (!blocked.is_empty()).then(|| blocked.join("; ")),
+        })
+    }
+
+    /// Cleans up after every merge crewd watched happen that still
+    /// waits, among `watched`, unless that is turned off. One whose
+    /// thread is busy waits for the next round; one that would lose work
+    /// is left for the user.
+    async fn clean_up_merged(&self, watched: &HashSet<(ThreadId, String)>) {
+        let waiting: Vec<ThreadPr> = {
+            let db = self.db();
+            // Not knowing the setting is not a yes.
+            if !db.store.auto_cleanup().unwrap_or(false) {
+                return;
+            }
+            match db.store.thread_prs() {
+                Ok(prs) => prs,
+                Err(e) => {
+                    log(format!("couldn't list pull requests: {e}"));
+                    return;
+                }
+            }
+        };
+        let waiting = waiting
+            .into_iter()
+            .filter(|pr| pr.state == PrState::Merged && pr.seen_open && pr.cleanup.is_none())
+            .filter(|pr| watched.contains(&(pr.thread, pr.repo.clone())));
+        for pr in waiting {
+            let Ok((project, work)) =
+                self.claim_work(pr.thread, |name| format!("Stop {name} first."))
+            else {
+                continue;
+            };
+            let result = self.clean_up_held(&pr, &project, &work, false).await;
+            self.after_change(pr.thread, &project, &work);
+            self.thread_overview_stale(pr.thread);
+            let reason = match result {
+                Ok(None) => continue,
+                Ok(Some(reason)) => reason,
+                Err(e) => {
+                    log(format!("couldn't clean up PR #{}: {e}", pr.number));
+                    e
+                }
+            };
+            let skipped = ThreadPr {
+                cleanup: Some(Cleanup::Skipped { reason }),
+                ..pr.clone()
+            };
+            self.save_pr(&skipped, Some(&pr));
+        }
     }
 
     fn asked(&self) -> std::sync::MutexGuard<'_, HashMap<(ThreadId, String), i64>> {
@@ -691,6 +926,23 @@ mod tests {
     fn pr_body_lists_commits() {
         assert_eq!(pr_body(&["one".into(), "two".into()]), "- one\n- two");
         assert_eq!(pr_body(&[]), "");
+    }
+
+    #[test]
+    fn blocked_reason_words() {
+        assert_eq!(blocked_reason(0, false), None);
+        assert_eq!(
+            blocked_reason(1, false).as_deref(),
+            Some("1 uncommitted file")
+        );
+        assert_eq!(
+            blocked_reason(0, true).as_deref(),
+            Some("commits the PR doesn't have")
+        );
+        assert_eq!(
+            blocked_reason(2, true).as_deref(),
+            Some("2 uncommitted files and commits the PR doesn't have")
+        );
     }
 
     #[test]
