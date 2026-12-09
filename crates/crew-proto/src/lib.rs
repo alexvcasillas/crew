@@ -1648,6 +1648,7 @@ mod tests {
         let pr = ThreadPr {
             thread,
             repo: String::new(),
+            branch: "crew/fix-it".into(),
             number: 42,
             url: "https://github.com/a/b/pull/42".into(),
             state: PrState::Merged,

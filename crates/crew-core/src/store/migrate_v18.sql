@@ -2,6 +2,7 @@
 CREATE TABLE thread_prs (
     thread_id TEXT NOT NULL REFERENCES threads(id),
     repo TEXT NOT NULL DEFAULT '',
+    branch TEXT NOT NULL,
     number INTEGER NOT NULL,
     url TEXT NOT NULL,
     state TEXT NOT NULL,

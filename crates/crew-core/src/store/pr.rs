@@ -33,6 +33,8 @@ pub struct ThreadPr {
     /// repo.
     #[serde(default)]
     pub repo: String,
+    /// The thread's branch it was opened from.
+    pub branch: String,
     pub number: u64,
     pub url: String,
     pub state: PrState,
@@ -50,8 +52,7 @@ pub struct ThreadPr {
     pub checked_at: i64,
 }
 
-const COLUMNS: &str =
-    "thread_id, repo, number, url, state, base, title, head_sha, seen_open, cleanup, checked_at";
+const COLUMNS: &str = "thread_id, repo, number, url, state, base, title, head_sha, seen_open, cleanup, checked_at, branch";
 
 fn read(row: &Row) -> rusqlite::Result<(ThreadPr, String, Option<String>)> {
     let pr = ThreadPr {
@@ -66,6 +67,7 @@ fn read(row: &Row) -> rusqlite::Result<(ThreadPr, String, Option<String>)> {
         seen_open: row.get(8)?,
         cleanup: None,
         checked_at: row.get(10)?,
+        branch: row.get(11)?,
     };
     Ok((pr, row.get(4)?, row.get(9)?))
 }
@@ -84,12 +86,12 @@ impl Store {
         self.conn.execute(
             &format!(
                 "INSERT INTO thread_prs ({COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(thread_id, repo) DO UPDATE SET
                      number = excluded.number, url = excluded.url, state = excluded.state,
                      base = excluded.base, title = excluded.title, head_sha = excluded.head_sha,
                      seen_open = excluded.seen_open, cleanup = excluded.cleanup,
-                     checked_at = excluded.checked_at"
+                     checked_at = excluded.checked_at, branch = excluded.branch"
             ),
             params![
                 pr.thread.0.to_string(),
@@ -103,6 +105,7 @@ impl Store {
                 pr.seen_open,
                 cleanup,
                 pr.checked_at,
+                pr.branch,
             ],
         )?;
         Ok(())

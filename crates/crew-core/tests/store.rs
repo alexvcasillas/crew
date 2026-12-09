@@ -2588,6 +2588,7 @@ fn pr(thread: crew_core::ids::ThreadId, number: u64) -> crew_core::store::Thread
     crew_core::store::ThreadPr {
         thread,
         repo: String::new(),
+        branch: "crew/fix-it".into(),
         number,
         url: format!("https://github.com/a/b/pull/{number}"),
         state: crew_core::store::PrState::Open,
