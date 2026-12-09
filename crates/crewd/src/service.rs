@@ -170,6 +170,8 @@ struct Inner {
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     /// The skills a Claude Code run's init line listed, by project.
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
+    /// What crewd keeps about pull requests and `gh`.
+    prs: crate::prs::Prs,
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
     /// The time scheduled jobs go by. Tests set it.
@@ -282,6 +284,7 @@ impl Service {
             claude_home: OnceLock::new(),
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
+            prs: crate::prs::Prs::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
         }))
@@ -416,6 +419,10 @@ impl Service {
         )
     }
 
+    pub(crate) fn pr_state(&self) -> &crate::prs::Prs {
+        &self.0.prs
+    }
+
     /// Makes each change count take `delay` longer, for tests.
     pub fn set_count_delay(&self, delay: Duration) {
         let ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
@@ -530,6 +537,10 @@ impl Service {
         self.refuse_removed(&req)?;
         match req {
             Request::ThreadDiff { thread } => self.thread_changes(thread).await,
+            Request::CheckPrs => {
+                self.check_prs(true).await;
+                Ok(serde_json::Value::Null)
+            }
             Request::Commit {
                 thread,
                 repo,
@@ -750,10 +761,10 @@ impl Service {
                 self.publish_global(&mut db, ServerMsg::TitleSettingsChanged { titles });
                 Ok(serde_json::Value::Null)
             }
-            Request::CheckPrs
-            | Request::OpenPr { .. }
-            | Request::CleanUp { .. }
-            | Request::SetPrSettings { .. } => Err("not yet".to_string()),
+            Request::CheckPrs => unreachable!("handled in `handle`"),
+            Request::OpenPr { .. } | Request::CleanUp { .. } | Request::SetPrSettings { .. } => {
+                Err("not yet".to_string())
+            }
             Request::RunHistory { before, limit } => json(
                 self.db()
                     .store
@@ -1514,7 +1525,7 @@ impl Service {
                 pr_settings: crew_proto::PrSettings {
                     auto_cleanup: db.store.auto_cleanup()?,
                 },
-                gh: crew_proto::GhStatus::Unknown,
+                gh: self.gh_status(),
             }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,

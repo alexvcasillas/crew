@@ -9,6 +9,7 @@ mod overview;
 mod peer;
 mod power;
 mod profile;
+mod prs;
 pub mod runner;
 mod runtimes;
 mod search;

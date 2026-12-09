@@ -152,14 +152,19 @@ impl Daemon {
 
     /// Starts crewd on `home`, inside `tmp`.
     async fn start_in(tmp: TempDir, home: PathBuf, claude_bin: PathBuf) -> Daemon {
+        let opts = ServeOptions {
+            no_title_runs: true,
+            claude_bin: Some(claude_bin),
+            crew_mcp_bin: None,
+            ..ServeOptions::default()
+        };
+        Self::start_opts(tmp, home, opts).await
+    }
+
+    /// Starts crewd on `home`, inside `tmp`, with `opts`.
+    async fn start_opts(tmp: TempDir, home: PathBuf, opts: ServeOptions) -> Daemon {
         let path = home.clone();
         tokio::spawn(async move {
-            let opts = ServeOptions {
-                no_title_runs: true,
-                claude_bin: Some(claude_bin),
-                crew_mcp_bin: None,
-                ..ServeOptions::default()
-            };
             if let Err(e) = serve(&path, opts).await {
                 panic!("serve failed: {e:#}");
             }
@@ -1461,3 +1466,6 @@ async fn existing_projects_learn_their_kind_on_start() {
     };
     assert_eq!(project.work_mode, WorkMode::OwnCopy);
 }
+
+#[path = "folders/prs.rs"]
+mod prs;

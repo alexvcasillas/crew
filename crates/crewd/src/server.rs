@@ -64,6 +64,10 @@ pub struct ServeOptions {
     /// For tests only: never generate thread titles, whatever the setting
     /// says, so the fake CLIs see only the runs a test starts.
     pub no_title_runs: bool,
+    /// Overrides GitHub's `gh`, which crewd asks about pull requests.
+    pub gh_bin: Option<PathBuf>,
+    /// How long one `gh` call may take. `None` is 20 seconds.
+    pub gh_timeout: Option<Duration>,
 }
 
 /// Claude Code's home: `CREW_CLAUDE_HOME`, else `CLAUDE_CONFIG_DIR` (where
@@ -94,6 +98,8 @@ impl Default for ServeOptions {
             count_delay: Duration::ZERO,
             claude_home: None,
             no_title_runs: false,
+            gh_bin: None,
+            gh_timeout: None,
         }
     }
 }
@@ -200,6 +206,7 @@ pub async fn serve_until(
         opts.notice_buffer,
     );
     service.set_count_delay(opts.count_delay);
+    service.set_gh(opts.gh_bin, opts.gh_timeout);
     // Folders may have gained or lost repos while crewd was off. Walking
     // them can take a while, so it runs beside serving; clients hear of
     // each change.
@@ -209,6 +216,7 @@ pub async fn serve_until(
     let sweeper = service.sweep_blocked();
     let jobs = service.run_jobs();
     let pruner = service.prune_quiet();
+    let prs = service.watch_prs();
     let (stop_terminal, terminal_stopped) = tokio::sync::oneshot::channel();
     if let Some(home) = &opts.claude_home {
         service.set_claude_home(home.clone());
@@ -242,6 +250,7 @@ pub async fn serve_until(
     sweeper.abort();
     jobs.abort();
     pruner.abort();
+    prs.abort();
     drop(listener);
     // We still hold the lock, so the socket is ours to remove.
     if let Err(e) = std::fs::remove_file(&sock) {
