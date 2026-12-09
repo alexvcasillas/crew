@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compile Crew's app icon, Formation: three shapes moving together, a blue
-# lead and two green followers. The source is an Icon Composer icon,
+# lead and two green followers, traced from the chosen concept. The source
+# is an Icon Composer icon,
 # crates/crew-app/assets/AppIcon.icon: one layer (Assets/formation.svg)
 # on a near-black fill. macOS draws the rounded tile and its lighting, so
 # the icon sits in the Dock like Apple's own instead of in a grey frame.
