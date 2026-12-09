@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
 use crew_proto::Request;
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{answer_of, ask_permission};
 use super::settings::Page;
@@ -139,7 +140,7 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
 
     press(cx, window, "cmd-2");
     assert!(has(cx, window, "running"));
-    assert!(!has(cx, window, "sidebar"), "the view replaces the body");
+    assert!(has(cx, window, "sidebar"), "the sidebar stays beside it");
     wait_label(cx, window, "running-group-working".into(), "WORKING · 2");
     assert!(!has(cx, window, "running-group-needs"));
     assert!(!has(cx, window, "running-group-queued"));
@@ -702,4 +703,49 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
             .is_some_and(|l| l.starts_with("Couldn't load history. "))
     });
     assert!(!has(cx, window, "history-empty"));
+}
+
+fn is_selected(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).and_then(|e| e.selected()) == Some(true)
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn running_now_sits_beside_the_sidebar(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, _ws) = open(cx, home.path());
+    let channel_row = super::sidebar::row_probe::row_of(w.channel);
+    wait_until(cx, "the sidebar", |cx| has(cx, window, channel_row.clone()));
+
+    press(cx, window, "cmd-2");
+    assert!(has(cx, window, "running"));
+    assert!(has(cx, window, "sidebar"), "the sidebar stays");
+    assert!(is_selected(cx, window, "sidebar-footer-running"));
+
+    // Its footer button again keeps it open.
+    click(cx, window, "sidebar-footer-running");
+    assert!(has(cx, window, "running"));
+
+    // Any sidebar row is the way out.
+    click(cx, window, channel_row.clone());
+    assert!(!has(cx, window, "running"));
+    assert!(has(cx, window, "channel-view"));
+    assert!(!is_selected(cx, window, "sidebar-footer-running"));
+
+    press(cx, window, "cmd-2");
+    click(cx, window, "sidebar-scheduled");
+    assert!(!has(cx, window, "running"));
+
+    // The threads form too.
+    click(cx, window, "sidebar-switch");
+    press(cx, window, "cmd-2");
+    assert!(has(cx, window, "running"));
+    assert!(has(cx, window, "sidebar"));
+    assert!(is_selected(cx, window, "sidebar-footer-running"));
 }

@@ -950,6 +950,7 @@ impl Workspace {
         self.close_thread(cx);
         self.page = None;
         self.scheduled = None;
+        self.running = None;
         self.nav.drafting = false;
         self.look_at(Some(channel));
         if self.recents.visited_channel(channel) {
@@ -976,6 +977,7 @@ impl Workspace {
         self.stash_draft(cx);
         self.page = None;
         self.scheduled = None;
+        self.running = None;
         self.nav
             .thread_viewed
             .insert(thread, super::common::now_ms());
@@ -1217,6 +1219,7 @@ impl Workspace {
         self.close_thread(cx);
         self.page = None;
         self.scheduled = None;
+        self.running = None;
         self.nav.drafting = false;
         self.look_at(None);
         self.sync(cx);

@@ -623,12 +623,12 @@ impl Workspace {
         Some((left, right))
     }
 
-    /// Running now in place of the body row.
+    /// Running now beside the sidebar.
     pub(super) fn render_running(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.running else {
             return div().into_any_element();
         };
-        div()
+        let page = div()
             .id("running")
             .key_context(RUNNING_CONTEXT)
             .track_focus(&view.focus)
@@ -637,10 +637,18 @@ impl Workspace {
             }))
             .flex()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             .child(self.render_running_nav(view, cx))
             .child(self.render_running_main(view, cx))
-            .test_support()
+            .test_support();
+        // Beside the sidebar, as Scheduled is: any row there leads out.
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.render_sidebar(cx))
+            .child(page)
             .into_any_element()
     }
 

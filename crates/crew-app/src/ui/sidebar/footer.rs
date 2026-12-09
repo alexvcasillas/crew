@@ -2,6 +2,7 @@
 //! and the palette's shortcut.
 
 use gpui_kit::component::{Icon, IconName};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::settings::Page;
@@ -19,6 +20,7 @@ impl Workspace {
     /// shortcut.
     pub(super) fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.state().working_runs().len();
+        let open = self.running.is_some();
         let label = format!("Running now, {running} running");
         div()
             .flex()
@@ -54,9 +56,15 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(scale::text(12.))
                     .font_weight(weight(FontWeight::MEDIUM))
-                    .text_color(color("text-secondary"))
+                    .text_color(color(if open {
+                        "text-primary"
+                    } else {
+                        "text-secondary"
+                    }))
+                    .when(open, |b| b.bg(color("surface-300")))
                     .hover(|b| b.bg(color("surface-300")))
                     .aria_label(label)
+                    .aria_selected(open)
                     .tooltip(|window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("Running now").build(window, cx)
                     })
