@@ -6,6 +6,7 @@
 
 mod filter;
 mod footer;
+mod project_card;
 mod projects;
 mod summaries;
 mod switcher;

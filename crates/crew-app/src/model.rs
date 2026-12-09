@@ -1155,13 +1155,13 @@ fn sorted<'a, T, K: Ord>(items: impl Iterator<Item = &'a T>, key: impl Fn(&T) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
     use crew_core::store::ApprovalKind;
     use std::path::PathBuf;
 
-    fn project(created_at: i64) -> StoredProject {
+    pub(crate) fn project(created_at: i64) -> StoredProject {
         StoredProject {
             id: ProjectId::new(),
             name: "demo".into(),
@@ -1176,7 +1176,7 @@ mod tests {
         }
     }
 
-    fn channel(project: ProjectId) -> StoredChannel {
+    pub(crate) fn channel(project: ProjectId) -> StoredChannel {
         StoredChannel {
             id: ChannelId::new(),
             project,
@@ -1188,7 +1188,7 @@ mod tests {
         }
     }
 
-    fn thread(channel: ChannelId, title: &str, created_at: i64) -> StoredThread {
+    pub(crate) fn thread(channel: ChannelId, title: &str, created_at: i64) -> StoredThread {
         StoredThread {
             id: ThreadId::new(),
             channel,
