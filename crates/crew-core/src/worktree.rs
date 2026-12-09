@@ -3,8 +3,8 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -705,12 +705,12 @@ pub fn has_upstream(dir: &Path, branch: &str) -> bool {
 
 /// Pushes `branch` to `origin` and sets it as its upstream.
 pub fn push_upstream(dir: &Path, branch: &str) -> Result<()> {
-    git(dir, ["push", "-q", "-u", "origin", branch]).map(drop)
+    remote(dir, ["push", "-q", "-u", "origin", branch]).map(drop)
 }
 
 /// Fetches from `origin`.
 pub fn fetch(dir: &Path) -> Result<()> {
-    git(dir, ["fetch", "-q", "origin"]).map(drop)
+    remote(dir, ["fetch", "-q", "origin"]).map(drop)
 }
 
 /// Fetches the commits of pull request `number` from `origin`. GitHub
@@ -718,7 +718,7 @@ pub fn fetch(dir: &Path) -> Result<()> {
 /// deleted.
 pub fn fetch_pull_head(dir: &Path, number: u64) -> Result<()> {
     let refname = format!("refs/pull/{number}/head");
-    git(dir, ["fetch", "-q", "origin", refname.as_str()]).map(drop)
+    remote(dir, ["fetch", "-q", "origin", refname.as_str()]).map(drop)
 }
 
 /// Whether `ancestor` is `descendant` or one of its ancestors. A sha the
@@ -805,6 +805,52 @@ where
     run(command(dir), args)
 }
 
+/// How long a git command that talks to a remote may take.
+const REMOTE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Runs a git command that talks to a remote. It never asks for a
+/// password, and is given up on after [`REMOTE_LIMIT`]: a remote that
+/// doesn't answer must not hold up whoever waits for this.
+fn remote<I, S>(dir: &Path, args: I) -> Result<String>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command(dir);
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    run_within(cmd, args, REMOTE_LIMIT)
+}
+
+/// [`run`], killing the command once it has taken `limit`. Only for
+/// commands that print little: their output is read once they end.
+fn run_within<I, S>(mut cmd: Command, args: I, limit: Duration) -> Result<String>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
+    let mut child = cmd
+        .args(args.clone())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let said = format!("gave up after {limit:?}");
+            return Err(git_error(args, said.as_bytes()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(git_error(args, &out.stderr));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn run<I, S>(mut cmd: Command, args: I) -> Result<String>
 where
     I: IntoIterator<Item = S> + Clone,
@@ -875,5 +921,25 @@ impl TempIndex {
 impl Drop for TempIndex {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{command, run_within};
+
+    #[test]
+    fn a_git_that_hangs_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let hang = ["-c", "alias.hang=!sleep 20", "hang"];
+        let err = run_within(command(dir.path()), hang, Duration::from_millis(300)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(err.to_string().contains("gave up"), "{err}");
+        // One that answers in time is read as usual.
+        let out = run_within(command(dir.path()), ["version"], Duration::from_secs(20)).unwrap();
+        assert!(out.starts_with("git version"), "{out}");
     }
 }

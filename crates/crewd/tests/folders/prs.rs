@@ -21,6 +21,7 @@ struct World {
     scripts: TempDir,
     root: PathBuf,
     origin: PathBuf,
+    project: ProjectId,
     channel: ChannelId,
     thread: ThreadId,
     wt: ThreadWorktree,
@@ -64,7 +65,7 @@ impl World {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
         git(&root, &["push", "-q", "-u", "origin", "main"]);
-        let (_project, channel) = add_project(&mut c, &root, None).await;
+        let (project, channel) = add_project(&mut c, &root, None).await;
         c.call(Request::SubscribeAll).await.unwrap();
         let thread = new_thread(&mut c, channel, "fix login").await;
         set_edits(scripts.path(), &[("fix.txt", "fixed")]);
@@ -82,6 +83,7 @@ impl World {
             scripts,
             root,
             origin,
+            project,
             channel,
             thread,
             wt,
@@ -142,6 +144,20 @@ impl World {
             &self.root,
             &["branch", "-a", "--list", &format!("*{}", self.wt.branch)],
         )
+    }
+
+    /// How many times gh was asked for a branch's pull requests.
+    fn lists(&self) -> usize {
+        self.gh_calls()
+            .iter()
+            .filter(|c| c.starts_with("pr list"))
+            .count()
+    }
+
+    /// What the fake gh answers for the thread's branch, as written.
+    fn set_listed(&self, json: &str) {
+        let key = format!("demo__{}", self.wt.branch.replace('/', "_"));
+        std::fs::write(self.state().join(format!("{key}.json")), json).unwrap();
     }
 
     fn gh_calls(&self) -> Vec<String> {
@@ -935,4 +951,200 @@ async fn gh_is_left_alone_until_there_is_something_to_ask() {
     let w = World::start().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(w.gh_calls(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_check_does_not_hold_the_connection() {
+    let mut w = World::start().await;
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    std::fs::write(w.state().join("delay"), "20").unwrap();
+    let check = w.c.send(Request::CheckPrs).await;
+    // Anything else on the connection is answered meanwhile.
+    let settings = PrSettings { auto_cleanup: true };
+    w.c.call(Request::SetPrSettings { settings }).await.unwrap();
+    let answered =
+        w.c.pending
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Response { id, .. } if *id == check));
+    assert!(!answered, "the check was answered first");
+    w.c.response(check).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_that_is_not_this_threads_is_ignored() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    let listed = |extra: &str| {
+        format!(
+            r#"[{{"number":3,"url":"https://github.com/demo/demo/pull/3","state":"MERGED","baseRefName":"main","title":"Old","headRefOid":"{head}",{extra}}}]"#
+        )
+    };
+    // An older branch of the same name, merged before this thread was.
+    w.set_listed(&listed(r#""createdAt":"2020-01-01T00:00:00Z""#));
+    w.check().await;
+    assert!(w.snapshot().await.prs.is_empty());
+    // A fork's branch of the same name.
+    w.set_listed(&listed(r#""isCrossRepository":true"#));
+    w.check().await;
+    assert!(w.snapshot().await.prs.is_empty());
+    assert_eq!(w.lists(), 2);
+
+    // Its own, opened after the thread was.
+    let soon = chrono::Utc::now() + chrono::Duration::minutes(1);
+    let own = format!(
+        r#""isCrossRepository":false,"createdAt":"{}""#,
+        soon.to_rfc3339()
+    );
+    w.set_listed(&listed(&own));
+    w.check().await;
+    assert_eq!(w.told().await.number, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merged_pr_is_only_asked_about_again_once_its_branch_moves() {
+    let mut w = World::start().await;
+    w.push();
+    w.set_pr(7, "MERGED", "main", &w.head());
+    w.check().await;
+    assert_eq!(w.told().await.state, PrState::Merged);
+    assert_eq!(w.lists(), 1);
+    w.check().await;
+    w.check().await;
+    assert_eq!(w.lists(), 1, "nothing changed");
+
+    std::fs::write(w.wt.path.join("more.txt"), "more\n").unwrap();
+    git(&w.wt.path, &["add", "-A"]);
+    git(&w.wt.path, &["commit", "-q", "-m", "more"]);
+    w.check().await;
+    assert_eq!(w.lists(), 2, "the branch moved");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_project_is_left_alone() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    let lists = w.lists();
+    w.c.call(Request::RemoveProject { project: w.project })
+        .await
+        .unwrap();
+    w.check().await;
+    assert_eq!(w.lists(), lists, "not asked about");
+    assert_ne!(w.branches(), "", "nothing removed");
+    let pr = &w.snapshot().await.prs;
+    assert!(pr.iter().all(|pr| pr.cleanup.is_none()), "{pr:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_on_a_detached_head_block() {
+    let mut w = World::start().await;
+    w.push();
+    let head = w.head();
+    w.open_then_merged("development", &head).await;
+    // The agent left the branch and committed: only the worktree's HEAD
+    // has it.
+    git(&w.wt.path, &["checkout", "-q", "--detach"]);
+    std::fs::write(w.wt.path.join("late.txt"), "late\n").unwrap();
+    git(&w.wt.path, &["add", "-A"]);
+    git(&w.wt.path, &["commit", "-q", "-m", "late"]);
+    w.check().await;
+    let (pr, _) = w.settled().await;
+    assert_eq!(
+        pr.cleanup,
+        Some(Cleanup::Skipped {
+            reason: "commits the PR doesn't have".into()
+        })
+    );
+    assert!(w.wt.path.join("late.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_outside_the_repos_block_the_last_cleanup() {
+    let Folder {
+        d: _d,
+        mut c,
+        scripts,
+        root: _root,
+        channel,
+        thread,
+    } = folder().await;
+    let state = scripts.path().join("state");
+    set_edits(
+        scripts.path(),
+        &[("api/a.txt", "api change"), ("web/new.txt", "web file")],
+    );
+    post(&mut c, thread, "@Forge fix it").await;
+    until_run(&mut c, thread, RunStatus::Done).await;
+    let wt = stored_thread(&mut c, channel, thread)
+        .await
+        .worktree
+        .unwrap();
+    let mut heads = Vec::new();
+    for repo in ["api", "web"] {
+        let dir = wt.path.join(repo);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "fix login"]);
+        git(&dir, &["push", "-q", "-u", "origin", &wt.branch]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        set_pr_in(&state, repo, &wt.branch, 7, "OPEN", "development", &head);
+        heads.push(head);
+    }
+    c.call(Request::CheckPrs).await.unwrap();
+    // The agent's notes, in no repo.
+    std::fs::write(wt.path.join("PLAN.md"), "the plan\n").unwrap();
+    for (repo, head) in ["api", "web"].iter().zip(&heads) {
+        set_pr_in(&state, repo, &wt.branch, 7, "MERGED", "development", head);
+    }
+    c.call(Request::CheckPrs).await.unwrap();
+    let mut cleanups = Vec::new();
+    while cleanups.len() < 2 {
+        let seen = c
+            .until(|m| matches!(m, ServerMsg::ThreadPrChanged { pr } if pr.cleanup.is_some()))
+            .await;
+        let Some(ServerMsg::ThreadPrChanged { pr }) = seen.last() else {
+            unreachable!()
+        };
+        cleanups.push(pr.cleanup.clone().unwrap());
+    }
+    // The first repo goes; the last would take the folder with it.
+    assert!(matches!(cleanups[0], Cleanup::Done { .. }), "{cleanups:?}");
+    assert_eq!(
+        cleanups[1],
+        Cleanup::Skipped {
+            reason: "1 file outside the repos".into()
+        }
+    );
+    assert!(wt.path.join("PLAN.md").exists());
+
+    // Asked for by hand, it says the same, and goes once confirmed.
+    let answer: CleanUpAnswer = serde_json::from_value(
+        c.call(Request::CleanUp {
+            thread,
+            force: false,
+        })
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        answer
+            .blocked
+            .as_deref()
+            .map(|b| b.contains("1 file outside the repos")),
+        Some(true)
+    );
+    let answer: CleanUpAnswer = serde_json::from_value(
+        c.call(Request::CleanUp {
+            thread,
+            force: true,
+        })
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer.blocked, None);
+    assert!(!wt.path.exists());
 }

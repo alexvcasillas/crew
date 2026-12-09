@@ -69,13 +69,30 @@ struct Listed {
     base_ref_name: String,
     title: String,
     head_ref_oid: String,
+    /// From a fork: a branch of the same name that isn't this repo's.
+    #[serde(default)]
+    is_cross_repository: bool,
+    #[serde(default)]
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// The newest of the pull requests `gh pr list --json` printed.
-fn newest(json: &[u8]) -> Result<Option<GhPr>, GhError> {
+/// How much later than GitHub's this Mac's clock may be.
+const CLOCK_SLACK_MS: i64 = 600_000;
+
+/// The newest of the pull requests `gh pr list --json` printed that can
+/// be the thread's own: from this repo, and not opened before `since`
+/// (Unix ms), when the thread was made. A branch name comes back once
+/// its thread is cleaned up, and the old pull request is not the new
+/// thread's.
+fn newest(json: &[u8], since: i64) -> Result<Option<GhPr>, GhError> {
     let listed: Vec<Listed> =
         serde_json::from_slice(json).map_err(|e| GhError::Failed(e.to_string()))?;
-    Ok(listed.into_iter().max_by_key(|l| l.number).map(|l| GhPr {
+    let own = listed.into_iter().filter(|l| {
+        !l.is_cross_repository
+            && l.created_at
+                .is_none_or(|at| at.timestamp_millis() >= since - CLOCK_SLACK_MS)
+    });
+    Ok(own.max_by_key(|l| l.number).map(|l| GhPr {
         number: l.number,
         url: l.url,
         state: match l.state.as_str() {
@@ -135,8 +152,14 @@ impl Gh {
         }
     }
 
-    /// The newest pull request from `branch` in the repo at `repo`.
-    pub(crate) async fn find(&self, repo: &Path, branch: &str) -> Result<Option<GhPr>, GhError> {
+    /// The newest pull request from `branch` in the repo at `repo` that
+    /// was opened since `since` (Unix ms).
+    pub(crate) async fn find(
+        &self,
+        repo: &Path,
+        branch: &str,
+        since: i64,
+    ) -> Result<Option<GhPr>, GhError> {
         let out = self
             .run(
                 Some(repo),
@@ -148,11 +171,11 @@ impl Gh {
                     "--state",
                     "all",
                     "--json",
-                    "number,url,state,baseRefName,title,headRefOid",
+                    "number,url,state,baseRefName,title,headRefOid,isCrossRepository,createdAt",
                 ],
             )
             .await?;
-        newest(&out)
+        newest(&out, since)
     }
 
     /// Opens a pull request from `branch` into `base` in the repo at
@@ -186,17 +209,44 @@ pub(crate) fn pr_body(subjects: &[String]) -> String {
 }
 
 /// Why a repo can't be cleaned without losing work, if so.
-pub(crate) fn blocked_reason(unsaved: usize, extra_commits: bool) -> Option<String> {
+/// `outside` counts what a thread's folder holds beside its repos.
+pub(crate) fn blocked_reason(
+    unsaved: usize,
+    extra_commits: bool,
+    outside: usize,
+) -> Option<String> {
     let files = match unsaved {
         0 => None,
         1 => Some("1 uncommitted file".to_string()),
         n => Some(format!("{n} uncommitted files")),
     };
     let commits = extra_commits.then(|| "commits the PR doesn't have".to_string());
-    match (files, commits) {
-        (Some(files), Some(commits)) => Some(format!("{files} and {commits}")),
-        (files, commits) => files.or(commits),
-    }
+    let outside = match outside {
+        0 => None,
+        1 => Some("1 file outside the repos".to_string()),
+        n => Some(format!("{n} files outside the repos")),
+    };
+    let parts: Vec<String> = [files, commits, outside].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// What the thread folder at `path` holds beside `repo`, its last repo,
+/// and the project's copied files: the agent's notes and the like, which
+/// go with the folder.
+fn outside_repos(path: &Path, repo: &str, copied: &[String]) -> usize {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name != repo && name != ".DS_Store" && name != ".claude")
+        .filter(|name| {
+            !copied
+                .iter()
+                .any(|c| c.split('/').next() == Some(name.as_str()))
+        })
+        .count()
 }
 
 /// Whether the pull request that ended at `head` has every commit up to
@@ -252,6 +302,8 @@ struct Target {
     /// The project's own checkout of the repo.
     src: PathBuf,
     known: Option<ThreadPr>,
+    /// When the thread was made, in Unix ms.
+    since: i64,
     has_upstream: bool,
     /// The branch no longer points at the known pull request's head.
     head_moved: bool,
@@ -266,9 +318,12 @@ pub(crate) fn due(
     head_moved: bool,
     now: i64,
 ) -> bool {
+    // An ask that got no answer counts too: gh failing is no reason to
+    // run it every round.
+    let last = |pr: &ThreadPr| pr.checked_at.max(asked.unwrap_or(0));
     match known {
-        Some(pr) if pr.state == PrState::Open => now - pr.checked_at >= OPEN_EVERY_MS,
-        Some(pr) => head_moved && now - pr.checked_at >= QUIET_EVERY_MS,
+        Some(pr) if pr.state == PrState::Open => now - last(pr) >= OPEN_EVERY_MS,
+        Some(pr) => head_moved && now - last(pr) >= QUIET_EVERY_MS,
         None => has_upstream && asked.is_none_or(|at| now - at >= QUIET_EVERY_MS),
     }
 }
@@ -421,7 +476,13 @@ impl Service {
             let key = (target.thread, target.repo.clone());
             let asked = self.asked().get(&key).copied();
             let wanted = if all {
-                target.known.is_some() || target.has_upstream
+                // A merged one only changes with its branch. A closed one
+                // can be opened again, or followed by another.
+                match &target.known {
+                    Some(pr) if pr.state == PrState::Merged => target.head_moved,
+                    Some(_) => true,
+                    None => target.has_upstream,
+                }
             } else {
                 due(
                     target.known.as_ref(),
@@ -441,7 +502,11 @@ impl Service {
                 break;
             }
             self.asked().insert(key.clone(), now);
-            let found = match self.gh().find(&target.src, &target.branch).await {
+            let found = self
+                .gh()
+                .find(&target.src, &target.branch, target.since)
+                .await;
+            let found = match found {
                 Ok(Some(found)) => found,
                 Ok(None) => continue,
                 // The next branch would wait as long for nothing.
@@ -588,7 +653,7 @@ impl Service {
                 .map_err(|e| e.to_string())?;
             let found = self
                 .gh()
-                .find(&src, &branch)
+                .find(&src, &branch, 0)
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or("The PR was opened, but gh doesn't list it yet.")?;
@@ -653,6 +718,10 @@ impl Service {
         if !force {
             let dir = held.map(|wt| wt.path.join(&pr.repo));
             let copied = copied_in(&project.copy_files, &pr.repo);
+            // The last repo of a folder takes the folder with it.
+            let folder = held
+                .filter(|wt| wt.repos.iter().all(|r| r.repo == pr.repo) && !wt.repos.is_empty())
+                .map(|wt| (wt.path.clone(), pr.repo.clone(), project.copy_files.clone()));
             let (src, branch, head, number) = (
                 src.clone(),
                 pr.branch.clone(),
@@ -660,18 +729,30 @@ impl Service {
                 pr.number,
             );
             let reason = blocking(move || {
-                let unsaved = match dir.filter(|d| d.exists()) {
-                    Some(dir) => worktree::unsaved_files(&dir)?
+                let dir = dir.filter(|d| d.exists());
+                let unsaved = match &dir {
+                    Some(dir) => worktree::unsaved_files(dir)?
                         .into_iter()
                         .filter(|f| !is_copied(&copied, f))
                         .count(),
                     None => 0,
                 };
-                let extra = match worktree::branch_sha(&src, &branch)? {
-                    Some(sha) if sha != head => !pr_has(&src, &sha, &head, number),
-                    _ => false,
-                };
-                Ok::<_, worktree::WorktreeError>(blocked_reason(unsaved, extra))
+                // The branch, and where the worktree stands if it left
+                // the branch: commits made there go with it.
+                let mut tips: Vec<String> =
+                    worktree::branch_sha(&src, &branch)?.into_iter().collect();
+                if let Some(at) = dir.as_ref().and_then(|d| worktree::head_sha(d).ok())
+                    && !tips.contains(&at)
+                {
+                    tips.push(at);
+                }
+                let extra = tips
+                    .iter()
+                    .any(|sha| *sha != head && !pr_has(&src, sha, &head, number));
+                let outside = folder.map_or(0, |(path, repo, copied)| {
+                    outside_repos(&path, &repo, &copied)
+                });
+                Ok::<_, worktree::WorktreeError>(blocked_reason(unsaved, extra, outside))
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -832,7 +913,8 @@ impl Service {
     fn pr_targets(&self) -> Result<Vec<Target>, String> {
         let (projects, threads, mut known) = {
             let db = self.db();
-            let projects = db.store.all_projects().map_err(|e| e.to_string())?;
+            // Not the removed ones: those are left as they are.
+            let projects = db.store.projects().map_err(|e| e.to_string())?;
             let mut threads = Vec::new();
             for p in &projects {
                 if p.work_mode == WorkMode::InPlace {
@@ -894,6 +976,7 @@ impl Service {
                     .is_some_and(|pr| sha.as_deref().is_some_and(|sha| sha != pr.head_sha));
                 targets.push(Target {
                     thread: thread.id,
+                    since: thread.created_at,
                     has_upstream: sha.is_some() && worktree::has_upstream(&src, &branch),
                     repo,
                     branch,
@@ -938,6 +1021,11 @@ mod tests {
         assert!(!due(None, Some(0), true, false, 299_999));
         assert!(due(None, Some(0), true, false, 300_000));
         assert!(!due(None, None, false, false, 900_000), "not pushed");
+        // Asked and not answered: it waits its turn again all the same.
+        assert!(!due(Some(&open), Some(100_000), true, false, 150_000));
+        assert!(due(Some(&open), Some(100_000), true, false, 220_000));
+        let moved = pr(PrState::Merged, 0);
+        assert!(!due(Some(&moved), Some(250_000), true, true, 300_000));
         // Merged or closed: only once the branch moved.
         for state in [PrState::Merged, PrState::Closed] {
             let done = pr(state, 0);
@@ -953,12 +1041,12 @@ mod tests {
             {"number":3,"url":"u3","state":"CLOSED","baseRefName":"main","title":"a","headRefOid":"x"},
             {"number":9,"url":"u9","state":"MERGED","baseRefName":"development","title":"b","headRefOid":"y"}
         ]"#;
-        let found = newest(json).unwrap().unwrap();
+        let found = newest(json, 0).unwrap().unwrap();
         assert_eq!(found.number, 9);
         assert_eq!(found.state, PrState::Merged);
         assert_eq!(found.base, "development");
         assert_eq!(found.head_sha, "y");
-        assert_eq!(newest(b"[]").unwrap(), None);
+        assert_eq!(newest(b"[]", 0).unwrap(), None);
     }
 
     #[test]
@@ -969,17 +1057,17 @@ mod tests {
 
     #[test]
     fn blocked_reason_words() {
-        assert_eq!(blocked_reason(0, false), None);
+        assert_eq!(blocked_reason(0, false, 0), None);
         assert_eq!(
-            blocked_reason(1, false).as_deref(),
+            blocked_reason(1, false, 0).as_deref(),
             Some("1 uncommitted file")
         );
         assert_eq!(
-            blocked_reason(0, true).as_deref(),
+            blocked_reason(0, true, 0).as_deref(),
             Some("commits the PR doesn't have")
         );
         assert_eq!(
-            blocked_reason(2, true).as_deref(),
+            blocked_reason(2, true, 0).as_deref(),
             Some("2 uncommitted files and commits the PR doesn't have")
         );
     }
