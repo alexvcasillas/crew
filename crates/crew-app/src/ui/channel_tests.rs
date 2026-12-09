@@ -591,7 +591,15 @@ fn counts_crewd_finishes_later_land_on_the_card(cx: &mut TestAppContext) {
     w.post("@Forge fix it");
     run_of(cx, &ws, w.thread, forge, RunStatus::Done);
     let started = std::time::Instant::now();
-    go_to_channel(cx, window, w.channel);
+    // Straight to the channel: through the project's overview, crewd
+    // would finish counting before the channel first asks.
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(super::workspace::Place::Channel(w.channel), window, cx)
+        });
+    })
+    .unwrap();
+    wait_until(cx, "the channel view", |cx| has(cx, window, "channel-view"));
 
     let counts = format!("thread-counts-{}", w.thread);
     let has_counts = |cx: &mut TestAppContext| {
