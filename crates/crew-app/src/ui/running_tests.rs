@@ -12,7 +12,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{answer_of, ask_permission};
 use super::settings::Page;
-use super::test_ui::{click, has, label_of, open, press, shows, wait_to_show, wait_until};
+use super::test_ui::{click, description_of, has, label_of, open, press, wait_to_show, wait_until};
 use super::thread_tests::{World, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, recording_proxy, short_home};
@@ -174,25 +174,44 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
     );
     assert!(has(cx, window, format!("running-state-{forge_run}")));
     assert_eq!(
-        label_of(cx, window, "running-nav-all").as_deref(),
+        label_of(cx, window, "running-tab-all").as_deref(),
         Some("Running now 2")
     );
 
     // A project narrows the view; clicking it again, or All projects,
     // shows everything.
-    let project_row = format!("running-project-{}", shop.project);
-    click(cx, window, project_row.clone());
+    assert!(!has(cx, window, "running-nav"), "no nav column");
+    assert_eq!(
+        label_of(cx, window, "running-filter").as_deref(),
+        Some("All projects")
+    );
+    click(cx, window, "running-filter");
+    assert!(has(cx, window, "running-filter-menu"));
+    click(cx, window, format!("running-project-{}", shop.project));
+    assert!(!has(cx, window, "running-filter-menu"), "picking closes it");
+    assert_eq!(
+        label_of(cx, window, "running-filter").as_deref(),
+        Some("shop")
+    );
     wait_gone(cx, window, format!("running-run-{forge_run}"));
     assert!(has(cx, window, format!("running-run-{scout_run}")));
     assert_eq!(
         label_of(cx, window, "running-group-working").as_deref(),
         Some("WORKING · 1")
     );
-    click(cx, window, project_row.clone());
-    assert!(has(cx, window, format!("running-run-{forge_run}")));
-    click(cx, window, project_row);
-    wait_gone(cx, window, format!("running-run-{forge_run}"));
+    // The filter stays across tabs.
+    click(cx, window, "running-tab-history");
+    click(cx, window, "running-tab-all");
+    assert_eq!(
+        label_of(cx, window, "running-filter").as_deref(),
+        Some("shop")
+    );
+    click(cx, window, "running-filter");
     click(cx, window, "running-all-projects");
+    assert_eq!(
+        label_of(cx, window, "running-filter").as_deref(),
+        Some("All projects")
+    );
     assert!(has(cx, window, format!("running-run-{forge_run}")));
 
     // Esc and ⌘1 go back; the title bar button opens it again.
@@ -301,7 +320,7 @@ fn queued_run_shows_in_queued_group(cx: &mut TestAppContext) {
         Some("Starts when a run slot is free")
     );
     assert_eq!(
-        label_of(cx, window, "running-nav-all").as_deref(),
+        label_of(cx, window, "running-tab-all").as_deref(),
         Some("Running now 1")
     );
     assert!(has(cx, window, format!("running-run-{working}")));
@@ -366,11 +385,11 @@ fn needs_you_row_approves_inline(cx: &mut TestAppContext) {
     wait_label(cx, window, "running-group-needs".into(), "NEEDS YOU · 1");
     assert!(!has(cx, window, "running-group-working"), "it waits on you");
     assert_eq!(
-        label_of(cx, window, "running-nav-needs").as_deref(),
+        label_of(cx, window, "running-tab-needs").as_deref(),
         Some("Needs you 1")
     );
     assert_eq!(
-        label_of(cx, window, "running-nav-all").as_deref(),
+        label_of(cx, window, "running-tab-all").as_deref(),
         Some("Running now 0")
     );
     assert_eq!(
@@ -399,7 +418,7 @@ fn needs_you_row_approves_inline(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("running-run-{run}")));
     wait_label(cx, window, "title-running".into(), "1 running · 0 need you");
     assert_eq!(
-        label_of(cx, window, "running-nav-all").as_deref(),
+        label_of(cx, window, "running-tab-all").as_deref(),
         Some("Running now 1")
     );
     // Back on the threads, the status bar says who works again.
@@ -550,22 +569,20 @@ fn todays_runs_and_history_show_a_finished_run(cx: &mut TestAppContext) {
     });
 
     press(cx, window, "cmd-2");
-    wait_to_show(cx, window, "Today's runs");
     wait_label(
         cx,
         window,
         "running-usage-none".into(),
         "No runs yet today.",
     );
-    assert!(shows(
-        cx,
-        window,
-        "Plan limits stay with each provider. Crew only counts runs and tokens. Cost is at API prices."
-    ));
+    assert_eq!(
+        description_of(cx, window, "running-usage").as_deref(),
+        Some(super::running_view::PLAN_NOTE)
+    );
 
     // History starts empty, and a run that ends while it is open shows
     // there and in today's runs without asking again.
-    click(cx, window, "running-nav-history");
+    click(cx, window, "running-tab-history");
     wait_to_show(cx, window, "No ended runs yet.");
     w.post("@Forge read the file");
     let run = run_in(cx, &ws, w.thread, forge, RunStatus::Done);
@@ -581,14 +598,14 @@ fn todays_runs_and_history_show_a_finished_run(cx: &mut TestAppContext) {
         Some("Claude Code")
     );
     assert_eq!(
-        label_of(cx, window, "running-usage-claude-spend").as_deref(),
+        description_of(cx, window, "running-usage-claude").as_deref(),
         Some("81.6k in · 65% cached · 0 out")
     );
     assert!(!has(cx, window, "running-usage-none"));
     assert!(!has(cx, window, "running-usage-codex"), "no Codex runs");
 
     // Clicking History again keeps the rows while it asks.
-    click(cx, window, "running-nav-history");
+    click(cx, window, "running-tab-history");
     assert!(has(cx, window, format!("history-run-{run}")));
     assert!(!has(cx, window, "history-empty"));
     // Its row names the run, and opening it opens its thread.
@@ -628,11 +645,11 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
 
     press(cx, window, "cmd-2");
     // History offers it too.
-    click(cx, window, "running-nav-history");
+    click(cx, window, "running-tab-history");
     wait_until(cx, "the history resume", |cx| {
         has(cx, window, format!("history-resume-{run}"))
     });
-    click(cx, window, "running-nav-all");
+    click(cx, window, "running-tab-all");
     wait_until(cx, "the finished row", |cx| {
         has(cx, window, format!("running-resume-{run}"))
     });
@@ -671,7 +688,7 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
         })
     });
     press(cx, window, "cmd-2");
-    click(cx, window, "running-nav-history");
+    click(cx, window, "running-tab-history");
     wait_until(cx, "the history resume", |cx| {
         has(cx, window, format!("history-resume-{again}"))
     });
@@ -697,7 +714,7 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
         ws.read_with(cx, |ws, _| !ws.connected())
     });
     press(cx, window, "cmd-2");
-    click(cx, window, "running-nav-history");
+    click(cx, window, "running-tab-history");
     wait_until(cx, "the history error", |cx| {
         label_of(cx, window, "history-error")
             .is_some_and(|l| l.starts_with("Couldn't load history. "))
@@ -748,4 +765,29 @@ fn running_now_sits_beside_the_sidebar(cx: &mut TestAppContext) {
     assert!(has(cx, window, "running"));
     assert!(has(cx, window, "sidebar"));
     assert!(is_selected(cx, window, "sidebar-footer-running"));
+}
+
+#[gpui_kit::test]
+fn a_removed_project_drops_out_of_the_filter(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let shop = shop(&w, &tmp.path().join("shop"));
+    let (window, ws) = open(cx, home.path());
+    wait_until(cx, "the connection", |cx| {
+        ws.read_with(cx, |ws, _| ws.connected())
+    });
+    press(cx, window, "cmd-2");
+    click(cx, window, "running-filter");
+    click(cx, window, format!("running-project-{}", shop.project));
+    assert_eq!(
+        label_of(cx, window, "running-filter").as_deref(),
+        Some("shop")
+    );
+
+    let () = w.ask(Request::RemoveProject {
+        project: shop.project,
+    });
+    wait_label(cx, window, "running-filter".into(), "All projects");
 }

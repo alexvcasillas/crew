@@ -13,7 +13,8 @@ use crew_core::ids::{ApprovalId, ProjectId, RunId, ThreadId};
 use crew_core::store::{ApprovalKind, StoredApproval, StoredRun};
 use crew_proto::{Limits, Request, RuntimeUsage, TerminalSession};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -79,6 +80,8 @@ pub(super) struct RunningView {
     /// Only this project's rows, if set.
     pub(super) project: Option<ProjectId>,
     pub(super) section: Section,
+    /// The project filter's menu is open.
+    pub(super) filter_open: bool,
     pub(super) focus: FocusHandle,
     /// Today's runs per runtime, as crewd last said. `None` until it
     /// answers.
@@ -101,6 +104,7 @@ impl RunningView {
         Self {
             project: None,
             section: Section::All,
+            filter_open: false,
             focus,
             usage: None,
             usage_task: None,
@@ -524,11 +528,8 @@ impl Workspace {
 
     fn filter_project(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
         if let Some(view) = self.running.as_mut() {
-            view.project = if view.project == project {
-                None
-            } else {
-                project
-            };
+            view.project = project;
+            view.filter_open = false;
             cx.notify();
         }
     }
@@ -632,14 +633,19 @@ impl Workspace {
             .id("running")
             .key_context(RUNNING_CONTEXT)
             .track_focus(&view.focus)
-            .on_action(cx.listener(|this, _: &CloseRunning, window, cx| {
-                this.close_running(window, cx);
-            }))
+            .on_action(cx.listener(
+                |this, _: &CloseRunning, window, cx| match this.running.as_mut() {
+                    Some(view) if view.filter_open => {
+                        view.filter_open = false;
+                        cx.notify();
+                    }
+                    _ => this.close_running(window, cx),
+                },
+            ))
             .flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.render_running_nav(view, cx))
             .child(self.render_running_main(view, cx))
             .test_support();
         // Beside the sidebar, as Scheduled is: any row there leads out.
@@ -652,100 +658,162 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_running_nav(&self, view: &RunningView, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The project the filter shows, while that project still exists.
+    fn running_project(&self, view: &RunningView) -> Option<ProjectId> {
+        view.project.filter(|p| self.state().project(*p).is_some())
+    }
+
+    /// The tabs, today's runs and the project filter, under the title.
+    fn render_running_bar(&self, view: &RunningView, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
         let all = state.running_now(None, now_ms());
         let live = all.working.len();
         let needs = all.needs_you.len();
-        let projects: Vec<AnyElement> = state
-            .projects()
-            .into_iter()
-            .map(|p| {
-                let id = p.id;
-                let selected = view.project == Some(id);
-                nav_row(format!("running-project-{id}"), selected)
-                    .aria_label(p.name.clone())
-                    .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
-                    .when_some(status_dot(state.project_status(id)), |row, dot| {
-                        row.child(dot)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter_project(Some(id), cx);
-                    }))
-                    .test_support()
-                    .into_any_element()
-            })
-            .collect();
+        let project = self.running_project(view);
+        let name = project
+            .and_then(|p| state.project(p))
+            .map_or_else(|| "All projects".to_string(), |p| p.name.clone());
         div()
-            .id("running-nav")
             .flex()
-            .flex_col()
-            .flex_none()
-            .w(self.sidebar_width())
-            .h_full()
-            .px(ui_px(8.))
-            .py(scale::row(12.))
-            .border_r_1()
-            .border_color(color("border-100"))
-            .overflow_y_scroll()
+            .flex_wrap()
+            .items_center()
+            .gap(ui_px(4.))
+            .mt(scale::row(16.))
             .child(
-                nav_row("running-nav-all".into(), view.section == Section::All)
+                nav_row("running-tab-all".into(), view.section == Section::All)
+                    .flex_none()
                     .aria_label(format!("Running now {live}"))
-                    .child(div().flex_1().child("Running now"))
+                    .child("Running now")
                     .child(count(live.to_string(), "text-secondary"))
                     .on_click(cx.listener(|this, _, _, cx| this.show_section(Section::All, cx)))
                     .test_support(),
             )
             .child(
                 nav_row(
-                    "running-nav-needs".into(),
+                    "running-tab-needs".into(),
                     view.section == Section::NeedsYou,
                 )
+                .flex_none()
                 .aria_label(format!("Needs you {needs}"))
-                .child(div().flex_1().child("Needs you"))
-                .when(needs > 0, |row| {
-                    row.child(count(needs.to_string(), "warning"))
+                .child("Needs you")
+                .when(needs > 0, |tab| {
+                    tab.child(count(needs.to_string(), "warning"))
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.show_section(Section::NeedsYou, cx)))
                 .test_support(),
             )
             .child(
                 nav_row(
-                    "running-nav-history".into(),
+                    "running-tab-history".into(),
                     view.section == Section::History,
                 )
+                .flex_none()
                 .aria_label("History")
                 .child("History")
                 .on_click(cx.listener(|this, _, _, cx| this.show_history(cx)))
                 .test_support(),
             )
+            .child(div().flex_1())
+            .child(render_usage(view.usage.as_deref()))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .h(scale::row(28.))
-                    .mt(ui_px(16.))
-                    .pl(ui_px(8.))
-                    .text_size(scale::text(12.))
-                    .font_weight(weight(FontWeight::MEDIUM))
-                    .text_color(color("text-secondary"))
-                    .child("Projects"),
+                    .relative()
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("running-filter")
+                            .flex()
+                            .items_center()
+                            .gap(ui_px(6.))
+                            .h(scale::row(24.))
+                            .px(ui_px(8.))
+                            .rounded(ui_px(6.))
+                            .border_1()
+                            .border_color(color("border-200"))
+                            .cursor_pointer()
+                            .text_size(scale::text(12.))
+                            .font_weight(weight(FontWeight::MEDIUM))
+                            .hover(|b| b.bg(color("surface-200")))
+                            .aria_label(name.clone())
+                            .child(name)
+                            .child(Icon::new(IconName::ChevronDown).size(ui_px(12.)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(view) = this.running.as_mut() {
+                                    view.filter_open = !view.filter_open;
+                                }
+                                cx.notify();
+                            }))
+                            .test_support(),
+                    )
+                    .when(view.filter_open, |wrap| {
+                        wrap.child(deferred(self.render_project_menu(project, cx)).with_priority(1))
+                    }),
             )
+    }
+
+    /// All projects, then each project, the one shown checked.
+    fn render_project_menu(
+        &self,
+        project: Option<ProjectId>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let state = self.state();
+        let items: Vec<AnyElement> = state
+            .projects()
+            .into_iter()
+            .map(|p| {
+                let id = p.id;
+                filter_item(
+                    format!("running-project-{id}"),
+                    p.name.clone().into(),
+                    project == Some(id),
+                )
+                .when_some(status_dot(state.project_status(id)), |row, dot| {
+                    row.child(dot)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter_project(Some(id), cx);
+                }))
+                .test_support()
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .id("running-filter-menu")
+            .absolute()
+            .top(scale::row(28.))
+            .right(ui_px(0.))
+            .w(ui_px(220.))
+            .max_h(ui_px(360.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(ui_px(4.))
+            .bg(color("surface-raised"))
+            .border_1()
+            .border_color(color("border-200"))
+            .rounded(ui_px(8.))
+            .shadow_lg()
+            .occlude()
+            .aria_label("Projects")
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if let Some(view) = this.running.as_mut() {
+                    view.filter_open = false;
+                }
+                cx.notify();
+            }))
             .child(
-                nav_row("running-all-projects".into(), view.project.is_none())
-                    .aria_label("All projects")
-                    .child("All projects")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(view) = this.running.as_mut() {
-                            view.project = None;
-                        }
-                        cx.notify();
-                    }))
-                    .test_support(),
+                filter_item(
+                    "running-all-projects".into(),
+                    "All projects".into(),
+                    project.is_none(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.filter_project(None, cx)))
+                .test_support(),
             )
-            .children(projects)
-            .child(div().flex_1().min_h(scale::row(16.)))
-            .child(render_usage(view.usage.as_deref()))
+            .child(div().my(ui_px(4.)).h(ui_px(1.)).bg(color("border-100")))
+            .children(items)
+            .test_support()
     }
 
     fn render_running_main(&self, view: &RunningView, cx: &mut Context<Self>) -> AnyElement {
@@ -755,7 +823,8 @@ impl Workspace {
         let needs_only = view.section == Section::NeedsYou;
         let state = self.state();
         let now = now_ms();
-        let groups = state.running_now(view.project, now);
+        let shown_project = self.running_project(view);
+        let groups = state.running_now(shown_project, now);
         let projects: HashSet<ProjectId> = groups
             .working
             .iter()
@@ -804,6 +873,7 @@ impl Workspace {
                         .test_support(),
                 )
             })
+            .child(self.render_running_bar(view, cx))
             .child(div().h(scale::row(16.)));
         let [needs, working, queued, finished] = rows;
         let shown: [(&str, &str, &str, Vec<Row>); 4] = [
@@ -818,7 +888,7 @@ impl Workspace {
                 let sessions: Vec<&TerminalSession> = state
                     .live_terminal_sessions()
                     .into_iter()
-                    .filter(|s| view.project.is_none_or(|p| p == s.project))
+                    .filter(|s| shown_project.is_none_or(|p| p == s.project))
                     .collect();
                 if !sessions.is_empty() {
                     main = main.child(group_header(
@@ -849,12 +919,12 @@ impl Workspace {
     /// Ended runs, newest first, with Show older while more may exist.
     fn render_history(&self, view: &RunningView, cx: &mut Context<Self>) -> AnyElement {
         let now = now_ms();
+        let shown_project = self.running_project(view);
         let rows: Vec<Row> = view
             .history
             .iter()
             .filter(|r| {
-                view.project
-                    .is_none_or(|p| self.state().thread_project(r.thread) == Some(p))
+                shown_project.is_none_or(|p| self.state().thread_project(r.thread) == Some(p))
             })
             .map(|r| {
                 let mut row = self.run_row(r, RowKind::History(r.id), now);
@@ -891,6 +961,11 @@ impl Workspace {
                     .line_height(scale::line(28.))
                     .font_weight(weight(FontWeight::SEMIBOLD))
                     .child("History"),
+            )
+            .child(
+                div()
+                    .mb(ui_px(16.))
+                    .child(self.render_running_bar(view, cx)),
             )
             .when_some(error, |main, error| {
                 main.child(
@@ -1532,105 +1607,90 @@ fn render_actions(row: &Row, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
 
 /// The nav's footer: today's runs per runtime, then the plan note.
 fn render_usage(usage: Option<&[RuntimeUsage]>) -> impl IntoElement {
-    let rows: Vec<AnyElement> = usage
+    let items: Vec<AnyElement> = usage
         .unwrap_or_default()
         .iter()
         .filter(|u| u.runs > 0)
         .map(|u| {
             let (name, key) = runtime_name(&u.runtime);
             let line = usage_line(u.runs, u.total_ms);
-            let spent = spend_line(&u.spend).map(|line| {
-                div()
-                    .id(SharedString::from(format!("running-usage-{key}-spend")))
-                    .pb(scale::row(4.))
-                    .truncate()
-                    .font_family(code_family())
-                    .text_size(scale::mono(11.))
-                    .text_color(color("text-tertiary"))
-                    .aria_label(line.clone())
-                    .child(line)
-                    .test_support()
-            });
-            let row = div()
+            div()
                 .id(SharedString::from(format!("running-usage-{key}")))
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(ui_px(8.))
-                .h(scale::row(24.))
+                .gap(ui_px(4.))
                 .aria_label(name)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(color("text-secondary"))
-                        .child(name),
-                )
+                .when_some(spend_line(&u.spend), |item, spent| {
+                    item.aria_description(spent.clone())
+                        .tooltip(move |window, cx| Tooltip::new(spent.clone()).build(window, cx))
+                })
+                .child(div().text_color(color("text-secondary")).child(name))
                 .child(
                     div()
                         .id(SharedString::from(format!("running-usage-{key}-count")))
-                        .flex_none()
                         .font_family(code_family())
-                        .text_size(scale::mono(12.))
-                        .text_color(color("text-tertiary"))
+                        .text_size(scale::mono(11.))
                         .aria_label(line.clone())
                         .child(line)
                         .test_support(),
                 )
-                .test_support();
-            div()
-                .flex()
-                .flex_col()
-                .child(row)
-                .children(spent)
+                .test_support()
                 .into_any_element()
         })
         .collect();
-    let none = usage.is_some() && rows.is_empty();
+    let none = usage.is_some() && items.is_empty();
     div()
         .id("running-usage")
         .flex()
-        .flex_col()
-        .flex_none()
-        .gap(ui_px(2.))
-        .px(ui_px(8.))
-        .pt(scale::row(12.))
-        .border_t_1()
-        .border_color(color("border-100"))
-        .child(
-            div()
-                .id("running-usage-title")
-                .h(scale::row(24.))
-                .text_size(scale::text(12.))
-                .font_weight(weight(FontWeight::MEDIUM))
-                .text_color(color("text-secondary"))
-                .aria_label("Today's runs")
-                .child("Today's runs")
-                .test_support(),
-        )
-        .children(rows)
-        .when(none, |col| {
-            col.child(
+        .flex_wrap()
+        .items_center()
+        .gap(ui_px(8.))
+        .mr(ui_px(8.))
+        .text_size(scale::text(12.))
+        .text_color(color("text-tertiary"))
+        .aria_description(PLAN_NOTE)
+        .tooltip(|window, cx| Tooltip::new(PLAN_NOTE).build(window, cx))
+        .when(!items.is_empty(), |line| line.child("Today:"))
+        .children(items)
+        .when(none, |line| {
+            line.child(
                 div()
                     .id("running-usage-none")
-                    .text_size(scale::text(12.))
-                    .text_color(color("text-tertiary"))
                     .aria_label(NO_RUNS_TODAY)
                     .child(NO_RUNS_TODAY)
                     .test_support(),
             )
         })
+        .test_support()
+}
+
+/// A row of the project filter's menu, checked when it is the one shown.
+fn filter_item(id: String, label: SharedString, on: bool) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .items_center()
+        .gap(ui_px(8.))
+        .h(scale::row(28.))
+        .px(ui_px(8.))
+        .rounded(ui_px(4.))
+        .cursor_pointer()
+        .text_color(color("text-primary"))
+        .hover(|row| row.bg(color("surface-300")))
+        .aria_label(label.clone())
+        .aria_selected(on)
         .child(
             div()
-                .id("running-usage-note")
-                .pt(scale::row(8.))
-                .text_size(scale::text(12.))
-                .text_color(color("text-tertiary"))
-                .aria_label(PLAN_NOTE)
-                .child(PLAN_NOTE)
-                .test_support(),
+                .flex()
+                .flex_none()
+                .justify_center()
+                .w(ui_px(12.))
+                .when(on, |ck| {
+                    ck.child(Icon::new(IconName::Check).size(ui_px(12.)))
+                }),
         )
-        .test_support()
+        .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
 #[cfg(test)]
