@@ -7,6 +7,7 @@ mod archive;
 mod channel_settings;
 mod discard;
 mod job;
+mod open_pr;
 mod project;
 mod rename;
 
@@ -84,6 +85,14 @@ pub(super) enum DialogKind {
     RemoveProject {
         project: ProjectId,
     },
+    OpenPr {
+        thread: ThreadId,
+        title: Entity<InputState>,
+        /// The branch to merge into.
+        base: Entity<InputState>,
+        /// A folder's repos, and whether each gets a pull request.
+        repos: Vec<(String, bool)>,
+    },
     Job(Box<JobForm>),
 }
 
@@ -152,6 +161,9 @@ impl Workspace {
             } => self.new_channel_body(*project, name, description),
             DialogKind::RenameProject { name, .. } => self.rename_project_body(name),
             DialogKind::RemoveProject { project } => self.remove_project_body(*project),
+            DialogKind::OpenPr {
+                title, base, repos, ..
+            } => self.open_pr_body(title, base, repos, this.clone(), cx),
             DialogKind::Job(form) => self.job_form_body(form, this.clone(), cx),
         };
         let (confirm, danger) = match &open.kind {
@@ -166,6 +178,7 @@ impl Workspace {
             DialogKind::NewChannel { .. } => ("Create channel".to_string(), false),
             DialogKind::RenameProject { .. } => ("Rename".to_string(), false),
             DialogKind::RemoveProject { .. } => ("Remove".to_string(), true),
+            DialogKind::OpenPr { .. } => ("Open PR".to_string(), false),
             DialogKind::Job(form) if form.editing().is_some() => ("Save".to_string(), false),
             DialogKind::Job(_) => ("Create job".to_string(), false),
         };
@@ -341,6 +354,17 @@ impl Workspace {
             DialogKind::RemoveProject { project } => {
                 Ok(Request::RemoveProject { project: *project })
             }
+            DialogKind::OpenPr {
+                thread,
+                title,
+                base,
+                repos,
+            } => open_pr::checked(
+                *thread,
+                &title.read(cx).value(),
+                &base.read(cx).value(),
+                repos,
+            ),
             DialogKind::Job(form) => {
                 if !form.ready(cx) {
                     return;
@@ -425,6 +449,16 @@ impl Workspace {
             Some(DialogKind::ChannelSettings { name, .. }) => name.clone(),
             Some(DialogKind::NewChannel { name, .. }) => name.clone(),
             Some(DialogKind::RenameProject { name, .. }) => name.clone(),
+            Some(DialogKind::OpenPr { title, base, .. }) => {
+                // The one that is wrong, else the first.
+                if !title.read(cx).value().trim().is_empty()
+                    && base.read(cx).value().trim().is_empty()
+                {
+                    base.clone()
+                } else {
+                    title.clone()
+                }
+            }
             Some(DialogKind::Job(form)) => form.name.clone(),
             _ => return,
         };

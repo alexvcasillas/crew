@@ -516,9 +516,11 @@ impl Service {
             .store
             .thread_prs_of(thread)
             .map_err(|e| e.to_string())?;
-        if known.iter().any(|pr| pr.state == PrState::Open) {
-            return Err("This thread already has an open PR.".into());
-        }
+        let has_open = |repo: &str| {
+            known
+                .iter()
+                .any(|pr| pr.repo == repo && pr.state == PrState::Open)
+        };
         // Each repo's worktree, the project's checkout of it, and the
         // commit its branch started from.
         let all: Vec<(String, PathBuf, PathBuf, String)> = if wt.repos.is_empty() {
@@ -564,14 +566,10 @@ impl Service {
                 Some(asked) => asked.contains(&repo),
                 None => has_work,
             };
-            if !wanted {
+            // A repo with nothing to push is left out, and so is one
+            // whose pull request is still open.
+            if !wanted || !has_work || has_open(&repo) {
                 continue;
-            }
-            if !has_work {
-                return Err(match repo.as_str() {
-                    "" => "Nothing to open a PR for.".to_string(),
-                    repo => format!("{repo} has nothing to open a PR for."),
-                });
             }
             let named = Some(repo.clone()).filter(|r| !r.is_empty());
             self.commit_claimed(thread, project, work, named, title.to_string())
@@ -600,7 +598,14 @@ impl Service {
             opened.push(pr);
         }
         if opened.is_empty() {
-            return Err("Nothing to open a PR for.".into());
+            let asked = |repo: &str| repos.as_ref().is_none_or(|r| r.iter().any(|a| a == repo));
+            let open = known
+                .iter()
+                .any(|pr| pr.state == PrState::Open && asked(&pr.repo));
+            return Err(match open {
+                true => "This thread already has an open PR.".into(),
+                false => "Nothing to open a PR for.".into(),
+            });
         }
         Ok(opened)
     }

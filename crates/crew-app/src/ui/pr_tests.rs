@@ -13,8 +13,10 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualT
 
 use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
-use super::test_ui::{click, description_of, has, label_of, open, open_channel, wait_until};
-use super::thread_tests::{World, agent, ask, world};
+use super::test_ui::{
+    click, description_of, has, label_of, open, open_channel, press, shows, type_text, wait_until,
+};
+use super::thread_tests::{World, agent, ask, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fake_gh, fixture, short_home};
 
@@ -46,6 +48,11 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 pub(super) fn setup() -> Setup {
+    setup_with(true)
+}
+
+/// [`setup`], with a `gh` that isn't installed unless `gh` is on.
+pub(super) fn setup_with(gh: bool) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("demo");
     repo_with_readme(&root);
@@ -66,7 +73,11 @@ pub(super) fn setup() -> Setup {
             fixture("edit_and_test.jsonl").display()
         ),
     );
-    let gh = fake_gh(tmp.path());
+    let gh = if gh {
+        fake_gh(tmp.path())
+    } else {
+        PathBuf::from("/nonexistent/gh")
+    };
     let home = short_home();
     let daemon = Daemon::start_with_gh(home.path().to_path_buf(), claude, gh);
     let w = world(home.path(), &root, &[]);
@@ -133,6 +144,21 @@ impl Setup {
             r#"[{{"number":{number},"url":"https://github.com/demo/demo/pull/{number}","state":"{state}","baseRefName":"{base}","title":"Fix the login","headRefOid":"{sha}"}}]"#
         );
         std::fs::write(dir.join(format!("{key}.json")), json).unwrap();
+    }
+
+    /// Opens Review changes from Forge's finished run.
+    pub(super) fn review(
+        &self,
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        ws: &Entity<Workspace>,
+    ) {
+        let run = run_of(cx, ws, self.w.thread, self.forge, RunStatus::Done).id;
+        wait_until(cx, "the thread's changes", |cx| {
+            ws.read_with(cx, |ws, _| ws.thread_change_count() == Some(1))
+        });
+        click(cx, window, format!("review-{run}"));
+        wait_until(cx, "the review", |cx| shows(cx, window, "Forge's changes"));
     }
 
     /// Has crewd look at every pull request now.
@@ -244,4 +270,93 @@ fn the_popover_names_the_pr(cx: &mut TestAppContext) {
         description_of(cx, window, "thread-popover-pr").as_deref(),
         Some("open")
     );
+}
+
+/// Replaces the text of the field `id`.
+pub(super) fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str) {
+    click(cx, window, id.to_string());
+    press(cx, window, "cmd-a backspace");
+    type_text(cx, window, text);
+}
+
+#[gpui_kit::test]
+fn open_pr_from_review(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    s.work(cx, &ws);
+    s.review(cx, window, &ws);
+    wait_until(cx, "Open PR", |cx| has(cx, window, "review-open-pr"));
+    assert!(!has(cx, window, "review-pr-hint"));
+
+    click(cx, window, "review-open-pr");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "open-pr-dialog"));
+    assert_eq!(
+        label_of(cx, window, "open-pr-title").as_deref(),
+        Some("fix the login")
+    );
+    assert_eq!(
+        label_of(cx, window, "open-pr-base").as_deref(),
+        Some("main")
+    );
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Open PR")
+    );
+
+    // An empty target is caught before crewd is asked.
+    retype(cx, window, "open-pr-base", " ");
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the error", |cx| {
+        label_of(cx, window, "dialog-error").as_deref() == Some("Name the branch to merge into.")
+    });
+
+    retype(cx, window, "open-pr-base", "development");
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "open-pr-dialog")
+    });
+    wait_until(cx, "Open PR to go", |cx| !has(cx, window, "review-open-pr"));
+    let thread = s.w.thread;
+    let prs = ws.read_with(cx, |ws, _| ws.state().thread_prs(thread).to_vec());
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0].title, "fix the login");
+
+    click(cx, window, "review-back");
+    wait_until(cx, "the thread", |cx| has(cx, window, "thread-header-pr"));
+    assert_eq!(
+        label_of(cx, window, "thread-header-pr").as_deref(),
+        Some("#1 → development")
+    );
+}
+
+#[gpui_kit::test]
+fn open_pr_shows_what_failed(cx: &mut TestAppContext) {
+    let s = setup();
+    std::fs::write(s.tmp.path().join("state/fail"), "boom\n").unwrap();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    s.work(cx, &ws);
+    s.review(cx, window, &ws);
+    wait_until(cx, "Open PR", |cx| has(cx, window, "review-open-pr"));
+    click(cx, window, "review-open-pr");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "open-pr-dialog"));
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "what failed", |cx| {
+        label_of(cx, window, "dialog-error").is_some_and(|e| e.contains("boom"))
+    });
+    assert!(has(cx, window, "open-pr-dialog"), "the dialog stays");
+    assert!(has(cx, window, "review-open-pr"));
+}
+
+#[gpui_kit::test]
+fn without_gh_there_is_a_hint(cx: &mut TestAppContext) {
+    let s = setup_with(false);
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    s.work(cx, &ws);
+    s.review(cx, window, &ws);
+    wait_until(cx, "the hint", |cx| has(cx, window, "review-pr-hint"));
+    assert_eq!(
+        label_of(cx, window, "review-pr-hint").as_deref(),
+        Some("Install GitHub's gh to open PRs here")
+    );
+    assert!(!has(cx, window, "review-open-pr"));
 }

@@ -661,6 +661,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(ui_px(8.))
+                            .children(self.render_open_pr(thread, cx))
                             .child(
                                 Button::new("review-ask")
                                     .outline()

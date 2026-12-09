@@ -757,11 +757,20 @@ async fn a_worktree_removed_by_hand_still_loses_its_branch() {
     w.noted().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn one_repo_of_a_folder_is_cleaned_alone() {
+/// crewd with the fake gh, and `platform/` whose repos `api` and `web`
+/// each have an origin, with one thread.
+struct Folder {
+    d: Daemon,
+    c: Client,
+    scripts: TempDir,
+    root: PathBuf,
+    channel: ChannelId,
+    thread: ThreadId,
+}
+
+async fn folder() -> Folder {
     let scripts = tempfile::tempdir().unwrap();
     let gh = fake_gh(scripts.path());
-    let state = scripts.path().join("state");
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     let opts = ServeOptions {
@@ -788,6 +797,70 @@ async fn one_repo_of_a_folder_is_cleaned_alone() {
     let (_, channel) = add_project(&mut c, &root, None).await;
     c.call(Request::SubscribeAll).await.unwrap();
     let thread = new_thread(&mut c, channel, "Fix login").await;
+    Folder {
+        d,
+        c,
+        scripts,
+        root,
+        channel,
+        thread,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_pr_for_a_folder_leaves_out_a_repo_with_nothing_to_push() {
+    let Folder {
+        d,
+        mut c,
+        scripts,
+        thread,
+        ..
+    } = folder().await;
+    set_edits(scripts.path(), &[("api/a.txt", "api change")]);
+    post(&mut c, thread, "@Forge fix it").await;
+    until_run(&mut c, thread, RunStatus::Done).await;
+    c.call(Request::CheckPrs).await.unwrap();
+    let prs: Vec<ThreadPr> = c
+        .ok(Request::OpenPr {
+            thread,
+            title: "Fix login".into(),
+            base: "main".into(),
+            repos: Some(vec!["api".into(), "web".into()]),
+        })
+        .await;
+    let repos: Vec<&str> = prs.iter().map(|pr| pr.repo.as_str()).collect();
+    assert_eq!(repos, ["api"]);
+    assert_eq!(
+        git(
+            &d.tmp.path().join("web.git"),
+            &["branch", "--list", "crew/*"]
+        ),
+        ""
+    );
+    // Only repos with nothing: there is nothing to open.
+    assert_eq!(
+        c.call(Request::OpenPr {
+            thread,
+            title: "Fix login".into(),
+            base: "main".into(),
+            repos: Some(vec!["web".into()]),
+        })
+        .await,
+        Err("Nothing to open a PR for.".to_string())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_repo_of_a_folder_is_cleaned_alone() {
+    let Folder {
+        d: _d,
+        mut c,
+        scripts,
+        root,
+        channel,
+        thread,
+    } = folder().await;
+    let state = scripts.path().join("state");
     set_edits(
         scripts.path(),
         &[("api/a.txt", "api change"), ("web/new.txt", "web file")],

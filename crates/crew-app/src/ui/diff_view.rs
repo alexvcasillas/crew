@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crew_core::ids::{AgentId, ThreadId};
-use crew_core::store::Author;
-use crew_proto::{OutsideFile, Request, ThreadChanges};
+use crew_core::store::{Author, PrState, ThreadPr, ThreadWorktree};
+use crew_proto::{GhStatus, OutsideFile, Request, ThreadChanges};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -1876,6 +1876,53 @@ impl Workspace {
             .child(body)
     }
 
+    /// Open PR for the reviewed thread, or why it can't be offered: shown
+    /// while the thread has a worktree, no open pull request and no run
+    /// going.
+    pub(super) fn render_open_pr(
+        &self,
+        thread: ThreadId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = self.state();
+        let worktree = state.thread(thread)?.worktree.as_ref()?;
+        let hint = |text: &'static str| {
+            div()
+                .id("review-pr-hint")
+                .text_size(scale::text(12.))
+                .line_height(scale::line(18.))
+                .text_color(color("text-tertiary"))
+                .aria_label(text)
+                .child(text)
+                .test_support()
+                .into_any_element()
+        };
+        match state.gh() {
+            GhStatus::Unknown => None,
+            GhStatus::Missing => Some(hint("Install GitHub's gh to open PRs here")),
+            GhStatus::SignedOut => Some(hint("Sign in with gh auth login to open PRs here")),
+            GhStatus::Ready => {
+                if without_open_pr(worktree, state.thread_prs(thread)).is_empty()
+                    || !state.live_runs(thread).is_empty()
+                {
+                    return None;
+                }
+                let busy = self.review.as_ref().is_some_and(|r| r.busy);
+                Some(
+                    Button::new("review-open-pr")
+                        .outline()
+                        .w_full()
+                        .label("Open PR")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_pr_dialog(thread, window, cx)
+                        }))
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
     fn render_what_next(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let Some(review) = &self.review else {
             return div().into_any_element();
@@ -2019,6 +2066,7 @@ impl Workspace {
                             .disabled(!can_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                     )
+                    .children(self.render_open_pr(review.thread, cx))
                     .child(
                         Button::new("review-ask")
                             .outline()
@@ -2053,6 +2101,20 @@ impl Workspace {
             )
             .into_any_element()
     }
+}
+
+/// The repos of `worktree` that have no open pull request among `prs`:
+/// the one named "" when the worktree is the repo.
+pub(super) fn without_open_pr(worktree: &ThreadWorktree, prs: &[ThreadPr]) -> Vec<String> {
+    let open = |repo: &str| {
+        prs.iter()
+            .any(|pr| pr.repo == repo && pr.state == PrState::Open)
+    };
+    let repos: Vec<String> = match worktree.repos.is_empty() {
+        true => vec![String::new()],
+        false => worktree.repos.iter().map(|r| r.repo.clone()).collect(),
+    };
+    repos.into_iter().filter(|r| !open(r)).collect()
 }
 
 impl Workspace {
