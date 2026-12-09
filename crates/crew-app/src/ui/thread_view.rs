@@ -15,8 +15,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{
-    clock, elapsed, generating_title, monogram, pulsing, runtime_badge, runtime_badge_for,
-    runtime_chip, thread_title_text, with_font_probe,
+    clock, elapsed, generating_title, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
+    runtime_badge_for, runtime_chip, thread_title_text, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
@@ -243,7 +243,13 @@ impl Workspace {
             "Handoffs: {}",
             policy_name(policy.unwrap_or(HandoffPolicy::AskFirst))
         );
-        let mut controls: Vec<AnyElement> = self.render_mode_chip(thread).into_iter().collect();
+        let mut controls: Vec<AnyElement> = self
+            .state()
+            .thread_prs(thread)
+            .iter()
+            .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr).into_any_element())
+            .collect();
+        controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
         controls.push(self.render_activity_toggle(cx).into_any_element());
         controls.push(

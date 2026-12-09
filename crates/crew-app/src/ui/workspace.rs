@@ -84,6 +84,10 @@ pub(super) enum DraftKey {
 /// How often the status bar asks which agent CLIs are ready.
 const RUNTIMES_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// The least time between two asks for crewd to look at every pull
+/// request.
+const PRS_EVERY: Duration = Duration::from_secs(30);
+
 /// How close to the end, in px, still counts as reading the end.
 const NEAR_BOTTOM: f32 = 40.;
 
@@ -247,6 +251,9 @@ pub struct Workspace {
     pub(super) project_saves: super::settings::projects::ProjectSaves,
     /// Lays out again when the appearance settings change.
     _appearance: Subscription,
+    _activation: Subscription,
+    /// When crewd was last asked to look at every pull request.
+    prs_checked: Option<std::time::Instant>,
     /// The window's width as last drawn.
     pub(super) window_width: Pixels,
     /// Where the traffic lights were put, to move them only on a change.
@@ -273,6 +280,12 @@ impl Workspace {
             this.remeasure_lists();
             this.sync_font_selects(window, cx);
             cx.notify();
+        });
+        // Coming back to the app is when a merge on GitHub matters.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_prs(cx);
+            }
         });
         let (client, events) = client::spawn(conn.clone());
         let composer = cx.new(|cx| Composer::new(window, cx));
@@ -415,6 +428,8 @@ impl Workspace {
             agent_saves: Default::default(),
             project_saves: Default::default(),
             _appearance: appearance,
+            _activation: activation,
+            prs_checked: None,
             traffic_lights: None,
             window_width: px(f32::MAX),
         }
@@ -629,6 +644,8 @@ impl Workspace {
         }
         if connected {
             self.watch_runtimes(cx);
+            self.prs_checked = None;
+            self.check_prs(cx);
         }
         if matches!(
             self.state.connection(),
@@ -1431,6 +1448,27 @@ impl Workspace {
     /// Gives the workspace itself focus, so its shortcuts work.
     pub(super) fn focus_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+    }
+
+    /// Has crewd look at every thread's pull request now, at most once
+    /// every [`PRS_EVERY`]. What it finds comes as changes.
+    fn check_prs(&mut self, cx: &mut Context<Self>) {
+        if self.prs_checked.is_some_and(|at| at.elapsed() < PRS_EVERY) {
+            return;
+        }
+        self.prs_checked = Some(std::time::Instant::now());
+        let answer = self.client.request(Request::CheckPrs);
+        cx.background_spawn(async move {
+            // crewd tries again by itself; nothing to show.
+            let _ = answer.await;
+        })
+        .detach();
+    }
+
+    /// Forgets when pull requests were last looked at, for tests.
+    #[cfg(test)]
+    pub(super) fn forget_pr_check(&mut self) {
+        self.prs_checked = None;
     }
 
     /// Sends `req`, showing its error if it fails.

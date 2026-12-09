@@ -10,9 +10,9 @@ use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, Th
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
     ApprovalStatus, Author, Limits, StoredAgent, StoredApproval, StoredChannel, StoredJob,
-    StoredMessage, StoredProject, StoredRun, StoredThread, TitleSettings, TitleSource,
+    StoredMessage, StoredProject, StoredRun, StoredThread, ThreadPr, TitleSettings, TitleSource,
 };
-use crew_proto::{ServerMsg, TerminalSession};
+use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
 
 /// Whether the app can talk to crewd.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,6 +207,14 @@ pub struct State {
     /// When a generated title replaced each thread's first line, and that
     /// first line, for the cross-fade.
     titles_landed: HashMap<ThreadId, (std::time::Instant, String)>,
+    /// Each thread's pull requests, by repo.
+    prs: HashMap<ThreadId, Vec<ThreadPr>>,
+    /// What happens once one merges, as last reported, and as sent but
+    /// not yet reported back.
+    pr_settings: PrSettings,
+    sent_pr_settings: Option<PrSettings>,
+    /// Whether crewd can use GitHub's `gh`.
+    gh: GhStatus,
 }
 
 /// How long a generated title counts as just in.
@@ -245,9 +253,21 @@ impl State {
                 limits,
                 titles,
                 jobs,
-                pulls: _,
+                pulls,
                 job_history,
             } => {
+                let crew_proto::PrSnapshot {
+                    prs,
+                    pr_settings,
+                    gh,
+                } = *pulls;
+                self.prs.clear();
+                for pr in prs {
+                    self.pr_changed(pr);
+                }
+                self.pr_settings = pr_settings;
+                self.sent_pr_settings = None;
+                self.gh = gh;
                 self.jobs = jobs.into_iter().map(|j| (j.id, j)).collect();
                 self.reset_from_snapshot(projects, channels, threads, agents, runs, approvals);
                 // Jobs' older runs and crewd's notes about them, for the
@@ -346,9 +366,12 @@ impl State {
             }
             ServerMsg::LimitsChanged { limits } => self.limits_changed(limits),
             ServerMsg::TitleSettingsChanged { titles } => self.titles_changed(titles),
-            ServerMsg::ThreadPrChanged { .. }
-            | ServerMsg::PrSettingsChanged { .. }
-            | ServerMsg::GhStatusChanged { .. } => {}
+            ServerMsg::ThreadPrChanged { pr } => self.pr_changed(*pr),
+            ServerMsg::PrSettingsChanged { settings } => {
+                self.sent_pr_settings = None;
+                self.pr_settings = settings;
+            }
+            ServerMsg::GhStatusChanged { status } => self.gh = status,
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
             | ServerMsg::Resync
@@ -418,6 +441,15 @@ impl State {
     fn limits_changed(&mut self, limits: Limits) {
         self.sent_limits = None;
         self.limits = limits;
+    }
+
+    /// Keeps `pr` as its thread's pull request in its repo.
+    fn pr_changed(&mut self, pr: ThreadPr) {
+        let prs = self.prs.entry(pr.thread).or_default();
+        match prs.binary_search_by(|known| known.repo.cmp(&pr.repo)) {
+            Ok(at) => prs[at] = pr,
+            Err(at) => prs.insert(at, pr),
+        }
     }
 
     /// Takes crewd's title settings, as for limits.
@@ -645,6 +677,33 @@ impl State {
     /// Notes limits just sent to crewd.
     pub fn expect_limits(&mut self, limits: Limits) {
         self.sent_limits = Some(limits);
+    }
+
+    /// The thread's pull requests, by repo: one, or one per repo of a
+    /// folder of repos.
+    pub fn thread_prs(&self, thread: ThreadId) -> &[ThreadPr] {
+        self.prs.get(&thread).map_or(&[], Vec::as_slice)
+    }
+
+    /// What happens once a pull request merges: the settings last sent,
+    /// until crewd reports them, else crewd's.
+    pub fn pr_settings(&self) -> PrSettings {
+        self.sent_pr_settings.unwrap_or(self.pr_settings)
+    }
+
+    /// Notes pull request settings just sent to crewd.
+    pub fn expect_pr_settings(&mut self, settings: PrSettings) {
+        self.sent_pr_settings = Some(settings);
+    }
+
+    /// Goes back to crewd's pull request settings after a failed send.
+    pub fn drop_pr_settings(&mut self) {
+        self.sent_pr_settings = None;
+    }
+
+    /// Whether crewd can use GitHub's `gh`.
+    pub fn gh(&self) -> GhStatus {
+        self.gh
     }
 
     /// How new threads get their titles: the settings last sent, until
@@ -2303,5 +2362,79 @@ pub(crate) mod tests {
         assert_eq!(state.terminal_generation("s1"), 2);
         state.apply(said("s1", 7, "after"));
         assert_eq!(terminal_texts(&state, "s1").len(), 1);
+    }
+
+    fn pr(thread: ThreadId, repo: &str, state: crew_core::store::PrState) -> ThreadPr {
+        ThreadPr {
+            thread,
+            repo: repo.into(),
+            branch: "crew/fix-the-login".into(),
+            number: 42,
+            url: "https://github.com/demo/demo/pull/42".into(),
+            state,
+            base: "development".into(),
+            title: "Fix the login".into(),
+            head_sha: "abc".into(),
+            seen_open: true,
+            cleanup: None,
+            checked_at: 1,
+        }
+    }
+
+    #[test]
+    fn prs_come_with_the_snapshot_and_change() {
+        use crew_core::store::PrState;
+        let (mut state, p, c, t) = one_thread();
+        assert!(state.thread_prs(t.id).is_empty());
+        assert!(state.pr_settings().auto_cleanup);
+        assert_eq!(state.gh(), GhStatus::Unknown);
+        state.apply(ServerMsg::Snapshot {
+            projects: vec![p],
+            channels: vec![c],
+            threads: vec![t.clone()],
+            agents: vec![],
+            runs: vec![],
+            approvals: vec![],
+            terminal_sessions: vec![],
+            limits: Limits::default(),
+            titles: Default::default(),
+            jobs: vec![],
+            pulls: Box::new(crew_proto::PrSnapshot {
+                prs: vec![
+                    pr(t.id, "web", PrState::Open),
+                    pr(t.id, "api", PrState::Open),
+                ],
+                pr_settings: PrSettings {
+                    auto_cleanup: false,
+                },
+                gh: GhStatus::Ready,
+            }),
+            job_history: Default::default(),
+        });
+        let repos: Vec<&str> = state
+            .thread_prs(t.id)
+            .iter()
+            .map(|pr| pr.repo.as_str())
+            .collect();
+        assert_eq!(repos, ["api", "web"], "by repo");
+        assert!(!state.pr_settings().auto_cleanup);
+        assert_eq!(state.gh(), GhStatus::Ready);
+
+        let before = state.revision();
+        state.apply(ServerMsg::ThreadPrChanged {
+            pr: Box::new(pr(t.id, "api", PrState::Merged)),
+        });
+        assert_eq!(state.thread_prs(t.id).len(), 2);
+        assert_eq!(state.thread_prs(t.id)[0].state, PrState::Merged);
+        assert!(state.revision() > before);
+
+        state.apply(ServerMsg::PrSettingsChanged {
+            settings: PrSettings { auto_cleanup: true },
+        });
+        assert!(state.pr_settings().auto_cleanup);
+        state.apply(ServerMsg::GhStatusChanged {
+            status: GhStatus::SignedOut,
+        });
+        assert_eq!(state.gh(), GhStatus::SignedOut);
     }
 }

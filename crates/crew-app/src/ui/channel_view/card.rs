@@ -9,8 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::common::{
-    clean_line, dot, elapsed, generating_title, monogram, now_ms, pulsing, runtime_badge_for,
-    runtime_chip, spinner, thread_title_text,
+    clean_line, dot, elapsed, generating_title, monogram, now_ms, pr_chip, pr_chip_id, pulsing,
+    runtime_badge_for, runtime_chip, spinner, thread_title_text,
 };
 use super::super::run_card::summarize;
 use super::super::workspace::Workspace;
@@ -585,6 +585,12 @@ impl Workspace {
                     .map(|(runtime, chip)| runtime_badge_for(&runtime, chip)),
             )
             .child(div().flex_1())
+            .children(
+                state
+                    .thread_prs(id)
+                    .iter()
+                    .map(|pr| pr_chip(pr_chip_id(&format!("thread-pr-{id}"), pr), pr)),
+            )
             .children(card.branch.clone().map(|branch| {
                 div()
                     .id(SharedString::from(format!("thread-branch-{id}")))
