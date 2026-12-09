@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -223,6 +224,8 @@ pub(crate) struct Prs {
     status: Mutex<GhStatus>,
     /// Held for the length of a round, so there is never a second one.
     round: tokio::sync::Mutex<()>,
+    /// The round under way looks at everything, for a client.
+    full: AtomicBool,
     /// When each pushed branch without a pull request was last asked
     /// about, in Unix ms.
     asked: Mutex<HashMap<(ThreadId, String), i64>>,
@@ -234,6 +237,7 @@ impl Default for Prs {
             gh: OnceLock::new(),
             status: Mutex::new(GhStatus::Unknown),
             round: tokio::sync::Mutex::new(()),
+            full: AtomicBool::new(false),
             asked: Mutex::new(HashMap::new()),
         }
     }
@@ -369,24 +373,39 @@ impl Service {
     }
 
     /// One round over every thread that may have a pull request: asks
-    /// `gh`, saves what changed and tells clients. `all` looks at each
-    /// whatever the spacing, and at `gh` itself again. There is never a
-    /// second round at once: an `all` that meets one waits for it.
+    /// `gh`, saves what changed and tells clients, then cleans up after
+    /// the merges that wait for it. `all` looks at each whatever the
+    /// spacing, and at `gh` itself again. There is never a
+    /// second round at once: the timer's skips its turn, and a client's
+    /// waits, then runs its own unless the one it waited for was a
+    /// client's too.
     pub(crate) async fn check_prs(&self, all: bool) {
-        let Ok(_round) = self.prs().round.try_lock() else {
-            if all {
-                drop(self.prs().round.lock().await);
+        let prs = self.prs();
+        let _round = match prs.round.try_lock() {
+            Ok(round) => round,
+            Err(_) if !all => return,
+            Err(_) => {
+                let full = prs.full.load(Ordering::SeqCst);
+                let round = prs.round.lock().await;
+                if full {
+                    return;
+                }
+                round
             }
-            return;
         };
-        let status = if all || self.gh_status() == GhStatus::Unknown {
+        prs.full.store(all, Ordering::SeqCst);
+        self.round(all).await;
+        prs.full.store(false, Ordering::SeqCst);
+    }
+
+    async fn round(&self, all: bool) {
+        // `gh` is only run for a client that asks, or once there is
+        // something to ask it.
+        let mut status = if all {
             self.refresh_gh_status().await
         } else {
             self.gh_status()
         };
-        if status != GhStatus::Ready {
-            return;
-        }
         let svc = self.clone();
         let targets = match blocking(move || svc.pr_targets()).await {
             Ok(targets) => targets,
@@ -415,10 +434,21 @@ impl Service {
             if !wanted {
                 continue;
             }
+            if status == GhStatus::Unknown {
+                status = self.refresh_gh_status().await;
+            }
+            if status != GhStatus::Ready {
+                break;
+            }
             self.asked().insert(key.clone(), now);
             let found = match self.gh().find(&target.src, &target.branch).await {
                 Ok(Some(found)) => found,
                 Ok(None) => continue,
+                // The next branch would wait as long for nothing.
+                Err(e @ (GhError::TimedOut | GhError::Missing)) => {
+                    log(format!("couldn't ask gh about {}: {e}", target.branch));
+                    break;
+                }
                 Err(e) => {
                     log(format!("couldn't ask gh about {}: {e}", target.branch));
                     continue;

@@ -268,14 +268,23 @@ async fn without_gh_nothing_is_checked() {
     std::fs::remove_file(w.state().join("auth")).unwrap();
     w.check().await;
     let seen =
-        w.c.until(|m| matches!(m, ServerMsg::GhStatusChanged { .. }))
-            .await;
-    assert!(matches!(
-        seen.last(),
-        Some(ServerMsg::GhStatusChanged {
-            status: GhStatus::Ready
+        w.c.until(|m| {
+            matches!(
+                m,
+                ServerMsg::GhStatusChanged {
+                    status: GhStatus::Ready
+                }
+            )
         })
-    ));
+        .await;
+    // The first check told it was signed out.
+    assert!(seen.iter().any(|m| matches!(
+        m,
+        ServerMsg::GhStatusChanged {
+            status: GhStatus::SignedOut
+        }
+    )));
+    assert_eq!(w.snapshot().await.gh, GhStatus::Ready);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -851,4 +860,12 @@ async fn clean_up_needs_a_merged_pr() {
         Err("This thread has no merged PR.".to_string())
     );
     assert!(w.wt.path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gh_is_left_alone_until_there_is_something_to_ask() {
+    // A thread with a worktree whose branch was never pushed.
+    let w = World::start().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(w.gh_calls(), Vec::<String>::new());
 }
