@@ -260,7 +260,8 @@ fn the_filter_finds_projects_and_channels_and_keys_move_through_them(cx: &mut Te
     let support = add_channel(&w, api, "support");
     let (window, ws) = open(cx, home.path());
     wait_has(cx, window, project_row(api));
-    assert!(has(cx, window, format!("agent-{}", w.agents[0])));
+    assert!(!has(cx, window, format!("agent-{}", w.agents[0])));
+    assert!(!has(cx, window, "sidebar-agents"));
     assert_eq!(
         label_of(cx, window, "sidebar-switch").as_deref(),
         Some("Show threads")
@@ -285,7 +286,6 @@ fn the_filter_finds_projects_and_channels_and_keys_move_through_them(cx: &mut Te
         Some("#support in api")
     );
     assert!(!has(cx, window, project_row(w.project)), "no match");
-    assert!(!has(cx, window, format!("agent-{}", w.agents[0])));
     assert!(shows(cx, window, "↓ results, ↵ open, esc clear"));
     assert!(has(cx, window, "sidebar-filter-clear"));
     assert!(
@@ -340,7 +340,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
         "Pinned only",
         "Recent activity",
         "Name",
-        "Show agents",
     ] {
         assert!(
             shows_within(cx, window, "sidebar-filter-menu", label),
@@ -363,9 +362,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     });
     assert!(top(cx, window, project_row(w.project)) < top(cx, window, project_row(alpha)));
 
-    click(cx, window, "sidebar-show-agents");
-    assert!(!has(cx, window, format!("agent-{}", w.agents[0])));
-    assert!(!has(cx, window, "sidebar-agents"));
     click(cx, window, "sidebar-show-pinned");
     assert!(!has(cx, window, project_row(w.project)));
     assert!(!has(cx, window, "sidebar-group-active"));
@@ -377,7 +373,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     let want = SidebarPrefs {
         show: ShowProjects::Pinned,
         sort: SortProjects::Name,
-        agents: false,
     };
     wait_until(cx, "the prefs to be saved", |_| {
         SidebarPrefs::load(home.path()) == want

@@ -296,8 +296,6 @@ pub enum SortProjects {
 pub struct SidebarPrefs {
     pub show: ShowProjects,
     pub sort: SortProjects,
-    /// Lists the agents under the projects.
-    pub agents: bool,
 }
 
 impl Default for SidebarPrefs {
@@ -305,7 +303,6 @@ impl Default for SidebarPrefs {
         Self {
             show: ShowProjects::All,
             sort: SortProjects::Recent,
-            agents: true,
         }
     }
 }
@@ -356,20 +353,32 @@ mod tests {
     };
 
     #[test]
+    fn old_prefs_with_agents_still_load() {
+        let home = tempfile::tempdir().unwrap();
+        let old = serde_json::json!({"show": "pinned", "sort": "name", "agents": false});
+        write(home.path(), "sidebar", old).unwrap();
+        assert_eq!(
+            SidebarPrefs::load(home.path()),
+            SidebarPrefs {
+                show: ShowProjects::Pinned,
+                sort: SortProjects::Name,
+            }
+        );
+    }
+
+    #[test]
     fn sidebar_prefs_round_trip_and_default_on_bad_values() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(SidebarPrefs::load(home.path()), SidebarPrefs::default());
-        assert!(SidebarPrefs::default().agents);
         let prefs = SidebarPrefs {
             show: ShowProjects::Pinned,
             sort: SortProjects::Name,
-            agents: false,
         };
         prefs.save(home.path()).unwrap();
         assert_eq!(SidebarPrefs::load(home.path()), prefs);
         assert_eq!(
             read(home.path(), "sidebar").unwrap(),
-            serde_json::json!({"show": "pinned", "sort": "name", "agents": false})
+            serde_json::json!({"show": "pinned", "sort": "name"})
         );
         write(home.path(), "sidebar", serde_json::json!({"sort": "name"})).unwrap();
         let partial = SidebarPrefs::load(home.path());

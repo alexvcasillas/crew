@@ -424,18 +424,6 @@ impl Workspace {
                 menu.child(menu_rule())
                     .child(menu_heading("Sort"))
                     .children(sorts)
-                    .child(menu_rule())
-                    .child(
-                        menu_item("sidebar-show-agents", "Show agents")
-                            .aria_selected(prefs.agents)
-                            .child(div().w(ui_px(12.)))
-                            .child(div().flex_1().child("Show agents"))
-                            .child(crate::ui::common::switch(prefs.agents))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_sidebar_prefs(|p| p.agents = !p.agents, cx);
-                            }))
-                            .test_support(),
-                    )
             })
             .test_support()
     }

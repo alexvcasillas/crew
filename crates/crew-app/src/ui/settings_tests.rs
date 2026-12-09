@@ -316,8 +316,8 @@ fn agent_form_checks_names_and_duplicates(cx: &mut TestAppContext) {
     let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let (window, ws) = open_tall(cx, home.path());
-    wait_until(cx, "the agent in the sidebar", |cx| {
-        has(cx, window, format!("agent-{}", w.agents[0]))
+    wait_until(cx, "the agent", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().agent(w.agents[0]).is_some())
     });
     wait_until(cx, "the runtimes", |cx| {
         ws.read_with(cx, |ws, _| !ws.runtimes.is_empty())

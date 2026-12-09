@@ -15,18 +15,17 @@ mod footer;
 use std::collections::HashMap;
 use std::path::Path;
 
-use crew_core::ids::{AgentId, ChannelId, ProjectId};
-use crew_core::store::StoredAgent;
+use crew_core::ids::{ChannelId, ProjectId};
 use crew_proto::TerminalSession;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::common::{ago, dot, monogram, now_ms, status_word, with_font_probe};
+use super::common::{ago, dot, now_ms, status_word, with_font_probe};
 use super::palette::{highlighted, match_range};
 
-use super::workspace::{Place, Workspace};
+use super::workspace::Workspace;
 use crate::model::ThreadStatus;
 use crate::prefs::{SidebarMode, SidebarPrefs};
 use crate::theme::color;
@@ -107,9 +106,6 @@ pub(super) enum Row {
         hit: usize,
     },
     NoMatches,
-    Divider,
-    AgentsHeading,
-    Agent(AgentId),
 }
 
 /// What the rows depend on: they are built again only when it changes.
@@ -122,7 +118,6 @@ struct SidebarKey {
     query: String,
     prefs: SidebarPrefs,
     other_open: bool,
-    agents_open: bool,
     /// Projects go quiet as time passes.
     minute: i64,
 }
@@ -166,8 +161,6 @@ pub(super) struct Sidebar {
     prefs_task: Option<Task<()>>,
     /// Other projects are listed.
     pub(super) other_open: bool,
-    /// The agents are listed under their heading.
-    pub(super) agents_open: bool,
     pub(super) list: ListState,
     pub(super) rows: Vec<Row>,
     /// The filter results, in list order.
@@ -206,7 +199,6 @@ impl Sidebar {
             prefs: SidebarPrefs::load(crew_home),
             prefs_task: None,
             other_open: false,
-            agents_open: true,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             rows: Vec::new(),
             hits: Vec::new(),
@@ -259,7 +251,6 @@ impl Workspace {
             query: self.sidebar.query.clone(),
             prefs: self.sidebar.prefs,
             other_open: self.sidebar.other_open,
-            agents_open: self.sidebar.agents_open,
             minute: now / 60_000,
         };
         if self.sidebar.built.as_ref() == Some(&key) {
@@ -427,13 +418,6 @@ impl Workspace {
                 }
             }
         }
-        if prefs.agents {
-            rows.push(Row::Divider);
-            rows.push(Row::AgentsHeading);
-            if self.sidebar.agents_open {
-                rows.extend(state.agents().into_iter().map(|a| Row::Agent(a.id)));
-            }
-        }
         (rows, Vec::new())
     }
 
@@ -547,17 +531,6 @@ impl Workspace {
                 .child("No projects or channels match.")
                 .test_support()
                 .into_any_element(),
-            Row::Divider => div()
-                .my(scale::row(10.))
-                .mx(ui_px(8.))
-                .h(ui_px(1.))
-                .bg(color("border-100"))
-                .into_any_element(),
-            Row::AgentsHeading => self.render_agents_heading(cx).into_any_element(),
-            Row::Agent(agent) => match self.state().agent(agent) {
-                Some(agent) => self.render_agent(agent, cx).into_any_element(),
-                None => div().into_any_element(),
-            },
         };
         div()
             .px(ui_px(8.))
@@ -712,82 +685,6 @@ impl Workspace {
             0 => ChannelBadge::None,
             n => ChannelBadge::Unread(n),
         }
-    }
-
-    /// "Agents", which opens and closes the list.
-    fn render_agents_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.sidebar.agents_open;
-        sidebar_row("sidebar-agents".into())
-            .gap(ui_px(8.))
-            .pr(ui_px(4.))
-            .aria_label("Agents")
-            .aria_expanded(open)
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(ui_px(12.))
-                .text_color(color("text-secondary")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(scale::text(12.))
-                    .font_weight(weight(FontWeight::MEDIUM))
-                    .text_color(color("text-secondary"))
-                    .child("Agents"),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.sidebar.agents_open = !this.sidebar.agents_open;
-                cx.notify();
-            }))
-            .test_support()
-    }
-
-    fn render_agent(&self, agent: &StoredAgent, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = agent.id;
-        let status = self.state().agent_status(id);
-        let (word, token) = status_word(status);
-        let selected = self.page_agent() == Some(id);
-        sidebar_row(format!("agent-{id}"))
-            .gap(ui_px(8.))
-            .when(selected, |row| row.bg(color("surface-300")))
-            .aria_label(agent.spec.name.clone())
-            .aria_selected(selected)
-            .child(monogram(&agent.spec.name, 20.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(color(if status == ThreadStatus::Idle && !selected {
-                        "text-secondary"
-                    } else {
-                        "text-primary"
-                    }))
-                    .when(selected, |name| {
-                        name.font_weight(weight(FontWeight::MEDIUM))
-                    })
-                    .child(agent.spec.name.clone()),
-            )
-            .child(
-                div()
-                    .id(format!("agent-status-{id}"))
-                    .flex_none()
-                    .text_size(scale::text(11.))
-                    .text_color(color(token))
-                    .aria_label(word)
-                    .child(word)
-                    .test_support(),
-            )
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.open_place(Place::Agent(id), window, cx)
-                }),
-            )
-            .test_support()
     }
 
     pub(super) fn toggle_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {

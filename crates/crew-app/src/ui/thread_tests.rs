@@ -21,6 +21,7 @@ use super::test_ui::{
 use super::workspace::Workspace;
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::ConnectionConfig;
+use crate::model::ThreadStatus;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
 /// What the test sets up through a client of its own, as the CLI would.
@@ -520,14 +521,11 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
     let (window, ws) = open(cx, home.path());
     wait_until(cx, "the project", |cx| has(cx, window, row_of(w.channel)));
     let channel_status = status_of(w.channel);
-    let agent_status = format!("agent-status-{}", w.agents[0]);
+    let forge = w.agents[0];
     wait_until(cx, "the sidebar", |cx| {
         has(cx, window, channel_status.clone())
     });
-    assert_eq!(
-        label_of(cx, window, agent_status.clone()).as_deref(),
-        Some("Idle")
-    );
+    assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Idle);
     assert_eq!(
         label_of(cx, window, channel_status.clone()).as_deref(),
         Some("")
@@ -537,10 +535,7 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
     wait_until(cx, "the working dot", |cx| {
         label_of(cx, window, channel_status.clone()).as_deref() == Some("Working")
     });
-    assert_eq!(
-        label_of(cx, window, agent_status.clone()).as_deref(),
-        Some("Working")
-    );
+    assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Working);
     assert_eq!(
         label_of(cx, window, "sidebar-footer-running").as_deref(),
         Some("Running now, 1 running")
@@ -552,7 +547,7 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
     wait_until(cx, "the unread count", |cx| {
         label_of(cx, window, channel_status.clone()).as_deref() == Some("1 unread")
     });
-    assert_eq!(label_of(cx, window, agent_status).as_deref(), Some("Idle"));
+    assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Idle);
 }
 
 #[gpui_kit::test]
@@ -739,12 +734,9 @@ fn a_queued_agent_shows_queued_not_working(cx: &mut TestAppContext) {
     w.post("@Forge look around");
     w.post("@Scout then you");
     wait_until(cx, "Scout queued", |cx| {
-        label_of(cx, window, format!("agent-status-{scout}")).as_deref() == Some("Queued")
+        agent_status(cx, &ws, scout) == ThreadStatus::Queued
     });
-    assert_eq!(
-        label_of(cx, window, format!("agent-status-{forge}")).as_deref(),
-        Some("Working")
-    );
+    assert_eq!(agent_status(cx, &ws, forge), ThreadStatus::Working);
     assert_eq!(
         label_of(cx, window, "sidebar-footer-running").as_deref(),
         Some("Running now, 1 running")
@@ -778,4 +770,9 @@ fn a_queued_agent_shows_queued_not_working(cx: &mut TestAppContext) {
     }) {
         let () = w.ask(Request::StopRun { run });
     }
+}
+
+/// What the app knows of `agent`'s status.
+fn agent_status(cx: &mut TestAppContext, ws: &Entity<Workspace>, agent: AgentId) -> ThreadStatus {
+    ws.read_with(cx, |ws, _| ws.state().agent_status(agent))
 }

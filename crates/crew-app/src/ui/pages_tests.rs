@@ -409,7 +409,8 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
     w.post("@Forge fix it");
     let run = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
 
-    let row = format!("agent-{forge}");
+    go(cx, window, &ws, Place::Project(w.project));
+    let row = format!("overview-agent-{forge}");
     wait_until(cx, "the agent row", |cx| has(cx, window, row.clone()));
     click(cx, window, row.clone());
     wait_until(cx, "the profile", |cx| has(cx, window, "agent-page"));
@@ -509,15 +510,6 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
         label_of(cx, window, format!("agent-thread-{}", w.thread)).as_deref(),
         Some("fix the login")
     );
-
-    // The row is the selected one.
-    let selected = cx
-        .update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.try_find(row.clone()).and_then(|e| e.selected())
-        })
-        .unwrap();
-    assert_eq!(selected, Some(true));
 
     // A run opens its thread.
     click(cx, window, format!("agent-run-{r}"));
