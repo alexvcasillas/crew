@@ -686,11 +686,12 @@ impl State {
         self.prs.get(&thread).map_or(&[], Vec::as_slice)
     }
 
-    /// Each thread whose merged pull requests are all cleaned up, with
-    /// when the last of them was.
+    /// Each thread whose merged pull requests are all cleaned up and
+    /// that has none still open, with when the last cleanup was.
     pub fn cleanups(&self) -> Vec<(ThreadId, i64)> {
         self.prs
             .iter()
+            .filter(|(_, prs)| prs.iter().all(|pr| pr.state != PrState::Open))
             .filter_map(|(thread, prs)| {
                 let mut newest: Option<i64> = None;
                 for pr in prs.iter().filter(|pr| pr.state == PrState::Merged) {
@@ -2508,14 +2509,17 @@ pub(crate) mod tests {
             Some(Some("1 uncommitted file".to_string()))
         );
 
-        // Cleaned, while another repo's is still open: that one doesn't
-        // hold it back.
-        change(&mut state, with("web", PrState::Open, None));
+        // Cleaned.
         change(
             &mut state,
             with("api", PrState::Merged, Some(Cleanup::Done { at: 50 })),
         );
         assert_eq!(state.cleanups(), [(t.id, 50)]);
+        assert_eq!(state.cleanup_waiting(t.id), None);
+
+        // Another repo's is still open: the thread isn't done yet.
+        change(&mut state, with("web", PrState::Open, None));
+        assert_eq!(state.cleanups(), []);
         assert_eq!(state.cleanup_waiting(t.id), None);
 
         // A second merge waits: the thread isn't all cleaned any more.
