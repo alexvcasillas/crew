@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
-use crew_core::store::{PrState, ThreadPr};
+use crew_core::store::{PrState, StoredProject, ThreadPr};
 use crew_core::worktree;
 use crew_proto::{GhStatus, ServerMsg};
 use serde::Deserialize;
 use tokio::task::JoinHandle;
 
-use crate::service::{Service, blocking, log, now_ms};
+use crate::folders::Work;
+use crate::service::{Reply, Service, blocking, json, log, now_ms};
 
 /// How long one `gh` call may take, unless set otherwise.
 const GH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -152,6 +153,35 @@ impl Gh {
             .await?;
         newest(&out)
     }
+
+    /// Opens a pull request from `branch` into `base` in the repo at
+    /// `repo`.
+    pub(crate) async fn create(
+        &self,
+        repo: &Path,
+        branch: &str,
+        title: &str,
+        base: &str,
+        body: &str,
+    ) -> Result<(), GhError> {
+        self.run(
+            Some(repo),
+            &[
+                "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body,
+            ],
+        )
+        .await
+        .map(drop)
+    }
+}
+
+/// A pull request's body: its commits, one to a line.
+pub(crate) fn pr_body(subjects: &[String]) -> String {
+    subjects
+        .iter()
+        .map(|s| format!("- {s}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What crewd keeps about `gh` while it runs.
@@ -361,6 +391,143 @@ impl Service {
         }
     }
 
+    /// Answers `OpenPr`.
+    pub(crate) async fn open_pr(
+        &self,
+        thread: ThreadId,
+        title: String,
+        base: String,
+        repos: Option<Vec<String>>,
+    ) -> Reply {
+        let (title, base) = (title.trim().to_string(), base.trim().to_string());
+        if title.is_empty() {
+            return Err("Write a title.".into());
+        }
+        if base.is_empty() {
+            return Err("Pick a branch to merge into.".into());
+        }
+        let status = match self.gh_status() {
+            GhStatus::Unknown => self.refresh_gh_status().await,
+            status => status,
+        };
+        if status != GhStatus::Ready {
+            return Err("GitHub's gh isn't ready.".into());
+        }
+        let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
+        let result = self
+            .open_pr_claimed(thread, &project, &work, &title, &base, repos)
+            .await;
+        self.after_change(thread, &project, &work);
+        self.thread_overview_stale(thread);
+        json(result?)
+    }
+
+    async fn open_pr_claimed(
+        &self,
+        thread: ThreadId,
+        project: &StoredProject,
+        work: &Work,
+        title: &str,
+        base: &str,
+        repos: Option<Vec<String>>,
+    ) -> Result<Vec<ThreadPr>, String> {
+        let Work::Copy(wt) = work else {
+            return Err("This thread has no worktree.".into());
+        };
+        let known = self
+            .db()
+            .store
+            .thread_prs_of(thread)
+            .map_err(|e| e.to_string())?;
+        if known.iter().any(|pr| pr.state == PrState::Open) {
+            return Err("This thread already has an open PR.".into());
+        }
+        // Each repo's worktree, the project's checkout of it, and the
+        // commit its branch started from.
+        let all: Vec<(String, PathBuf, PathBuf, String)> = if wt.repos.is_empty() {
+            vec![(
+                String::new(),
+                wt.path.clone(),
+                project.root.clone(),
+                wt.base.clone(),
+            )]
+        } else {
+            wt.repos
+                .iter()
+                .map(|r| {
+                    (
+                        r.repo.clone(),
+                        wt.path.join(&r.repo),
+                        project.root.join(&r.repo),
+                        r.base.clone(),
+                    )
+                })
+                .collect()
+        };
+        if let Some(asked) = &repos
+            && let Some(unknown) = asked.iter().find(|a| !all.iter().any(|(r, ..)| r == *a))
+        {
+            return Err(format!("{unknown} isn't a repo of this thread."));
+        }
+        let branch = wt.branch.clone();
+        let mut opened = Vec::new();
+        for (repo, dir, src, from) in all {
+            let has_work = {
+                let (dir, src, branch, from) =
+                    (dir.clone(), src.clone(), branch.clone(), from.clone());
+                blocking(move || {
+                    Ok::<_, worktree::WorktreeError>(
+                        !worktree::unsaved_files(&dir)?.is_empty()
+                            || worktree::has_commits_beyond(&src, &branch, &from)?,
+                    )
+                })
+                .await?
+            };
+            let wanted = match &repos {
+                Some(asked) => asked.contains(&repo),
+                None => has_work,
+            };
+            if !wanted {
+                continue;
+            }
+            if !has_work {
+                return Err(match repo.as_str() {
+                    "" => "Nothing to open a PR for.".to_string(),
+                    repo => format!("{repo} has nothing to open a PR for."),
+                });
+            }
+            let named = Some(repo.clone()).filter(|r| !r.is_empty());
+            self.commit_claimed(thread, project, work, named, title.to_string())
+                .await?;
+            let subjects = {
+                let (dir, branch) = (dir.clone(), branch.clone());
+                blocking(move || {
+                    worktree::push_upstream(&dir, &branch)?;
+                    worktree::commit_subjects(&dir, &from)
+                })
+                .await?
+            };
+            self.gh()
+                .create(&src, &branch, title, base, &pr_body(&subjects))
+                .await
+                .map_err(|e| e.to_string())?;
+            let found = self
+                .gh()
+                .find(&src, &branch)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("The PR was opened, but gh doesn't list it yet.")?;
+            let before = known.iter().find(|pr| pr.repo == repo);
+            let pr = merged_with(thread, &repo, &branch, before, found, now_ms());
+            self.save_pr(&pr, before);
+            opened.push(pr);
+        }
+        if opened.is_empty() {
+            return Err("Nothing to open a PR for.".into());
+        }
+        Ok(opened)
+    }
+
     fn asked(&self) -> std::sync::MutexGuard<'_, HashMap<(ThreadId, String), i64>> {
         self.prs()
             .asked
@@ -518,6 +685,12 @@ mod tests {
         assert_eq!(found.base, "development");
         assert_eq!(found.head_sha, "y");
         assert_eq!(newest(b"[]").unwrap(), None);
+    }
+
+    #[test]
+    fn pr_body_lists_commits() {
+        assert_eq!(pr_body(&["one".into(), "two".into()]), "- one\n- two");
+        assert_eq!(pr_body(&[]), "");
     }
 
     #[test]

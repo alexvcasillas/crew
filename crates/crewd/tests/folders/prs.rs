@@ -20,9 +20,7 @@ struct World {
     c: Client,
     scripts: TempDir,
     root: PathBuf,
-    #[allow(dead_code)]
     origin: PathBuf,
-    #[allow(dead_code)]
     channel: ChannelId,
     thread: ThreadId,
     wt: ThreadWorktree,
@@ -283,4 +281,148 @@ async fn a_hanging_gh_times_out() {
         .count();
     assert_eq!(lists, 1);
     assert!(w.snapshot().await.prs.is_empty());
+}
+
+fn created(w: &World) -> String {
+    std::fs::read_to_string(w.state().join("created")).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_pr_commits_pushes_and_opens() {
+    let mut w = World::start().await;
+    w.check().await;
+    std::fs::write(w.wt.path.join("more.txt"), "more\n").unwrap();
+    let prs: Vec<ThreadPr> =
+        w.c.ok(Request::OpenPr {
+            thread: w.thread,
+            title: "Fix login".into(),
+            base: "main".into(),
+            repos: None,
+        })
+        .await;
+    assert_eq!(prs.len(), 1);
+    let pr = &prs[0];
+    assert_eq!(pr.number, 1);
+    assert_eq!(pr.state, PrState::Open);
+    assert_eq!(pr.base, "main");
+    assert_eq!(pr.branch, w.wt.branch);
+    assert!(pr.seen_open);
+    assert_eq!(pr.head_sha, w.head());
+    // What wasn't committed went in under the title, and it is pushed.
+    assert_eq!(
+        git(&w.origin, &["log", "-1", "--format=%s", &w.wt.branch]),
+        "Fix login"
+    );
+    assert_eq!(git(&w.wt.path, &["status", "--porcelain"]), "");
+    let created = created(&w);
+    assert!(created.contains("title=Fix login\n"), "{created}");
+    assert!(created.contains("base=main\n"), "{created}");
+    assert!(
+        created.contains(&format!("head={}\n", w.wt.branch)),
+        "{created}"
+    );
+    assert!(
+        created.contains("body=- fix login\n- Fix login\n"),
+        "{created}"
+    );
+    assert_eq!(w.told().await, *pr);
+    assert_eq!(w.snapshot().await.prs, prs);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_pr_is_refused_while_a_run_is_live() {
+    let mut w = World::start().await;
+    w.check().await;
+    post(&mut w.c, w.thread, "@Sleeper wait").await;
+    until_run(&mut w.c, w.thread, RunStatus::Working).await;
+    let refused =
+        w.c.call(Request::OpenPr {
+            thread: w.thread,
+            title: "Fix login".into(),
+            base: "main".into(),
+            repos: None,
+        })
+        .await;
+    assert_eq!(refused, Err("Stop Sleeper first.".to_string()));
+    assert_eq!(created(&w), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_pr_twice_is_refused() {
+    let mut w = World::start().await;
+    w.check().await;
+    let open = Request::OpenPr {
+        thread: w.thread,
+        title: "Fix login".into(),
+        base: "main".into(),
+        repos: None,
+    };
+    let _: Vec<ThreadPr> = w.c.ok(open.clone()).await;
+    assert_eq!(
+        w.c.call(open).await,
+        Err("This thread already has an open PR.".to_string())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_create_keeps_the_push() {
+    let mut w = World::start().await;
+    w.check().await;
+    std::fs::write(w.state().join("fail"), "boom\n").unwrap();
+    let failed =
+        w.c.call(Request::OpenPr {
+            thread: w.thread,
+            title: "Fix login".into(),
+            base: "main".into(),
+            repos: None,
+        })
+        .await;
+    assert!(
+        failed.as_ref().is_err_and(|e| e.contains("boom")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        git(&w.origin, &["branch", "--list", &w.wt.branch]),
+        w.wt.branch
+    );
+    assert!(w.snapshot().await.prs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_pr_needs_gh_and_something_to_open() {
+    let mut w = World::start_with(|state| std::fs::write(state.join("auth"), "1").unwrap()).await;
+    let open = Request::OpenPr {
+        thread: w.thread,
+        title: "Fix login".into(),
+        base: "main".into(),
+        repos: None,
+    };
+    assert_eq!(
+        w.c.call(open).await,
+        Err("GitHub's gh isn't ready.".to_string())
+    );
+    // A thread without a worktree has nothing to open one for.
+    std::fs::remove_file(w.state().join("auth")).unwrap();
+    w.check().await;
+    let empty = new_thread(&mut w.c, w.channel, "empty").await;
+    assert_eq!(
+        w.c.call(Request::OpenPr {
+            thread: empty,
+            title: "Nothing".into(),
+            base: "main".into(),
+            repos: None,
+        })
+        .await,
+        Err("This thread has no worktree.".to_string())
+    );
+    assert_eq!(
+        w.c.call(Request::OpenPr {
+            thread: w.thread,
+            title: "  ".into(),
+            base: "main".into(),
+            repos: None,
+        })
+        .await,
+        Err("Write a title.".to_string())
+    );
 }

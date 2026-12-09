@@ -671,7 +671,7 @@ impl Service {
     /// Takes the thread, and for work in place its project folder, so
     /// nothing runs there while its changes are committed or dropped.
     /// Returns the project and where the thread's changes live.
-    fn claim_work(
+    pub(crate) fn claim_work(
         &self,
         thread: ThreadId,
         busy: impl FnOnce(&str) -> String,
@@ -691,7 +691,7 @@ impl Service {
 
     /// Lets runs start in the thread and its folder again after a commit
     /// or discard, and drops what may have changed.
-    fn after_change(&self, thread: ThreadId, project: &StoredProject, work: &Work) {
+    pub(crate) fn after_change(&self, thread: ThreadId, project: &StoredProject, work: &Work) {
         self.changes_may_differ(thread);
         if matches!(work, Work::InPlace) {
             self.project_files_may_differ(project);
@@ -727,7 +727,7 @@ impl Service {
         }
     }
 
-    async fn commit_claimed(
+    pub(crate) async fn commit_claimed(
         &self,
         thread: ThreadId,
         project: &StoredProject,

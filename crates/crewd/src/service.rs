@@ -541,6 +541,12 @@ impl Service {
                 self.check_prs(true).await;
                 Ok(serde_json::Value::Null)
             }
+            Request::OpenPr {
+                thread,
+                title,
+                base,
+                repos,
+            } => self.open_pr(thread, title, base, repos).await,
             Request::Commit {
                 thread,
                 repo,
@@ -762,9 +768,8 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
-            Request::OpenPr { .. } | Request::CleanUp { .. } | Request::SetPrSettings { .. } => {
-                Err("not yet".to_string())
-            }
+            Request::OpenPr { .. } => unreachable!("handled in `handle`"),
+            Request::CleanUp { .. } | Request::SetPrSettings { .. } => Err("not yet".to_string()),
             Request::RunHistory { before, limit } => json(
                 self.db()
                     .store
