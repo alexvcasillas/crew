@@ -245,6 +245,7 @@ impl State {
                 limits,
                 titles,
                 jobs,
+                pulls: _,
                 job_history,
             } => {
                 self.jobs = jobs.into_iter().map(|j| (j.id, j)).collect();
@@ -345,6 +346,9 @@ impl State {
             }
             ServerMsg::LimitsChanged { limits } => self.limits_changed(limits),
             ServerMsg::TitleSettingsChanged { titles } => self.titles_changed(titles),
+            ServerMsg::ThreadPrChanged { .. }
+            | ServerMsg::PrSettingsChanged { .. }
+            | ServerMsg::GhStatusChanged { .. } => {}
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
             | ServerMsg::Resync
@@ -1335,6 +1339,7 @@ pub(crate) mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         (state, p, c, t)
@@ -1742,6 +1747,7 @@ pub(crate) mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         assert!(state.threads(c.id).is_empty());
@@ -2067,6 +2073,7 @@ pub(crate) mod tests {
             limits: stored,
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         assert_eq!(*state.limits(), stored);
@@ -2104,6 +2111,7 @@ pub(crate) mod tests {
             limits: other,
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         assert_eq!(*state.limits(), other);
@@ -2191,6 +2199,7 @@ pub(crate) mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         state.apply(ServerMsg::TerminalSessionChanged {
@@ -2286,6 +2295,7 @@ pub(crate) mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         assert_eq!(terminal_texts(&state, "s1"), []);

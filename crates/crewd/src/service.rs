@@ -750,6 +750,10 @@ impl Service {
                 self.publish_global(&mut db, ServerMsg::TitleSettingsChanged { titles });
                 Ok(serde_json::Value::Null)
             }
+            Request::CheckPrs
+            | Request::OpenPr { .. }
+            | Request::CleanUp { .. }
+            | Request::SetPrSettings { .. } => Err("not yet".to_string()),
             Request::RunHistory { before, limit } => json(
                 self.db()
                     .store
@@ -1505,6 +1509,13 @@ impl Service {
             limits: db.store.limits()?,
             titles: db.store.title_settings()?,
             jobs,
+            pulls: Box::new(crew_proto::PrSnapshot {
+                prs: db.store.thread_prs()?,
+                pr_settings: crew_proto::PrSettings {
+                    auto_cleanup: db.store.auto_cleanup()?,
+                },
+                gh: crew_proto::GhStatus::Unknown,
+            }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,
                 job_notes,

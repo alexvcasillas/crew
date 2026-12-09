@@ -10,12 +10,13 @@ use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
+pub use crew_core::store::{
+    Cleanup, Limits, PrState, RuntimeUsage, ThreadPr, TitleMode, TitleModel, TitleSettings,
+    TitleSource,
+};
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
     StoredProject, StoredRun, StoredThread,
-};
-pub use crew_core::store::{
-    Limits, RuntimeUsage, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 pub use crew_core::worktree::{Diff, FileChange, RootInfo};
 use serde::de::DeserializeOwned;
@@ -151,6 +152,35 @@ pub enum Request {
     /// client gets a [`ServerMsg::TitleSettingsChanged`].
     SetTitleSettings {
         titles: TitleSettings,
+    },
+    /// Checks every thread's pull request now, however lately it was
+    /// checked. Answered with null once the round is done.
+    CheckPrs,
+    /// Commits what is uncommitted, pushes the thread's branch and opens
+    /// a pull request into `base`, per repo in `repos` (those with
+    /// changes or commits if `None`). Answered with the `Vec<ThreadPr>`.
+    /// Refused while a run in the thread is live.
+    OpenPr {
+        thread: ThreadId,
+        title: String,
+        base: String,
+        #[serde(default)]
+        repos: Option<Vec<String>>,
+    },
+    /// Removes what a thread with a merged pull request left on disk:
+    /// its worktree, its branch and what is remembered of the branch on
+    /// the remote. Without `force`, nothing is removed where work would
+    /// be lost. Answered with a [`CleanUpAnswer`]. Refused while a run in
+    /// the thread is live.
+    CleanUp {
+        thread: ThreadId,
+        #[serde(default)]
+        force: bool,
+    },
+    /// Saves the pull request settings. Answered with null; every client
+    /// gets a [`ServerMsg::PrSettingsChanged`].
+    SetPrSettings {
+        settings: PrSettings,
     },
     /// Ended runs that started (any final status), newest first. `before`
     /// is an inclusive `ended_at` in Unix ms, so a page repeats the runs
@@ -802,6 +832,54 @@ pub enum WorktreeState {
     },
 }
 
+/// Whether crewd can use GitHub's `gh` for pull requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GhStatus {
+    /// Not looked at yet.
+    #[default]
+    Unknown,
+    Ready,
+    /// `gh` isn't installed.
+    Missing,
+    /// `gh` is there and nobody is signed in.
+    SignedOut,
+}
+
+/// What you set about pull requests in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSettings {
+    /// A thread is cleaned up by itself once its pull request is merged.
+    pub auto_cleanup: bool,
+}
+
+impl Default for PrSettings {
+    fn default() -> Self {
+        Self { auto_cleanup: true }
+    }
+}
+
+/// What a snapshot says about pull requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSnapshot {
+    /// Every thread's pull request crewd knows.
+    #[serde(default)]
+    pub prs: Vec<ThreadPr>,
+    #[serde(default)]
+    pub pr_settings: PrSettings,
+    /// Whether crewd can use `gh`.
+    #[serde(default)]
+    pub gh: GhStatus,
+}
+
+/// The answer to [`Request::CleanUp`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanUpAnswer {
+    /// What would be lost, when nothing was removed because of it.
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
 /// One agent CLI crewd can find. The answer to [`Request::Runtimes`] is a
 /// `Vec` of these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -992,6 +1070,10 @@ pub enum ServerMsg {
         /// Every scheduled job.
         #[serde(default)]
         jobs: Vec<StoredJob>,
+        /// Pull requests, as the `prs`, `pr_settings` and `gh` fields.
+        /// Boxed to keep messages small.
+        #[serde(flatten)]
+        pulls: Box<PrSnapshot>,
         /// Jobs' recent runs and crewd's notes about them, as the
         /// `job_runs` and `job_notes` fields. Boxed to keep messages small.
         #[serde(flatten)]
@@ -1005,6 +1087,13 @@ pub enum ServerMsg {
     LimitsChanged { limits: Limits },
     /// How new threads get their titles was saved.
     TitleSettingsChanged { titles: TitleSettings },
+    /// A thread's pull request was found or changed, or what it left on
+    /// disk was cleaned up.
+    ThreadPrChanged { pr: Box<ThreadPr> },
+    /// The pull request settings were saved.
+    PrSettingsChanged { settings: PrSettings },
+    /// Whether crewd can use `gh` changed.
+    GhStatusChanged { status: GhStatus },
     /// A terminal session appeared or changed.
     TerminalSessionChanged { session: TerminalSession },
     /// A terminal session's file was deleted, or it was not used for 14
@@ -1553,6 +1642,87 @@ mod tests {
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
     }
 
+    #[test]
+    fn pr_messages_round_trip() {
+        let thread = ThreadId::new();
+        let pr = ThreadPr {
+            thread,
+            repo: String::new(),
+            number: 42,
+            url: "https://github.com/a/b/pull/42".into(),
+            state: PrState::Merged,
+            base: "development".into(),
+            title: "Fix it".into(),
+            head_sha: "abc".into(),
+            seen_open: true,
+            cleanup: Some(Cleanup::Skipped {
+                reason: "1 uncommitted file".into(),
+            }),
+            checked_at: 9,
+        };
+        for req in [
+            Request::CheckPrs,
+            Request::OpenPr {
+                thread,
+                title: "Fix it".into(),
+                base: "main".into(),
+                repos: Some(vec!["api".into()]),
+            },
+            Request::CleanUp {
+                thread,
+                force: true,
+            },
+            Request::SetPrSettings {
+                settings: PrSettings {
+                    auto_cleanup: false,
+                },
+            },
+        ] {
+            let msg = ClientMsg::Request { id: 1, req };
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), msg);
+        }
+        for msg in [
+            ServerMsg::ThreadPrChanged { pr: Box::new(pr) },
+            ServerMsg::PrSettingsChanged {
+                settings: PrSettings {
+                    auto_cleanup: false,
+                },
+            },
+            ServerMsg::GhStatusChanged {
+                status: GhStatus::SignedOut,
+            },
+        ] {
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
+        }
+        let answer = CleanUpAnswer {
+            blocked: Some("1 uncommitted file".into()),
+        };
+        let json = serde_json::to_string(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CleanUpAnswer>(&json).unwrap(),
+            answer
+        );
+    }
+
+    #[test]
+    fn an_old_snapshot_reads_without_pr_fields() {
+        let old = r#"{"type":"snapshot","projects":[],"channels":[],"threads":[],
+            "agents":[],"runs":[],"approvals":[]}"#;
+        let ServerMsg::Snapshot { pulls, .. } = serde_json::from_str(old).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let PrSnapshot {
+            prs,
+            pr_settings,
+            gh,
+        } = *pulls;
+        assert!(prs.is_empty());
+        assert!(pr_settings.auto_cleanup);
+        assert_eq!(gh, GhStatus::Unknown);
+    }
+
     fn sample_new_job() -> crew_core::store::NewJob {
         crew_core::store::NewJob {
             name: "Check".into(),
@@ -1656,6 +1826,7 @@ mod tests {
             limits: Limits::default(),
             titles: TitleSettings::default(),
             jobs: vec![job.clone()],
+            pulls: Box::default(),
             job_history: Box::new(JobHistory {
                 job_runs: vec![],
                 job_notes: vec![],
