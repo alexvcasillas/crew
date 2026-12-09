@@ -54,7 +54,7 @@ pub(crate) struct Groups {
 }
 
 /// Puts each project in Pinned, Active (live, or thread activity in
-/// the last 7 days) or Other, ordered by `sort`, and keeps only what
+/// the last 7 days) or the rest, ordered by `sort`, and keeps only what
 /// `show` asks for, except `keep` (the open channel's project), which
 /// always stays so the selection shows.
 pub(crate) fn group_projects(
@@ -507,6 +507,9 @@ impl Workspace {
                     .children(card.runtimes.iter().map(|r| provider_icon(r, 12.))),
             )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.preload_overview(id, cx);
+                }
                 this.project_card_hovered(id, ix, *hovered, cx);
             }))
             .on_click(cx.listener(move |this, _, window, cx| {

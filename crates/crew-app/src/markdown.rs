@@ -318,12 +318,28 @@ fn trim_end(text: &mut Text) {
 
 /// Reads `source` as Markdown.
 pub fn parse(source: &str) -> Doc {
-    use pulldown_cmark::{Event, Options, Parser};
+    use pulldown_cmark::{Event, Options, Parser, TextMergeStream};
     let mut reader = Reader::default();
-    for event in Parser::new_ext(source, Options::ENABLE_TABLES) {
+    let events = TextMergeStream::new(Parser::new_ext(source, Options::ENABLE_TABLES));
+    for event in events {
         match event {
             Event::Start(tag) => reader.start(tag),
             Event::End(tag) => reader.end(tag),
+            // Bare web addresses link too, as on GitHub.
+            Event::Text(s) if reader.links.is_empty() && reader.code.is_none() => {
+                let style = reader.style();
+                let mut at = 0;
+                for url in bare_urls(&s) {
+                    reader.add_text(&s[at..url.start], style.clone());
+                    let link = Style {
+                        link: Some(s[url.clone()].to_string()),
+                        ..style.clone()
+                    };
+                    reader.add_text(&s[url.clone()], link);
+                    at = url.end;
+                }
+                reader.add_text(&s[at..], style);
+            }
             Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => {
                 let style = reader.style();
                 reader.add_text(&s, style);
@@ -462,6 +478,57 @@ pub fn mention_spans(body: &str, names: &[String]) -> Vec<Range<usize>> {
         }
     }
     spans
+}
+
+/// Where `text` holds bare `http` and `https` addresses. An address ends
+/// at a space or a quote, and leaves out the punctuation after it and a
+/// closing bracket it didn't open.
+fn bare_urls(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(rel) = ["https://", "http://"]
+        .iter()
+        .filter_map(|p| lower[from..].find(p))
+        .min()
+    {
+        let start = from + rel;
+        let glued = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '/');
+        let len = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
+            .unwrap_or(text.len() - start);
+        let mut end = start + len;
+        loop {
+            let url = &text[start..end];
+            let Some(last) = url.chars().next_back() else {
+                break;
+            };
+            let unopened = |open: char| url.matches(open).count() < url.matches(last).count();
+            let trim = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' => true,
+                ')' => unopened('('),
+                ']' => unopened('['),
+                _ => false,
+            };
+            if !trim {
+                break;
+            }
+            end -= last.len_utf8();
+        }
+        let scheme = if lower[start..].starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        if !glued && end > start + scheme {
+            found.push(start..end);
+        }
+        from = end.max(start + scheme);
+    }
+    found
 }
 
 /// Whether a link may be opened: only `http` and `https` ones.
@@ -667,6 +734,55 @@ mod tests {
         assert!(opens("HTTP://example.com"));
         assert!(!opens("file:///etc/passwd"));
         assert!(!opens("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn bare_urls_are_links() {
+        let doc = parse(
+            "- https://github.com/o/r/pull/1761 (fix(x): y)\n- see https://a.com/b_c_d. Then (https://e.com/f) and `https://no.com` and [t](https://g.com) end",
+        );
+        let Block::List { items, .. } = &doc.blocks[0] else {
+            panic!("a list: {:?}", doc.blocks[0]);
+        };
+        let Block::Paragraph(first) = &items[0][0] else {
+            panic!("item text")
+        };
+        assert_eq!(
+            styled(first),
+            [
+                ("https://github.com/o/r/pull/1761", "link"),
+                (" (fix(x): y)", "plain")
+            ]
+        );
+        assert_eq!(
+            first.spans[0].style.link.as_deref(),
+            Some("https://github.com/o/r/pull/1761")
+        );
+        let Block::Paragraph(second) = &items[1][0] else {
+            panic!("item text")
+        };
+        assert_eq!(
+            styled(second),
+            [
+                ("see ", "plain"),
+                ("https://a.com/b_c_d", "link"),
+                (". Then (", "plain"),
+                ("https://e.com/f", "link"),
+                (") and ", "plain"),
+                ("https://no.com", "code"),
+                (" and ", "plain"),
+                ("t", "link"),
+                (" end", "plain"),
+            ]
+        );
+        assert_eq!(
+            second.spans[1].style.link.as_deref(),
+            Some("https://a.com/b_c_d")
+        );
+        assert_eq!(
+            second.spans[3].style.link.as_deref(),
+            Some("https://e.com/f")
+        );
     }
 
     #[test]

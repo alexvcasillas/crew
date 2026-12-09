@@ -4,8 +4,8 @@
 #
 # Contents/MacOS holds the app (crew-app) and the binaries it runs: crewd,
 # crew-mcp and crew. The bundle is ad-hoc signed; it isn't notarised. The
-# icon comes from crates/crew-app/assets/AppIcon.icns (scripts/icon.sh
-# renders it).
+# icon comes from crates/crew-app/assets/AppIcon.icon, compiled by
+# scripts/icon.sh into Assets.car and AppIcon.icns.
 # Usage: bundle.sh [--release] [repo-root], in any order
 set -euo pipefail
 
@@ -41,10 +41,15 @@ TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 OUT="$TARGET/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}$PROFILE"
 
 ICON="$ROOT/crates/crew-app/assets/AppIcon.icns"
-[[ -f "$ICON" ]] || {
-  echo "error: $ICON not found (run scripts/icon.sh)" >&2
-  exit 1
-}
+# The icon macOS 26 and later draw, compiled from AppIcon.icon. Older
+# macOS uses AppIcon.icns.
+ASSETS="$ROOT/crates/crew-app/assets/Assets.car"
+for f in "$ICON" "$ASSETS"; do
+  [[ -f "$f" ]] || {
+    echo "error: $f not found (run scripts/icon.sh)" >&2
+    exit 1
+  }
+done
 ENTITLEMENTS="$ROOT/crates/crew-app/entitlements.plist"
 
 BINS=(crew-app crewd crew-mcp crew)
@@ -62,6 +67,7 @@ for bin in "${BINS[@]}"; do
   cp "$OUT/$bin" "$APP/Contents/MacOS/$bin"
 done
 cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ASSETS" "$APP/Contents/Resources/Assets.car"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -77,6 +83,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key>
   <string>crew-app</string>
   <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIconName</key>
   <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>

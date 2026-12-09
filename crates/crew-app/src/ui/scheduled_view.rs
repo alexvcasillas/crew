@@ -28,15 +28,13 @@ pub const CLOCK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="
 /// The same clock drawn thin, large on the empty page.
 const CLOCK_THIN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>"#;
 
-/// Column widths of a row after the job's: agent, repeats, last runs,
-/// next and the switch.
-const AGENT_COL: f32 = 168.;
-const REPEATS_COL: f32 = 176.;
-const LAST_COL: f32 = 200.;
-const NEXT_COL: f32 = 132.;
+/// Widths on the right of a job's row: next run, actions and the switch.
+const NEXT_COL: f32 = 112.;
+/// A hovered row's lead button and menu, at the text size since the
+/// buttons grow with it. Kept empty otherwise, so hovering moves nothing.
+const ACTIONS_COL: f32 = 104.;
 const SWITCH_COL: f32 = 36.;
 const COL_GAP: f32 = 16.;
-const PAGE_MAX: f32 = 1100.;
 /// Runs the strip shows.
 const STRIP_RUNS: usize = 20;
 /// How many days back a run's day reads as a weekday.
@@ -544,7 +542,6 @@ impl Workspace {
             .pb(scale::row(32.))
             .child(
                 div()
-                    .max_w(ui_px(PAGE_MAX))
                     .child(render_page_header(
                         (!empty).then(|| summary_line(on.len(), next, now)),
                         cx,
@@ -613,53 +610,32 @@ fn render_table(on: Vec<AnyElement>, paused: Vec<AnyElement>) -> impl IntoElemen
         .rounded(ui_px(8.))
         .overflow_hidden()
         .child(
-            grid_row()
-                .py(scale::row(8.))
-                .bg(color("surface-raised"))
-                .child(th("Job").flex_1().min_w_0().test_support())
-                .child(th("Agent").w(ui_px(AGENT_COL)).test_support())
-                .child(th("Repeats").w(ui_px(REPEATS_COL)).test_support())
-                .child(th("Last runs").w(ui_px(LAST_COL)).test_support())
-                .child(th("Next").w(ui_px(NEXT_COL)).test_support())
-                .child(div().flex_none().w(ui_px(SWITCH_COL))),
+            // Each row has a line above it; the first one's hides under
+            // the border.
+            div()
+                .mt(ui_px(-1.))
+                .children(on)
+                .when(paused_count > 0, |table| {
+                    let text = format!("Paused · {paused_count}");
+                    table
+                        .child(
+                            div()
+                                .id("scheduled-paused")
+                                .px(ui_px(20.))
+                                .py(scale::row(8.))
+                                .border_t_1()
+                                .border_color(color("border-100"))
+                                .bg(color("surface-raised"))
+                                .text_size(scale::text(12.))
+                                .font_weight(weight(FontWeight::MEDIUM))
+                                .text_color(color("text-tertiary"))
+                                .aria_label(text.clone())
+                                .child(text)
+                                .test_support(),
+                        )
+                        .children(paused)
+                }),
         )
-        .children(on)
-        .when(paused_count > 0, |table| {
-            let text = format!("Paused · {paused_count}");
-            table
-                .child(
-                    grid_row()
-                        .id("scheduled-paused")
-                        .py(scale::row(8.))
-                        .border_t_1()
-                        .border_color(color("border-100"))
-                        .bg(color("surface-raised"))
-                        .aria_label(text.clone())
-                        .child(th(&text))
-                        .test_support(),
-                )
-                .children(paused)
-        })
-}
-
-/// A table row's frame: the columns side by side.
-fn grid_row() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(ui_px(COL_GAP))
-        .px(ui_px(16.))
-}
-
-fn th(text: &str) -> Stateful<Div> {
-    div()
-        .id(SharedString::from(format!("scheduled-th-{text}")))
-        .flex_none()
-        .text_size(scale::text(12.))
-        .font_weight(weight(FontWeight::MEDIUM))
-        .text_color(color("text-tertiary"))
-        .aria_label(text.to_string())
-        .child(text.to_string())
 }
 
 /// 12 px grey text, the board's `.sub`.
@@ -687,13 +663,21 @@ fn with_code(text: &str) -> Vec<AnyElement> {
         .collect()
 }
 
+/// A job on three lines: its name, what it asks, then its agent, when it
+/// repeats and its last runs. Next, the actions and the switch sit on the
+/// right; the actions' place is kept empty unless `hovered`, so nothing
+/// moves.
 fn render_job(row: JobRow, hovered: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
     let id = row.id;
     let thread = row.thread;
     let enabled = row.enabled;
-    grid_row()
+    div()
         .id(SharedString::from(format!("job-{id}")))
-        .py(scale::row(12.))
+        .flex()
+        .items_center()
+        .gap(ui_px(24.))
+        .px(ui_px(20.))
+        .py(scale::row(14.))
         .border_t_1()
         .border_color(color("border-100"))
         .cursor_pointer()
@@ -706,30 +690,65 @@ fn render_job(row: JobRow, hovered: bool, cx: &mut Context<Workspace>) -> impl I
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_job_thread(thread, window, cx);
         }))
-        .child(render_job_name(&row))
-        .child(render_job_agent(&row))
-        .child(render_repeats(&row))
-        .child(render_last(&row))
-        .child(if hovered {
-            render_row_actions(&row, cx).into_any_element()
-        } else {
-            render_next(&row).into_any_element()
-        })
         .child(
             div()
-                .id(SharedString::from(format!("job-toggle-{id}")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(render_job_name(&row))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(COL_GAP))
+                        .mt(scale::row(6.))
+                        .min_w_0()
+                        .text_size(scale::text(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(ui_px(6.))
+                                .text_color(color("text-secondary"))
+                                .child(render_job_agent(&row))
+                                .child("·")
+                                .child(render_repeats(&row)),
+                        )
+                        .child(render_last(&row)),
+                ),
+        )
+        .child(
+            div()
                 .flex()
                 .flex_none()
-                .w(ui_px(SWITCH_COL))
-                .cursor_pointer()
-                .role(Role::Switch)
-                .aria_label(if enabled { "On" } else { "Off" })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.set_job_enabled(id, !enabled, window, cx);
-                }))
-                .child(switch(enabled))
-                .test_support(),
+                .items_center()
+                .gap(ui_px(COL_GAP))
+                .child(render_next(&row))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .w(scale::text(ACTIONS_COL))
+                        .when(hovered, |cell| cell.child(render_row_actions(&row, cx))),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("job-toggle-{id}")))
+                        .flex()
+                        .flex_none()
+                        .w(ui_px(SWITCH_COL))
+                        .cursor_pointer()
+                        .role(Role::Switch)
+                        .aria_label(if enabled { "On" } else { "Off" })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.set_job_enabled(id, !enabled, window, cx);
+                        }))
+                        .child(switch(enabled))
+                        .test_support(),
+                ),
         )
         .test_support()
 }
@@ -737,14 +756,13 @@ fn render_job(row: JobRow, hovered: bool, cx: &mut Context<Workspace>) -> impl I
 fn render_job_name(row: &JobRow) -> impl IntoElement {
     let id = row.id;
     div()
-        .flex_1()
         .min_w_0()
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(ui_px(8.))
-                .font_weight(weight(FontWeight::MEDIUM))
+                .font_weight(weight(FontWeight::SEMIBOLD))
                 .child(
                     div()
                         .id(SharedString::from(format!("job-name-{id}")))
@@ -764,10 +782,11 @@ fn render_job_name(row: &JobRow) -> impl IntoElement {
                 }),
         )
         .child(
-            sub()
+            div()
                 .id(SharedString::from(format!("job-desc-{id}")))
                 .mt(ui_px(2.))
                 .truncate()
+                .text_color(color("text-secondary"))
                 .aria_label(row.desc.clone())
                 .child(row.desc.clone())
                 .test_support(),
@@ -797,33 +816,48 @@ fn render_job_agent(row: &JobRow) -> impl IntoElement {
         .flex()
         .flex_none()
         .items_center()
-        .gap(ui_px(8.))
-        .w(ui_px(AGENT_COL))
-        .min_w_0()
+        .gap(ui_px(6.))
         .when(!row.enabled, |a| a.opacity(0.6))
         .aria_label(label)
-        .child(monogram(&row.agent, 20.))
-        .child(div().min_w_0().truncate().child(row.agent.clone()))
+        .child(monogram(&row.agent, 18.))
+        .child(
+            div()
+                .text_color(color("text-primary"))
+                .child(row.agent.clone()),
+        )
         .child(chip(row.runtime))
         .test_support()
 }
 
+/// When it repeats, on one line: "Every 30 min · Weekdays, 9:00 to 19:00".
 fn render_repeats(row: &JobRow) -> impl IntoElement {
     let (first, second) = row.repeats.clone();
+    let label = format!("{first} · {second}");
+    let text = if second.is_empty() {
+        first
+    } else {
+        label.clone()
+    };
     div()
         .id(SharedString::from(format!("job-repeats-{}", row.id)))
         .flex_none()
-        .w(ui_px(REPEATS_COL))
-        .min_w_0()
-        .aria_label(format!("{first} · {second}"))
-        .child(div().truncate().child(first))
-        .child(sub().truncate().child(second))
+        .whitespace_nowrap()
+        .aria_label(label)
+        .child(text)
         .test_support()
 }
 
+/// The run strip and what the last run found, or what a job is doing.
 fn render_last(row: &JobRow) -> impl IntoElement {
     let id = row.id;
-    let column = div().flex_none().w(ui_px(LAST_COL)).min_w_0();
+    let line = div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .gap(ui_px(8.))
+        .min_w_0()
+        .whitespace_nowrap()
+        .overflow_hidden();
     match &row.last {
         Last::Strip { text, found, time } => {
             let label = match time {
@@ -831,39 +865,38 @@ fn render_last(row: &JobRow) -> impl IntoElement {
                 None => text.clone(),
             };
             let words: Vec<&str> = row.strip.iter().map(|t| t.word()).collect();
-            column
-                .child(
-                    div()
-                        .id(SharedString::from(format!("job-strip-{id}")))
-                        .flex()
-                        .items_center()
-                        .gap(ui_px(2.))
-                        .when(!row.enabled, |s| s.opacity(0.6))
-                        .aria_label(words.join(" "))
-                        .children(row.strip.iter().map(|t| tick_mark(*t)))
-                        .test_support(),
-                )
-                .child(
-                    sub()
-                        .id(SharedString::from(format!("job-last-{id}")))
-                        .flex()
-                        .mt(ui_px(4.))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .aria_label(label)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .when(*found, |t| t.text_color(color("success")))
-                                .child(text.clone()),
-                        )
-                        .children(
-                            time.clone()
-                                .map(|time| div().flex_none().child(format!(" · {time}"))),
-                        )
-                        .test_support(),
-                )
+            line.child(
+                div()
+                    .id(SharedString::from(format!("job-strip-{id}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(ui_px(2.))
+                    .when(!row.enabled, |s| s.opacity(0.6))
+                    .aria_label(words.join(" "))
+                    .children(row.strip.iter().map(|t| tick_mark(*t)))
+                    .test_support(),
+            )
+            .child(
+                sub()
+                    .id(SharedString::from(format!("job-last-{id}")))
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .aria_label(label)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(*found, |t| t.text_color(color("success")))
+                            .child(text.clone()),
+                    )
+                    .children(
+                        time.clone()
+                            .map(|time| div().flex_none().child(format!(" · {time}"))),
+                    )
+                    .test_support(),
+            )
         }
         Last::State {
             tick,
@@ -871,15 +904,14 @@ fn render_last(row: &JobRow) -> impl IntoElement {
             text,
             token,
             detail,
-        } => column
+        } => line
             .child(
                 div()
                     .id(SharedString::from(format!("job-state-{id}")))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(ui_px(6.))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
                     .text_color(color(token))
                     .aria_label(text.clone())
                     .when(*spinning, |line| {
@@ -902,13 +934,12 @@ fn render_last(row: &JobRow) -> impl IntoElement {
                     })
                     .test_support(),
             )
-            .when(!detail.is_empty(), |column| {
-                column.child(
+            .when(!detail.is_empty(), |line| {
+                line.child(
                     sub()
                         .id(SharedString::from(format!("job-detail-{id}")))
                         .flex()
-                        .mt(ui_px(2.))
-                        .whitespace_nowrap()
+                        .min_w_0()
                         .overflow_hidden()
                         .aria_label(detail.replace('`', ""))
                         .children(with_code(detail))
@@ -918,11 +949,16 @@ fn render_last(row: &JobRow) -> impl IntoElement {
     }
 }
 
+/// "Next" over the day and time, or a dash for a paused job.
 fn render_next(row: &JobRow) -> impl IntoElement {
     let column = div()
         .id(SharedString::from(format!("job-next-{}", row.id)))
+        .flex()
+        .flex_col()
         .flex_none()
-        .w(ui_px(NEXT_COL));
+        .items_end()
+        .w(ui_px(NEXT_COL))
+        .when(!row.enabled, |c| c.opacity(0.6));
     match row.next.clone() {
         Some((first, second)) => {
             let label = if second.is_empty() {
@@ -931,16 +967,16 @@ fn render_next(row: &JobRow) -> impl IntoElement {
                 format!("{first} {second}")
             };
             column
-                .aria_label(label)
-                .child(first)
-                .when(!second.is_empty(), |c| c.child(sub().child(second)))
+                .aria_label(label.clone())
+                .child(sub().child("Next"))
+                .child(div().whitespace_nowrap().child(label))
         }
         None => column.aria_label("—").child(sub().child("—")),
     }
     .test_support()
 }
 
-/// The hovered row's lead button and its menu, in place of Next.
+/// The hovered row's lead button and its menu, beside Next.
 fn render_row_actions(row: &JobRow, cx: &mut Context<Workspace>) -> impl IntoElement {
     let id = row.id;
     let thread = row.thread;
@@ -959,8 +995,6 @@ fn render_row_actions(row: &JobRow, cx: &mut Context<Workspace>) -> impl IntoEle
         .flex_none()
         .items_center()
         .gap(ui_px(2.))
-        .w(ui_px(NEXT_COL))
-        .ml(ui_px(-8.))
         .child(
             Button::new(SharedString::from(format!("job-{key}-{id}")))
                 .outline()

@@ -1256,6 +1256,7 @@ pub(crate) mod tests {
             found: None,
             summary: None,
             missed: 0,
+            awake_ms: None,
         }
     }
 

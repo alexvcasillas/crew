@@ -50,7 +50,9 @@ pub const INSPECTOR_MIN_WINDOW: f32 = 1200.;
 /// Longest thread title taken from a first message.
 pub const TITLE_MAX: usize = 80;
 
-/// What is selected and open, kept in memory only.
+/// What is selected and open. Only when you looked at each channel and
+/// thread, and when you settled each thread, is saved, as
+/// [`crate::seen::Seen`].
 #[derive(Default)]
 pub(super) struct Nav {
     pub(super) channel: Option<ChannelId>,
@@ -62,6 +64,8 @@ pub(super) struct Nav {
     pub(super) viewed: HashMap<ChannelId, i64>,
     /// When you last had each thread open, in Unix ms.
     pub(super) thread_viewed: HashMap<ThreadId, i64>,
+    /// When you settled each thread, in Unix ms.
+    pub(super) settled: HashMap<ThreadId, i64>,
     pub(super) scroll: ScrollHandle,
     /// Messages in the open thread when last drawn, to scroll on new ones.
     seen_messages: usize,
@@ -219,6 +223,13 @@ pub struct Workspace {
     pub(super) sidebar: super::sidebar::Sidebar,
     /// The project overview or agent profile in the main area, if open.
     pub(super) page: Option<super::project_view::OpenPage>,
+    /// Each project's last full overview this run, shown at once when it
+    /// opens again while a fresh one loads.
+    pub(super) overviews: HashMap<ProjectId, crew_proto::ProjectOverview>,
+    /// Projects whose overview is being fetched ahead of a click.
+    pub(super) preloading: HashSet<ProjectId>,
+    /// Fetches every project's overview after launch, one at a time.
+    preload_all: Option<Task<()>>,
     /// The ⌘K palette, while it is open.
     pub(super) palette: Option<Entity<super::palette::Palette>>,
     /// What you opened lately, for the palette.
@@ -227,6 +238,10 @@ pub struct Workspace {
     pub(super) skills: super::skills_cache::SkillsCache,
     /// Writing the recents to the prefs file.
     recents_task: Option<Task<()>>,
+    /// The last save of when you looked at channels and threads, and
+    /// what it saved, by [`seen_mark`].
+    seen_task: Option<Task<()>>,
+    seen_saved: i64,
     /// Saves of existing agents from Settings › Agents.
     pub(super) agent_saves: super::settings::agents::AgentSaves,
     pub(super) project_saves: super::settings::projects::ProjectSaves,
@@ -280,6 +295,7 @@ impl Workspace {
             );
         let editor_choice = crate::editor::load_choice(&conn.crew_home);
         let recents = Recents::load(&conn.crew_home);
+        let seen = crate::seen::Seen::load(&conn.crew_home);
         let editors = crate::editor::detect_installed();
         let editor_select = cx.new(|cx| {
             let (labels, ix) = editor_items(editor_choice.as_deref(), &editors);
@@ -323,7 +339,12 @@ impl Workspace {
             composer,
             _composer_events: composer_events,
             focus,
-            nav: Nav::default(),
+            nav: Nav {
+                viewed: seen.channels,
+                thread_viewed: seen.threads,
+                settled: seen.settled,
+                ..Nav::default()
+            },
             drafts: HashMap::new(),
             sent_picks: HashMap::new(),
             draft_picks: HashMap::new(),
@@ -382,10 +403,15 @@ impl Workspace {
             dialog: None,
             sidebar,
             page: None,
+            overviews: HashMap::new(),
+            preloading: HashSet::new(),
+            preload_all: None,
             palette: None,
             recents,
             skills: Default::default(),
             recents_task: None,
+            seen_task: None,
+            seen_saved: 0,
             agent_saves: Default::default(),
             project_saves: Default::default(),
             _appearance: appearance,
@@ -620,6 +646,7 @@ impl Workspace {
                 self.first_launch = Some(FirstLaunch::default());
             }
             self.page_opened(window, cx);
+            self.preload_all = Some(self.preload_overviews(cx));
         }
         // Today's runs change when one ends, and may have while away.
         if run_ended || snapshot {
@@ -660,6 +687,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        for project in removed {
+            self.overviews.remove(project);
+        }
         if self
             .terminal
             .as_ref()
@@ -728,6 +758,7 @@ impl Workspace {
     /// Brings the composer, the timer and the scroll position in line
     /// with what is known and open.
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
+        self.save_seen(cx);
         let project = self
             .nav
             .channel
@@ -1001,6 +1032,31 @@ impl Workspace {
 
     /// Writes the recents to the prefs file, off the UI thread, after any
     /// write still pending, so none is dropped and the latest lands last.
+    /// Saves when you looked at each channel and thread, if that changed
+    /// since the last save.
+    pub(super) fn save_seen(&mut self, cx: &mut Context<Self>) {
+        let mark = seen_mark(&self.nav);
+        if mark == self.seen_saved {
+            return;
+        }
+        self.seen_saved = mark;
+        let seen = crate::seen::Seen {
+            channels: self.nav.viewed.clone(),
+            threads: self.nav.thread_viewed.clone(),
+            settled: self.nav.settled.clone(),
+        };
+        let home = self.conn.crew_home.clone();
+        let pending = self.seen_task.take();
+        self.seen_task = Some(cx.background_executor().spawn(async move {
+            if let Some(pending) = pending {
+                pending.await;
+            }
+            if let Err(e) = seen.save(&home) {
+                eprintln!("crew: couldn't save what you read: {e}");
+            }
+        }));
+    }
+
     pub(super) fn save_recents(&mut self, cx: &mut Context<Self>) {
         let recents = self.recents.clone();
         let home = self.conn.crew_home.clone();
@@ -2160,4 +2216,21 @@ mod gpui_tests {
             assert_eq!(titles, ["fix the login"]);
         });
     }
+}
+
+/// Changes whenever a channel or thread is looked at: the times only go
+/// up, so their sum does too.
+fn seen_mark(nav: &Nav) -> i64 {
+    nav.viewed
+        .values()
+        .chain(nav.thread_viewed.values())
+        .fold(0i64, |sum, t| sum.wrapping_add(*t))
+        .wrapping_add(settled_mark(&nav.settled))
+}
+
+/// Changes whenever a thread is settled or unsettled.
+pub(super) fn settled_mark(settled: &HashMap<ThreadId, i64>) -> i64 {
+    settled.values().fold(settled.len() as i64, |sum, t| {
+        sum.wrapping_add(t.rotate_left(1))
+    })
 }

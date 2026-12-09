@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod model;
 pub mod prefs;
 pub mod recents;
+pub mod seen;
 
 #[cfg(test)]
 mod test_support;

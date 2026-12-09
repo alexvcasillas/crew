@@ -74,6 +74,10 @@ impl Workspace {
     /// Asks crewd for `project`'s light overview. An answer that comes
     /// once another card is hovered is dropped.
     fn ask_peek(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        // The overview hovering preloads serves as well.
+        if self.overviews.contains_key(&project) || self.preloading.contains(&project) {
+            return;
+        }
         let answer = self.client.request(Request::ProjectOverview {
             project,
             light: true,
@@ -122,7 +126,11 @@ impl Workspace {
         let stored = state.project(project)?;
         let card = self.sidebar.cards.get(&project)?;
         let row = self.sidebar.list.bounds_for_item(ix)?;
-        let peek = self.sidebar.peeks.get(&project);
+        let peek = self
+            .sidebar
+            .peeks
+            .get(&project)
+            .or_else(|| self.overviews.get(&project));
         let now = now_ms();
         let channels = state.channels(project);
 

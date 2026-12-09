@@ -7,6 +7,7 @@ mod folders;
 mod jobs;
 mod overview;
 mod peer;
+mod power;
 mod profile;
 pub mod runner;
 mod runtimes;

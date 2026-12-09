@@ -122,10 +122,7 @@ fn recent_run(
     if run.missed > 0 {
         text.push_str(&format!(" · ran on wake, missed {}", run.missed));
     }
-    let took = run
-        .ended_at
-        .map(|end| elapsed(end - run.started_at))
-        .unwrap_or_default();
+    let took = run.took_ms().map(elapsed).unwrap_or_default();
     // The time its reply was told: when it ended, or began while it runs.
     let at = run.ended_at.unwrap_or(run.started_at);
     (t, run_time(at, now), text, took)

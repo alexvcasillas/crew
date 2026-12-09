@@ -1297,3 +1297,20 @@ async fn renaming_a_job_renames_its_thread() {
     });
     assert!(told, "clients hear of the new title");
 }
+
+#[tokio::test]
+async fn a_dark_wake_leaves_missed_runs_for_the_real_wake() {
+    let s = setup();
+    let id = s.create(s.new_job("Look around")).await;
+    // Lid closed: macOS wakes in the background to sync, screen off.
+    s.svc.clock().set_awake(false);
+    s.svc.fire_due(at(13, 15));
+    assert!(s.runs(id).is_empty(), "nothing runs in a dark wake");
+    assert_eq!(s.job(id).next_due, due(at(12, 15)), "still due");
+    // The lid opens.
+    s.svc.clock().set_awake(true);
+    s.svc.fire_due(at(13, 20));
+    let runs = s.runs(id);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].missed, 4, "12:30, 12:45, 13:00 and 13:15");
+}

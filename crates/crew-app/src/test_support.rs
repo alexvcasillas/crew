@@ -310,3 +310,96 @@ pub fn failing_overview_proxy(
     });
     (failing, asked)
 }
+
+/// What [`holding_overview_proxy`] gives the test: hold project overview
+/// requests back while `hold` is set, or only full ones while `hold_full`
+/// is, and the `light` flag of each one asked, in order.
+pub struct OverviewHold {
+    pub hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub hold_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Full overviews are refused with an error while set.
+    pub fail_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub lights: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+/// A proxy from `front` to crewd at `back` that keeps project overview
+/// requests from reaching crewd while `hold` is set, so the app shows
+/// what it shows before an answer.
+pub fn holding_overview_proxy(front: &Path, back: PathBuf) -> OverviewHold {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let hold = Arc::new(AtomicBool::new(false));
+    let hold_full = Arc::new(AtomicBool::new(false));
+    let fail_full = Arc::new(AtomicBool::new(false));
+    let lights = Arc::new(Mutex::new(Vec::new()));
+    let listener = std::os::unix::net::UnixListener::bind(front).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (held, held_full, seen) = (hold.clone(), hold_full.clone(), lights.clone());
+    let failing = fail_full.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            while let Ok((client, _)) = listener.accept().await {
+                let Ok(server) = tokio::net::UnixStream::connect(&back).await else {
+                    continue;
+                };
+                let (mut client_rd, client_wr) = client.into_split();
+                let client_wr = Arc::new(tokio::sync::Mutex::new(client_wr));
+                let (mut server_rd, server_wr) = server.into_split();
+                let server_wr = Arc::new(tokio::sync::Mutex::new(server_wr));
+                let (held, held_full, seen) = (held.clone(), held_full.clone(), seen.clone());
+                let (failing, to_client) = (failing.clone(), client_wr.clone());
+                tokio::spawn(async move {
+                    while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut client_rd).await {
+                        let ClientMsg::Request { id, req } = &msg;
+                        if let crew_proto::Request::ProjectOverview { light, .. } = req {
+                            seen.lock().unwrap().push(*light);
+                            if !*light && failing.load(Ordering::SeqCst) {
+                                let refused = ServerMsg::Response {
+                                    id: *id,
+                                    result: Err("crewd is having a bad day.".into()),
+                                };
+                                let mut out = to_client.lock().await;
+                                if write_frame(&mut *out, &refused).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                            let (held, held_full) = (held.clone(), held_full.clone());
+                            let (light, to_server) = (*light, server_wr.clone());
+                            tokio::spawn(async move {
+                                while held.load(Ordering::SeqCst)
+                                    || (!light && held_full.load(Ordering::SeqCst))
+                                {
+                                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                                }
+                                let mut out = to_server.lock().await;
+                                write_frame(&mut *out, &msg).await.ok();
+                            });
+                            continue;
+                        }
+                        let mut out = server_wr.lock().await;
+                        if write_frame(&mut *out, &msg).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Ok(Some(msg)) = read_frame::<_, ServerMsg>(&mut server_rd).await {
+                        let mut out = client_wr.lock().await;
+                        if write_frame(&mut *out, &msg).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    });
+    OverviewHold {
+        hold,
+        hold_full,
+        fail_full,
+        lights,
+    }
+}

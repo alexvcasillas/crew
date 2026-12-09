@@ -483,6 +483,142 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     assert!(!has(cx, window, row(b.answered)));
 }
 
+fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    wait_until(cx, "the menu", |cx| has(cx, window, "popup-menu"));
+}
+
+/// Clicks the `ix`th item of the open menu, separators counted.
+fn menu_click(cx: &mut TestAppContext, window: AnyWindowHandle, ix: usize) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("popup-menu").click(ix, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
+    let b = busy(cx);
+    let (window, ws) = (b.window, b.ws.clone());
+    let t = b.answered;
+    wait_has(cx, window, row(t));
+    let height = |cx: &mut TestAppContext| bounds_of(cx, window, row(t)).unwrap().size.height;
+    let before = height(cx);
+
+    // Hovering a finished thread swaps its status for Settle and ⋯,
+    // and the row keeps its size.
+    assert!(has(cx, window, format!("thread-row-status-{t}")));
+    assert!(!has(cx, window, format!("thread-row-settle-{t}")));
+    hover(cx, window, row(t));
+    assert!(!has(cx, window, format!("thread-row-status-{t}")));
+    assert_eq!(
+        label_of(cx, window, format!("thread-row-settle-{t}")).as_deref(),
+        Some("Settle")
+    );
+    assert!(has(cx, window, format!("thread-row-more-{t}")));
+    assert_eq!(height(cx), before, "hovering moves nothing");
+
+    // Live threads keep their status.
+    hover(cx, window, row(b.needs));
+    assert!(!has(cx, window, format!("thread-row-settle-{}", b.needs)));
+    assert!(has(cx, window, format!("thread-row-status-{}", b.needs)));
+
+    // Settle moves it into Settled, which starts closed.
+    hover(cx, window, row(t));
+    click(cx, window, format!("thread-row-settle-{t}"));
+    wait_label(cx, window, "threads-settled".into(), "Settled · 1");
+    assert!(!has(cx, window, row(t)));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.nav.thread), None, "not opened");
+
+    // It stays settled after a restart.
+    let saved = crate::seen::Seen::load(b._home.path());
+    assert!(saved.settled.contains_key(&t));
+    let (window2, _ws2) = open(cx, b._home.path());
+    if !has(cx, window2, "threads-search") {
+        to_threads(cx, window2);
+    }
+    wait_label(cx, window2, "threads-settled".into(), "Settled · 1");
+    assert!(!has(cx, window2, row(t)));
+
+    // In Settled, the button brings it back.
+    click(cx, window, "threads-settled");
+    hover(cx, window, row(t));
+    assert_eq!(
+        label_of(cx, window, format!("thread-row-settle-{t}")).as_deref(),
+        Some("Unsettle")
+    );
+    click(cx, window, format!("thread-row-settle-{t}"));
+    wait_until(cx, "back in Recent", |cx| {
+        !has(cx, window, "threads-settled")
+    });
+    assert!(has(cx, window, row(t)));
+
+    // Right-click: Open, then Settle.
+    right_click(cx, window, row(t));
+    menu_click(cx, window, 2);
+    wait_label(cx, window, "threads-settled".into(), "Settled · 1");
+
+    // Something new in it brings it back by itself.
+    post(&b.w, t, "@Scout explain again");
+    wait_until(cx, "the thread back in Recent", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        !has(cx, window, "threads-settled") && has(cx, window, row(t))
+    });
+
+    // ⋯ opens the same menu.
+    hover(cx, window, row(t));
+    click(cx, window, format!("thread-row-more-{t}"));
+    assert!(has(cx, window, "popup-menu"));
+}
+
+#[gpui_kit::test]
+fn a_long_project_switcher_scrolls_and_keeps_the_keys_in_view(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    for i in 0..30 {
+        let root = tmp.path().join(format!("p{i:02}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let _: ProjectId = w.ask(Request::CreateProject {
+            name: format!("p{i:02}"),
+            root: root.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        });
+    }
+    let (window, _ws) = open(cx, home.path());
+    wait_until(cx, "the projects", |cx| {
+        has(cx, window, format!("project-{}", w.project))
+    });
+    to_threads(cx, window);
+    click(cx, window, "threads-switcher");
+    assert!(has(cx, window, "threads-switcher-menu"));
+
+    // The menu fits in the sidebar, however many projects there are.
+    let sidebar = bounds_of(cx, window, "sidebar").unwrap();
+    let menu = bounds_of(cx, window, "threads-switcher-menu").unwrap();
+    assert!(menu.origin.y + menu.size.height <= sidebar.origin.y + sidebar.size.height);
+
+    // The keys reach the last choice, and it scrolls into view.
+    for _ in 0..40 {
+        press(cx, window, "down");
+    }
+    let list = bounds_of(cx, window, "switcher-choices").unwrap();
+    let add = bounds_of(cx, window, "switcher-add").unwrap();
+    assert!(add.origin.y >= list.origin.y);
+    assert!(add.origin.y + add.size.height <= list.origin.y + list.size.height);
+}
+
 #[gpui_kit::test]
 fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
@@ -555,14 +691,16 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(is_selected(cx, window, "switcher-all".into()));
     assert!(has(cx, window, format!("switcher-project-{shop}")));
     assert!(has(cx, window, format!("switcher-project-{}", w.project)));
-    // quiet has no threads: it waits under "1 more".
-    assert!(!has(cx, window, format!("switcher-project-{quiet}")));
-    assert_eq!(
-        label_of(cx, window, "switcher-more").as_deref(),
-        Some("1 more")
-    );
-    click(cx, window, "switcher-more");
+    // quiet has no threads: it's listed under Projects, nothing folded.
+    assert!(!has(cx, window, "switcher-more"));
     assert!(has(cx, window, format!("switcher-project-{quiet}")));
+    assert_eq!(
+        label_of(cx, window, "switcher-heading-Projects").as_deref(),
+        Some("Projects")
+    );
+    let heading = bounds_of(cx, window, "switcher-heading-Projects").unwrap();
+    let quiet_row = bounds_of(cx, window, format!("switcher-project-{quiet}")).unwrap();
+    assert!(heading.origin.y < quiet_row.origin.y);
     assert!(has(cx, window, "switcher-add"));
 
     // Finding narrows the projects; the keys pick one.

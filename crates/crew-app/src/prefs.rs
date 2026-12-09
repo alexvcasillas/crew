@@ -276,7 +276,7 @@ pub const SIDEBAR_KEY: &str = "sidebar";
 pub enum ShowProjects {
     #[default]
     All,
-    /// Pinned and active ones, without Other projects.
+    /// Pinned and active ones, without the rest.
     Active,
     Pinned,
 }

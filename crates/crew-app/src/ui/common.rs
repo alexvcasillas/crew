@@ -382,6 +382,18 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, token: &str) -> impl IntoEle
         })
 }
 
+/// A grey bar where text will be once it loads, `w` wide and `h` tall.
+pub fn skeleton(id: impl Into<SharedString>, w: impl Into<Length>, h: Pixels) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex_none()
+        .w(w.into())
+        .h(h)
+        .rounded(ui_px(4.))
+        .bg(color("surface-200"))
+        .aria_label("Loading")
+}
+
 /// The live avatar ring's opacity at `phase` (0 to 1) of a pulse: 1.0 at
 /// the ends, 0.4 halfway.
 pub fn pulse_opacity(phase: f32) -> f32 {
