@@ -387,8 +387,13 @@ impl Service {
     }
 
     /// Removes a review thread's checkout, saving `state` when given.
-    /// Left in place while a run in the thread is live.
-    pub(crate) async fn remove_review_checkout(&self, thread: ThreadId, state: Option<PrState>) {
+    /// Left in place while a run in the thread is live. Whether it was
+    /// removed now.
+    pub(crate) async fn remove_review_checkout(
+        &self,
+        thread: ThreadId,
+        state: Option<PrState>,
+    ) -> bool {
         let found = {
             let db = self.db();
             match (
@@ -400,11 +405,11 @@ impl Service {
             }
         };
         let Some((mut review, project)) = found else {
-            return;
+            return false;
         };
         // Removed already: the folder may be someone else's by now.
         if !review.checked_out {
-            return;
+            return false;
         }
         let claimed = match self.claim_work(thread, |name| format!("{name} is working there.")) {
             Ok(claimed) => claimed,
@@ -413,7 +418,7 @@ impl Service {
                     "left the checkout of #{} in place: {e}",
                     review.number
                 ));
-                return;
+                return false;
             }
         };
         let (src, path, number) = (
@@ -436,7 +441,7 @@ impl Service {
         self.after_change(thread, &claimed.0, &claimed.1);
         if let Err(e) = removed {
             log(format!("couldn't remove the checkout of #{number}: {e}"));
-            return;
+            return false;
         }
         review.checked_out = false;
         if let Some(state) = state {
@@ -445,6 +450,7 @@ impl Service {
         if let Err(e) = self.save_review(&review) {
             log(e);
         }
+        true
     }
 
     /// Looks at each open pull request a thread reviews: new commits are
@@ -456,9 +462,17 @@ impl Service {
             Err(e) => return log(format!("couldn't read reviews: {e}")),
         };
         let now = now_ms();
-        let due: Vec<ThreadReview> = reviews
+        // A merged or closed one whose checkout couldn't go yet (a run
+        // was live) is tried again, with no need to ask GitHub.
+        let (open, ended): (Vec<ThreadReview>, Vec<ThreadReview>) =
+            reviews.into_iter().partition(|r| r.state == PrState::Open);
+        for review in ended.into_iter().filter(|r| r.checked_out) {
+            if self.remove_review_checkout(review.thread, None).await {
+                self.note(review.thread, &ended_note(&review, review.state));
+            }
+        }
+        let due: Vec<ThreadReview> = open
             .into_iter()
-            .filter(|r| r.state == PrState::Open)
             .filter(|r| all || now - r.checked_at >= crate::prs::OPEN_EVERY_MS)
             .collect();
         if due.is_empty() {
@@ -494,19 +508,12 @@ impl Service {
         let (thread, number) = (review.thread, review.number);
         let state = pr_state(&details.state);
         if state != PrState::Open {
+            // Saved whether or not its checkout can go now.
+            review.state = state;
             self.save_review(&review)?;
-            let word = if state == PrState::Merged {
-                "merged"
-            } else {
-                "closed"
-            };
-            if review.checked_out {
-                self.remove_review_checkout(thread, Some(state)).await;
-            } else {
-                review.state = state;
-                self.save_review(&review)?;
+            if review.checked_out && self.remove_review_checkout(thread, None).await {
+                self.note(thread, &ended_note(&review, state));
             }
-            self.note(thread, &format!("#{number} {word} · checkout removed"));
             return Ok(());
         }
         let head = details.head_sha;
@@ -528,6 +535,16 @@ impl Service {
         }
         self.save_review(&review)
     }
+}
+
+/// "#1766 merged · checkout removed".
+fn ended_note(review: &ThreadReview, state: PrState) -> String {
+    let word = if state == PrState::Merged {
+        "merged"
+    } else {
+        "closed"
+    };
+    format!("#{} {word} · checkout removed", review.number)
 }
 
 /// "Checked out #1766 at 4f2c9a1, read-only."

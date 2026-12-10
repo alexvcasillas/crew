@@ -658,3 +658,35 @@ async fn a_task_thread_never_takes_a_review_s_folder() {
         "still detached"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_during_a_run_is_noted_once_the_checkout_goes() {
+    let mut w = Rv::start().await;
+    let head = w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "@Sleeper wait").await.unwrap();
+    let run = until_run(&mut w.c, thread, RunStatus::Working).await;
+    let path = w.reviews().await.remove(0).path;
+    w.set_view("demo", 1766, "MERGED", &head);
+    w.check().await;
+    let review = w
+        .review_where(|r| r.state == crew_core::store::PrState::Merged)
+        .await;
+    assert!(review.checked_out, "not while Sleeper works there");
+    assert!(path.exists());
+    w.check().await;
+    w.check().await;
+    assert_eq!(
+        w.messages_saying("#1766 merged · checkout removed"),
+        0,
+        "not yet true"
+    );
+
+    w.c.call(Request::StopRun { run: run.id }).await.unwrap();
+    until_run(&mut w.c, thread, RunStatus::Stopped).await;
+    w.check().await;
+    w.review_where(|r| !r.checked_out).await;
+    assert!(!path.exists());
+    w.noted(thread, "#1766 merged · checkout removed").await;
+    w.check().await;
+    assert_eq!(w.messages_saying("#1766 merged · checkout removed"), 1);
+}
