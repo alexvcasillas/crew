@@ -353,6 +353,45 @@ impl Workspace {
         }
     }
 
+    /// Reads GitHub's comment threads on a review thread's pull request,
+    /// once and then again when they are old.
+    pub(super) fn sync_pr_threads(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        let Some(repo) = self.state().thread_review(thread).map(|r| r.repo.clone()) else {
+            return;
+        };
+        let now = now_ms();
+        if self
+            .inspector
+            .pr_threads
+            .get(&thread)
+            .is_some_and(|(asked, _)| now - asked < STALE_MS)
+        {
+            return;
+        }
+        // Asked now: a failed read waits as long as a good one.
+        let known = self
+            .inspector
+            .pr_threads
+            .get(&thread)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default();
+        self.inspector.pr_threads.insert(thread, (now, known));
+        let answer = self.client.request(Request::PrThreads { thread, repo });
+        self.inspector.pr_threads_task = Some(cx.spawn(async move |this, cx| {
+            let read = answer.await.and_then(|v| {
+                serde_json::from_value::<Vec<crew_proto::PrThread>>(v).map_err(|e| e.to_string())
+            });
+            this.update(cx, |this, cx| {
+                if let Ok(threads) = read {
+                    this.inspector.pr_threads.insert(thread, (now, threads));
+                    this.review_threads_read(thread, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// The colour of the PR tab's dot: the thread's first pull request.
     pub(super) fn pr_tab_dot(&self, thread: ThreadId) -> Option<&'static str> {
         self.state()
@@ -452,8 +491,132 @@ impl Workspace {
                                 .test_support(),
                         )
                 }))
+                .child(self.render_pr_files(thread, cx))
+                .children(self.render_review_conversation(thread))
                 .into_any_element(),
         )
+    }
+
+    /// The pull request's files, each opening its diff in the review.
+    fn render_pr_files(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
+        let files = self.thread_changed(thread).files;
+        let mut col = div().flex().flex_col().child(heading(match files.len() {
+            1 => "Files · 1".to_string(),
+            n => format!("Files · {n}"),
+        }));
+        for (ix, f) in files.into_iter().enumerate() {
+            let path = f.path.clone();
+            col = col.child(
+                div()
+                    .id(("pr-file", ix))
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .h(scale::row(24.))
+                    .rounded(ui_px(4.))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(color("surface-100")))
+                    .font_family(code_family())
+                    .text_size(scale::mono(12.))
+                    .aria_label(f.path.clone())
+                    .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
+                    .child(
+                        div()
+                            .text_color(color("success"))
+                            .child(format!("+{}", f.added)),
+                    )
+                    .child(
+                        div()
+                            .text_color(color("danger"))
+                            .child(format!("−{}", f.removed)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_review_at(thread, path.clone(), window, cx);
+                    }))
+                    .test_support(),
+            );
+        }
+        col.into_any_element()
+    }
+
+    /// GitHub's comment threads on the pull request's lines: who started
+    /// each, where, and the first line of what they said.
+    fn render_review_conversation(&self, thread: ThreadId) -> Option<AnyElement> {
+        let threads = &self.inspector.pr_threads.get(&thread)?.1;
+        if threads.is_empty() {
+            return None;
+        }
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .child(heading(format!("Conversation · {}", threads.len())));
+        for (ix, t) in threads.iter().enumerate() {
+            let Some(first) = t.comments.first() else {
+                continue;
+            };
+            let at = match t.line {
+                Some(line) => format!("{}:{line}", t.path),
+                None => t.path.clone(),
+            };
+            let said = first_line(&first.body).to_string();
+            let label = format!("{} · {at} · {said}", first.author);
+            let mut marks = Vec::new();
+            if t.comments.len() > 1 {
+                marks.push(match t.comments.len() - 1 {
+                    1 => "1 reply".to_string(),
+                    n => format!("{n} replies"),
+                });
+            }
+            if t.outdated {
+                marks.push("outdated".to_string());
+            }
+            if t.resolved {
+                marks.push("resolved".to_string());
+            }
+            col = col.child(
+                div()
+                    .id(("pr-conversation", ix))
+                    .flex()
+                    .flex_col()
+                    .py(scale::row(3.))
+                    .text_size(scale::text(12.))
+                    .when(t.resolved || t.outdated, |row| row.opacity(0.7))
+                    .aria_label(label)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(ui_px(6.))
+                            .child(
+                                div()
+                                    .font_weight(weight(FontWeight::MEDIUM))
+                                    .child(first.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(code_family())
+                                    .text_color(color("text-tertiary"))
+                                    .child(at),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_color(color("text-tertiary"))
+                                    .child(marks.join(" · ")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color("text-secondary"))
+                            .child(said),
+                    )
+                    .test_support(),
+            );
+        }
+        Some(col.into_any_element())
     }
 
     /// Moves a review thread's checkout to its pull request's newest head.

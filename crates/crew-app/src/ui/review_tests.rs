@@ -414,3 +414,117 @@ fn reviews_show_before_the_checks(cx: &mut TestAppContext) {
     let checks_y = top(cx, "pr-checks-summary".into());
     assert!(review_y < checks_y, "who approved is seen first");
 }
+
+/// GitHub's comment threads on pull request 7: one on line 1 of
+/// `sync.txt`, by nick, with a reply.
+fn nick_threads(s: &Setup) {
+    std::fs::write(
+        s.tmp.path().join("state/graphql_reviewThreads.json"),
+        r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+        {"id":"T1","isResolved":false,"isOutdated":false,"path":"sync.txt","line":1,"originalLine":1,"diffSide":"RIGHT",
+         "comments":{"nodes":[
+           {"id":"C1","author":{"login":"nick"},"body":"Is this flaky?","createdAt":"2026-12-10T14:31:27Z","url":"u1"},
+           {"id":"C2","author":{"login":"ana"},"body":"Not anymore.","createdAt":"2026-12-10T14:32:27Z","url":"u2"}]}}
+        ]}}}}}"#,
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_changes_tab_lists_the_prs_files(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    nick_pr(&s, 7, "sync.txt");
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-changes");
+    wait_until(cx, "the pull request's files", |cx| {
+        label_of(cx, window, "changes-summary").as_deref() == Some("1 file in #7 · +1 −0")
+    });
+    assert_eq!(
+        label_of(cx, window, ("change-file", 0usize)).as_deref(),
+        Some("sync.txt")
+    );
+    assert_eq!(
+        label_of(cx, window, "changes-review").as_deref(),
+        Some("Review #7")
+    );
+}
+
+#[gpui_kit::test]
+fn review_pr_opens_its_diff(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    nick_pr(&s, 7, "sync.txt");
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-changes");
+    wait_until(cx, "the files", |cx| {
+        has(cx, window, ("change-file", 0usize))
+    });
+    click(cx, window, "changes-review");
+    wait_until(cx, "the diff", |cx| {
+        has(cx, window, ("review-file", 0usize))
+    });
+    assert_eq!(
+        label_of(cx, window, ("review-file", 0usize)).as_deref(),
+        Some("A sync.txt +1 −0")
+    );
+    // Someone else's code: nothing to commit, discard or open.
+    for id in ["review-commit", "review-discard", "review-open-pr"] {
+        assert!(!has(cx, window, id), "{id}");
+    }
+}
+
+#[gpui_kit::test]
+fn github_threads_show_under_their_lines(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    nick_pr(&s, 7, "sync.txt");
+    nick_threads(&s);
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-changes");
+    wait_until(cx, "the files", |cx| {
+        has(cx, window, ("change-file", 0usize))
+    });
+    click(cx, window, "changes-review");
+    wait_until(cx, "nick's thread", |cx| {
+        has(cx, window, ("pr-thread", 0usize))
+    });
+    assert_eq!(
+        label_of(cx, window, ("pr-thread", 0usize)).as_deref(),
+        Some("nick · sync.txt:1 · 1 reply")
+    );
+    assert_eq!(
+        label_of(cx, window, ("pr-thread-body", 0usize)).as_deref(),
+        Some("Is this flaky?")
+    );
+    let pinned = ws.read_with(cx, |ws, _| ws.pinned_comments());
+    assert_eq!(pinned.len(), 1, "{pinned:?}");
+    assert_eq!(pinned[0].1, Some(1), "under its line");
+}
+
+#[gpui_kit::test]
+fn the_pr_tab_lists_files_and_threads(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    nick_pr(&s, 7, "sync.txt");
+    nick_threads(&s);
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-pr");
+    wait_until(cx, "the files", |cx| has(cx, window, ("pr-file", 0usize)));
+    assert_eq!(
+        label_of(cx, window, ("pr-file", 0usize)).as_deref(),
+        Some("sync.txt")
+    );
+    wait_until(cx, "the conversation", |cx| {
+        has(cx, window, ("pr-conversation", 0usize))
+    });
+    assert_eq!(
+        label_of(cx, window, ("pr-conversation", 0usize)).as_deref(),
+        Some("nick · sync.txt:1 · Is this flaky?")
+    );
+    // A file opens in the review.
+    click(cx, window, ("pr-file", 0usize));
+    wait_until(cx, "the diff", |cx| {
+        has(cx, window, ("review-file", 0usize))
+    });
+}
