@@ -1,0 +1,433 @@
+//! Drives `crew-mcp --control` over stdio against a small fake crewd.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crew_core::ids::{MessageId, ThreadId};
+use crew_core::store::{Author, StoredMessage};
+use crew_proto::{ClientMsg, MergeMethod, PrAction, Request, ServerMsg, read_frame, write_frame};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::UnixListener;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(20);
+const OFF: &str = "Controlling Crew through MCP is turned off.";
+
+type Answer = Arc<dyn Fn(&Request) -> Result<Value, String> + Send + Sync>;
+
+/// Listens like crewd and sends every request after Hello to the
+/// returned receiver. After answering `Subscribe` it writes `history`.
+fn fake_crewd(
+    home: &Path,
+    history: Vec<ServerMsg>,
+    answer: Answer,
+) -> mpsc::UnboundedReceiver<Request> {
+    let listener = UnixListener::bind(home.join("crewd.sock")).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (tx, answer, history) = (tx.clone(), answer.clone(), history.clone());
+            tokio::spawn(async move {
+                while let Ok(Some(ClientMsg::Request { id, req })) =
+                    read_frame::<_, ClientMsg>(&mut stream).await
+                {
+                    let result = match &req {
+                        Request::Hello { .. } => Ok(Value::Null),
+                        other => {
+                            tx.send(other.clone()).unwrap();
+                            answer(other)
+                        }
+                    };
+                    let refused = result.is_err();
+                    write_frame(&mut stream, &ServerMsg::Response { id, result })
+                        .await
+                        .unwrap();
+                    if matches!(req, Request::Subscribe { .. }) && !refused {
+                        for msg in &history {
+                            write_frame(&mut stream, msg).await.unwrap();
+                        }
+                    }
+                }
+            });
+        }
+    });
+    rx
+}
+
+/// A crewd where controlling Crew is on and every request is answered
+/// with `value`.
+fn willing(home: &Path, value: Value) -> mpsc::UnboundedReceiver<Request> {
+    fake_crewd(home, Vec::new(), Arc::new(move |_| Ok(value.clone())))
+}
+
+struct Mcp {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: Lines<BufReader<ChildStdout>>,
+    next: u64,
+}
+
+impl Mcp {
+    fn start(home: &Path) -> Mcp {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_crew-mcp"))
+            .arg("--control")
+            .env("CREW_HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+        Mcp {
+            _child: child,
+            stdin,
+            stdout,
+            next: 1,
+        }
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        let mut line =
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).await.unwrap();
+        self.stdin.flush().await.unwrap();
+        let line = timeout(WAIT, self.stdout.next_line())
+            .await
+            .expect("crew-mcp did not answer")
+            .unwrap()
+            .expect("crew-mcp closed stdout");
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id);
+        reply
+    }
+
+    /// Calls a tool and returns `(text, is_error)`.
+    async fn call(&mut self, tool: &str, args: Value) -> (String, bool) {
+        let reply = self
+            .request("tools/call", json!({"name": tool, "arguments": args}))
+            .await;
+        let result = &reply["result"];
+        let content = result["content"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"));
+        (
+            content[0]["text"].as_str().unwrap().to_string(),
+            result["isError"].as_bool().unwrap_or(false),
+        )
+    }
+}
+
+fn home() -> (TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().to_path_buf();
+    (tmp, home)
+}
+
+/// The requests crewd got so far, the `ControlHello`s aside.
+fn got(rx: &mut mpsc::UnboundedReceiver<Request>) -> Vec<Request> {
+    let mut seen = Vec::new();
+    while let Ok(req) = rx.try_recv() {
+        if req != Request::ControlHello {
+            seen.push(req);
+        }
+    }
+    seen
+}
+
+/// The word to confirm with, read off what a refused call says.
+fn word(text: &str) -> String {
+    let at = text.find("confirm: \"").unwrap_or_else(|| panic!("{text}")) + 10;
+    text[at..].split('"').next().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn control_serves_its_own_tools() {
+    let (_tmp, home) = home();
+    let mut mcp = Mcp::start(&home);
+    let reply = mcp.request("tools/list", json!({})).await;
+    let names: Vec<&str> = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in [
+        "overview",
+        "threads",
+        "read_thread",
+        "new_thread",
+        "post",
+        "stop",
+        "decide",
+        "changes",
+        "commit",
+        "discard",
+        "open_pr",
+        "pr",
+        "pr_action",
+        "clean_up",
+        "search",
+        "request",
+    ] {
+        assert!(names.contains(&tool), "{tool} in {names:?}");
+    }
+    assert!(!names.contains(&"handoff"), "a run's tools stay a run's");
+    // Every tool says what it takes.
+    for tool in reply["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_passes_while_control_is_off() {
+    let (_tmp, home) = home();
+    let mut rx = fake_crewd(
+        &home,
+        Vec::new(),
+        Arc::new(|req| match req {
+            Request::ControlHello => Err(format!("{OFF} Turn it on in Crew.")),
+            _ => Ok(Value::Null),
+        }),
+    );
+    let mut mcp = Mcp::start(&home);
+    let thread = ThreadId::new();
+    let (text, is_error) = mcp
+        .call("post", json!({"thread": thread.to_string(), "body": "hi"}))
+        .await;
+    assert!(is_error);
+    assert!(text.contains(OFF), "{text}");
+    assert!(got(&mut rx).is_empty(), "the message was not sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_sends_its_request_after_the_hello() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, json!("m-1"));
+    let mut mcp = Mcp::start(&home);
+    let thread = ThreadId::new();
+    let (text, is_error) = mcp
+        .call(
+            "post",
+            json!({"thread": thread.to_string(), "body": "@Forge fix it"}),
+        )
+        .await;
+    assert!(!is_error, "{text}");
+    assert!(text.contains("m-1"), "{text}");
+    assert_eq!(rx.recv().await, Some(Request::ControlHello));
+    assert_eq!(
+        got(&mut rx),
+        [Request::PostMessage {
+            thread,
+            body: "@Forge fix it".into(),
+            skill: None,
+            model_override: None,
+        }]
+    );
+
+    // What is missing is said before crewd is asked.
+    let (text, is_error) = mcp.call("post", json!({"body": "hi"})).await;
+    assert!(is_error);
+    assert!(text.contains("thread"), "{text}");
+    assert!(got(&mut rx).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_loses_work_asks_first() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, Value::Null);
+    let mut mcp = Mcp::start(&home);
+    let (thread, other) = (ThreadId::new(), ThreadId::new());
+    let discard = |t: ThreadId| json!({"thread": t.to_string()});
+
+    let (text, is_error) = mcp.call("discard", discard(thread)).await;
+    assert!(!is_error, "{text}");
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(got(&mut rx).is_empty(), "not without a yes");
+    let yes = word(&text);
+
+    // The word is for that request alone.
+    let mut wrong = discard(other);
+    wrong["confirm"] = json!(yes);
+    let (text, _) = mcp.call("discard", wrong).await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    let mut guess = discard(thread);
+    guess["confirm"] = json!("yes");
+    let (text, _) = mcp.call("discard", guess).await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(got(&mut rx).is_empty());
+
+    let mut confirmed = discard(thread);
+    confirmed["confirm"] = json!(yes);
+    let (text, is_error) = mcp.call("discard", confirmed).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        got(&mut rx),
+        [Request::Discard {
+            thread,
+            repos: None,
+            delete_branch: false,
+        }]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merging_asks_first_and_commenting_does_not() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, Value::Null);
+    let mut mcp = Mcp::start(&home);
+    let thread = ThreadId::new();
+    let act = |action: Value| json!({"thread": thread.to_string(), "action": action});
+
+    let comment = json!({"do": "comment", "body": "Looks good"});
+    let (text, is_error) = mcp.call("pr_action", act(comment)).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        got(&mut rx),
+        [Request::PrAct {
+            thread,
+            repo: String::new(),
+            action: PrAction::Comment {
+                body: "Looks good".into()
+            },
+        }]
+    );
+
+    let merge = json!({"do": "merge", "method": "squash"});
+    let (text, _) = mcp.call("pr_action", act(merge.clone())).await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(text.contains("merge"), "{text}");
+    assert!(got(&mut rx).is_empty());
+    let mut confirmed = act(merge);
+    confirmed["confirm"] = json!(word(&text));
+    mcp.call("pr_action", confirmed).await;
+    assert_eq!(
+        got(&mut rx),
+        [Request::PrAct {
+            thread,
+            repo: String::new(),
+            action: PrAction::Merge {
+                method: MergeMethod::Squash,
+                auto: false,
+                head: String::new(),
+            },
+        }]
+    );
+
+    // Cleaning up only asks when it may lose work.
+    mcp.call("clean_up", json!({"thread": thread.to_string()}))
+        .await;
+    assert_eq!(
+        got(&mut rx),
+        [Request::CleanUp {
+            thread,
+            force: false
+        }]
+    );
+    let (text, _) = mcp
+        .call(
+            "clean_up",
+            json!({"thread": thread.to_string(), "force": true}),
+        )
+        .await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(got(&mut rx).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn any_request_can_be_sent_and_the_risky_ones_ask() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, json!([{"name": "demo"}]));
+    let mut mcp = Mcp::start(&home);
+
+    let (text, is_error) = mcp
+        .call("request", json!({"request": {"type": "list_projects"}}))
+        .await;
+    assert!(!is_error, "{text}");
+    assert!(text.contains("demo"), "{text}");
+    assert_eq!(got(&mut rx), [Request::ListProjects]);
+
+    let stop_all = json!({"request": {"type": "stop_all"}});
+    let (text, _) = mcp.call("request", stop_all.clone()).await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(got(&mut rx).is_empty());
+    let mut confirmed = stop_all;
+    confirmed["confirm"] = json!(word(&text));
+    mcp.call("request", confirmed).await;
+    assert_eq!(got(&mut rx), [Request::StopAll]);
+
+    // The gate itself can't be opened from here, nor a run impersonated.
+    for shut in [
+        json!({"type": "set_control", "on": true}),
+        json!({"type": "hello", "version": 1}),
+        json!({"type": "control_hello"}),
+    ] {
+        let (text, is_error) = mcp.call("request", json!({"request": shut})).await;
+        assert!(is_error, "{text}");
+    }
+    let (text, is_error) = mcp
+        .call("request", json!({"request": {"type": "no_such_thing"}}))
+        .await;
+    assert!(is_error);
+    assert!(text.contains("can't read"), "{text}");
+    assert!(got(&mut rx).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_is_read_as_its_messages() {
+    let (_tmp, home) = home();
+    let thread = ThreadId::new();
+    let said = |author: Author, body: &str, at: i64| ServerMsg::Message {
+        thread,
+        message: StoredMessage {
+            id: MessageId::new(),
+            thread,
+            author,
+            body: body.into(),
+            created_at: at,
+            run: None,
+            approval: None,
+            quiet: false,
+            job_message: Default::default(),
+        },
+    };
+    let history = vec![
+        said(Author::You, "@Forge fix the login", 1_000),
+        said(Author::System, "Forge started", 2_000),
+        said(Author::You, "and the logout", 3_000),
+    ];
+    let mut rx = fake_crewd(&home, history, Arc::new(|_| Ok(json!([]))));
+    let mut mcp = Mcp::start(&home);
+
+    let (text, is_error) = mcp
+        .call("read_thread", json!({"thread": thread.to_string()}))
+        .await;
+    assert!(!is_error, "{text}");
+    let first = text.find("@Forge fix the login").expect(&text);
+    let last = text.find("and the logout").expect(&text);
+    assert!(first < last, "oldest first: {text}");
+    assert!(text.contains("You"), "{text}");
+    assert!(text.contains("System"), "{text}");
+    assert_eq!(got(&mut rx)[0], Request::Subscribe { thread });
+
+    let (text, _) = mcp
+        .call(
+            "read_thread",
+            json!({"thread": thread.to_string(), "last": 1}),
+        )
+        .await;
+    assert!(text.contains("and the logout"), "{text}");
+    assert!(!text.contains("fix the login"), "{text}");
+}
