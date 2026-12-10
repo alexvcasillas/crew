@@ -770,6 +770,74 @@ impl Workspace {
             );
         }
 
+        // Reviews.
+        if !d.reviews.is_empty() || !d.review_requests.is_empty() {
+            col = col.child(heading("Reviews"));
+            for (ix, review) in d.reviews.iter().enumerate() {
+                let (word, tone) = review_word(review.state);
+                let said = first_line(&review.body).to_string();
+                let label = if said.is_empty() {
+                    format!("{} {word}", review.author)
+                } else {
+                    format!("{} {word}: {said}", review.author)
+                };
+                col = col.child(
+                    div()
+                        .id((id("pr-review"), ix))
+                        .flex()
+                        .flex_col()
+                        .py(scale::row(3.))
+                        .text_size(scale::text(12.))
+                        .aria_label(label)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(ui_px(6.))
+                                .child(
+                                    div()
+                                        .font_weight(weight(FontWeight::MEDIUM))
+                                        .child(review.author.clone()),
+                                )
+                                .child(div().text_color(color(tone.token())).child(word))
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .text_color(color("text-tertiary"))
+                                        .child(ago(review.at, now)),
+                                ),
+                        )
+                        .when(!said.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(color("text-secondary"))
+                                    .child(said),
+                            )
+                        })
+                        .test_support(),
+                );
+            }
+            for (ix, who) in d.review_requests.iter().enumerate() {
+                let label = format!("{who} review requested");
+                col = col.child(
+                    line((id("pr-review-request"), ix), label)
+                        .child(
+                            div()
+                                .font_weight(weight(FontWeight::MEDIUM))
+                                .child(who.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(color("text-tertiary"))
+                                .child("review requested"),
+                        )
+                        .test_support(),
+                );
+            }
+        }
+
         // Checks.
         if !d.checks.is_empty() {
             let summary = checks_summary(&d.checks);
@@ -871,74 +939,6 @@ impl Workspace {
                                 cx.open_url(&url);
                             }
                         })
-                        .test_support(),
-                );
-            }
-        }
-
-        // Reviews.
-        if !d.reviews.is_empty() || !d.review_requests.is_empty() {
-            col = col.child(heading("Reviews"));
-            for (ix, review) in d.reviews.iter().enumerate() {
-                let (word, tone) = review_word(review.state);
-                let said = first_line(&review.body).to_string();
-                let label = if said.is_empty() {
-                    format!("{} {word}", review.author)
-                } else {
-                    format!("{} {word}: {said}", review.author)
-                };
-                col = col.child(
-                    div()
-                        .id((id("pr-review"), ix))
-                        .flex()
-                        .flex_col()
-                        .py(scale::row(3.))
-                        .text_size(scale::text(12.))
-                        .aria_label(label)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(ui_px(6.))
-                                .child(
-                                    div()
-                                        .font_weight(weight(FontWeight::MEDIUM))
-                                        .child(review.author.clone()),
-                                )
-                                .child(div().text_color(color(tone.token())).child(word))
-                                .child(div().flex_1())
-                                .child(
-                                    div()
-                                        .text_color(color("text-tertiary"))
-                                        .child(ago(review.at, now)),
-                                ),
-                        )
-                        .when(!said.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(color("text-secondary"))
-                                    .child(said),
-                            )
-                        })
-                        .test_support(),
-                );
-            }
-            for (ix, who) in d.review_requests.iter().enumerate() {
-                let label = format!("{who} review requested");
-                col = col.child(
-                    line((id("pr-review-request"), ix), label)
-                        .child(
-                            div()
-                                .font_weight(weight(FontWeight::MEDIUM))
-                                .child(who.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(color("text-tertiary"))
-                                .child("review requested"),
-                        )
                         .test_support(),
                 );
             }

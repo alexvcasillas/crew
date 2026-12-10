@@ -875,3 +875,65 @@ async fn a_slow_round_doesnt_undo_an_update() {
     assert_eq!(review.latest_sha, None, "the round didn't put it back");
     assert_eq!(review.new_commits, 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_done_on_github_is_told_in_the_thread() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let act = |action| Request::PrAct {
+        thread,
+        repo: String::new(),
+        action,
+    };
+    let review = |verdict, body: &str| crew_proto::PrAction::Review {
+        verdict,
+        body: body.into(),
+    };
+    for (action, said) in [
+        (
+            review(crew_proto::ReviewVerdict::Approve, ""),
+            "You approved #1766 on GitHub.",
+        ),
+        (
+            review(crew_proto::ReviewVerdict::RequestChanges, "Fix it"),
+            "You requested changes on #1766 on GitHub.",
+        ),
+        (
+            review(crew_proto::ReviewVerdict::Comment, "Nice"),
+            "You commented on #1766 on GitHub.",
+        ),
+        (
+            crew_proto::PrAction::Comment { body: "Hi".into() },
+            "You commented on #1766 on GitHub.",
+        ),
+        (
+            crew_proto::PrAction::Merge {
+                method: crew_proto::MergeMethod::Squash,
+                auto: false,
+                head: String::new(),
+            },
+            "You merged #1766 on GitHub (squash).",
+        ),
+        (
+            crew_proto::PrAction::Merge {
+                method: crew_proto::MergeMethod::Rebase,
+                auto: true,
+                head: String::new(),
+            },
+            "You set #1766 to merge on GitHub once it's ready (rebase).",
+        ),
+    ] {
+        w.c.call(act(action)).await.unwrap();
+        w.noted(thread, said).await;
+    }
+    // What GitHub refuses says nothing in the thread.
+    std::fs::write(w.state().join("refuse"), "no").unwrap();
+    let before = w.messages_saying("You approved #1766 on GitHub.");
+    assert!(
+        w.c.call(act(review(crew_proto::ReviewVerdict::Approve, "")))
+            .await
+            .is_err()
+    );
+    assert_eq!(w.messages_saying("You approved #1766 on GitHub."), before);
+}

@@ -749,6 +749,8 @@ impl Service {
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        // The thread says what was done on GitHub, so it is plain it went.
+        self.note(thread, &action_note(&action, pr.number));
         // A merge shows, and is cleaned up after, without waiting for
         // the next look.
         if matches!(
@@ -1215,6 +1217,41 @@ impl Service {
             }
         }
         Ok(targets)
+    }
+}
+
+/// What a thread is told once `action` was done to pull request
+/// `number` on GitHub.
+fn action_note(action: &PrAction, number: u64) -> String {
+    let method = |m: &MergeMethod| match m {
+        MergeMethod::Squash => "squash",
+        MergeMethod::Merge => "merge commit",
+        MergeMethod::Rebase => "rebase",
+    };
+    match action {
+        PrAction::Merge {
+            method: m,
+            auto: true,
+            ..
+        } => format!(
+            "You set #{number} to merge on GitHub once it's ready ({}).",
+            method(m)
+        ),
+        PrAction::Merge { method: m, .. } => {
+            format!("You merged #{number} on GitHub ({}).", method(m))
+        }
+        PrAction::UpdateBranch { .. } => format!("You updated #{number}'s branch on GitHub."),
+        PrAction::Ready => format!("You marked #{number} ready for review on GitHub."),
+        PrAction::Draft => format!("You turned #{number} back into a draft on GitHub."),
+        PrAction::Review { verdict, .. } => match verdict {
+            ReviewVerdict::Approve => format!("You approved #{number} on GitHub."),
+            ReviewVerdict::RequestChanges => {
+                format!("You requested changes on #{number} on GitHub.")
+            }
+            ReviewVerdict::Comment => format!("You commented on #{number} on GitHub."),
+        },
+        PrAction::Comment { .. } => format!("You commented on #{number} on GitHub."),
+        PrAction::RerunFailed => format!("You ran #{number}'s failed checks again."),
     }
 }
 

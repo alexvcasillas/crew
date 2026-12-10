@@ -383,3 +383,34 @@ fn starting_a_review_says_it_is_working(cx: &mut TestAppContext) {
         has(cx, window, "thread-header-review")
     });
 }
+
+#[gpui_kit::test]
+fn reviews_show_before_the_checks(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    let head = nick_pr(&s, 7, "sync.txt");
+    let json = format!(
+        r#"{{"number":7,"title":"Fix the login","state":"OPEN","isDraft":false,
+        "url":"https://github.com/demo/demo/pull/7","author":{{"login":"nick"}},
+        "baseRefName":"main","headRefName":"nick/fix-sync","headRefOid":"{head}",
+        "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED",
+        "latestReviews":[{{"author":{{"login":"alex"}},"state":"APPROVED","body":"","submittedAt":"2026-12-10T14:31:27Z"}}],
+        "statusCheckRollup":[{{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS"}}]}}"#
+    );
+    std::fs::write(s.tmp.path().join("state/demo__view_7.json"), json).unwrap();
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-pr");
+    wait_until(cx, "the review", |cx| {
+        has(cx, window, ("pr-review", 0usize))
+    });
+    assert_eq!(
+        label_of(cx, window, ("pr-review", 0usize)).as_deref(),
+        Some("alex approved")
+    );
+    let top = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+        super::test_ui::bounds_of(cx, window, id).unwrap().origin.y
+    };
+    let review_y = top(cx, ("pr-review", 0usize).into());
+    let checks_y = top(cx, "pr-checks-summary".into());
+    assert!(review_y < checks_y, "who approved is seen first");
+}
