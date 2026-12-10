@@ -771,3 +771,43 @@ fn a_pull_request_is_checked_out_detached() {
     // Removing again finds nothing to do.
     worktree::remove_review(&root, &review, 7).unwrap();
 }
+
+#[test]
+fn a_pull_requests_diff_is_against_its_merge_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, _dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    let other = tmp.path().join("other");
+    git(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    let main = git(&other, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    // The pull request adds a file and changes another.
+    fs::write(other.join("new.txt"), "one\ntwo\n").unwrap();
+    fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "pr"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    // Then main moves on with work of its own.
+    git(&other, &["checkout", "-q", "HEAD~1"]);
+    fs::write(other.join("later.txt"), "later\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "later"]);
+    git(
+        &other,
+        &["push", "-q", "origin", &format!("HEAD:refs/heads/{main}")],
+    );
+
+    worktree::fetch_pull_with_base(&root, "origin", 7, &main).unwrap();
+    let diff = worktree::pull_diff(&root, &format!("origin/{main}"), 7).unwrap();
+    let mut paths: Vec<_> = diff.files.iter().map(|f| f.path.as_str()).collect();
+    paths.sort();
+    assert_eq!(paths, ["a.txt", "new.txt"], "only the pull request's files");
+    let new = diff.files.iter().find(|f| f.path == "new.txt").unwrap();
+    assert_eq!((new.status, new.added, new.removed), ('A', 2, 0));
+    assert!(diff.patch.contains("+theirs"));
+    assert!(!diff.patch.contains("later"));
+}

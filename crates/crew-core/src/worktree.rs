@@ -132,7 +132,35 @@ pub fn diff_scoped(
     let names = diff(&["-z", "--name-status"])?;
     let counts = diff(&["-z", "--numstat"])?;
     let patch = diff(&[src.as_str(), dst.as_str()])?;
+    Ok(parse_diff(&names, &counts, patch))
+}
 
+/// The diff of pull request `number`, fetched as `refs/crew/pull/<n>`,
+/// against where it branched from `base_ref` (such as `origin/main`). Read
+/// from the repo at `dir`; no checkout is needed or touched.
+pub fn pull_diff(dir: &Path, base_ref: &str, number: u64) -> Result<Diff> {
+    let head = pull_ref(number);
+    let base = merge_base(dir, base_ref, &head)?;
+    let diff = |opts: &[&str]| {
+        let mut args = vec!["diff", "--no-renames"];
+        args.extend_from_slice(opts);
+        args.extend([base.as_str(), head.as_str(), "--"]);
+        git(dir, args)
+    };
+    let names = diff(&["-z", "--name-status"])?;
+    let counts = diff(&["-z", "--numstat"])?;
+    let patch = diff(&[])?;
+    Ok(parse_diff(&names, &counts, patch))
+}
+
+/// Where `a` and `b` branched from each other.
+pub fn merge_base(dir: &Path, a: &str, b: &str) -> Result<String> {
+    Ok(git(dir, ["merge-base", a, b])?.trim().to_string())
+}
+
+/// A [`Diff`] from git's `-z --name-status` and `-z --numstat` output and
+/// the patch.
+fn parse_diff(names: &str, counts: &str, patch: String) -> Diff {
     let mut files = Vec::new();
     let mut fields = names.split('\0').filter(|s| !s.is_empty());
     while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
@@ -154,7 +182,7 @@ pub fn diff_scoped(
             f.removed = removed.parse().unwrap_or(0);
         }
     }
-    Ok(Diff { files, patch })
+    Diff { files, patch }
 }
 
 /// How much a worktree changed, for a summary.
