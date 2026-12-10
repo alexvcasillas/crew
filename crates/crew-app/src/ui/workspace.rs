@@ -1135,8 +1135,12 @@ impl Workspace {
         self.close_thread(cx);
         self.nav.drafting = true;
         self.sync_composer_mode(window, cx);
-        self.composer
-            .update(cx, |composer, cx| composer.focus(window, cx));
+        // A new thread starts as a task: a review named elsewhere, or
+        // in another channel, doesn't carry over.
+        self.composer.update(cx, |composer, cx| {
+            composer.forget_review(window, cx);
+            composer.focus(window, cx);
+        });
         self.load_draft(window, cx);
         self.sync(cx);
         cx.notify();

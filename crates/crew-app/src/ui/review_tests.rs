@@ -297,3 +297,40 @@ fn a_review_offers_nothing_that_changes_the_authors_branch(cx: &mut TestAppConte
     assert!(!has(cx, window, "pr-update-branch"));
     assert!(!has(cx, window, "pr-ready"));
 }
+
+#[gpui_kit::test]
+fn leaving_the_new_thread_forgets_the_review(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = super::test_ui::open(cx, s.home.path());
+    nick_pr(&s, 7, "sync.txt");
+    review_composer(cx, window, &ws, &s);
+    click(cx, window, "review-pr-field");
+    super::test_ui::type_text(cx, window, "#7");
+    wait_until(cx, "the pull request", |cx| {
+        card(cx, window);
+        can_start(cx, &ws)
+    });
+
+    // Esc leaves it; the next new thread is a task again.
+    click(cx, window, "composer-input");
+    super::test_ui::press(cx, window, "escape");
+    wait_until(cx, "the composer to close", |cx| {
+        !ws.read_with(cx, |ws, _| ws.nav.drafting)
+    });
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.new_thread(window, cx));
+    })
+    .unwrap();
+    wait_until(cx, "the composer", |cx| {
+        has(cx, window, "new-thread-kind-task")
+    });
+    assert!(!has(cx, window, "review-pr-field"));
+    assert!(!has(cx, window, "review-pr-card"));
+    assert_eq!(
+        label_of(cx, window, "new-thread-start").as_deref(),
+        Some("Start thread")
+    );
+    click(cx, window, "new-thread-kind-review");
+    assert!(!has(cx, window, "review-pr-card"), "nothing found yet");
+    assert!(!can_start(cx, &ws));
+}

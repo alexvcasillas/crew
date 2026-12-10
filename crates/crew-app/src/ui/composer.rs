@@ -934,6 +934,20 @@ impl Composer {
         cx.emit(ComposerEvent::StartReview { pr, message });
     }
 
+    /// Back to a task, the pull request field emptied. The message is
+    /// left as it is.
+    pub fn forget_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ThreadKind::Task && self.lookup == Lookup::Empty {
+            return;
+        }
+        self.kind = ThreadKind::Task;
+        self.lookup = Lookup::Empty;
+        self.lookup_wait = None;
+        self.pr_field
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
     /// Empties the review part, back to a task, once a review started.
     pub fn reset_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = ThreadKind::Task;
@@ -1036,6 +1050,9 @@ impl Composer {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.mode == ComposerMode::NewThread {
+            self.kind = ThreadKind::Task;
+            self.lookup = Lookup::Empty;
+            self.lookup_wait = None;
             cx.emit(ComposerEvent::Cancel);
         } else {
             cx.propagate();
