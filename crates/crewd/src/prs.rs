@@ -242,6 +242,32 @@ impl Gh {
         Ok(value)
     }
 
+    /// Asks GitHub's GraphQL API with `body` (`query` and `variables`),
+    /// sent as a file so nested variables keep their shape.
+    pub(crate) async fn graphql_body(
+        &self,
+        repo: &Path,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GhError> {
+        let file = std::env::temp_dir().join(format!("crew-gh-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&file, body.to_string()).map_err(|e| GhError::Failed(e.to_string()))?;
+        let path = file.to_string_lossy().to_string();
+        let out = self
+            .run(Some(repo), &["api", "graphql", "--input", path.as_str()])
+            .await;
+        let _ = std::fs::remove_file(&file);
+        let out = out?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&out).map_err(|e| GhError::Failed(e.to_string()))?;
+        if let Some(errors) = value.get("errors").and_then(|e| e.as_array())
+            && let Some(first) = errors.first()
+        {
+            let said = first["message"].as_str().unwrap_or("GitHub refused it.");
+            return Err(GhError::Failed(said.to_string()));
+        }
+        Ok(value)
+    }
+
     /// The login of who is signed in.
     pub(crate) async fn viewer(&self) -> Result<String, GhError> {
         let out = self.run(None, &["api", "user", "--jq", ".login"]).await?;
@@ -357,6 +383,8 @@ pub(crate) struct Prs {
     asked: Mutex<HashMap<(ThreadId, String), i64>>,
     /// Who is signed in to `gh`, once asked.
     viewer: OnceLock<String>,
+    /// Review threads whose review is being sent now.
+    pub(crate) sending: Mutex<std::collections::HashSet<ThreadId>>,
 }
 
 impl Default for Prs {
@@ -368,6 +396,7 @@ impl Default for Prs {
             full: AtomicBool::new(false),
             asked: Mutex::new(HashMap::new()),
             viewer: OnceLock::new(),
+            sending: Mutex::default(),
         }
     }
 }
@@ -659,7 +688,7 @@ impl Service {
     }
 
     /// Who is signed in to `gh`, asked once. Empty when it can't tell.
-    async fn gh_viewer(&self) -> String {
+    pub(crate) async fn gh_viewer(&self) -> String {
         if let Some(known) = self.pr_state().viewer.get() {
             return known.clone();
         }
@@ -671,7 +700,11 @@ impl Service {
 
     /// The thread's pull request in `repo` and the project's checkout
     /// of that repo, with `gh` ready to be used.
-    async fn pr_for_gh(&self, thread: ThreadId, repo: &str) -> Result<(ThreadPr, PathBuf), String> {
+    pub(crate) async fn pr_for_gh(
+        &self,
+        thread: ThreadId,
+        repo: &str,
+    ) -> Result<(ThreadPr, PathBuf), String> {
         let (pr, root) = {
             let db = self.db();
             let own = db

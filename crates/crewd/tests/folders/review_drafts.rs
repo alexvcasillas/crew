@@ -208,3 +208,226 @@ async fn ai_approval_is_off_until_turned_on_in_crew() {
     w.c.call(Request::SetAiApproval { on: true }).await.unwrap();
     assert!(pulls(&w.d).await.ai_approval);
 }
+
+/// A draft on line 1 of sync.txt, approved.
+async fn approved(w: &mut Rv, thread: ThreadId, body: &str) -> DraftId {
+    let id: DraftId =
+        serde_json::from_value(w.c.call(add(thread, 1, body)).await.unwrap()).unwrap();
+    w.c.call(Request::ApproveDraft {
+        draft: id,
+        approved: true,
+    })
+    .await
+    .unwrap();
+    id
+}
+
+async fn verdict(w: &mut Rv, thread: ThreadId, verdict: ReviewVerdict, summary: &str) {
+    w.c.call(Request::SetReviewVerdict {
+        thread,
+        verdict,
+        summary: summary.into(),
+    })
+    .await
+    .unwrap();
+    w.c.call(Request::ApproveReview {
+        thread,
+        approved: true,
+    })
+    .await
+    .unwrap();
+}
+
+/// The GraphQL operations the fake gh was asked, in order.
+fn ops(w: &Rv) -> Vec<String> {
+    let calls = std::fs::read_to_string(w.state().join("calls")).unwrap_or_default();
+    calls
+        .lines()
+        .filter_map(|l| {
+            let at = l.find("mutation ").or_else(|| l.find("query "))?;
+            let name = l[at..].split_whitespace().nth(1)?;
+            Some(name.split('(').next()?.to_string())
+        })
+        .collect()
+}
+
+fn calls(w: &Rv) -> String {
+    std::fs::read_to_string(w.state().join("calls")).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_is_sent_whole() {
+    let (mut w, thread) = reviewing().await;
+    approved(&mut w, thread, "Why this?").await;
+    let reply: DraftId = serde_json::from_value(
+        w.c.call(Request::AddDraft {
+            thread,
+            repo: String::new(),
+            path: "sync.txt".into(),
+            line: 1,
+            side: Side::Right,
+            reply_to: Some("T9".into()),
+            body: "Agreed".into(),
+        })
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    w.c.call(Request::ApproveDraft {
+        draft: reply,
+        approved: true,
+    })
+    .await
+    .unwrap();
+    // Not approved: stays in Crew.
+    w.c.call(add(thread, 1, "Not this one")).await.unwrap();
+    verdict(&mut w, thread, ReviewVerdict::RequestChanges, "Two things.").await;
+
+    w.c.call(Request::SendReview { thread }).await.unwrap();
+    let sent: Vec<_> = ops(&w)
+        .into_iter()
+        .filter(|o| o != "reviewThreads")
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "pendingReviews",
+            "addPullRequestReview",
+            "addPullRequestReviewThreadReply",
+            "submitPullRequestReview"
+        ]
+    );
+    let calls = calls(&w);
+    assert!(calls.contains(r#""path":"sync.txt""#), "{calls}");
+    assert!(calls.contains(r#""line":1"#), "{calls}");
+    assert!(calls.contains(r#""side":"RIGHT""#), "{calls}");
+    assert!(calls.contains("Why this?"));
+    assert!(!calls.contains("Not this one"), "only approved drafts go");
+    assert!(calls.contains(r#""pullRequestReviewThreadId":"T9""#));
+    assert!(calls.contains(r#""event":"REQUEST_CHANGES""#));
+    assert!(calls.contains("Two things."));
+    // What went is gone from Crew; what didn't stays.
+    let left = pulls(&w.d).await.drafts;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].body, "Not this one");
+    w.noted(
+        thread,
+        "You sent a review of #1766 on GitHub: changes requested, 2 comments.",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_step_sends_nothing() {
+    let (mut w, thread) = reviewing().await;
+    approved(&mut w, thread, "Why this?").await;
+    std::fs::write(
+        w.state().join("graphql_fail_submitPullRequestReview"),
+        "Something went wrong",
+    )
+    .unwrap();
+    let err = w.c.call(Request::SendReview { thread }).await.unwrap_err();
+    assert!(err.contains("Something went wrong"), "{err}");
+    assert!(
+        ops(&w).contains(&"deletePullRequestReview".to_string()),
+        "the half-made review is taken back"
+    );
+    assert_eq!(drafts(&mut w, thread).await.len(), 1, "the drafts stay");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_review_on_github_is_left_alone() {
+    let (mut w, thread) = reviewing().await;
+    approved(&mut w, thread, "Why this?").await;
+    std::fs::write(
+        w.state().join("graphql_pendingReviews.json"),
+        r#"{"data":{"repository":{"pullRequest":{"id":"PR1","reviews":{"nodes":[{"id":"R0"}]}}}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        w.c.call(Request::SendReview { thread }).await.unwrap_err(),
+        "You have a review in progress on #1766 on GitHub. Submit or discard it there first."
+    );
+    assert!(
+        !ops(&w)
+            .iter()
+            .any(|o| o.starts_with("add") || o.starts_with("delete"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_commits_stop_the_send() {
+    let (mut w, thread) = reviewing().await;
+    approved(&mut w, thread, "Why this?").await;
+    // Nick pushes again.
+    w.open_pr(1766, "more.txt");
+    assert_eq!(
+        w.c.call(Request::SendReview { thread }).await.unwrap_err(),
+        "#1766 has new commits. Update to latest, then send."
+    );
+    assert!(!ops(&w).iter().any(|o| o.starts_with("add")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_approved_drafts_go() {
+    let (mut w, thread) = reviewing().await;
+    w.c.call(add(thread, 1, "Draft")).await.unwrap();
+    assert_eq!(
+        w.c.call(Request::SendReview { thread }).await.unwrap_err(),
+        "Nothing approved to send."
+    );
+    approved(&mut w, thread, "Ok").await;
+    w.c.call(Request::SetReviewVerdict {
+        thread,
+        verdict: ReviewVerdict::Approve,
+        summary: String::new(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        w.c.call(Request::SendReview { thread }).await.unwrap_err(),
+        "Approve the verdict and summary first."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_send_goes_once_everything_is_approved() {
+    let (mut w, thread) = reviewing().await;
+    let id: DraftId =
+        serde_json::from_value(w.c.call(add(thread, 1, "Why?")).await.unwrap()).unwrap();
+    w.c.call(Request::SetAutoSend { thread, on: true })
+        .await
+        .unwrap();
+    assert!(!ops(&w).iter().any(|o| o == "submitPullRequestReview"));
+    w.c.call(Request::ApproveDraft {
+        draft: id,
+        approved: true,
+    })
+    .await
+    .unwrap();
+    w.noted(
+        thread,
+        "You sent a review of #1766 on GitHub: comment, 1 comment.",
+    )
+    .await;
+    assert_eq!(
+        ops(&w)
+            .iter()
+            .filter(|o| *o == "submitPullRequestReview")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn your_own_pr_takes_a_comment_only() {
+    let (mut w, thread) = reviewing().await;
+    // gh is signed in as nick, who opened it.
+    std::fs::write(w.state().join("viewer"), "nick").unwrap();
+    approved(&mut w, thread, "Note to self").await;
+    verdict(&mut w, thread, ReviewVerdict::Approve, "").await;
+    assert_eq!(
+        w.c.call(Request::SendReview { thread }).await.unwrap_err(),
+        "You can't approve or request changes on your own pull request. Send it as a comment."
+    );
+}

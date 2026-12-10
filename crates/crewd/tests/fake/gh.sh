@@ -41,18 +41,31 @@ case "$1 $2" in
       echo "no pull requests found" >&2; exit 1
     fi;;
   "api user")
-    echo "alex";;
+    if [ -f "$S/viewer" ]; then cat "$S/viewer"; else echo "alex"; fi;;
   "api graphql")
     # The operation is the name after `query`/`mutation` in the query.
     # It answers `graphql_<op>.json`, or `graphql_<op>_<after>.json` for
     # a later page; `graphql_fail_<op>` is what it says before failing.
-    op="$(printf '%s' "$*" | tr '\n' ' ' | sed -E -n 's/.*query=(query|mutation) ([A-Za-z]+).*/\2/p')"
+    # A body from a file (`--input <file>`) is logged too, and read for
+    # the operation.
+    said="$*"; prev=""
+    for a in "$@"; do
+      if [ "$prev" = --input ]; then said="$(cat "$a")"; printf '%s\n' "$said" | tr '\n' ' ' >> "$S/calls"; echo >> "$S/calls"; fi
+      prev="$a"
+    done
+    op="$(printf '%s' "$said" | tr '\n' ' ' | sed -E -n 's/.*(query|mutation) ([A-Za-z]+)[ (].*/\2/p')"
     after=""
     for a in "$@"; do case "$a" in after=*) after="${a#after=}";; esac; done
     if [ -f "$S/graphql_fail_$op" ]; then cat "$S/graphql_fail_$op" >&2; exit 1; fi
     if [ -n "$after" ] && [ -f "$S/graphql_${op}_$after.json" ]; then cat "$S/graphql_${op}_$after.json"
     elif [ -f "$S/graphql_$op.json" ]; then cat "$S/graphql_$op.json"
-    else echo '{"data":{}}'; fi;;
+    else
+      case "$op" in
+        pendingReviews) echo '{"data":{"repository":{"pullRequest":{"id":"PR1","reviews":{"nodes":[]}}}}}';;
+        addPullRequestReview) echo '{"data":{"addPullRequestReview":{"pullRequestReview":{"id":"R1"}}}}';;
+        *) echo '{"data":{}}';;
+      esac
+    fi;;
   "pr merge"|"pr review"|"pr comment"|"pr ready"|"pr update-branch"|"run rerun")
     # What GitHub does is not played: `refuse` is what it says instead.
     if [ -f "$S/refuse" ]; then cat "$S/refuse" >&2; exit 1; fi;;

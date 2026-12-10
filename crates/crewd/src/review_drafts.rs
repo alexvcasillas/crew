@@ -102,7 +102,10 @@ impl Service {
                 self.publish_global(&mut db, ServerMsg::AiApprovalChanged { on });
                 Ok(serde_json::Value::Null)
             }
-            Request::SendReview { .. } => Err("Not yet.".into()),
+            Request::SendReview { thread } => {
+                self.send_review(thread).await?;
+                Ok(serde_json::Value::Null)
+            }
             _ => unreachable!("not a draft request"),
         }
     }
@@ -228,6 +231,7 @@ impl Service {
         let mut db = self.db();
         let drafts = db.store.drafts(thread).map_err(|e| e.to_string())?;
         let verdict = db.store.verdict_draft(thread).map_err(|e| e.to_string())?;
+        let auto = verdict.as_ref().is_some_and(|v| v.auto_send) && ready(&drafts, &verdict);
         self.publish_global(
             &mut db,
             ServerMsg::DraftsChanged {
@@ -236,9 +240,215 @@ impl Service {
                 verdict,
             },
         );
+        drop(db);
+        // Everything approved, and it may go by itself: it goes.
+        if auto {
+            let svc = self.clone();
+            tokio::spawn(async move {
+                if let Err(why) = svc.send_review(thread).await {
+                    svc.note(thread, &format!("Couldn't send the review: {why}"));
+                }
+            });
+        }
         Ok(serde_json::Value::Null)
     }
+
+    /// Sends the approved drafts, verdict and summary of `thread` as one
+    /// review on GitHub: all of it, or nothing.
+    pub(crate) async fn send_review(&self, thread: ThreadId) -> Result<(), String> {
+        {
+            let mut sending = self.pr_state().sending.lock().unwrap();
+            if !sending.insert(thread) {
+                return Err("The review is being sent.".into());
+            }
+        }
+        let result = self.send_review_now(thread).await;
+        self.pr_state().sending.lock().unwrap().remove(&thread);
+        result
+    }
+
+    async fn send_review_now(&self, thread: ThreadId) -> Result<(), String> {
+        let review = self.review_of(thread)?;
+        let drafts = self.db().store.drafts(thread).map_err(|e| e.to_string())?;
+        let v = self.verdict_of(thread);
+        let go: Vec<ReviewDraft> = drafts.into_iter().filter(|d| d.approved).collect();
+        let says = v.verdict != ReviewVerdict::Comment || !v.summary.is_empty();
+        if says && !v.approved {
+            return Err("Approve the verdict and summary first.".into());
+        }
+        if go.is_empty() && !says {
+            return Err("Nothing approved to send.".into());
+        }
+        let n = review.number;
+        let (pr, src) = self.pr_for_gh(thread, &review.repo).await?;
+        let (owner, name) = crate::pr_threads::owner_name(&pr.url)
+            .ok_or_else(|| format!("Can't tell which repo #{n} is in."))?;
+        let gh = self.gh();
+        // What GitHub has now: its head, and who opened it.
+        let details = gh.view(&src, n).await.map_err(|e| e.to_string())?;
+        if !details.head_sha.is_empty() && details.head_sha != review.head_sha {
+            return Err(format!(
+                "#{n} has new commits. Update to latest, then send."
+            ));
+        }
+        let viewer = self.gh_viewer().await;
+        if v.verdict != ReviewVerdict::Comment && !viewer.is_empty() && viewer == details.author {
+            return Err("You can't approve or request changes on your own pull request. Send it as a comment.".into());
+        }
+        let pending = gh
+            .graphql(
+                &src,
+                PENDING,
+                &[("owner", owner), ("name", name), ("number", n.to_string())],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let pr_node = &pending["data"]["repository"]["pullRequest"];
+        if pr_node["reviews"]["nodes"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+        {
+            return Err(format!(
+                "You have a review in progress on #{n} on GitHub. Submit or discard it there first."
+            ));
+        }
+        let pr_id = pr_node["id"].as_str().unwrap_or_default().to_string();
+        // One pending review with the new comments, the replies, then the
+        // verdict. Any step failing takes it all back.
+        let threads: Vec<serde_json::Value> = go
+            .iter()
+            .filter(|d| d.reply_to.is_none())
+            .map(|d| {
+                serde_json::json!({
+                    "path": d.path,
+                    "line": d.line,
+                    "side": match d.side { Side::Right => "RIGHT", Side::Left => "LEFT" },
+                    "body": d.body,
+                })
+            })
+            .collect();
+        let made = gh
+            .graphql_body(
+                &src,
+                &serde_json::json!({
+                    "query": ADD_REVIEW,
+                    "variables": { "input": {
+                        "pullRequestId": pr_id,
+                        "commitOID": review.head_sha,
+                        "threads": threads,
+                    }},
+                }),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let review_id = made["data"]["addPullRequestReview"]["pullRequestReview"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if review_id.is_empty() {
+            return Err("GitHub didn't make the review.".into());
+        }
+        let rest = async {
+            for d in go.iter().filter(|d| d.reply_to.is_some()) {
+                gh.graphql_body(
+                    &src,
+                    &serde_json::json!({
+                        "query": REPLY,
+                        "variables": { "input": {
+                            "pullRequestReviewId": review_id,
+                            "pullRequestReviewThreadId": d.reply_to,
+                            "body": d.body,
+                        }},
+                    }),
+                )
+                .await?;
+            }
+            gh.graphql_body(
+                &src,
+                &serde_json::json!({
+                    "query": SUBMIT,
+                    "variables": { "input": {
+                        "pullRequestReviewId": review_id,
+                        "event": match v.verdict {
+                            ReviewVerdict::Approve => "APPROVE",
+                            ReviewVerdict::RequestChanges => "REQUEST_CHANGES",
+                            ReviewVerdict::Comment => "COMMENT",
+                        },
+                        "body": v.summary,
+                    }},
+                }),
+            )
+            .await
+        }
+        .await;
+        if let Err(e) = rest {
+            let _ = gh
+                .graphql_body(
+                    &src,
+                    &serde_json::json!({
+                        "query": DELETE,
+                        "variables": { "input": { "pullRequestReviewId": review_id }},
+                    }),
+                )
+                .await;
+            return Err(e.to_string());
+        }
+        // What went is done with in Crew.
+        {
+            let db = self.db();
+            for d in &go {
+                db.store.delete_draft(d.id).map_err(|e| e.to_string())?;
+            }
+            if v.approved || says {
+                let left = ReviewVerdictDraft {
+                    verdict: ReviewVerdict::Comment,
+                    summary: String::new(),
+                    approved: false,
+                    updated_at: now_ms(),
+                    ..v.clone()
+                };
+                db.store
+                    .set_verdict_draft(&left)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        self.drafts_changed(thread)?;
+        let word = match v.verdict {
+            ReviewVerdict::Approve => "approved",
+            ReviewVerdict::RequestChanges => "changes requested",
+            ReviewVerdict::Comment => "comment",
+        };
+        let k = go.len();
+        let comments = if k == 1 {
+            "1 comment".to_string()
+        } else {
+            format!("{k} comments")
+        };
+        self.note(
+            thread,
+            &format!("You sent a review of #{n} on GitHub: {word}, {comments}."),
+        );
+        Ok(())
+    }
 }
+
+/// Whether everything there is to approve is approved, and there is
+/// something to send.
+fn ready(drafts: &[ReviewDraft], verdict: &Option<ReviewVerdictDraft>) -> bool {
+    let says = verdict
+        .as_ref()
+        .is_some_and(|v| v.verdict != ReviewVerdict::Comment || !v.summary.is_empty());
+    let verdict_ok = !says || verdict.as_ref().is_some_and(|v| v.approved);
+    (says || !drafts.is_empty()) && verdict_ok && drafts.iter().all(|d| d.approved)
+}
+
+/// Whether you have a review in progress on the pull request: GitHub
+/// shows a pending review only to who wrote it.
+const PENDING: &str = "query pendingReviews($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id reviews(first: 1, states: [PENDING]) { nodes { id } } } } }";
+const ADD_REVIEW: &str = "mutation addPullRequestReview($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { pullRequestReview { id } } }";
+const REPLY: &str = "mutation addPullRequestReviewThreadReply($input: AddPullRequestReviewThreadReplyInput!) { addPullRequestReviewThreadReply(input: $input) { comment { id } } }";
+const SUBMIT: &str = "mutation submitPullRequestReview($input: SubmitPullRequestReviewInput!) { submitPullRequestReview(input: $input) { pullRequestReview { id } } }";
+const DELETE: &str = "mutation deletePullRequestReview($input: DeletePullRequestReviewInput!) { deletePullRequestReview(input: $input) { pullRequestReview { id } } }";
 
 /// The lines of `path` a comment may be put on in `patch`: what was added
 /// on the new side, what was removed on the old side, and the unchanged
