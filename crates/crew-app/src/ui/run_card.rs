@@ -679,6 +679,7 @@ fn card(run: RunId, kind: &str) -> Stateful<Div> {
 
 /// `· 2 files · +42 −3`, labelled for tests and screen readers.
 fn counts_line(run: RunId, n: usize, added: u32, removed: u32, counts: String) -> impl IntoElement {
+    let committed = counts.ends_with(" · committed");
     div()
         .id(format!("run-counts-{run}"))
         .flex()
@@ -688,6 +689,7 @@ fn counts_line(run: RunId, n: usize, added: u32, removed: u32, counts: String) -
         .aria_label(counts)
         .child(format!("· {n} {} ·", if n == 1 { "file" } else { "files" }))
         .child(plus_minus(added, removed))
+        .when(committed, |line| line.child("· committed"))
         .test_support()
 }
 

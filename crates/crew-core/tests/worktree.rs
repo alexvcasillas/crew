@@ -132,6 +132,28 @@ fn commit_then_diff_is_empty() {
 }
 
 #[test]
+fn committed_lists_what_the_branch_holds_since_its_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, base) = setup(tmp.path());
+    assert!(worktree::committed(&dest, &base).unwrap().is_empty());
+
+    fs::write(dest.join("a.txt"), "changed\n").unwrap();
+    fs::write(dest.join("c.txt"), "one\ntwo\n").unwrap();
+    // Not committed yet: nothing of it counts.
+    assert!(worktree::committed(&dest, &base).unwrap().is_empty());
+    worktree::commit(&dest, "feat: change a", &[]).unwrap();
+    // What comes after the commit doesn't either.
+    fs::write(dest.join("later.txt"), "later\n").unwrap();
+
+    let files = worktree::committed(&dest, &base).unwrap();
+    let listed: Vec<(&str, char, u32)> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status, f.added))
+        .collect();
+    assert_eq!(listed, [("a.txt", 'M', 1), ("c.txt", 'A', 2)]);
+}
+
+#[test]
 fn remove_deletes_dir_and_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let (root, dest, _base) = setup(tmp.path());

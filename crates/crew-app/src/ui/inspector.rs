@@ -184,14 +184,15 @@ impl Workspace {
     /// thread and that was read, else what its runs say they edited.
     pub(super) fn thread_changed(&self, thread: ThreadId) -> super::changes::Changed {
         let open = self.nav.thread == Some(thread);
-        let worktree = self
+        let diff = self
             .inspector
             .diff
             .as_ref()
-            .filter(|_| open && self.inspector.diff_thread == Some(thread))
-            .map(|d| d.files.as_slice());
+            .filter(|_| open && self.inspector.diff_thread == Some(thread));
+        let worktree = diff.map(|d| d.files.as_slice());
+        let committed = diff.map_or(&[][..], |d| d.committed.as_slice());
         let edited: &[FileChange] = if open { &self.inspector.changes } else { &[] };
-        super::changes::changed(worktree, edited)
+        super::changes::changed(worktree, committed, edited)
     }
 }
 
@@ -813,6 +814,12 @@ impl Workspace {
     fn render_changes(&self, thread: ThreadId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let can_review = self.can_review(thread);
         let changed = self.thread_changed(thread);
+        // All of it committed: nothing is left to review.
+        let committed = if changed.committed {
+            " · committed"
+        } else {
+            ""
+        };
         let outside = changed.outside;
         let files = changed.files;
         let added: u32 = files.iter().map(|f| f.added).sum();
@@ -831,7 +838,7 @@ impl Workspace {
                         "No changes yet.".to_string()
                     } else {
                         format!(
-                            "{n} {} changed · +{added} −{removed}",
+                            "{n} {} changed · +{added} −{removed}{committed}",
                             if n == 1 { "file" } else { "files" }
                         )
                     })
@@ -848,7 +855,10 @@ impl Workspace {
                             .child(if n == 0 {
                                 "No changes yet.".to_string()
                             } else {
-                                format!("{n} {} changed", if n == 1 { "file" } else { "files" })
+                                format!(
+                                    "{n} {} changed{committed}",
+                                    if n == 1 { "file" } else { "files" }
+                                )
                             }),
                     )
                     .when(n > 0, |row| {

@@ -108,7 +108,7 @@ impl Workspace {
                 let changed = if latest == Some(run) {
                     &worktree
                 } else {
-                    own = super::changes::changed(None, &summary.files);
+                    own = super::changes::changed(None, &[], &summary.files);
                     &own
                 };
                 if !changed.is_empty() || skill {

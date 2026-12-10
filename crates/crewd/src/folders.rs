@@ -611,6 +611,7 @@ impl Service {
                 Work::Copy(wt) if wt.repos.is_empty() => {
                     let diff = worktree::diff(&wt.path, "HEAD", &project.copy_files)?;
                     push_repo(&mut out, "", Some(wt.branch.clone()), diff, Vec::new());
+                    out.committed = worktree::committed(&wt.path, &wt.base)?;
                 }
                 Work::Copy(wt) => {
                     for r in &wt.repos {
@@ -623,6 +624,14 @@ impl Service {
                         let diff =
                             worktree::diff_scoped(&dir, "HEAD", &copied, None, &prefix(&r.repo))?;
                         push_repo(&mut out, &r.repo, Some(wt.branch.clone()), diff, Vec::new());
+                        let p = prefix(&r.repo);
+                        out.committed
+                            .extend(worktree::committed(&dir, &r.base)?.into_iter().map(
+                                |mut f| {
+                                    f.path = format!("{p}{}", f.path);
+                                    f
+                                },
+                            ));
                     }
                 }
                 Work::InPlace => {

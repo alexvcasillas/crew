@@ -1238,3 +1238,37 @@ fn the_reviews_chips_narrow_by_status_type_and_viewed(cx: &mut TestAppContext) {
     type_text(cx, window, "notes");
     wait_until(cx, "the note", |cx| drawn(cx, &ws) == ["docs/notes.md"]);
 }
+
+#[gpui_kit::test]
+fn committed_work_still_shows_on_the_card_and_the_tab(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    let run = run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done).id;
+    wait_for_changes(cx, &ws, 1);
+    review_from_inspector(cx, window);
+    wait_until(cx, "the commit button", |cx| {
+        label_of(cx, window, "review-commit").as_deref() == Some("Commit 1 file")
+    });
+    click(cx, window, "review-commit");
+    wait_to_show(cx, window, "No changes to review.");
+    press(cx, window, "escape");
+
+    // Nothing is left to commit; the branch still holds the file.
+    wait_until(cx, "the card's counts", |cx| {
+        label_of(cx, window, format!("run-counts-{run}")).as_deref()
+            == Some("1 file · +1 −0 · committed")
+    });
+    assert_eq!(
+        label_of(cx, window, "inspector-changes-count").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        label_of(cx, window, "changes-summary").as_deref(),
+        Some("1 file changed · +1 −0 · committed")
+    );
+    assert_eq!(
+        label_of(cx, window, ("change-file", 0usize)).as_deref(),
+        Some("new.txt")
+    );
+}

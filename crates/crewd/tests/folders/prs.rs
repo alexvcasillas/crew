@@ -1194,3 +1194,22 @@ async fn pr_details_come_from_github() {
         "no pull requests found"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn committed_work_is_told_apart_from_uncommitted() {
+    let mut w = World::start().await;
+    // The world's one change is committed; another isn't yet.
+    std::fs::write(w.wt.path.join("draft.txt"), "draft\n").unwrap();
+    let changes: crew_proto::ThreadChanges = serde_json::from_value(
+        w.c.call(Request::ThreadDiff { thread: w.thread })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let paths = |files: &[crew_core::worktree::FileChange]| -> Vec<String> {
+        files.iter().map(|f| f.path.clone()).collect()
+    };
+    assert_eq!(paths(&changes.files), ["draft.txt"]);
+    assert_eq!(paths(&changes.committed), ["fix.txt"]);
+    assert_eq!(changes.committed[0].added, 1);
+}

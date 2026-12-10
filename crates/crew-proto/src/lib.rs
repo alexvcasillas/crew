@@ -612,6 +612,10 @@ pub struct ThreadChanges {
     /// Files the thread's runs changed outside any repo. Git can't show
     /// or undo them.
     pub outside_git: Vec<OutsideFile>,
+    /// What the thread's branch holds since it was made: the files of
+    /// its commits, paths as in `files`. Not what `files` lists: those
+    /// aren't committed yet.
+    pub committed: Vec<FileChange>,
 }
 
 /// One repo's part of [`ThreadChanges`].
@@ -1634,6 +1638,7 @@ mod tests {
                 path: "notes.md".into(),
                 exists: true,
             }],
+            committed: Vec::new(),
         };
         let json = serde_json::to_value(&changes).unwrap();
         let plain: Diff = serde_json::from_value(json.clone()).unwrap();

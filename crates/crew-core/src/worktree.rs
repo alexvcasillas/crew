@@ -173,6 +173,54 @@ pub struct ChangeCounts {
     pub removed: u32,
 }
 
+/// The files the branch checked out in `dest` holds since `base`: what
+/// is committed, whatever the working copy looks like. Paths are
+/// relative to `dest`.
+pub fn committed(dest: &Path, base: &str) -> Result<Vec<FileChange>> {
+    if head(dest)? == base {
+        return Ok(Vec::new());
+    }
+    let diff = |opt: &str| {
+        git(
+            dest,
+            [
+                "diff",
+                "--no-renames",
+                "--relative",
+                "-z",
+                opt,
+                base,
+                "HEAD",
+                "--",
+                ".",
+            ],
+        )
+    };
+    let names = diff("--name-status")?;
+    let mut files = Vec::new();
+    let mut fields = names.split('\0').filter(|s| !s.is_empty());
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        files.push(FileChange {
+            path: path.to_string(),
+            status: status.chars().next().unwrap_or('M'),
+            added: 0,
+            removed: 0,
+        });
+    }
+    for entry in diff("--numstat")?.split('\0').filter(|s| !s.is_empty()) {
+        let mut parts = entry.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if let Some(file) = files.iter_mut().find(|f| f.path == path) {
+            file.added = added.parse().unwrap_or(0);
+            file.removed = removed.parse().unwrap_or(0);
+        }
+    }
+    Ok(files)
+}
+
 /// Counts what changed in `dest` since `base`, the way [`diff`] sees it,
 /// without building a patch. Paths in `exclude` are left out.
 pub fn change_counts(dest: &Path, base: &str, exclude: &[String]) -> Result<ChangeCounts> {
