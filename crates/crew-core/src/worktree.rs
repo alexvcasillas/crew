@@ -769,6 +769,86 @@ pub fn fetch_pull_head(dir: &Path, number: u64) -> Result<()> {
     remote(dir, ["fetch", "-q", "origin", refname.as_str()]).map(drop)
 }
 
+/// The ref Crew keeps pull request `number`'s head under.
+fn pull_ref(number: u64) -> String {
+    format!("refs/crew/pull/{number}")
+}
+
+/// Fetches pull request `number`'s head from `origin` into
+/// `refs/crew/pull/<number>`, and gives its sha. A force-push replaces
+/// what was there.
+pub fn fetch_pull(dir: &Path, number: u64) -> Result<String> {
+    let into = pull_ref(number);
+    let spec = format!("+refs/pull/{number}/head:{into}");
+    remote(dir, ["fetch", "-q", "origin", spec.as_str()])?;
+    Ok(git(dir, ["rev-parse", into.as_str()])?.trim().to_string())
+}
+
+/// Fetches `branch` from `origin`, which brings `origin/<branch>` up to
+/// date.
+pub fn fetch_branch(dir: &Path, branch: &str) -> Result<()> {
+    remote(dir, ["fetch", "-q", "origin", branch]).map(drop)
+}
+
+/// A worktree at `dest` on `sha`, with no branch checked out.
+pub fn add_detached(root: &Path, dest: &Path, sha: &str) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    git(
+        root,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("-q"),
+            OsStr::new("--detach"),
+            dest.as_os_str(),
+            OsStr::new(sha),
+        ],
+    )
+    .map(drop)
+}
+
+/// Moves the detached worktree at `dest` to `sha`. What isn't committed
+/// there is dropped: the checkout is Crew's own, not anyone's work.
+pub fn move_detached(dest: &Path, sha: &str) -> Result<()> {
+    git(dest, ["checkout", "-q", "--detach", "--force", sha])?;
+    git(dest, ["clean", "-fdq"]).map(drop)
+}
+
+/// Removes the worktree at `dest` and the ref [`fetch_pull`] kept for
+/// pull request `number`. Nothing else: no branch is touched.
+pub fn remove_review(root: &Path, dest: &Path, number: u64) -> Result<()> {
+    if dest.exists() {
+        git(
+            root,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                dest.as_os_str(),
+            ],
+        )?;
+    } else {
+        git(root, ["worktree", "prune"])?;
+    }
+    let refname = pull_ref(number);
+    let known = command(root)
+        .args(["rev-parse", "-q", "--verify", refname.as_str()])
+        .output()?;
+    if known.status.success() {
+        git(root, ["update-ref", "-d", refname.as_str()])?;
+    }
+    Ok(())
+}
+
+/// How many commits `sha` has that `from` doesn't.
+pub fn commits_between(dir: &Path, from: &str, sha: &str) -> Result<u32> {
+    let range = format!("{from}..{sha}");
+    let count = git(dir, ["rev-list", "--count", range.as_str()])?;
+    Ok(count.trim().parse().unwrap_or(0))
+}
+
 /// Whether `ancestor` is `descendant` or one of its ancestors. A sha the
 /// repo doesn't have is an error.
 pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {

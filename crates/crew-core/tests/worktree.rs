@@ -674,3 +674,79 @@ fn fetch_pull_head_brings_a_pull_request_whose_branch_is_gone() {
     assert!(worktree::is_ancestor(&root, &ours, &theirs).unwrap());
     assert!(worktree::fetch_pull_head(&root, 8).is_err());
 }
+
+#[test]
+fn a_pull_request_is_checked_out_detached() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, _dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    // Someone opens pull request 7 from a clone of their own.
+    let other = tmp.path().join("other");
+    git(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    git(&other, &["commit", "-qam", "theirs"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    let first = git(&other, &["rev-parse", "HEAD"]);
+    let branches = git(&root, &["branch", "--list"]);
+
+    let sha = worktree::fetch_pull(&root, 7).unwrap();
+    assert_eq!(sha, first);
+    assert_eq!(git(&root, &["rev-parse", "refs/crew/pull/7"]), first);
+    let review = tmp.path().join("review-7");
+    worktree::add_detached(&root, &review, &sha).unwrap();
+    assert_eq!(worktree::head_sha(&review).unwrap(), first);
+    let symbolic = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&review)
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .status()
+        .unwrap();
+    assert!(!symbolic.success(), "detached: no branch checked out");
+    assert_eq!(
+        git(&root, &["branch", "--list"]),
+        branches,
+        "no branch made"
+    );
+
+    // They force-push something else, and the checkout follows.
+    git(&other, &["reset", "-q", "--hard", "HEAD~1"]);
+    fs::write(other.join("b.txt"), "again\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "again"]);
+    git(
+        &other,
+        &["push", "-q", "-f", "origin", "HEAD:refs/pull/7/head"],
+    );
+    let second = git(&other, &["rev-parse", "HEAD"]);
+    fs::write(review.join("scratch.txt"), "left by a run\n").unwrap();
+    let sha = worktree::fetch_pull(&root, 7).unwrap();
+    assert_eq!(sha, second);
+    worktree::move_detached(&review, &sha).unwrap();
+    assert_eq!(worktree::head_sha(&review).unwrap(), second);
+    assert!(!review.join("scratch.txt").exists());
+    assert!(review.join("b.txt").exists());
+    assert_eq!(
+        worktree::commits_between(&root, &first, &second).unwrap(),
+        1
+    );
+
+    worktree::fetch_branch(&root, "main").unwrap();
+    worktree::remove_review(&root, &review, 7).unwrap();
+    assert!(!review.exists());
+    let gone = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "-q", "--verify", "refs/crew/pull/7"])
+        .status()
+        .unwrap();
+    assert!(!gone.success(), "Crew's own ref goes with it");
+    assert_eq!(git(&root, &["branch", "--list"]), branches);
+    assert!(worktree::fetch_pull(&root, 8).is_err());
+    // Removing again finds nothing to do.
+    worktree::remove_review(&root, &review, 7).unwrap();
+}
