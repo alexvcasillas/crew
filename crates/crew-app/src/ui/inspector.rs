@@ -174,6 +174,22 @@ pub fn merge_changes<'a>(runs: impl IntoIterator<Item = &'a [FileChange]>) -> Ve
     files
 }
 
+impl Workspace {
+    /// What `thread` changed: its working copy when it is the open
+    /// thread and that was read, else what its runs say they edited.
+    pub(super) fn thread_changed(&self, thread: ThreadId) -> super::changes::Changed {
+        let open = self.nav.thread == Some(thread);
+        let worktree = self
+            .inspector
+            .diff
+            .as_ref()
+            .filter(|_| open && self.inspector.diff_thread == Some(thread))
+            .map(|d| d.files.as_slice());
+        let edited: &[FileChange] = if open { &self.inspector.changes } else { &[] };
+        super::changes::changed(worktree, edited)
+    }
+}
+
 /// How many events each run has, runs in the order first seen.
 fn events_per_run(events: &[LoggedEvent]) -> Vec<(RunId, usize)> {
     let mut counts: Vec<(RunId, usize)> = Vec::new();
@@ -613,7 +629,10 @@ impl Workspace {
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let changes = self.inspector.changes.len();
+        let changes = self
+            .nav
+            .thread
+            .map_or(0, |t| self.thread_changed(t).files.len());
         let tab = |id: &'static str, label: &'static str, which: InspectorTab| {
             let selected = self.inspector.tab == which;
             div()
@@ -663,7 +682,10 @@ impl Workspace {
                                 .bg(color("surface-300"))
                                 .text_size(scale::text(11.))
                                 .font_weight(weight(FontWeight::MEDIUM))
-                                .child(changes.to_string()),
+                                .id("inspector-changes-count")
+                                .aria_label(changes.to_string())
+                                .child(changes.to_string())
+                                .test_support(),
                         )
                     })
                     .test_support(),
@@ -775,7 +797,9 @@ impl Workspace {
 
     fn render_changes(&self, thread: ThreadId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let can_review = self.can_review(thread);
-        let files = self.inspector.changes.clone();
+        let changed = self.thread_changed(thread);
+        let outside = changed.outside;
+        let files = changed.files;
         let added: u32 = files.iter().map(|f| f.added).sum();
         let removed: u32 = files.iter().map(|f| f.removed).sum();
         let n = files.len();
@@ -787,6 +811,15 @@ impl Workspace {
             .overflow_y_scroll()
             .child(
                 div()
+                    .id("changes-summary")
+                    .aria_label(if n == 0 {
+                        "No changes yet.".to_string()
+                    } else {
+                        format!(
+                            "{n} {} changed · +{added} −{removed}",
+                            if n == 1 { "file" } else { "files" }
+                        )
+                    })
                     .flex()
                     .items_center()
                     .gap(ui_px(8.))
@@ -820,7 +853,8 @@ impl Workspace {
                                         .child(format!("−{removed}")),
                                 ),
                         )
-                    }),
+                    })
+                    .test_support(),
             )
             .children(files.into_iter().enumerate().map(|(ix, f)| {
                 div()
@@ -853,6 +887,42 @@ impl Workspace {
                     )
                     .test_support()
             }))
+            .when(!outside.is_empty(), |col| {
+                col.child(div().px(ui_px(16.)).mt(scale::row(8.)).child(
+                    super::run_card::outside_heading("changes-outside", outside.len()),
+                ))
+                .children(outside.into_iter().enumerate().map(|(ix, f)| {
+                    div()
+                        .id(("change-outside-file", ix))
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(8.))
+                        .h(scale::row(28.))
+                        .px(ui_px(16.))
+                        .font_family(code_family())
+                        .text_size(scale::mono(12.))
+                        .aria_label(f.path.clone())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(color("text-tertiary"))
+                                .child(f.path.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(color("success"))
+                                .child(format!("+{}", f.added)),
+                        )
+                        .child(
+                            div()
+                                .text_color(color("danger"))
+                                .child(format!("−{}", f.removed)),
+                        )
+                        .test_support()
+                }))
+            })
             .child(
                 div().px(ui_px(16.)).py(scale::row(12.)).child(
                     Button::new("changes-review")

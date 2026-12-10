@@ -13,7 +13,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{git_repo, run_of};
 use super::test_ui::{
-    click, has, label_of, notifications, open, press, shows, type_text, wait_to_show, wait_until,
+    click, has, label_of, notifications, open, press, shows, shows_within, type_text, wait_to_show,
+    wait_until,
 };
 use super::thread_tests::{World, agent, ask, open_thread, world};
 use super::workspace::Workspace;
@@ -67,13 +68,15 @@ fn setup(script: &str) -> Setup {
 }
 
 fn setup_with(script: &str, replay: &str) -> Setup {
+    setup_script(&format!("{script}\ncat '{}'", fixture(replay).display()))
+}
+
+/// Like [`setup`], with all of what the claude runs.
+fn setup_script(script: &str) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     repo_with_readme(&root);
-    let claude = fake_claude(
-        tmp.path(),
-        &format!("{script}\ncat '{}'", fixture(replay).display()),
-    );
+    let claude = fake_claude(tmp.path(), script);
     let home = short_home();
     let daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let w = world(home.path(), &root, &[]);
@@ -974,4 +977,107 @@ fn another_threads_changes_are_not_shown_as_this_ones(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(files, None, "not the first thread's file");
     wait_to_show(cx, window, "No changes to review.");
+}
+
+#[gpui_kit::test]
+fn the_done_card_counts_what_the_review_will_show(cx: &mut TestAppContext) {
+    // Seven files written by a script, which no edit of the agent's own
+    // tells of; its one edit is of a file that isn't there.
+    let s = setup("for i in 1 2 3 4 5 6 7; do seq 1 $i > f$i.txt; done");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    let run = run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done).id;
+    wait_for_changes(cx, &ws, 7);
+
+    let card = format!("done-card-{run}");
+    wait_until(cx, "the card's counts", |cx| {
+        label_of(cx, window, format!("run-counts-{run}")).as_deref() == Some("7 files · +28 −0")
+    });
+    for shown in ["f7.txt", "f6.txt", "f5.txt", "f4.txt", "f3.txt"] {
+        assert!(shows_within(cx, window, card.clone(), shown), "{shown}");
+    }
+    assert!(!shows_within(cx, window, card.clone(), "f2.txt"));
+    assert!(!shows_within(cx, window, card.clone(), "src/lib.rs"));
+    assert_eq!(
+        label_of(cx, window, format!("run-more-{run}")).as_deref(),
+        Some("and 2 more")
+    );
+    assert!(!has(cx, window, format!("run-outside-{run}")));
+    assert_eq!(
+        label_of(cx, window, "inspector-changes-count").as_deref(),
+        Some("7")
+    );
+
+    // The tab lists them all, and the review counts the same.
+    click(cx, window, "inspector-tab-changes");
+    assert_eq!(
+        label_of(cx, window, "changes-summary").as_deref(),
+        Some("7 files changed · +28 −0")
+    );
+    assert_eq!(
+        label_of(cx, window, ("change-file", 0usize)).as_deref(),
+        Some("f1.txt")
+    );
+    assert!(has(cx, window, ("change-file", 6usize)));
+    click(cx, window, "changes-review");
+    wait_until(cx, "the review", |cx| {
+        label_of(cx, window, "review-summary").as_deref() == Some("7 files changed · +28 −0")
+    });
+    assert!(!has(cx, window, "review-outside-repo"));
+}
+
+#[gpui_kit::test]
+fn files_edited_outside_the_repo_are_listed_apart(cx: &mut TestAppContext) {
+    // The agent's edit is of a note in /tmp; a script changes the repo.
+    let replay = fixture("edit_and_test.jsonl");
+    let s = setup_script(&format!(
+        "printf 'one\\n' > new.txt\nsed 's|/work/demo/src/lib.rs|/tmp/crew-notes.md|' '{}'",
+        replay.display()
+    ));
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    let run = run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done).id;
+    wait_for_changes(cx, &ws, 1);
+
+    let card = format!("done-card-{run}");
+    wait_until(cx, "the card's counts", |cx| {
+        label_of(cx, window, format!("run-counts-{run}")).as_deref() == Some("1 file · +1 −0")
+    });
+    assert!(shows_within(cx, window, card.clone(), "new.txt"));
+    assert_eq!(
+        label_of(cx, window, format!("run-outside-{run}")).as_deref(),
+        Some("Outside the repo · 1 file · not part of the commit")
+    );
+    assert!(shows_within(cx, window, card.clone(), "/tmp/crew-notes.md"));
+    assert_eq!(
+        label_of(cx, window, "inspector-changes-count").as_deref(),
+        Some("1")
+    );
+
+    click(cx, window, "inspector-tab-changes");
+    assert_eq!(
+        label_of(cx, window, "changes-outside").as_deref(),
+        Some("Outside the repo · 1 file · not part of the commit")
+    );
+    assert_eq!(
+        label_of(cx, window, ("change-outside-file", 0usize)).as_deref(),
+        Some("/tmp/crew-notes.md")
+    );
+
+    click(cx, window, "changes-review");
+    wait_until(cx, "the review", |cx| {
+        label_of(cx, window, "review-summary").as_deref() == Some("1 file changed · +1 −0")
+    });
+    assert_eq!(
+        label_of(cx, window, "review-outside-repo").as_deref(),
+        Some("Outside the repo · 1 file · not part of the commit")
+    );
+    assert_eq!(
+        label_of(cx, window, ("review-outside-file", 0usize)).as_deref(),
+        Some("/tmp/crew-notes.md +1 −1")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-commit").as_deref(),
+        Some("Commit 1 file")
+    );
 }

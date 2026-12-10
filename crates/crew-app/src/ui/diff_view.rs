@@ -1671,6 +1671,9 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let outside = review
+            .map(|r| self.thread_changed(r.thread).outside)
+            .unwrap_or_default();
         let reading = review.is_some_and(Review::reading);
         if reading {
             return div()
@@ -1762,6 +1765,41 @@ impl Workspace {
                             .test_support()
                     },
                 ))
+            })
+            .when(!by_repo && !outside.is_empty(), |col| {
+                col.child(div().px(ui_px(16.)).mt(scale::row(8.)).child(
+                    super::run_card::outside_heading("review-outside-repo", outside.len()),
+                ))
+                .children(outside.into_iter().enumerate().map(|(ix, f)| {
+                    div()
+                        .id(("review-outside-file", ix))
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(8.))
+                        .h(scale::row(28.))
+                        .px(ui_px(16.))
+                        .font_family(code_family())
+                        .text_size(scale::mono(12.))
+                        .aria_label(format!("{} +{} −{}", f.path, f.added, f.removed))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(scale::mono(10.))
+                                .text_size(scale::mono(10.))
+                                .text_color(color("text-tertiary"))
+                                .child("·"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(color("text-tertiary"))
+                                .child(f.path.clone()),
+                        )
+                        .child(plus_minus(f.added, f.removed))
+                        .test_support()
+                }))
             })
             .when_some(ran, |col, (agent, list)| {
                 col.child(

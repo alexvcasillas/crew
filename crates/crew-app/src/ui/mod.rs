@@ -3,6 +3,7 @@
 mod activity;
 mod agent_view;
 mod approval_card;
+mod changes;
 mod channel_view;
 mod common;
 pub mod composer;

@@ -60,6 +60,10 @@ impl Workspace {
         let mut carded: HashSet<ApprovalId> = HashSet::new();
         let messages = state.messages(thread);
         let plan = quiet_plan(messages);
+        // The latest run's card tells of the working copy, as the review
+        // does; an earlier one of what that run edited.
+        let latest = state.thread_runs(thread).last().map(|r| r.id);
+        let worktree = self.thread_changed(thread);
         for (message, quiet) in messages.iter().zip(&plan) {
             match quiet {
                 Quiet::Full => {}
@@ -100,9 +104,17 @@ impl Workspace {
             {
                 let summary = summarize(events, run);
                 let skill = state.run(run).is_some_and(|r| r.skill.is_some());
-                if !summary.files.is_empty() || skill {
+                let own;
+                let changed = if latest == Some(run) {
+                    &worktree
+                } else {
+                    own = super::changes::changed(None, &summary.files);
+                    &own
+                };
+                if !changed.is_empty() || skill {
                     items.push(
-                        indented(self.render_done_card(run, &summary, cx)).into_any_element(),
+                        indented(self.render_done_card(run, &summary, changed, cx))
+                            .into_any_element(),
                     );
                 }
             }
