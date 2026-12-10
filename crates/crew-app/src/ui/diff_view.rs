@@ -12,7 +12,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +25,7 @@ use super::folder::{
 };
 use super::inspector::INSPECTOR_WIDTH;
 use super::markdown_view::render_doc;
+use super::palette::highlighted;
 use super::workspace::Workspace;
 use crate::checks::{Check, CheckState, checks};
 use crate::comments::{Comment, comments, place, reviewer_replies};
@@ -32,7 +33,10 @@ use crate::diff_parse::{FileDiff, FileKind, Line, LineKind, parse, split_pairs};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
 
+mod filter;
 mod folder_review;
+
+use filter::{FileFilter, common_exts};
 
 use folder_review::{FolderReview, RepoGroup, group_files, in_repo};
 
@@ -47,11 +51,18 @@ actions!(
         NextChange,
         /// Scroll to the hunk before.
         PreviousChange,
+        /// Go to the field that filters the files.
+        FilterFiles,
+        /// Empty that field and leave it.
+        LeaveFilter,
     ]
 );
 
 const REVIEW_CONTEXT: &str = "Review";
 const MESSAGE_CONTEXT: &str = "ReviewMessage";
+const FILTER_CONTEXT: &str = "ReviewFilter";
+/// How many file types get a chip.
+const TYPE_CHIPS: usize = 4;
 /// Files with more lines than this wait for "Show diff".
 pub const LARGE_FILE_LINES: usize = 2000;
 /// The longest first line a drafted commit message keeps.
@@ -75,6 +86,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", LeaveMessage, Some("ReviewMessage > Input")),
         KeyBinding::new("j", NextChange, Some("Review && !Input")),
         KeyBinding::new("k", PreviousChange, Some("Review && !Input")),
+        KeyBinding::new("cmd-f", FilterFiles, Some(REVIEW_CONTEXT)),
+        KeyBinding::new("escape", LeaveFilter, Some("ReviewFilter > Input")),
     ]
 }
 
@@ -149,6 +162,13 @@ pub(super) struct Review {
     folder: Option<FolderReview>,
     /// The hunk header j or k last went to, by row.
     change_row: Option<usize>,
+    /// The "Filter files" field.
+    filter: Entity<InputState>,
+    _filter_events: Subscription,
+    /// What the field and the chips ask for.
+    find: FileFilter,
+    /// The files that leaves out, by index.
+    hidden: HashSet<usize>,
     /// The window it shows in, to make each repo's message in once the
     /// changes are read.
     window: AnyWindowHandle,
@@ -218,8 +238,12 @@ fn diff_rows(
     shown: &HashSet<String>,
     comments: &[Comment],
     split: bool,
+    hidden: &HashSet<usize>,
 ) -> (Vec<Row>, Vec<usize>) {
-    let placement = place(files, |f| lines_drawn(&files[f], shown), comments);
+    // A file the filter leaves out has no rows: its start is where it
+    // would be.
+    let drawn = |f: usize| !hidden.contains(&f) && lines_drawn(&files[f], shown);
+    let placement = place(files, drawn, comments);
     let mut rows = Vec::new();
     if !placement.outside.is_empty() {
         rows.push(Row::OutsideTitle);
@@ -228,6 +252,9 @@ fn diff_rows(
     let mut starts = Vec::new();
     for (f, file) in files.iter().enumerate() {
         starts.push(rows.len());
+        if hidden.contains(&f) {
+            continue;
+        }
         rows.push(Row::File(f));
         if file.note.is_some() {
             rows.push(Row::Note(f));
@@ -393,6 +420,13 @@ impl Workspace {
                 cx.notify();
             }
         });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
+        let filter_events = cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = input.read(cx).value().to_string();
+                this.change_review_filter(|find| *find = find.with_query(&query), cx);
+            }
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let folder = folder_mode(self.state(), thread).map(|mode| FolderReview {
@@ -425,6 +459,10 @@ impl Workspace {
             focus,
             folder,
             change_row: None,
+            filter,
+            _filter_events: filter_events,
+            find: FileFilter::default(),
+            hidden: HashSet::new(),
             window: window.window_handle(),
         });
         // What the thread already knows of its changes shows at once;
@@ -434,7 +472,7 @@ impl Workspace {
             && let Some(review) = self.review.as_mut()
         {
             let parsed = parse_changes(&changes, review.folder.is_some());
-            fill_review(review, &changes, parsed);
+            fill_review(review, &changes, parsed, self.viewed.get(&thread));
         }
         self.sync_review_comments(cx);
         self.load_thread_diff(thread, cx);
@@ -771,7 +809,7 @@ impl Workspace {
                 match read {
                     Ok((changes, parsed)) => {
                         if let (Some(review), Some(parsed)) = (review, parsed) {
-                            fill_review(review, &changes, parsed);
+                            fill_review(review, &changes, parsed, this.viewed.get(&thread));
                             if let Some(path) = review.reveal_file.take()
                                 && let Some(ix) = review.files.iter().position(|f| f.path == path)
                                 && let Some(&row) = review.file_rows.get(ix)
@@ -847,6 +885,52 @@ impl Workspace {
         }
     }
 
+    /// Changes what the review's files are narrowed down to, and draws
+    /// those that are left from the top.
+    fn change_review_filter(
+        &mut self,
+        change: impl FnOnce(&mut FileFilter),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = self.review.as_mut() else {
+            return;
+        };
+        let before = review.find.clone();
+        change(&mut review.find);
+        if review.find == before {
+            return;
+        }
+        review.hidden = hidden_files(&review.files, &review.find, self.viewed.get(&review.thread));
+        rebuild_rows(review);
+        review.list.scroll_to(ListOffset::default());
+        cx.notify();
+    }
+
+    /// Empties the "Filter files" field; the chips stay.
+    fn clear_review_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = &self.review {
+            let filter = review.filter.clone();
+            filter.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.change_review_filter(|find| *find = find.with_query(""), cx);
+    }
+
+    /// The files whose diff is drawn, in order.
+    #[cfg(test)]
+    pub(super) fn review_drawn_files(&self) -> Vec<String> {
+        let Some(review) = &self.review else {
+            return Vec::new();
+        };
+        review
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::File(f) => review.files.get(*f).map(|f| f.path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn set_viewed(&mut self, file: usize, viewed: bool, cx: &mut Context<Self>) {
         let Some(review) = &self.review else {
             return;
@@ -859,6 +943,14 @@ impl Workspace {
             set.insert(path);
         } else {
             set.remove(&path);
+        }
+        // A filter that reads the marks follows them.
+        if let Some(review) = self.review.as_mut()
+            && review.find.reads_viewed()
+        {
+            review.hidden =
+                hidden_files(&review.files, &review.find, self.viewed.get(&review.thread));
+            rebuild_rows(review);
         }
         cx.notify();
     }
@@ -1633,6 +1725,12 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| {
                 this.step_change(false, cx);
             }))
+            .on_action(cx.listener(|this, _: &FilterFiles, window, cx| {
+                if let Some(review) = &this.review {
+                    let filter = review.filter.clone();
+                    filter.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }))
             .flex()
             .flex_1()
             .min_h_0()
@@ -1641,6 +1739,143 @@ impl Workspace {
             .child(self.render_what_next(cx))
             .test_support()
             .into_any_element()
+    }
+
+    /// "Filter files" and its chips: status, the common types and Hide
+    /// viewed. `None` while there are no files to find.
+    fn render_review_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let review = self.review.as_ref()?;
+        if review.files.is_empty() {
+            return None;
+        }
+        let find = &review.find;
+        let typed = !review.filter.read(cx).value().is_empty();
+        let chip = |id: String, label: String, on: bool| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(scale::row(20.))
+                .px(ui_px(6.))
+                .rounded(ui_px(4.))
+                .border_1()
+                .border_color(color(if on { "border-200" } else { "border-100" }))
+                .when(on, |c| c.bg(color("surface-300")))
+                .font_family(code_family())
+                .text_size(scale::mono(11.))
+                .text_color(color(if on { "text-primary" } else { "text-secondary" }))
+                .cursor_pointer()
+                .hover(|c| c.text_color(color("text-primary")))
+                .role(Role::Switch)
+                .aria_label(label.clone())
+                .aria_description(if on { "on" } else { "off" })
+                .child(label)
+        };
+        let count = |letter: char| {
+            review
+                .files
+                .iter()
+                .filter(|f| f.kind.letter() == letter)
+                .count()
+        };
+        let mut letters = vec!['M', 'A', 'D'];
+        if count('R') > 0 {
+            letters.push('R');
+        }
+        let kinds = letters.into_iter().map(|letter| {
+            let on = find.kinds.contains(&letter);
+            chip(
+                format!("review-kind-{}", letter.to_ascii_lowercase()),
+                format!("{letter} {}", count(letter)),
+                on,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.change_review_filter(|find| toggle(&mut find.kinds, letter), cx);
+            }))
+            .test_support()
+            .into_any_element()
+        });
+        let exts = common_exts(review.files.iter().map(|f| f.path.as_str()), TYPE_CHIPS)
+            .into_iter()
+            .map(|(ext, n)| {
+                let on = find.exts.contains(&ext);
+                let picked = ext.clone();
+                chip(format!("review-ext-{ext}"), format!(".{ext} {n}"), on)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let ext = picked.clone();
+                        this.change_review_filter(|find| toggle(&mut find.exts, ext), cx);
+                    }))
+                    .test_support()
+                    .into_any_element()
+            });
+        let hide = chip(
+            "review-hide-viewed".into(),
+            "Hide viewed".into(),
+            find.hide_viewed,
+        )
+        .font_family(ui_family())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.change_review_filter(|find| find.hide_viewed = !find.hide_viewed, cx);
+        }))
+        .test_support()
+        .into_any_element();
+        let chips: Vec<AnyElement> = kinds.chain(exts).chain([hide]).collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(scale::row(6.))
+                .pt(scale::row(10.))
+                .px(ui_px(12.))
+                .child(
+                    div()
+                        .id("review-filter")
+                        .key_context(FILTER_CONTEXT)
+                        .on_action(cx.listener(|this, _: &LeaveFilter, window, cx| {
+                            this.clear_review_filter(window, cx);
+                            if let Some(review) = &this.review {
+                                review.focus.focus(window, cx);
+                            }
+                        }))
+                        .child(
+                            Input::new(&review.filter)
+                                .aria_label("Filter files")
+                                .h(scale::row(28.))
+                                .text_size(scale::text(12.))
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(ui_px(13.))
+                                        .text_color(color("text-tertiary")),
+                                )
+                                .when(typed, |input| {
+                                    input.suffix(
+                                        div()
+                                            .id("review-filter-clear")
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(ui_px(16.))
+                                            .rounded(ui_px(4.))
+                                            .cursor_pointer()
+                                            .text_color(color("text-tertiary"))
+                                            .hover(|b| b.text_color(color("text-primary")))
+                                            .aria_label("Clear filter")
+                                            .child(Icon::new(IconName::Close).size(ui_px(10.)))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.clear_review_filter(window, cx);
+                                            }))
+                                            .test_support(),
+                                    )
+                                }),
+                        )
+                        .test_support(),
+                )
+                .child(div().flex().flex_wrap().gap(ui_px(4.)).children(chips))
+                .into_any_element(),
+        )
     }
 
     fn render_review_files(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1657,10 +1892,24 @@ impl Workspace {
             .and_then(|r| self.viewed.get(&r.thread))
             .cloned()
             .unwrap_or_default();
-        let added: u32 = files.iter().map(|f| f.2).sum();
-        let removed: u32 = files.iter().map(|f| f.3).sum();
+        let hidden = review.map(|r| r.hidden.clone()).unwrap_or_default();
+        let find = review.map(|r| r.find.clone()).unwrap_or_default();
+        let left = files
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| !hidden.contains(ix));
+        let added: u32 = left.clone().map(|(_, f)| f.2).sum();
+        let removed: u32 = left.clone().map(|(_, f)| f.3).sum();
         let n = files.len();
-        let summary = format!("{n} {} changed · +{added} −{removed}", files_word(n));
+        let shown = left.count();
+        // Narrowed down, it says how many of them are left.
+        let headline = if find.is_on() {
+            format!("{shown} of {n} {}", files_word(n))
+        } else {
+            format!("{n} {} changed", files_word(n))
+        };
+        let summary = format!("{headline} · +{added} −{removed}");
+        let filter_bar = self.render_review_filter(cx);
         let ran = review
             .map(|r| (r.thread, r.checks.clone()))
             .filter(|(_, c)| !c.is_empty());
@@ -1698,6 +1947,7 @@ impl Workspace {
             .border_r_1()
             .border_color(color("border-100"))
             .overflow_y_scroll()
+            .children(filter_bar)
             .children(repo_rows)
             .when(!by_repo, |col| {
                 col.child(
@@ -1714,57 +1964,85 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .text_color(color("text-secondary"))
-                                .child(format!("{n} {} changed", files_word(n))),
+                                .child(headline),
                         )
                         .child(plus_minus(added, removed))
                         .test_support(),
                 )
             })
+            .when(find.is_on() && shown == 0 && n > 0, |col| {
+                col.child(
+                    div()
+                        .id("review-no-match")
+                        .px(ui_px(16.))
+                        .py(scale::row(8.))
+                        .text_size(scale::text(12.))
+                        .text_color(color("text-tertiary"))
+                        .aria_label("No files match.")
+                        .child("No files match.")
+                        .test_support(),
+                )
+            })
             .when(!by_repo, |col| {
-                col.children(files.into_iter().enumerate().map(
-                    |(ix, (path, kind, added, removed))| {
-                        let seen = viewed.contains(&path);
-                        div()
-                            .id(("review-file", ix))
-                            .flex()
-                            .items_center()
-                            .gap(ui_px(8.))
-                            .h(scale::row(28.))
-                            .px(ui_px(16.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(color("surface-100")))
-                            .font_family(code_family())
-                            .text_size(scale::mono(12.))
-                            .aria_label(format!("{} {path} +{added} −{removed}", kind.letter()))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(scale::mono(10.))
-                                    .text_size(scale::mono(10.))
-                                    .font_weight(weight(FontWeight::MEDIUM))
-                                    .text_color(color(letter_colour(&kind)))
-                                    .child(kind.letter().to_string()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(color(if seen {
-                                        "text-tertiary"
-                                    } else {
-                                        "text-primary"
-                                    }))
-                                    .child(path),
-                            )
-                            .when(seen, |row| row.child(dot("text-tertiary")))
-                            .child(plus_minus(added, removed))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.scroll_to_file(ix, cx);
-                            }))
-                            .test_support()
-                    },
-                ))
+                col.children(
+                    files
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(ix, _)| !hidden.contains(ix))
+                        .map(|(ix, (path, kind, added, removed))| {
+                            let seen = viewed.contains(&path);
+                            let mark = find.mark(&path);
+                            div()
+                                .id(("review-file", ix))
+                                .flex()
+                                .items_center()
+                                .gap(ui_px(8.))
+                                .h(scale::row(28.))
+                                .px(ui_px(16.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color("surface-100")))
+                                .font_family(code_family())
+                                .text_size(scale::mono(12.))
+                                .aria_label(format!("{} {path} +{added} −{removed}", kind.letter()))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(scale::mono(10.))
+                                        .text_size(scale::mono(10.))
+                                        .font_weight(weight(FontWeight::MEDIUM))
+                                        .text_color(color(letter_colour(&kind)))
+                                        .child(kind.letter().to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        // A match is mostly in the name, at
+                                        // the end: that end stays in view.
+                                        .map(|d| {
+                                            if mark.is_some() {
+                                                d.text_ellipsis_start()
+                                            } else {
+                                                d.text_ellipsis()
+                                            }
+                                        })
+                                        .text_color(color(if seen {
+                                            "text-tertiary"
+                                        } else {
+                                            "text-primary"
+                                        }))
+                                        .child(highlighted(&path, mark)),
+                                )
+                                .when(seen, |row| row.child(dot("text-tertiary")))
+                                .child(plus_minus(added, removed))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.scroll_to_file(ix, cx);
+                                }))
+                                .test_support()
+                        }),
+                )
             })
             .when(!by_repo && !outside.is_empty(), |col| {
                 col.child(div().px(ui_px(16.)).mt(scale::row(8.)).child(
@@ -2290,6 +2568,16 @@ fn shown_file(review: &Review) -> Option<usize> {
     Some(picked.filter(|&p| p > at).unwrap_or(at))
 }
 
+/// Puts `item` in `list`, or takes it out if it is there.
+fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) {
+    match list.iter().position(|x| *x == item) {
+        Some(at) => {
+            list.remove(at);
+        }
+        None => list.push(item),
+    }
+}
+
 /// What the review says while its changes are read.
 const READING: &str = "Reading the changes…";
 
@@ -2398,7 +2686,12 @@ fn parse_changes(changes: &ThreadChanges, by_repo: bool) -> Parsed {
 }
 
 /// Puts what was read into the review, keeping its place.
-fn fill_review(review: &mut Review, changes: &ThreadChanges, (files, groups): Parsed) {
+fn fill_review(
+    review: &mut Review,
+    changes: &ThreadChanges,
+    (files, groups): Parsed,
+    viewed: Option<&HashSet<String>>,
+) {
     let kept = keep_scroll(review);
     review.loaded = true;
     review.failed = None;
@@ -2417,7 +2710,28 @@ fn fill_review(review: &mut Review, changes: &ThreadChanges, (files, groups): Pa
     {
         review.current_file = None;
     }
+    review.hidden = hidden_files(&review.files, &review.find, viewed);
     rebuild_rows_from(review, kept);
+}
+
+/// The files `find` leaves out, by index.
+fn hidden_files(
+    files: &[FileDiff],
+    find: &FileFilter,
+    viewed: Option<&HashSet<String>>,
+) -> HashSet<usize> {
+    if !find.is_on() {
+        return HashSet::new();
+    }
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            let seen = viewed.is_some_and(|v| v.contains(&f.path));
+            !find.matches(&f.path, &f.kind, seen)
+        })
+        .map(|(ix, _)| ix)
+        .collect()
 }
 
 /// Notes where the list is scrolled, before its rows or files change.
@@ -2443,7 +2757,13 @@ fn rebuild_rows(review: &mut Review) {
 
 /// [`rebuild_rows`] for a change that already replaced the files.
 fn rebuild_rows_from(review: &mut Review, kept: Kept) {
-    let (rows, starts) = diff_rows(&review.files, &review.shown, &review.comments, review.split);
+    let (rows, starts) = diff_rows(
+        &review.files,
+        &review.shown,
+        &review.comments,
+        review.split,
+        &review.hidden,
+    );
     if rows != review.rows {
         let top = kept
             .anchor
@@ -2601,7 +2921,7 @@ mod tests {
             LARGE_FILE_LINES + 1
         );
         let files = parse(&patch);
-        let (rows, starts) = diff_rows(&files, &HashSet::new(), &[], false);
+        let (rows, starts) = diff_rows(&files, &HashSet::new(), &[], false, &HashSet::new());
         assert_eq!(
             rows,
             [
@@ -2615,7 +2935,7 @@ mod tests {
         );
         assert_eq!(starts, [0, 4]);
         let shown = HashSet::from(["big".to_string()]);
-        let (rows, _) = diff_rows(&files, &shown, &[], false);
+        let (rows, _) = diff_rows(&files, &shown, &[], false, &HashSet::new());
         assert_eq!(rows.len(), 4 + 2 + LARGE_FILE_LINES + 1);
     }
 
@@ -2639,7 +2959,13 @@ mod tests {
     fn split_rows_pair_lines_and_keep_comments_under_their_pair() {
         let files = parse(MODIFIED);
         // Line 2 of the new file is `deux`, paired with `two`.
-        let (rows, _) = diff_rows(&files, &HashSet::new(), &[comment("a.rs", 2)], true);
+        let (rows, _) = diff_rows(
+            &files,
+            &HashSet::new(),
+            &[comment("a.rs", 2)],
+            true,
+            &HashSet::new(),
+        );
         assert_eq!(
             rows,
             [
@@ -2657,7 +2983,13 @@ mod tests {
     fn split_of_added_and_deleted_files_has_one_empty_side() {
         let files = parse(&format!("{ADDED}{DELETED}"));
         // Deleted files are commented by their old line numbers.
-        let (rows, _) = diff_rows(&files, &HashSet::new(), &[comment("d", 2)], true);
+        let (rows, _) = diff_rows(
+            &files,
+            &HashSet::new(),
+            &[comment("d", 2)],
+            true,
+            &HashSet::new(),
+        );
         assert_eq!(
             rows,
             [
@@ -2678,8 +3010,8 @@ mod tests {
     fn the_top_row_is_found_again_after_the_rows_change() {
         let files = parse(MODIFIED);
         let none = HashSet::new();
-        let (unified, _) = diff_rows(&files, &none, &[], false);
-        let (split, _) = diff_rows(&files, &none, &[], true);
+        let (unified, _) = diff_rows(&files, &none, &[], false, &HashSet::new());
+        let (split, _) = diff_rows(&files, &none, &[], true, &HashSet::new());
         // `deux` is unified row 4 and the split row 3.
         let at = anchor_at(&unified, &files, 4).unwrap();
         assert_eq!(at, Anchor::Line("a.rs".into(), 0, 2));
@@ -2688,7 +3020,7 @@ mod tests {
         // The pair starts at the deletion, `two`.
         assert_eq!(find_anchor(&unified, &files, &back), Some(3));
         // A comment row stands for the line above it.
-        let (with, _) = diff_rows(&files, &none, &[comment("a.rs", 2)], false);
+        let (with, _) = diff_rows(&files, &none, &[comment("a.rs", 2)], false, &HashSet::new());
         assert_eq!(with[5], Row::Comment(0));
         assert_eq!(anchor_at(&with, &files, 5), Some(at.clone()));
         assert_eq!(find_anchor(&with, &files, &at), Some(4));

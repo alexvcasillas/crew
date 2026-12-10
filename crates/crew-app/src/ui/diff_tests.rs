@@ -13,8 +13,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{git_repo, run_of};
 use super::test_ui::{
-    click, has, label_of, notifications, open, press, shows, shows_within, type_text, wait_to_show,
-    wait_until,
+    click, description_of, has, label_of, notifications, open, press, shows, shows_within,
+    type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, open_thread, world};
 use super::workspace::Workspace;
@@ -1080,4 +1080,161 @@ fn files_edited_outside_the_repo_are_listed_apart(cx: &mut TestAppContext) {
         label_of(cx, window, "review-commit").as_deref(),
         Some("Commit 1 file")
     );
+}
+
+/// The files whose diff the review draws, in order.
+fn drawn(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    ws.read_with(cx, |ws, _| ws.review_drawn_files())
+}
+
+fn summary(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    label_of(cx, window, "review-summary")
+}
+
+#[gpui_kit::test]
+fn the_review_finds_files_by_name_type_and_status(cx: &mut TestAppContext) {
+    // README.md changes; three files are new.
+    let s = setup(
+        "printf 'hello\\nthere\\n' > README.md\nmkdir -p src/ui docs\nprintf 'a\\n' > src/ui/sidebar.rs\nprintf 'b\\n' > src/ui/panel.rs\nprintf 'c\\n' > docs/notes.md",
+    );
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 4);
+    review_from_inspector(cx, window);
+    wait_until(cx, "the files", |cx| {
+        summary(cx, window).as_deref() == Some("4 files changed · +4 −1")
+    });
+    let all = [
+        "README.md",
+        "docs/notes.md",
+        "src/ui/panel.rs",
+        "src/ui/sidebar.rs",
+    ];
+    assert_eq!(drawn(cx, &ws), all);
+
+    // The chips count what there is.
+    assert_eq!(
+        label_of(cx, window, "review-kind-m").as_deref(),
+        Some("M 1")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-kind-a").as_deref(),
+        Some("A 3")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-kind-d").as_deref(),
+        Some("D 0")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-ext-md").as_deref(),
+        Some(".md 2")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-ext-rs").as_deref(),
+        Some(".rs 2")
+    );
+
+    // A word: the list and the diff keep the files that match.
+    click(cx, window, "review-filter");
+    type_text(cx, window, "ui");
+    wait_until(cx, "the filtered files", |cx| {
+        summary(cx, window).as_deref() == Some("2 of 4 files · +2 −0")
+    });
+    assert_eq!(drawn(cx, &ws), ["src/ui/panel.rs", "src/ui/sidebar.rs"]);
+    assert!(!has(cx, window, ("review-file", 0usize)));
+    assert!(has(cx, window, ("review-file", 2usize)));
+    // The commit still takes everything.
+    assert_eq!(
+        label_of(cx, window, "review-commit").as_deref(),
+        Some("Commit 4 files")
+    );
+    // Picking a file still goes to it.
+    click(cx, window, ("review-file", 3usize));
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.review_file()).as_deref(),
+        Some("src/ui/sidebar.rs")
+    );
+
+    // More words, a type and what to leave out.
+    click(cx, window, "review-filter");
+    type_text(cx, window, " -panel");
+    wait_until(cx, "one file", |cx| drawn(cx, &ws) == ["src/ui/sidebar.rs"]);
+    click(cx, window, "review-filter-clear");
+    wait_until(cx, "all again", |cx| drawn(cx, &ws) == all);
+    click(cx, window, "review-filter");
+    type_text(cx, window, ".md is:added");
+    wait_until(cx, "the new note", |cx| drawn(cx, &ws) == ["docs/notes.md"]);
+    assert_eq!(summary(cx, window).as_deref(), Some("1 of 4 files · +1 −0"));
+
+    // Nothing matches.
+    type_text(cx, window, " zzz");
+    wait_until(cx, "no match", |cx| has(cx, window, "review-no-match"));
+    assert!(drawn(cx, &ws).is_empty());
+    assert_eq!(summary(cx, window).as_deref(), Some("0 of 4 files · +0 −0"));
+
+    // Esc empties the field and keeps the review.
+    press(cx, window, "escape");
+    wait_until(cx, "all again", |cx| drawn(cx, &ws) == all);
+    assert!(has(cx, window, "review"));
+    assert_eq!(
+        summary(cx, window).as_deref(),
+        Some("4 files changed · +4 −1")
+    );
+}
+
+#[gpui_kit::test]
+fn the_reviews_chips_narrow_by_status_type_and_viewed(cx: &mut TestAppContext) {
+    let s = setup(
+        "printf 'hello\\nthere\\n' > README.md\nmkdir -p src/ui docs\nprintf 'a\\n' > src/ui/sidebar.rs\nprintf 'b\\n' > src/ui/panel.rs\nprintf 'c\\n' > docs/notes.md",
+    );
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 4);
+    review_from_inspector(cx, window);
+    wait_until(cx, "the files", |cx| drawn(cx, &ws).len() == 4);
+    let on = |cx: &mut TestAppContext, id: &'static str| description_of(cx, window, id);
+
+    // A status.
+    assert_eq!(on(cx, "review-kind-m").as_deref(), Some("off"));
+    click(cx, window, "review-kind-m");
+    assert_eq!(on(cx, "review-kind-m").as_deref(), Some("on"));
+    assert_eq!(drawn(cx, &ws), ["README.md"]);
+    assert_eq!(summary(cx, window).as_deref(), Some("1 of 4 files · +1 −1"));
+    // A second one adds to it; a click again takes it away.
+    click(cx, window, "review-kind-a");
+    assert_eq!(drawn(cx, &ws).len(), 4);
+    click(cx, window, "review-kind-m");
+    assert_eq!(drawn(cx, &ws).len(), 3);
+    click(cx, window, "review-kind-a");
+    assert_eq!(drawn(cx, &ws).len(), 4);
+
+    // A type, together with what is typed.
+    click(cx, window, "review-ext-rs");
+    assert_eq!(drawn(cx, &ws), ["src/ui/panel.rs", "src/ui/sidebar.rs"]);
+    click(cx, window, "review-filter");
+    type_text(cx, window, "side");
+    wait_until(cx, "one file", |cx| drawn(cx, &ws) == ["src/ui/sidebar.rs"]);
+    press(cx, window, "escape");
+    click(cx, window, "review-ext-rs");
+    assert_eq!(drawn(cx, &ws).len(), 4);
+
+    // Viewed files, hidden as they are marked.
+    click(cx, window, ("review-viewed", 0usize));
+    assert_eq!(drawn(cx, &ws).len(), 4);
+    click(cx, window, "review-hide-viewed");
+    assert_eq!(on(cx, "review-hide-viewed").as_deref(), Some("on"));
+    assert_eq!(drawn(cx, &ws).len(), 3);
+    assert!(!drawn(cx, &ws).contains(&"README.md".to_string()));
+    assert_eq!(
+        label_of(cx, window, "review-viewed-count").as_deref(),
+        Some("Viewed 1 of 4 files")
+    );
+
+    // ⌘F goes to the field.
+    click(cx, window, "review-hide-viewed");
+    press(cx, window, "cmd-f");
+    type_text(cx, window, "notes");
+    wait_until(cx, "the note", |cx| drawn(cx, &ws) == ["docs/notes.md"]);
 }
