@@ -66,7 +66,7 @@ fn prefix(repo: &str) -> String {
 }
 
 /// Copied files that belong to `repo`, relative to it.
-fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
+pub(crate) fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
     if repo.is_empty() {
         return copied.to_vec();
     }
@@ -611,6 +611,7 @@ impl Service {
                 Work::Copy(wt) if wt.repos.is_empty() => {
                     let diff = worktree::diff(&wt.path, "HEAD", &project.copy_files)?;
                     push_repo(&mut out, "", Some(wt.branch.clone()), diff, Vec::new());
+                    out.committed = worktree::committed(&wt.path, &wt.base)?;
                 }
                 Work::Copy(wt) => {
                     for r in &wt.repos {
@@ -623,6 +624,14 @@ impl Service {
                         let diff =
                             worktree::diff_scoped(&dir, "HEAD", &copied, None, &prefix(&r.repo))?;
                         push_repo(&mut out, &r.repo, Some(wt.branch.clone()), diff, Vec::new());
+                        let p = prefix(&r.repo);
+                        out.committed
+                            .extend(worktree::committed(&dir, &r.base)?.into_iter().map(
+                                |mut f| {
+                                    f.path = format!("{p}{}", f.path);
+                                    f
+                                },
+                            ));
                     }
                 }
                 Work::InPlace => {
@@ -671,7 +680,7 @@ impl Service {
     /// Takes the thread, and for work in place its project folder, so
     /// nothing runs there while its changes are committed or dropped.
     /// Returns the project and where the thread's changes live.
-    fn claim_work(
+    pub(crate) fn claim_work(
         &self,
         thread: ThreadId,
         busy: impl FnOnce(&str) -> String,
@@ -691,7 +700,7 @@ impl Service {
 
     /// Lets runs start in the thread and its folder again after a commit
     /// or discard, and drops what may have changed.
-    fn after_change(&self, thread: ThreadId, project: &StoredProject, work: &Work) {
+    pub(crate) fn after_change(&self, thread: ThreadId, project: &StoredProject, work: &Work) {
         self.changes_may_differ(thread);
         if matches!(work, Work::InPlace) {
             self.project_files_may_differ(project);
@@ -727,7 +736,7 @@ impl Service {
         }
     }
 
-    async fn commit_claimed(
+    pub(crate) async fn commit_claimed(
         &self,
         thread: ThreadId,
         project: &StoredProject,
@@ -833,7 +842,7 @@ impl Service {
 
     /// Removes the chosen repo worktrees of a thread folder, and the
     /// folder once none is left.
-    async fn discard_repos(
+    pub(crate) async fn discard_repos(
         &self,
         thread: ThreadId,
         project: &StoredProject,

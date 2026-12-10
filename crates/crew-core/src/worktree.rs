@@ -3,8 +3,8 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +171,54 @@ pub struct ChangeCounts {
     pub added: u32,
     /// Lines removed against the base. Binary files count 0.
     pub removed: u32,
+}
+
+/// The files the branch checked out in `dest` holds since `base`: what
+/// is committed, whatever the working copy looks like. Paths are
+/// relative to `dest`.
+pub fn committed(dest: &Path, base: &str) -> Result<Vec<FileChange>> {
+    if head(dest)? == base {
+        return Ok(Vec::new());
+    }
+    let diff = |opt: &str| {
+        git(
+            dest,
+            [
+                "diff",
+                "--no-renames",
+                "--relative",
+                "-z",
+                opt,
+                base,
+                "HEAD",
+                "--",
+                ".",
+            ],
+        )
+    };
+    let names = diff("--name-status")?;
+    let mut files = Vec::new();
+    let mut fields = names.split('\0').filter(|s| !s.is_empty());
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        files.push(FileChange {
+            path: path.to_string(),
+            status: status.chars().next().unwrap_or('M'),
+            added: 0,
+            removed: 0,
+        });
+    }
+    for entry in diff("--numstat")?.split('\0').filter(|s| !s.is_empty()) {
+        let mut parts = entry.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if let Some(file) = files.iter_mut().find(|f| f.path == path) {
+            file.added = added.parse().unwrap_or(0);
+            file.removed = removed.parse().unwrap_or(0);
+        }
+    }
+    Ok(files)
 }
 
 /// Counts what changed in `dest` since `base`, the way [`diff`] sees it,
@@ -694,6 +742,98 @@ fn config(dir: &Path, key: &str) -> Result<Option<String>> {
     }
 }
 
+/// Whether `branch` has an upstream set.
+pub fn has_upstream(dir: &Path, branch: &str) -> bool {
+    let name = format!("{branch}@{{upstream}}");
+    command(dir)
+        .args(["rev-parse", "--verify", "--quiet", name.as_str()])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Pushes `branch` to `origin` and sets it as its upstream.
+pub fn push_upstream(dir: &Path, branch: &str) -> Result<()> {
+    remote(dir, ["push", "-q", "-u", "origin", branch]).map(drop)
+}
+
+/// Fetches from `origin`.
+pub fn fetch(dir: &Path) -> Result<()> {
+    remote(dir, ["fetch", "-q", "origin"]).map(drop)
+}
+
+/// Fetches the commits of pull request `number` from `origin`. GitHub
+/// keeps them under the pull request's own ref after its branch is
+/// deleted.
+pub fn fetch_pull_head(dir: &Path, number: u64) -> Result<()> {
+    let refname = format!("refs/pull/{number}/head");
+    remote(dir, ["fetch", "-q", "origin", refname.as_str()]).map(drop)
+}
+
+/// Whether `ancestor` is `descendant` or one of its ancestors. A sha the
+/// repo doesn't have is an error.
+pub fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+    let out = command(dir).args(args).output()?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(git_error(args, &out.stderr)),
+    }
+}
+
+/// The sha `branch` points at in the repo at `root`, `None` when it has
+/// no such branch.
+pub fn branch_sha(root: &Path, branch: &str) -> Result<Option<String>> {
+    if !branch_exists(root, branch)? {
+        return Ok(None);
+    }
+    let refname = format!("refs/heads/{branch}");
+    let sha = git(root, ["rev-parse", refname.as_str()])?;
+    Ok(Some(sha.trim().to_string()))
+}
+
+/// Subjects of the commits on `HEAD` since `base`, oldest first.
+pub fn commit_subjects(dir: &Path, base: &str) -> Result<Vec<String>> {
+    let range = format!("{base}..HEAD");
+    let log = git(dir, ["log", "--reverse", "--format=%s", range.as_str()])?;
+    Ok(log.lines().map(str::to_string).collect())
+}
+
+/// Deletes `branch`, merged or not, and what is remembered of it on
+/// `origin`, in the repo at `root`. Either may be gone already. The
+/// remote's own branch is left alone.
+pub fn delete_branch_and_tracking(root: &Path, branch: &str) -> Result<()> {
+    if branch_exists(root, branch)? {
+        git(root, ["branch", "-q", "-D", branch])?;
+    }
+    let tracking = format!("refs/remotes/origin/{branch}");
+    git(root, ["update-ref", "-d", tracking.as_str()]).map(drop)
+}
+
+/// Files that would be lost with the checkout at `dir`: tracked files
+/// that changed and files git neither tracks nor ignores, relative to
+/// `dir`.
+pub fn unsaved_files(dir: &Path) -> Result<Vec<String>> {
+    let prefix = show_prefix(dir)?;
+    let status = git(
+        dir,
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--",
+            ".",
+        ],
+    )?;
+    Ok(status
+        .split('\0')
+        .filter(|e| e.len() > 3)
+        .filter_map(|e| e[3..].strip_prefix(&prefix).map(str::to_string))
+        .collect())
+}
+
 /// `git -C <dir>` with no inherited repo overrides.
 fn command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
@@ -711,6 +851,52 @@ where
     S: AsRef<OsStr>,
 {
     run(command(dir), args)
+}
+
+/// How long a git command that talks to a remote may take.
+const REMOTE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Runs a git command that talks to a remote. It never asks for a
+/// password, and is given up on after [`REMOTE_LIMIT`]: a remote that
+/// doesn't answer must not hold up whoever waits for this.
+fn remote<I, S>(dir: &Path, args: I) -> Result<String>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command(dir);
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    run_within(cmd, args, REMOTE_LIMIT)
+}
+
+/// [`run`], killing the command once it has taken `limit`. Only for
+/// commands that print little: their output is read once they end.
+fn run_within<I, S>(mut cmd: Command, args: I, limit: Duration) -> Result<String>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
+    let mut child = cmd
+        .args(args.clone())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let said = format!("gave up after {limit:?}");
+            return Err(git_error(args, said.as_bytes()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(git_error(args, &out.stderr));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn run<I, S>(mut cmd: Command, args: I) -> Result<String>
@@ -783,5 +969,25 @@ impl TempIndex {
 impl Drop for TempIndex {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{command, run_within};
+
+    #[test]
+    fn a_git_that_hangs_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let hang = ["-c", "alias.hang=!sleep 20", "hang"];
+        let err = run_within(command(dir.path()), hang, Duration::from_millis(300)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(err.to_string().contains("gave up"), "{err}");
+        // One that answers in time is read as usual.
+        let out = run_within(command(dir.path()), ["version"], Duration::from_secs(20)).unwrap();
+        assert!(out.starts_with("git version"), "{out}");
     }
 }

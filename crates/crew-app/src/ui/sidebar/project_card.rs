@@ -163,6 +163,7 @@ mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         let facts = HashMap::from([
@@ -207,6 +208,7 @@ mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         let facts = HashMap::from([
@@ -257,6 +259,7 @@ mod tests {
             limits: Default::default(),
             titles: Default::default(),
             jobs: vec![],
+            pulls: Default::default(),
             job_history: Default::default(),
         });
         let card = project_cards(&state, &HashMap::new(), None)

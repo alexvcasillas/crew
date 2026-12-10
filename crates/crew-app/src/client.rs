@@ -47,6 +47,8 @@ pub const LOST: &str = "Crew lost its connection to its service. Try again.";
 
 /// What the client tells the UI.
 #[derive(Debug, Clone, PartialEq)]
+// A snapshot is the one big message, and it comes once per connection.
+#[allow(clippy::large_enum_variant)]
 pub enum ClientEvent {
     /// Both connections are up. A `Snapshot` follows.
     Connected,

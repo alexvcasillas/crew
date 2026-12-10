@@ -15,8 +15,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{
-    clock, elapsed, generating_title, monogram, pulsing, runtime_badge, runtime_badge_for,
-    runtime_chip, thread_title_text, with_font_probe,
+    clock, elapsed, generating_title, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
+    runtime_badge_for, runtime_chip, thread_title_text, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
@@ -60,6 +60,10 @@ impl Workspace {
         let mut carded: HashSet<ApprovalId> = HashSet::new();
         let messages = state.messages(thread);
         let plan = quiet_plan(messages);
+        // The latest run's card tells of the working copy, as the review
+        // does; an earlier one of what that run edited.
+        let latest = state.thread_runs(thread).last().map(|r| r.id);
+        let worktree = self.thread_changed(thread);
         for (message, quiet) in messages.iter().zip(&plan) {
             match quiet {
                 Quiet::Full => {}
@@ -100,9 +104,17 @@ impl Workspace {
             {
                 let summary = summarize(events, run);
                 let skill = state.run(run).is_some_and(|r| r.skill.is_some());
-                if !summary.files.is_empty() || skill {
+                let own;
+                let changed = if latest == Some(run) {
+                    &worktree
+                } else {
+                    own = super::changes::changed(None, &[], &summary.files);
+                    &own
+                };
+                if !changed.is_empty() || skill {
                     items.push(
-                        indented(self.render_done_card(run, &summary, cx)).into_any_element(),
+                        indented(self.render_done_card(run, &summary, changed, cx))
+                            .into_any_element(),
                     );
                 }
             }
@@ -243,7 +255,28 @@ impl Workspace {
             "Handoffs: {}",
             policy_name(policy.unwrap_or(HandoffPolicy::AskFirst))
         );
-        let mut controls: Vec<AnyElement> = self.render_mode_chip(thread).into_iter().collect();
+        let mut controls: Vec<AnyElement> = self
+            .state()
+            .thread_prs(thread)
+            .iter()
+            .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr).into_any_element())
+            .collect();
+        if let Some(reason) = self.state().cleanup_waiting(thread) {
+            controls.push(self.render_clean_up("thread-clean-up".into(), thread, cx));
+            controls.extend(reason.map(|reason| {
+                div()
+                    .id("thread-clean-up-reason")
+                    .min_w_0()
+                    .truncate()
+                    .text_size(scale::text(12.))
+                    .text_color(color("text-tertiary"))
+                    .aria_label(reason.clone())
+                    .child(reason)
+                    .test_support()
+                    .into_any_element()
+            }));
+        }
+        controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
         controls.push(self.render_activity_toggle(cx).into_any_element());
         controls.push(

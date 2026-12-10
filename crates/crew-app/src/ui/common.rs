@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crew_core::agent::{AgentSpec, Runtime};
+use crew_core::store::{PrState, ThreadPr};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -240,6 +241,56 @@ pub fn monogram(name: &str, size: f32) -> Div {
 /// Mono text on a chip, for runtimes and paths.
 pub fn chip(text: impl IntoElement) -> Div {
     chip_frame().child(text)
+}
+
+/// "#42 → development".
+pub fn pr_label(pr: &ThreadPr) -> String {
+    format!("#{} → {}", pr.number, pr.base)
+}
+
+/// How a pull request's state reads.
+pub fn pr_state_word(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "open",
+        PrState::Merged => "merged",
+        PrState::Closed => "closed",
+    }
+}
+
+/// A thread's pull request on a chip, coloured by its state. A click
+/// opens it on GitHub.
+pub fn pr_chip(id: SharedString, pr: &ThreadPr) -> impl IntoElement + use<> {
+    let label = pr_label(pr);
+    let token = match pr.state {
+        PrState::Open => "success",
+        PrState::Merged => "accent-purple",
+        PrState::Closed => "text-tertiary",
+    };
+    let url = pr.url.clone();
+    chip_frame()
+        .id(id)
+        .cursor_pointer()
+        .text_color(color(token))
+        .hover(|chip| chip.bg(color("border-200")))
+        .aria_label(label.clone())
+        .aria_description(pr_state_word(pr.state))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            if url.starts_with("https://") {
+                cx.open_url(&url);
+            }
+        })
+        .child(label)
+        .test_support()
+}
+
+/// The id of a pull request's chip: `base`, with the repo after it for a
+/// folder of repos.
+pub fn pr_chip_id(base: &str, pr: &ThreadPr) -> SharedString {
+    match pr.repo.as_str() {
+        "" => SharedString::from(base.to_string()),
+        repo => SharedString::from(format!("{base}-{repo}")),
+    }
 }
 
 fn chip_frame() -> Div {
@@ -496,6 +547,29 @@ mod tests {
     };
     use crate::ui::settings::agents::blank_spec;
     use crew_core::agent::{AgentSpec, Runtime};
+
+    #[test]
+    fn pr_label_names_number_and_base() {
+        use crew_core::store::{PrState, ThreadPr};
+        let pr = ThreadPr {
+            thread: crew_core::ids::ThreadId::new(),
+            repo: String::new(),
+            branch: "crew/fix".into(),
+            number: 42,
+            url: String::new(),
+            state: PrState::Open,
+            base: "development".into(),
+            title: String::new(),
+            head_sha: String::new(),
+            seen_open: true,
+            cleanup: None,
+            checked_at: 0,
+        };
+        assert_eq!(super::pr_label(&pr), "#42 → development");
+        assert_eq!(super::pr_state_word(PrState::Open), "open");
+        assert_eq!(super::pr_state_word(PrState::Merged), "merged");
+        assert_eq!(super::pr_state_word(PrState::Closed), "closed");
+    }
 
     #[test]
     fn monograms_take_two_letters_once_an_initial_is_taken() {

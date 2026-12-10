@@ -14,7 +14,9 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestApp
 use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
 use super::settings::Page;
-use super::test_ui::{bounds_of, click, has, label_of, open, press, type_text, wait_until};
+use super::test_ui::{
+    bounds_of, click, description_of, has, label_of, open, press, type_text, wait_until,
+};
 use super::thread_tests::{World, agent, open_thread, world};
 use super::workspace::Workspace;
 use crate::client::ClientHandle;
@@ -892,4 +894,17 @@ fn changes_ask_again_for_their_channels_only_once_they_pause(cx: &mut TestAppCon
         cx.executor().advance_clock(Duration::from_millis(400));
     }
     wait_until(cx, "a capped wait", |_| asked().len() >= 3);
+}
+
+#[gpui_kit::test]
+fn a_working_thread_says_how_long(cx: &mut TestAppContext) {
+    let b = busy(cx);
+    let window = b.window;
+    let id = format!("thread-row-status-{}", b.working);
+    wait_has(cx, window, id.clone());
+    let time = description_of(cx, window, id).expect("a time");
+    assert!(time.ends_with('s'), "{time}");
+    // The others have no time to tell.
+    let done = format!("thread-row-status-{}", b.answered);
+    assert_eq!(description_of(cx, window, done), None);
 }

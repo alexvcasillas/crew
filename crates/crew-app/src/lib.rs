@@ -25,3 +25,5 @@ pub mod launchd;
 mod theme;
 #[cfg(target_os = "macos")]
 pub mod ui;
+#[cfg(all(target_os = "macos", any(feature = "ui-control", test)))]
+pub mod ui_control;

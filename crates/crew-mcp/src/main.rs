@@ -24,11 +24,13 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+mod control;
+
 /// How long reaching crewd and getting past `Hello` may take.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Protocol version used when the client does not name one.
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
-const UNREACHABLE: &str = "Crew isn't reachable right now.";
+pub(crate) const UNREACHABLE: &str = "Crew isn't reachable right now.";
 /// Tools of this server, which `approve` lets through without asking.
 const OWN_TOOLS: &str = "mcp__crew_run__";
 /// The tools served when `--tools` names none.
@@ -42,8 +44,12 @@ const PARSE_ERROR: i64 = -32700;
 #[command(about = "MCP server that connects a Claude run to crewd")]
 struct Args {
     /// The run this server belongs to.
+    #[arg(long, required_unless_present = "control", conflicts_with = "control")]
+    run: Option<Uuid>,
+    /// Serve the tools that control Crew, for an AI tool outside a run.
+    /// crewd refuses them unless that is turned on in Crew's settings.
     #[arg(long)]
-    run: Uuid,
+    control: bool,
     /// Serve only these tools, comma separated. `handoff` and `approve`
     /// by default.
     #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report"])]
@@ -53,7 +59,11 @@ struct Args {
 #[derive(Clone)]
 struct Ctx {
     home: PathBuf,
+    /// Unused while `control` is set.
     run: RunId,
+    /// Serve the control tools; then this makes its confirming words
+    /// its own.
+    control: Option<u64>,
     /// The tools served. Empty means [`DEFAULT_TOOLS`].
     tools: Vec<String>,
 }
@@ -96,7 +106,8 @@ fn main() -> ExitCode {
     };
     match rt.block_on(serve(Ctx {
         home,
-        run: RunId(args.run),
+        run: RunId(args.run.unwrap_or_default()),
+        control: args.control.then(|| Uuid::new_v4().as_u64_pair().0),
         tools: args.tools,
     })) {
         Ok(()) => ExitCode::SUCCESS,
@@ -223,6 +234,9 @@ fn text(id: Value, text: &str, is_error: bool) -> Value {
 }
 
 fn tools(ctx: &Ctx) -> Value {
+    if ctx.control.is_some() {
+        return control::tools();
+    }
     let all = json!([
         {
             "name": "handoff",
@@ -274,6 +288,17 @@ fn tools(ctx: &Ctx) -> Value {
 
 async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
     let args = &params["arguments"];
+    if let Some(salt) = ctx.control {
+        let Some(name) = params.get("name").and_then(Value::as_str) else {
+            return error(id, INVALID_PARAMS, "tools/call needs a name.");
+        };
+        let said = control::call(&ctx.home, salt, name, args).await;
+        let mut content = vec![json!({"type": "text", "text": said.text})];
+        if let Some(picture) = said.picture {
+            content.push(json!({"type": "image", "data": picture, "mimeType": "image/png"}));
+        }
+        return result(id, json!({"content": content, "isError": said.is_error}));
+    }
     let str_arg = |name: &str| args.get(name).and_then(Value::as_str).map(String::from);
     match params.get("name").and_then(Value::as_str) {
         Some(name) if !ctx.serves(name) => error(id, INVALID_PARAMS, &format!("No tool {name}.")),
@@ -381,7 +406,11 @@ async fn ask(home: &Path, req: Request) -> Result<Value, String> {
 
 /// Writes a request and reads until its response. `None` if the connection
 /// fails.
-async fn exchange(stream: &mut UnixStream, id: u64, req: Request) -> Option<Result<Value, String>> {
+pub(crate) async fn exchange(
+    stream: &mut UnixStream,
+    id: u64,
+    req: Request,
+) -> Option<Result<Value, String>> {
     write_frame(stream, &ClientMsg::Request { id, req })
         .await
         .ok()?;

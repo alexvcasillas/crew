@@ -66,6 +66,9 @@ pub(super) struct Nav {
     pub(super) thread_viewed: HashMap<ThreadId, i64>,
     /// When you settled each thread, in Unix ms.
     pub(super) settled: HashMap<ThreadId, i64>,
+    /// The cleanup each thread was last settled for, by when crewd did
+    /// it.
+    pub(super) cleaned: HashMap<ThreadId, i64>,
     pub(super) scroll: ScrollHandle,
     /// Messages in the open thread when last drawn, to scroll on new ones.
     seen_messages: usize,
@@ -83,6 +86,10 @@ pub(super) enum DraftKey {
 
 /// How often the status bar asks which agent CLIs are ready.
 const RUNTIMES_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// The least time between two asks for crewd to look at every pull
+/// request.
+const PRS_EVERY: Duration = Duration::from_secs(30);
 
 /// How close to the end, in px, still counts as reading the end.
 const NEAR_BOTTOM: f32 = 40.;
@@ -129,6 +136,15 @@ pub struct Workspace {
     ticker: Option<Task<()>>,
     /// Requests waiting for their answers, by a number of their own.
     requests: HashMap<u64, Task<()>>,
+    /// Threads whose Clean up is on its way to crewd.
+    pub(super) cleaning: HashSet<ThreadId>,
+    /// The socket the window is seen and driven through, while AI
+    /// control is on.
+    #[cfg(any(feature = "ui-control", test))]
+    ui_control: Option<crate::ui_control::UiControl>,
+    /// What is being done to a pull request, by thread, repo and the
+    /// button that asked.
+    pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
     next_request: u64,
     /// Starting crewd and waiting for it to answer.
     pub(super) service_task: Option<Task<()>>,
@@ -247,6 +263,9 @@ pub struct Workspace {
     pub(super) project_saves: super::settings::projects::ProjectSaves,
     /// Lays out again when the appearance settings change.
     _appearance: Subscription,
+    _activation: Subscription,
+    /// When crewd was last asked to look at every pull request.
+    prs_checked: Option<std::time::Instant>,
     /// The window's width as last drawn.
     pub(super) window_width: Pixels,
     /// Where the traffic lights were put, to move them only on a change.
@@ -273,6 +292,12 @@ impl Workspace {
             this.remeasure_lists();
             this.sync_font_selects(window, cx);
             cx.notify();
+        });
+        // Coming back to the app is when a merge on GitHub matters.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_prs(cx);
+            }
         });
         let (client, events) = client::spawn(conn.clone());
         let composer = cx.new(|cx| Composer::new(window, cx));
@@ -343,6 +368,7 @@ impl Workspace {
                 viewed: seen.channels,
                 thread_viewed: seen.threads,
                 settled: seen.settled,
+                cleaned: seen.cleaned,
                 ..Nav::default()
             },
             drafts: HashMap::new(),
@@ -357,6 +383,10 @@ impl Workspace {
             job_form_pending: hooks.job_form,
             ticker: None,
             requests: HashMap::new(),
+            cleaning: HashSet::new(),
+            pr_acting: HashSet::new(),
+            #[cfg(any(feature = "ui-control", test))]
+            ui_control: None,
             next_request: 0,
             service_task: None,
             bundled_crewd,
@@ -415,6 +445,8 @@ impl Workspace {
             agent_saves: Default::default(),
             project_saves: Default::default(),
             _appearance: appearance,
+            _activation: activation,
+            prs_checked: None,
             traffic_lights: None,
             window_width: px(f32::MAX),
         }
@@ -594,7 +626,15 @@ impl Workspace {
         let mut touched = Vec::new();
         let mut stale = Vec::new();
         let mut job_runs_ended = Vec::new();
+        let mut prs_changed = false;
         for event in events {
+            prs_changed |= matches!(
+                event,
+                ClientEvent::Msg(
+                    crew_proto::ServerMsg::ThreadPrChanged { .. }
+                        | crew_proto::ServerMsg::Snapshot { .. }
+                )
+            );
             if let ClientEvent::Msg(msg) = &event {
                 touched.extend(touched_thread(msg));
                 job_runs_ended.extend(self.job_runs_ending(msg));
@@ -629,6 +669,11 @@ impl Workspace {
         }
         if connected {
             self.watch_runtimes(cx);
+            self.prs_checked = None;
+            self.check_prs(cx);
+        }
+        if prs_changed {
+            self.settle_cleaned(cx);
         }
         if matches!(
             self.state.connection(),
@@ -759,6 +804,8 @@ impl Workspace {
     /// with what is known and open.
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
         self.save_seen(cx);
+        #[cfg(any(feature = "ui-control", test))]
+        self.sync_ui_control(cx);
         let project = self
             .nav
             .channel
@@ -1044,6 +1091,7 @@ impl Workspace {
             channels: self.nav.viewed.clone(),
             threads: self.nav.thread_viewed.clone(),
             settled: self.nav.settled.clone(),
+            cleaned: self.nav.cleaned.clone(),
         };
         let home = self.conn.crew_home.clone();
         let pending = self.seen_task.take();
@@ -1431,6 +1479,61 @@ impl Workspace {
     /// Gives the workspace itself focus, so its shortcuts work.
     pub(super) fn focus_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+    }
+
+    /// Has crewd look at every thread's pull request now, at most once
+    /// every [`PRS_EVERY`]. What it finds comes as changes.
+    fn check_prs(&mut self, cx: &mut Context<Self>) {
+        if self.prs_checked.is_some_and(|at| at.elapsed() < PRS_EVERY) {
+            return;
+        }
+        self.prs_checked = Some(std::time::Instant::now());
+        let answer = self.client.request(Request::CheckPrs);
+        cx.background_spawn(async move {
+            // crewd tries again by itself; nothing to show.
+            let _ = answer.await;
+        })
+        .detach();
+    }
+
+    /// Opens the socket the window is driven through while AI control is
+    /// on, and closes it when that is turned off.
+    #[cfg(any(feature = "ui-control", test))]
+    fn sync_ui_control(&mut self, cx: &mut Context<Self>) {
+        let on = self.state.control();
+        if on == self.ui_control.is_some() {
+            return;
+        }
+        self.ui_control = None;
+        if on {
+            let path = crate::ui_control::socket_path(&self.conn.crew_home);
+            match crate::ui_control::start(path, cx) {
+                Ok(listening) => self.ui_control = Some(listening),
+                Err(e) => eprintln!("crew: couldn't open the control socket: {e}"),
+            }
+        }
+    }
+
+    /// Settles each thread crewd cleaned up after, once per cleanup:
+    /// also one that happened while the app was closed. Unsettling it
+    /// afterwards sticks.
+    fn settle_cleaned(&mut self, cx: &mut Context<Self>) {
+        let new: Vec<(ThreadId, i64)> = self
+            .state
+            .cleanups()
+            .into_iter()
+            .filter(|(thread, at)| self.nav.cleaned.get(thread).is_none_or(|seen| at > seen))
+            .collect();
+        for (thread, at) in new {
+            self.nav.cleaned.insert(thread, at);
+            self.settle_thread(thread, true, cx);
+        }
+    }
+
+    /// Forgets when pull requests were last looked at, for tests.
+    #[cfg(test)]
+    pub(super) fn forget_pr_check(&mut self) {
+        self.prs_checked = None;
     }
 
     /// Sends `req`, showing its error if it fails.
@@ -2226,6 +2329,7 @@ fn seen_mark(nav: &Nav) -> i64 {
         .chain(nav.thread_viewed.values())
         .fold(0i64, |sum, t| sum.wrapping_add(*t))
         .wrapping_add(settled_mark(&nav.settled))
+        .wrapping_add(settled_mark(&nav.cleaned))
 }
 
 /// Changes whenever a thread is settled or unsettled.

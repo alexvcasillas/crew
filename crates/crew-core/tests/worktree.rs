@@ -132,6 +132,28 @@ fn commit_then_diff_is_empty() {
 }
 
 #[test]
+fn committed_lists_what_the_branch_holds_since_its_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, base) = setup(tmp.path());
+    assert!(worktree::committed(&dest, &base).unwrap().is_empty());
+
+    fs::write(dest.join("a.txt"), "changed\n").unwrap();
+    fs::write(dest.join("c.txt"), "one\ntwo\n").unwrap();
+    // Not committed yet: nothing of it counts.
+    assert!(worktree::committed(&dest, &base).unwrap().is_empty());
+    worktree::commit(&dest, "feat: change a", &[]).unwrap();
+    // What comes after the commit doesn't either.
+    fs::write(dest.join("later.txt"), "later\n").unwrap();
+
+    let files = worktree::committed(&dest, &base).unwrap();
+    let listed: Vec<(&str, char, u32)> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status, f.added))
+        .collect();
+    assert_eq!(listed, [("a.txt", 'M', 1), ("c.txt", 'A', 2)]);
+}
+
+#[test]
 fn remove_deletes_dir_and_branch() {
     let tmp = tempfile::tempdir().unwrap();
     let (root, dest, _base) = setup(tmp.path());
@@ -508,4 +530,147 @@ fn a_failed_commit_only_unstages_what_it_staged() {
     assert!(status.contains("M a.txt"), "{status}");
     assert!(status.contains("?? new.txt"), "{status}");
     assert!(status.contains("M  b.txt"), "{status}");
+}
+
+/// Gives `root` a bare repo as `origin`, with main pushed.
+fn with_origin(tmp: &std::path::Path, root: &std::path::Path) -> std::path::PathBuf {
+    let origin = tmp.join("origin.git");
+    git(tmp, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(root, &["push", "-q", "-u", "origin", "main"]);
+    origin
+}
+
+#[test]
+fn push_sets_the_upstream() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    assert!(!worktree::has_upstream(&dest, "crew/t"));
+    worktree::push_upstream(&dest, "crew/t").unwrap();
+    assert!(worktree::has_upstream(&dest, "crew/t"));
+    assert_eq!(git(&origin, &["branch", "--list", "crew/t"]), "crew/t");
+}
+
+#[test]
+fn is_ancestor_tells_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, a) = setup(tmp.path());
+    fs::write(dest.join("a.txt"), "next\n").unwrap();
+    let b = worktree::commit(&dest, "feat: next", &[]).unwrap();
+    assert!(worktree::is_ancestor(&root, &a, &b).unwrap());
+    assert!(!worktree::is_ancestor(&root, &b, &a).unwrap());
+    assert!(worktree::is_ancestor(&root, &a, &a).unwrap());
+    let unknown = "0123456789012345678901234567890123456789";
+    assert!(worktree::is_ancestor(&root, &a, unknown).is_err());
+}
+
+#[test]
+fn commit_subjects_lists_since_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, base) = setup(tmp.path());
+    fs::write(dest.join("a.txt"), "1\n").unwrap();
+    worktree::commit(&dest, "one", &[]).unwrap();
+    fs::write(dest.join("a.txt"), "2\n").unwrap();
+    worktree::commit(&dest, "two", &[]).unwrap();
+    assert_eq!(
+        worktree::commit_subjects(&dest, &base).unwrap(),
+        ["one", "two"]
+    );
+}
+
+#[test]
+fn delete_branch_and_tracking_removes_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    worktree::push_upstream(&dest, "crew/t").unwrap();
+    worktree::remove(&root, &dest, "crew/t", false).unwrap();
+    assert!(git(&root, &["branch", "-a"]).contains("remotes/origin/crew/t"));
+
+    worktree::delete_branch_and_tracking(&root, "crew/t").unwrap();
+    let branches = git(&root, &["branch", "-a"]);
+    assert!(!branches.contains("crew/t"), "{branches}");
+    // Again, with both gone.
+    worktree::delete_branch_and_tracking(&root, "crew/t").unwrap();
+    // The remote keeps its branch.
+    assert_eq!(git(&origin, &["branch", "--list", "crew/t"]), "crew/t");
+}
+
+#[test]
+fn unsaved_files_ignores_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, _base) = setup(tmp.path());
+    assert!(worktree::unsaved_files(&dest).unwrap().is_empty());
+    fs::write(dest.join(".gitignore"), "build/\n").unwrap();
+    worktree::commit(&dest, "chore: ignore build", &[]).unwrap();
+    fs::write(dest.join("a.txt"), "changed\n").unwrap();
+    fs::write(dest.join("new.txt"), "new\n").unwrap();
+    fs::create_dir_all(dest.join("build")).unwrap();
+    fs::write(dest.join("build/out.bin"), "x").unwrap();
+    let mut unsaved = worktree::unsaved_files(&dest).unwrap();
+    unsaved.sort();
+    assert_eq!(unsaved, ["a.txt", "new.txt"]);
+}
+
+#[test]
+fn branch_sha_is_none_without_the_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, _dest, base) = setup(tmp.path());
+    assert_eq!(worktree::branch_sha(&root, "crew/t").unwrap(), Some(base));
+    assert_eq!(worktree::branch_sha(&root, "crew/none").unwrap(), None);
+}
+
+#[test]
+fn fetch_brings_what_the_remote_got() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    worktree::push_upstream(&dest, "crew/t").unwrap();
+    // Someone else pushes to the branch.
+    let other = tmp.path().join("other");
+    git(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    git(&other, &["checkout", "-q", "crew/t"]);
+    fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    git(&other, &["commit", "-qam", "theirs"]);
+    git(&other, &["push", "-q"]);
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+    let ours = worktree::head_sha(&dest).unwrap();
+    assert!(worktree::is_ancestor(&root, &ours, &theirs).is_err());
+    worktree::fetch(&root).unwrap();
+    assert!(worktree::is_ancestor(&root, &ours, &theirs).unwrap());
+}
+
+#[test]
+fn fetch_pull_head_brings_a_pull_request_whose_branch_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    let origin = with_origin(tmp.path(), &root);
+    worktree::push_upstream(&dest, "crew/t").unwrap();
+    // Someone else adds a commit; it is merged and the branch deleted,
+    // so only the pull request's own ref still has it.
+    let other = tmp.path().join("other");
+    git(
+        tmp.path(),
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    git(&other, &["config", "user.name", "Test"]);
+    git(&other, &["config", "user.email", "test@example.com"]);
+    git(&other, &["checkout", "-q", "crew/t"]);
+    fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    git(&other, &["commit", "-qam", "theirs"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    git(&origin, &["branch", "-q", "-D", "crew/t"]);
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+    let ours = worktree::head_sha(&dest).unwrap();
+    worktree::fetch(&root).unwrap();
+    assert!(worktree::is_ancestor(&root, &ours, &theirs).is_err());
+    worktree::fetch_pull_head(&root, 7).unwrap();
+    assert!(worktree::is_ancestor(&root, &ours, &theirs).unwrap());
+    assert!(worktree::fetch_pull_head(&root, 8).is_err());
 }

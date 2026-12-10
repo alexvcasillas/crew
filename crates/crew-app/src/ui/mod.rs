@@ -3,6 +3,7 @@
 mod activity;
 mod agent_view;
 mod approval_card;
+mod changes;
 mod channel_view;
 mod common;
 pub mod composer;
@@ -20,6 +21,7 @@ mod job_thread;
 mod markdown_view;
 mod mention_menu;
 pub mod palette;
+mod pr_view;
 mod project_view;
 mod run_card;
 pub mod running_view;
@@ -70,6 +72,8 @@ mod pages_tests;
 mod palette_catalog_tests;
 #[cfg(test)]
 mod palette_tests;
+#[cfg(test)]
+mod pr_tests;
 #[cfg(test)]
 mod running_tests;
 #[cfg(test)]

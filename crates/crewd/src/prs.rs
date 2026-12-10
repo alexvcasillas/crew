@@ -1,0 +1,1282 @@
+//! Pull requests of threads: crewd asks GitHub's `gh` which pull request
+//! a thread's branch has, keeps what it learns in the store and tells
+//! clients when it changes.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use crew_core::ids::ThreadId;
+use crew_core::project_kind::WorkMode;
+use crew_core::store::{Author, Cleanup, PrState, StoredProject, ThreadPr};
+use crew_core::worktree;
+use crew_proto::{
+    CleanUpAnswer, GhStatus, MergeMethod, PrAction, PrDetails, ReviewVerdict, ServerMsg,
+};
+use serde::Deserialize;
+use tokio::task::JoinHandle;
+
+use crate::folders::{Work, copied_in};
+use crate::service::{Reply, Service, blocking, json, log, now_ms};
+
+/// How long one `gh` call may take, unless set otherwise.
+const GH_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often an open pull request is looked at again.
+const OPEN_EVERY_MS: i64 = 120_000;
+/// How often a pushed branch without a pull request is looked at again,
+/// and a merged or closed one whose branch moved since.
+const QUIET_EVERY_MS: i64 = 300_000;
+/// How often crewd sees what is due.
+const TICK: Duration = Duration::from_secs(30);
+
+/// Why a `gh` call gave nothing.
+#[derive(Debug)]
+pub(crate) enum GhError {
+    /// `gh` isn't installed.
+    Missing,
+    TimedOut,
+    /// It ran and failed: what it said.
+    Failed(String),
+}
+
+impl std::fmt::Display for GhError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GhError::Missing => f.write_str("GitHub's gh isn't installed."),
+            GhError::TimedOut => f.write_str("GitHub's gh took too long."),
+            GhError::Failed(said) => f.write_str(said),
+        }
+    }
+}
+
+/// One pull request as `gh` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GhPr {
+    pub number: u64,
+    pub url: String,
+    pub state: PrState,
+    pub base: String,
+    pub title: String,
+    pub head_sha: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    number: u64,
+    url: String,
+    state: String,
+    base_ref_name: String,
+    title: String,
+    head_ref_oid: String,
+    /// From a fork: a branch of the same name that isn't this repo's.
+    #[serde(default)]
+    is_cross_repository: bool,
+    #[serde(default)]
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// How much later than GitHub's this Mac's clock may be.
+const CLOCK_SLACK_MS: i64 = 600_000;
+
+/// The newest of the pull requests `gh pr list --json` printed that can
+/// be the thread's own: from this repo, and not opened before `since`
+/// (Unix ms), when the thread was made. A branch name comes back once
+/// its thread is cleaned up, and the old pull request is not the new
+/// thread's.
+fn newest(json: &[u8], since: i64) -> Result<Option<GhPr>, GhError> {
+    let listed: Vec<Listed> =
+        serde_json::from_slice(json).map_err(|e| GhError::Failed(e.to_string()))?;
+    let own = listed.into_iter().filter(|l| {
+        !l.is_cross_repository
+            && l.created_at
+                .is_none_or(|at| at.timestamp_millis() >= since - CLOCK_SLACK_MS)
+    });
+    Ok(own.max_by_key(|l| l.number).map(|l| GhPr {
+        number: l.number,
+        url: l.url,
+        state: match l.state.as_str() {
+            "OPEN" => PrState::Open,
+            "MERGED" => PrState::Merged,
+            _ => PrState::Closed,
+        },
+        base: l.base_ref_name,
+        title: l.title,
+        head_sha: l.head_ref_oid,
+    }))
+}
+
+/// GitHub's CLI.
+pub(crate) struct Gh {
+    bin: PathBuf,
+    timeout: Duration,
+}
+
+impl Gh {
+    pub(crate) fn new(bin: Option<PathBuf>, timeout: Option<Duration>) -> Gh {
+        Gh {
+            bin: bin.unwrap_or_else(|| PathBuf::from("gh")),
+            timeout: timeout.unwrap_or(GH_TIMEOUT),
+        }
+    }
+
+    /// Runs `gh` in `dir` and gives its output if it succeeded.
+    async fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, GhError> {
+        let mut cmd = tokio::process::Command::new(&self.bin);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Some(dir) = dir {
+            cmd.current_dir(dir);
+        }
+        let out = match tokio::time::timeout(self.timeout, cmd.output()).await {
+            Err(_) => return Err(GhError::TimedOut),
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(GhError::Missing),
+            Ok(Err(e)) => return Err(GhError::Failed(e.to_string())),
+            Ok(Ok(out)) => out,
+        };
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(GhError::Failed(said));
+        }
+        Ok(out.stdout)
+    }
+
+    /// Whether `gh` is there and signed in.
+    pub(crate) async fn status(&self) -> GhStatus {
+        match self.run(None, &["auth", "status"]).await {
+            Ok(_) => GhStatus::Ready,
+            Err(GhError::Missing) => GhStatus::Missing,
+            Err(GhError::Failed(_)) => GhStatus::SignedOut,
+            Err(GhError::TimedOut) => GhStatus::Unknown,
+        }
+    }
+
+    /// The newest pull request from `branch` in the repo at `repo` that
+    /// was opened since `since` (Unix ms).
+    pub(crate) async fn find(
+        &self,
+        repo: &Path,
+        branch: &str,
+        since: i64,
+    ) -> Result<Option<GhPr>, GhError> {
+        let out = self
+            .run(
+                Some(repo),
+                &[
+                    "pr",
+                    "list",
+                    "--head",
+                    branch,
+                    "--state",
+                    "all",
+                    "--json",
+                    "number,url,state,baseRefName,title,headRefOid,isCrossRepository,createdAt",
+                ],
+            )
+            .await?;
+        newest(&out, since)
+    }
+
+    /// Pull request `number` of the repo at `repo`, as GitHub has it now.
+    pub(crate) async fn view(&self, repo: &Path, number: u64) -> Result<PrDetails, GhError> {
+        let number = number.to_string();
+        let args = [
+            "pr",
+            "view",
+            number.as_str(),
+            "--json",
+            crate::pr_details::FIELDS,
+        ];
+        let out = self.run(Some(repo), &args).await?;
+        crate::pr_details::parse(&out, now_ms()).map_err(GhError::Failed)
+    }
+
+    /// The login of who is signed in.
+    pub(crate) async fn viewer(&self) -> Result<String, GhError> {
+        let out = self.run(None, &["api", "user", "--jq", ".login"]).await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Runs `gh` with `args` in the repo at `repo` for what it does,
+    /// not for what it prints.
+    pub(crate) async fn act(&self, repo: &Path, args: &[&str]) -> Result<(), GhError> {
+        self.run(Some(repo), args).await.map(drop)
+    }
+
+    /// Opens a pull request from `branch` into `base` in the repo at
+    /// `repo`.
+    pub(crate) async fn create(
+        &self,
+        repo: &Path,
+        branch: &str,
+        title: &str,
+        base: &str,
+        body: &str,
+    ) -> Result<(), GhError> {
+        self.run(
+            Some(repo),
+            &[
+                "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body,
+            ],
+        )
+        .await
+        .map(drop)
+    }
+}
+
+/// A pull request's body: its commits, one to a line.
+pub(crate) fn pr_body(subjects: &[String]) -> String {
+    subjects
+        .iter()
+        .map(|s| format!("- {s}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Why a repo can't be cleaned without losing work, if so.
+/// `outside` counts what a thread's folder holds beside its repos.
+pub(crate) fn blocked_reason(
+    unsaved: usize,
+    extra_commits: bool,
+    outside: usize,
+) -> Option<String> {
+    let files = match unsaved {
+        0 => None,
+        1 => Some("1 uncommitted file".to_string()),
+        n => Some(format!("{n} uncommitted files")),
+    };
+    let commits = extra_commits.then(|| "commits the PR doesn't have".to_string());
+    let outside = match outside {
+        0 => None,
+        1 => Some("1 file outside the repos".to_string()),
+        n => Some(format!("{n} files outside the repos")),
+    };
+    let parts: Vec<String> = [files, commits, outside].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+/// What the thread folder at `path` holds beside `repo`, its last repo,
+/// and the project's copied files: the agent's notes and the like, which
+/// go with the folder.
+fn outside_repos(path: &Path, repo: &str, copied: &[String]) -> usize {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name != repo && name != ".DS_Store" && name != ".claude")
+        .filter(|name| {
+            !copied
+                .iter()
+                .any(|c| c.split('/').next() == Some(name.as_str()))
+        })
+        .count()
+}
+
+/// Whether the pull request that ended at `head` has every commit up to
+/// `sha`. Looks at `origin` when the repo at `src` can't tell yet. Not
+/// being able to tell counts as no.
+fn pr_has(src: &Path, sha: &str, head: &str, number: u64) -> bool {
+    let has = || matches!(worktree::is_ancestor(src, sha, head), Ok(true));
+    if has() {
+        return true;
+    }
+    if let Err(e) = worktree::fetch(src) {
+        log(format!("couldn't fetch in {}: {e}", src.display()));
+    }
+    if has() {
+        return true;
+    }
+    // GitHub may have deleted the merged branch; the pull request's own
+    // ref still has its commits.
+    worktree::fetch_pull_head(src, number).is_ok() && has()
+}
+
+/// What crewd keeps about `gh` while it runs.
+pub(crate) struct Prs {
+    gh: OnceLock<Gh>,
+    status: Mutex<GhStatus>,
+    /// Held for the length of a round, so there is never a second one.
+    round: tokio::sync::Mutex<()>,
+    /// The round under way looks at everything, for a client.
+    full: AtomicBool,
+    /// When each pushed branch without a pull request was last asked
+    /// about, in Unix ms.
+    asked: Mutex<HashMap<(ThreadId, String), i64>>,
+    /// Who is signed in to `gh`, once asked.
+    viewer: OnceLock<String>,
+}
+
+impl Default for Prs {
+    fn default() -> Self {
+        Prs {
+            gh: OnceLock::new(),
+            status: Mutex::new(GhStatus::Unknown),
+            round: tokio::sync::Mutex::new(()),
+            full: AtomicBool::new(false),
+            asked: Mutex::new(HashMap::new()),
+            viewer: OnceLock::new(),
+        }
+    }
+}
+
+/// One repo of a thread that may have a pull request.
+struct Target {
+    thread: ThreadId,
+    /// Empty when the thread's worktree is the repo.
+    repo: String,
+    branch: String,
+    /// The project's own checkout of the repo.
+    src: PathBuf,
+    known: Option<ThreadPr>,
+    /// When the thread was made, in Unix ms.
+    since: i64,
+    has_upstream: bool,
+    /// The branch no longer points at the known pull request's head.
+    head_moved: bool,
+}
+
+/// Whether a thread's repo is due a look at `now`. `asked` is when a
+/// branch without a known pull request was last asked about.
+pub(crate) fn due(
+    known: Option<&ThreadPr>,
+    asked: Option<i64>,
+    has_upstream: bool,
+    head_moved: bool,
+    now: i64,
+) -> bool {
+    // An ask that got no answer counts too: gh failing is no reason to
+    // run it every round.
+    let last = |pr: &ThreadPr| pr.checked_at.max(asked.unwrap_or(0));
+    match known {
+        Some(pr) if pr.state == PrState::Open => now - last(pr) >= OPEN_EVERY_MS,
+        Some(pr) => head_moved && now - last(pr) >= QUIET_EVERY_MS,
+        None => has_upstream && asked.is_none_or(|at| now - at >= QUIET_EVERY_MS),
+    }
+}
+
+/// `found` as the thread's pull request, carrying over what crewd knew
+/// when it is the same one.
+fn merged_with(
+    thread: ThreadId,
+    repo: &str,
+    branch: &str,
+    known: Option<&ThreadPr>,
+    found: GhPr,
+    now: i64,
+) -> ThreadPr {
+    let same = known.filter(|k| k.number == found.number);
+    ThreadPr {
+        thread,
+        repo: repo.to_string(),
+        branch: branch.to_string(),
+        number: found.number,
+        url: found.url,
+        seen_open: found.state == PrState::Open || same.is_some_and(|k| k.seen_open),
+        state: found.state,
+        base: found.base,
+        title: found.title,
+        head_sha: found.head_sha,
+        cleanup: same.and_then(|k| k.cleanup.clone()),
+        checked_at: now,
+    }
+}
+
+/// Whether `file` is one of the `copied` files, or inside one of them.
+fn is_copied(copied: &[String], file: &str) -> bool {
+    copied.iter().any(|c| {
+        let c = c.trim_end_matches('/');
+        file == c
+            || file
+                .strip_prefix(c)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Whether a client would show `a` and `b` differently.
+fn shows_the_same(a: &ThreadPr, b: &ThreadPr) -> bool {
+    let mut b = b.clone();
+    b.checked_at = a.checked_at;
+    *a == b
+}
+
+impl Service {
+    fn prs(&self) -> &Prs {
+        self.pr_state()
+    }
+
+    /// Which `gh` to run and how long a call may take. Before the first
+    /// look, or the defaults stand.
+    pub fn set_gh(&self, bin: Option<PathBuf>, timeout: Option<Duration>) {
+        let _ = self.prs().gh.set(Gh::new(bin, timeout));
+    }
+
+    pub(crate) fn gh(&self) -> &Gh {
+        self.prs().gh.get_or_init(|| Gh::new(None, None))
+    }
+
+    /// Whether `gh` could be used when crewd last looked.
+    pub(crate) fn gh_status(&self) -> GhStatus {
+        *self
+            .prs()
+            .status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks at `gh` again and tells clients if that changed.
+    async fn refresh_gh_status(&self) -> GhStatus {
+        let status = self.gh().status().await;
+        let changed = {
+            let mut known = self
+                .prs()
+                .status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *known, status) != status
+        };
+        if changed {
+            let mut db = self.db();
+            self.publish_global(&mut db, ServerMsg::GhStatusChanged { status });
+        }
+        status
+    }
+
+    /// Looks at what is due every [`TICK`].
+    pub fn watch_prs(&self) -> JoinHandle<()> {
+        let svc = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(TICK);
+            loop {
+                tick.tick().await;
+                svc.check_prs(false).await;
+            }
+        })
+    }
+
+    /// One round over every thread that may have a pull request: asks
+    /// `gh`, saves what changed and tells clients, then cleans up after
+    /// the merges that wait for it. `all` looks at each whatever the
+    /// spacing, and at `gh` itself again. There is never a
+    /// second round at once: the timer's skips its turn, and a client's
+    /// waits, then runs its own unless the one it waited for was a
+    /// client's too.
+    pub(crate) async fn check_prs(&self, all: bool) {
+        let prs = self.prs();
+        let _round = match prs.round.try_lock() {
+            Ok(round) => round,
+            Err(_) if !all => return,
+            Err(_) => {
+                let full = prs.full.load(Ordering::SeqCst);
+                let round = prs.round.lock().await;
+                if full {
+                    return;
+                }
+                round
+            }
+        };
+        prs.full.store(all, Ordering::SeqCst);
+        self.round(all).await;
+        prs.full.store(false, Ordering::SeqCst);
+    }
+
+    async fn round(&self, all: bool) {
+        // `gh` is only run for a client that asks, or once there is
+        // something to ask it.
+        let mut status = if all {
+            self.refresh_gh_status().await
+        } else {
+            self.gh_status()
+        };
+        let svc = self.clone();
+        let targets = match blocking(move || svc.pr_targets()).await {
+            Ok(targets) => targets,
+            Err(e) => {
+                log(format!("couldn't list threads for pull requests: {e}"));
+                return;
+            }
+        };
+        let now = now_ms();
+        let watched: HashSet<(ThreadId, String)> =
+            targets.iter().map(|t| (t.thread, t.repo.clone())).collect();
+        for target in targets {
+            let key = (target.thread, target.repo.clone());
+            let asked = self.asked().get(&key).copied();
+            let wanted = if all {
+                // A merged one only changes with its branch. A closed one
+                // can be opened again, or followed by another.
+                match &target.known {
+                    Some(pr) if pr.state == PrState::Merged => target.head_moved,
+                    Some(_) => true,
+                    None => target.has_upstream,
+                }
+            } else {
+                due(
+                    target.known.as_ref(),
+                    asked,
+                    target.has_upstream,
+                    target.head_moved,
+                    now,
+                )
+            };
+            if !wanted {
+                continue;
+            }
+            if status == GhStatus::Unknown {
+                status = self.refresh_gh_status().await;
+            }
+            if status != GhStatus::Ready {
+                break;
+            }
+            self.asked().insert(key.clone(), now);
+            let found = self
+                .gh()
+                .find(&target.src, &target.branch, target.since)
+                .await;
+            let found = match found {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                // The next branch would wait as long for nothing.
+                Err(e @ (GhError::TimedOut | GhError::Missing)) => {
+                    log(format!("couldn't ask gh about {}: {e}", target.branch));
+                    break;
+                }
+                Err(e) => {
+                    log(format!("couldn't ask gh about {}: {e}", target.branch));
+                    continue;
+                }
+            };
+            self.asked().remove(&key);
+            let pr = merged_with(
+                target.thread,
+                &target.repo,
+                &target.branch,
+                target.known.as_ref(),
+                found,
+                now,
+            );
+            self.save_pr(&pr, target.known.as_ref());
+        }
+        self.clean_up_merged(&watched).await;
+    }
+
+    /// Answers `PrDetails`: what GitHub says of the thread's pull request
+    /// in `repo` now.
+    pub(crate) async fn pr_details(&self, thread: ThreadId, repo: String) -> Reply {
+        let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        let mut details = self
+            .gh()
+            .view(&src, pr.number)
+            .await
+            .map_err(|e| e.to_string())?;
+        details.viewer = self.gh_viewer().await;
+        json(details)
+    }
+
+    /// Who is signed in to `gh`, asked once. Empty when it can't tell.
+    async fn gh_viewer(&self) -> String {
+        if let Some(known) = self.pr_state().viewer.get() {
+            return known.clone();
+        }
+        match self.gh().viewer().await {
+            Ok(login) if !login.is_empty() => self.pr_state().viewer.get_or_init(|| login).clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// The thread's pull request in `repo` and the project's checkout
+    /// of that repo, with `gh` ready to be used.
+    async fn pr_for_gh(&self, thread: ThreadId, repo: &str) -> Result<(ThreadPr, PathBuf), String> {
+        let (pr, root) = {
+            let db = self.db();
+            let pr = db
+                .store
+                .thread_prs()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|pr| pr.thread == thread && pr.repo == repo)
+                .ok_or("This thread has no pull request.")?;
+            let project = db
+                .store
+                .project_of_thread(thread)
+                .map_err(|e| e.to_string())?;
+            (pr, project.root)
+        };
+        if self.refresh_gh_status().await != GhStatus::Ready {
+            return Err("GitHub's gh isn't ready.".into());
+        }
+        let src = match repo {
+            "" => root,
+            repo => root.join(repo),
+        };
+        Ok((pr, src))
+    }
+
+    /// Answers `PrAct`: does `action` to the thread's pull request in
+    /// `repo` on GitHub.
+    pub(crate) async fn pr_act(&self, thread: ThreadId, repo: String, action: PrAction) -> Reply {
+        let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        let number = pr.number.to_string();
+        let n = number.as_str();
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let call = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        match &action {
+            PrAction::Merge { method, auto, head } => {
+                let how = match method {
+                    MergeMethod::Squash => "--squash",
+                    MergeMethod::Merge => "--merge",
+                    MergeMethod::Rebase => "--rebase",
+                };
+                let mut args = vec!["pr", "merge", n, how];
+                if *auto {
+                    args.push("--auto");
+                }
+                // Only what was looked at: not a push that came since.
+                if !head.is_empty() {
+                    args.extend(["--match-head-commit", head.as_str()]);
+                }
+                calls.push(call(&args));
+            }
+            PrAction::UpdateBranch { rebase } => {
+                let mut args = vec!["pr", "update-branch", n];
+                if *rebase {
+                    args.push("--rebase");
+                }
+                calls.push(call(&args));
+            }
+            PrAction::Ready => calls.push(call(&["pr", "ready", n])),
+            PrAction::Draft => calls.push(call(&["pr", "ready", n, "--undo"])),
+            PrAction::Review { verdict, body } => {
+                let body = body.trim();
+                let how = match verdict {
+                    ReviewVerdict::Approve => "--approve",
+                    ReviewVerdict::RequestChanges => "--request-changes",
+                    ReviewVerdict::Comment => "--comment",
+                };
+                if body.is_empty() && *verdict != ReviewVerdict::Approve {
+                    return Err("Write what you have to say first.".into());
+                }
+                let mut args = vec!["pr", "review", n, how];
+                if !body.is_empty() {
+                    args.extend(["--body", body]);
+                }
+                calls.push(call(&args));
+            }
+            PrAction::Comment { body } => {
+                let body = body.trim();
+                if body.is_empty() {
+                    return Err("Write what you have to say first.".into());
+                }
+                calls.push(call(&["pr", "comment", n, "--body", body]));
+            }
+            PrAction::RerunFailed => {
+                let details = self
+                    .gh()
+                    .view(&src, pr.number)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let runs = crate::pr_details::failed_runs(&details);
+                if runs.is_empty() {
+                    return Err("No failed check to run again.".into());
+                }
+                for id in &runs {
+                    calls.push(call(&["run", "rerun", id.as_str(), "--failed"]));
+                }
+            }
+        }
+        for args in &calls {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.gh()
+                .act(&src, &args)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // A merge shows, and is cleaned up after, without waiting for
+        // the next look.
+        if matches!(
+            action,
+            PrAction::Merge { .. } | PrAction::Ready | PrAction::Draft
+        ) {
+            let svc = self.clone();
+            tokio::spawn(async move { svc.check_prs(true).await });
+        }
+        Ok(serde_json::Value::Null)
+    }
+
+    /// Answers `OpenPr`.
+    pub(crate) async fn open_pr(
+        &self,
+        thread: ThreadId,
+        title: String,
+        base: String,
+        repos: Option<Vec<String>>,
+    ) -> Reply {
+        let (title, base) = (title.trim().to_string(), base.trim().to_string());
+        if title.is_empty() {
+            return Err("Write a title.".into());
+        }
+        if base.is_empty() {
+            return Err("Pick a branch to merge into.".into());
+        }
+        let status = match self.gh_status() {
+            GhStatus::Unknown => self.refresh_gh_status().await,
+            status => status,
+        };
+        if status != GhStatus::Ready {
+            return Err("GitHub's gh isn't ready.".into());
+        }
+        let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
+        let result = self
+            .open_pr_claimed(thread, &project, &work, &title, &base, repos)
+            .await;
+        self.after_change(thread, &project, &work);
+        self.thread_overview_stale(thread);
+        json(result?)
+    }
+
+    async fn open_pr_claimed(
+        &self,
+        thread: ThreadId,
+        project: &StoredProject,
+        work: &Work,
+        title: &str,
+        base: &str,
+        repos: Option<Vec<String>>,
+    ) -> Result<Vec<ThreadPr>, String> {
+        let Work::Copy(wt) = work else {
+            return Err("This thread has no worktree.".into());
+        };
+        let known = self
+            .db()
+            .store
+            .thread_prs_of(thread)
+            .map_err(|e| e.to_string())?;
+        let has_open = |repo: &str| {
+            known
+                .iter()
+                .any(|pr| pr.repo == repo && pr.state == PrState::Open)
+        };
+        // Each repo's worktree, the project's checkout of it, and the
+        // commit its branch started from.
+        let all: Vec<(String, PathBuf, PathBuf, String)> = if wt.repos.is_empty() {
+            vec![(
+                String::new(),
+                wt.path.clone(),
+                project.root.clone(),
+                wt.base.clone(),
+            )]
+        } else {
+            wt.repos
+                .iter()
+                .map(|r| {
+                    (
+                        r.repo.clone(),
+                        wt.path.join(&r.repo),
+                        project.root.join(&r.repo),
+                        r.base.clone(),
+                    )
+                })
+                .collect()
+        };
+        if let Some(asked) = &repos
+            && let Some(unknown) = asked.iter().find(|a| !all.iter().any(|(r, ..)| r == *a))
+        {
+            return Err(format!("{unknown} isn't a repo of this thread."));
+        }
+        let branch = wt.branch.clone();
+        let mut opened = Vec::new();
+        for (repo, dir, src, from) in all {
+            let has_work = {
+                let (dir, src, branch, from) =
+                    (dir.clone(), src.clone(), branch.clone(), from.clone());
+                blocking(move || {
+                    Ok::<_, worktree::WorktreeError>(
+                        !worktree::unsaved_files(&dir)?.is_empty()
+                            || worktree::has_commits_beyond(&src, &branch, &from)?,
+                    )
+                })
+                .await?
+            };
+            let wanted = match &repos {
+                Some(asked) => asked.contains(&repo),
+                None => has_work,
+            };
+            // A repo with nothing to push is left out, and so is one
+            // whose pull request is still open.
+            if !wanted || !has_work || has_open(&repo) {
+                continue;
+            }
+            let named = Some(repo.clone()).filter(|r| !r.is_empty());
+            self.commit_claimed(thread, project, work, named, title.to_string())
+                .await?;
+            let subjects = {
+                let (dir, branch) = (dir.clone(), branch.clone());
+                blocking(move || {
+                    worktree::push_upstream(&dir, &branch)?;
+                    worktree::commit_subjects(&dir, &from)
+                })
+                .await?
+            };
+            self.gh()
+                .create(&src, &branch, title, base, &pr_body(&subjects))
+                .await
+                .map_err(|e| e.to_string())?;
+            let found = self
+                .gh()
+                .find(&src, &branch, 0)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("The PR was opened, but gh doesn't list it yet.")?;
+            let before = known.iter().find(|pr| pr.repo == repo);
+            let pr = merged_with(thread, &repo, &branch, before, found, now_ms());
+            self.save_pr(&pr, before);
+            opened.push(pr);
+        }
+        if opened.is_empty() {
+            let asked = |repo: &str| repos.as_ref().is_none_or(|r| r.iter().any(|a| a == repo));
+            let open = known
+                .iter()
+                .any(|pr| pr.state == PrState::Open && asked(&pr.repo));
+            return Err(match open {
+                true => "This thread already has an open PR.".into(),
+                false => "Nothing to open a PR for.".into(),
+            });
+        }
+        Ok(opened)
+    }
+
+    /// Cleans one repo of a thread whose pull request is merged: its
+    /// worktree, its branch and what is remembered of the branch on
+    /// `origin`. `force` skips the checks for work that would be lost.
+    /// Returns what blocked it, if anything did.
+    pub(crate) async fn clean_up_repo(
+        &self,
+        pr: &ThreadPr,
+        force: bool,
+    ) -> Result<Option<String>, String> {
+        let (project, work) = self.claim_work(pr.thread, |name| format!("Stop {name} first."))?;
+        let result = self.clean_up_held(pr, &project, &work, force).await;
+        self.after_change(pr.thread, &project, &work);
+        self.thread_overview_stale(pr.thread);
+        result
+    }
+
+    /// [`Service::clean_up_repo`] for a thread the caller holds.
+    async fn clean_up_held(
+        &self,
+        pr: &ThreadPr,
+        project: &StoredProject,
+        work: &Work,
+        force: bool,
+    ) -> Result<Option<String>, String> {
+        let src = match pr.repo.as_str() {
+            "" => project.root.clone(),
+            repo => project.root.join(repo),
+        };
+        // The thread's worktree of this repo, while it is still on the
+        // pull request's branch.
+        let held = match work {
+            Work::Copy(wt) if wt.branch == pr.branch => {
+                let has_repo = match wt.repos.is_empty() {
+                    true => pr.repo.is_empty(),
+                    false => wt.repos.iter().any(|r| r.repo == pr.repo),
+                };
+                has_repo.then_some(wt)
+            }
+            _ => None,
+        };
+        if !force {
+            let dir = held.map(|wt| wt.path.join(&pr.repo));
+            let copied = copied_in(&project.copy_files, &pr.repo);
+            // The last repo of a folder takes the folder with it.
+            let folder = held
+                .filter(|wt| wt.repos.iter().all(|r| r.repo == pr.repo) && !wt.repos.is_empty())
+                .map(|wt| (wt.path.clone(), pr.repo.clone(), project.copy_files.clone()));
+            let (src, branch, head, number) = (
+                src.clone(),
+                pr.branch.clone(),
+                pr.head_sha.clone(),
+                pr.number,
+            );
+            let reason = blocking(move || {
+                let dir = dir.filter(|d| d.exists());
+                let unsaved = match &dir {
+                    Some(dir) => worktree::unsaved_files(dir)?
+                        .into_iter()
+                        .filter(|f| !is_copied(&copied, f))
+                        .count(),
+                    None => 0,
+                };
+                // The branch, and where the worktree stands if it left
+                // the branch: commits made there go with it.
+                let mut tips: Vec<String> =
+                    worktree::branch_sha(&src, &branch)?.into_iter().collect();
+                if let Some(at) = dir.as_ref().and_then(|d| worktree::head_sha(d).ok())
+                    && !tips.contains(&at)
+                {
+                    tips.push(at);
+                }
+                let extra = tips
+                    .iter()
+                    .any(|sha| *sha != head && !pr_has(&src, sha, &head, number));
+                let outside = folder.map_or(0, |(path, repo, copied)| {
+                    outside_repos(&path, &repo, &copied)
+                });
+                Ok::<_, worktree::WorktreeError>(blocked_reason(unsaved, extra, outside))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if reason.is_some() {
+                return Ok(reason);
+            }
+        }
+        match held {
+            Some(wt) if wt.repos.is_empty() => {
+                self.discard_claimed(pr.thread, wt.clone(), true).await?;
+            }
+            Some(wt) => {
+                let repos = Some(vec![pr.repo.clone()]);
+                self.discard_repos(pr.thread, project, wt, repos, true)
+                    .await?;
+            }
+            None => {}
+        }
+        let branch = pr.branch.clone();
+        blocking(move || worktree::delete_branch_and_tracking(&src, &branch))
+            .await
+            .map_err(|e| e.to_string())?;
+        // The note comes first: the app settles the thread when it
+        // hears of the cleanup, and anything newer would unsettle it.
+        let body = format!(
+            "PR #{} merged into {} · worktree and branch removed",
+            pr.number, pr.base
+        );
+        {
+            let mut db = self.db();
+            if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
+                log(format!(
+                    "couldn't tell thread {} of its cleanup: {e}",
+                    pr.thread
+                ));
+            }
+        }
+        let done = ThreadPr {
+            cleanup: Some(Cleanup::Done { at: now_ms() }),
+            ..pr.clone()
+        };
+        self.save_pr(&done, Some(pr));
+        Ok(None)
+    }
+
+    /// Answers `CleanUp`: every merged, not yet cleaned repo of the
+    /// thread.
+    pub(crate) async fn clean_up(&self, thread: ThreadId, force: bool) -> Reply {
+        let merged: Vec<ThreadPr> = self
+            .db()
+            .store
+            .thread_prs_of(thread)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|pr| pr.state == PrState::Merged)
+            .filter(|pr| !matches!(pr.cleanup, Some(Cleanup::Done { .. })))
+            .collect();
+        if merged.is_empty() {
+            return Err("This thread has no merged PR.".into());
+        }
+        let mut blocked = Vec::new();
+        for pr in merged {
+            let Some(reason) = self.clean_up_repo(&pr, force).await? else {
+                continue;
+            };
+            let skipped = ThreadPr {
+                cleanup: Some(Cleanup::Skipped {
+                    reason: reason.clone(),
+                }),
+                ..pr.clone()
+            };
+            self.save_pr(&skipped, Some(&pr));
+            blocked.push(match pr.repo.as_str() {
+                "" => reason,
+                repo => format!("{repo}: {reason}"),
+            });
+        }
+        json(CleanUpAnswer {
+            blocked: (!blocked.is_empty()).then(|| blocked.join("; ")),
+        })
+    }
+
+    /// Cleans up after every merge crewd watched happen that still
+    /// waits, among `watched`, unless that is turned off. One whose
+    /// thread is busy waits for the next round; one that would lose work
+    /// is left for the user.
+    async fn clean_up_merged(&self, watched: &HashSet<(ThreadId, String)>) {
+        let waiting: Vec<ThreadPr> = {
+            let db = self.db();
+            // Not knowing the setting is not a yes.
+            if !db.store.auto_cleanup().unwrap_or(false) {
+                return;
+            }
+            match db.store.thread_prs() {
+                Ok(prs) => prs,
+                Err(e) => {
+                    log(format!("couldn't list pull requests: {e}"));
+                    return;
+                }
+            }
+        };
+        let waiting = waiting
+            .into_iter()
+            .filter(|pr| pr.state == PrState::Merged && pr.seen_open && pr.cleanup.is_none())
+            .filter(|pr| watched.contains(&(pr.thread, pr.repo.clone())));
+        for pr in waiting {
+            let Ok((project, work)) =
+                self.claim_work(pr.thread, |name| format!("Stop {name} first."))
+            else {
+                continue;
+            };
+            let result = self.clean_up_held(&pr, &project, &work, false).await;
+            self.after_change(pr.thread, &project, &work);
+            self.thread_overview_stale(pr.thread);
+            let reason = match result {
+                Ok(None) => continue,
+                Ok(Some(reason)) => reason,
+                Err(e) => {
+                    log(format!("couldn't clean up PR #{}: {e}", pr.number));
+                    e
+                }
+            };
+            let skipped = ThreadPr {
+                cleanup: Some(Cleanup::Skipped { reason }),
+                ..pr.clone()
+            };
+            self.save_pr(&skipped, Some(&pr));
+        }
+    }
+
+    fn asked(&self) -> std::sync::MutexGuard<'_, HashMap<(ThreadId, String), i64>> {
+        self.prs()
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Saves `pr`, and tells clients unless it shows as `known` did.
+    pub(crate) fn save_pr(&self, pr: &ThreadPr, known: Option<&ThreadPr>) {
+        let mut db = self.db();
+        if let Err(e) = db.store.upsert_thread_pr(pr) {
+            log(format!("couldn't save pull request #{}: {e}", pr.number));
+            return;
+        }
+        if !known.is_some_and(|k| shows_the_same(k, pr)) {
+            self.publish_global(
+                &mut db,
+                ServerMsg::ThreadPrChanged {
+                    pr: Box::new(pr.clone()),
+                },
+            );
+        }
+    }
+
+    /// Every repo of a thread that may have a pull request: those of
+    /// threads with a worktree, and those whose known pull request is
+    /// still open, or merged and not cleaned up, with the worktree gone.
+    fn pr_targets(&self) -> Result<Vec<Target>, String> {
+        let (projects, threads, mut known) = {
+            let db = self.db();
+            // Not the removed ones: those are left as they are.
+            let projects = db.store.projects().map_err(|e| e.to_string())?;
+            let mut threads = Vec::new();
+            for p in &projects {
+                if p.work_mode == WorkMode::InPlace {
+                    continue;
+                }
+                for t in db.store.project_threads(p.id).map_err(|e| e.to_string())? {
+                    threads.push((p.root.clone(), t));
+                }
+            }
+            let known: HashMap<(ThreadId, String), ThreadPr> = db
+                .store
+                .thread_prs()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|pr| ((pr.thread, pr.repo.clone()), pr))
+                .collect();
+            (projects, threads, known)
+        };
+        drop(projects);
+        let mut targets = Vec::new();
+        for (root, thread) in threads {
+            let repos: Vec<String> = match &thread.worktree {
+                Some(wt) if wt.repos.is_empty() => vec![String::new()],
+                Some(wt) => wt.repos.iter().map(|r| r.repo.clone()).collect(),
+                None => Vec::new(),
+            };
+            let mut of_thread: Vec<(String, String)> = repos
+                .into_iter()
+                .filter_map(|repo| Some((repo, thread.worktree.as_ref()?.branch.clone())))
+                .collect();
+            // Pull requests still to follow, with the worktree gone.
+            let left: Vec<(String, String)> = known
+                .values()
+                .filter(|pr| pr.thread == thread.id)
+                .filter(|pr| !of_thread.iter().any(|(repo, _)| *repo == pr.repo))
+                .filter(|pr| match pr.state {
+                    PrState::Open => true,
+                    PrState::Merged => {
+                        !matches!(pr.cleanup, Some(crew_core::store::Cleanup::Done { .. }))
+                    }
+                    PrState::Closed => false,
+                })
+                .map(|pr| (pr.repo.clone(), pr.branch.clone()))
+                .collect();
+            of_thread.extend(left);
+            for (repo, branch) in of_thread {
+                let src = if repo.is_empty() {
+                    root.clone()
+                } else {
+                    root.join(&repo)
+                };
+                if !src.join(".git").exists() {
+                    continue;
+                }
+                let known = known.remove(&(thread.id, repo.clone()));
+                let sha = worktree::branch_sha(&src, &branch).ok().flatten();
+                let head_moved = known
+                    .as_ref()
+                    .is_some_and(|pr| sha.as_deref().is_some_and(|sha| sha != pr.head_sha));
+                targets.push(Target {
+                    thread: thread.id,
+                    since: thread.created_at,
+                    has_upstream: sha.is_some() && worktree::has_upstream(&src, &branch),
+                    repo,
+                    branch,
+                    src,
+                    known,
+                    head_moved,
+                });
+            }
+        }
+        Ok(targets)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr(state: PrState, checked_at: i64) -> ThreadPr {
+        ThreadPr {
+            thread: ThreadId::new(),
+            repo: String::new(),
+            branch: "crew/t".into(),
+            number: 7,
+            url: String::new(),
+            state,
+            base: "main".into(),
+            title: String::new(),
+            head_sha: "abc".into(),
+            seen_open: true,
+            cleanup: None,
+            checked_at,
+        }
+    }
+
+    #[test]
+    fn due_follows_the_spacing() {
+        let open = pr(PrState::Open, 0);
+        assert!(!due(Some(&open), None, true, false, 119_999));
+        assert!(due(Some(&open), None, true, false, 120_000));
+        // A pushed branch without a pull request.
+        assert!(due(None, None, true, false, 0), "never asked");
+        assert!(!due(None, Some(0), true, false, 299_999));
+        assert!(due(None, Some(0), true, false, 300_000));
+        assert!(!due(None, None, false, false, 900_000), "not pushed");
+        // Asked and not answered: it waits its turn again all the same.
+        assert!(!due(Some(&open), Some(100_000), true, false, 150_000));
+        assert!(due(Some(&open), Some(100_000), true, false, 220_000));
+        let moved = pr(PrState::Merged, 0);
+        assert!(!due(Some(&moved), Some(250_000), true, true, 300_000));
+        // Merged or closed: only once the branch moved.
+        for state in [PrState::Merged, PrState::Closed] {
+            let done = pr(state, 0);
+            assert!(!due(Some(&done), None, true, false, 900_000));
+            assert!(!due(Some(&done), None, true, true, 299_999));
+            assert!(due(Some(&done), None, true, true, 300_000));
+        }
+    }
+
+    #[test]
+    fn the_newest_pull_request_wins() {
+        let json = br#"[
+            {"number":3,"url":"u3","state":"CLOSED","baseRefName":"main","title":"a","headRefOid":"x"},
+            {"number":9,"url":"u9","state":"MERGED","baseRefName":"development","title":"b","headRefOid":"y"}
+        ]"#;
+        let found = newest(json, 0).unwrap().unwrap();
+        assert_eq!(found.number, 9);
+        assert_eq!(found.state, PrState::Merged);
+        assert_eq!(found.base, "development");
+        assert_eq!(found.head_sha, "y");
+        assert_eq!(newest(b"[]", 0).unwrap(), None);
+    }
+
+    #[test]
+    fn pr_body_lists_commits() {
+        assert_eq!(pr_body(&["one".into(), "two".into()]), "- one\n- two");
+        assert_eq!(pr_body(&[]), "");
+    }
+
+    #[test]
+    fn blocked_reason_words() {
+        assert_eq!(blocked_reason(0, false, 0), None);
+        assert_eq!(
+            blocked_reason(1, false, 0).as_deref(),
+            Some("1 uncommitted file")
+        );
+        assert_eq!(
+            blocked_reason(0, true, 0).as_deref(),
+            Some("commits the PR doesn't have")
+        );
+        assert_eq!(
+            blocked_reason(2, true, 0).as_deref(),
+            Some("2 uncommitted files and commits the PR doesn't have")
+        );
+    }
+
+    #[test]
+    fn a_new_number_starts_over() {
+        let mut known = pr(PrState::Merged, 0);
+        known.cleanup = Some(crew_core::store::Cleanup::Skipped { reason: "x".into() });
+        let found = |number, state| GhPr {
+            number,
+            url: String::new(),
+            state,
+            base: "main".into(),
+            title: String::new(),
+            head_sha: "abc".into(),
+        };
+        let same = merged_with(
+            known.thread,
+            "",
+            "crew/t",
+            Some(&known),
+            found(7, PrState::Merged),
+            5,
+        );
+        assert!(same.seen_open, "it was seen open before");
+        assert_eq!(same.cleanup, known.cleanup);
+        let next = merged_with(
+            known.thread,
+            "",
+            "crew/t",
+            Some(&known),
+            found(8, PrState::Merged),
+            5,
+        );
+        assert!(!next.seen_open);
+        assert_eq!(next.cleanup, None);
+    }
+}

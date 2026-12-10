@@ -740,6 +740,10 @@ async fn watch(
             | ServerMsg::JobChanged { .. }
             | ServerMsg::JobRemoved { .. }
             | ServerMsg::TitleSettingsChanged { .. }
+            | ServerMsg::ThreadPrChanged { .. }
+            | ServerMsg::PrSettingsChanged { .. }
+            | ServerMsg::ControlChanged { .. }
+            | ServerMsg::GhStatusChanged { .. }
             | ServerMsg::TerminalSessionChanged { .. }
             | ServerMsg::TerminalEvent { .. }
             | ServerMsg::TerminalSessionRemoved { .. }

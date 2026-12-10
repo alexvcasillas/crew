@@ -170,6 +170,8 @@ struct Inner {
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     /// The skills a Claude Code run's init line listed, by project.
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
+    /// What crewd keeps about pull requests and `gh`.
+    prs: crate::prs::Prs,
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
     /// The time scheduled jobs go by. Tests set it.
@@ -208,6 +210,9 @@ pub struct CliBins {
     /// For tests only: never generate thread titles.
     pub no_title_runs: bool,
 }
+
+/// What Crew's MCP server is told while controlling Crew is off.
+pub const CONTROL_OFF: &str = "Controlling Crew through MCP is turned off. Turn it on in Crew: Settings › General › AI control.";
 
 impl Service {
     /// Wraps an open store. `bins` overrides the agent CLIs.
@@ -282,6 +287,7 @@ impl Service {
             claude_home: OnceLock::new(),
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
+            prs: crate::prs::Prs::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
         }))
@@ -416,6 +422,10 @@ impl Service {
         )
     }
 
+    pub(crate) fn pr_state(&self) -> &crate::prs::Prs {
+        &self.0.prs
+    }
+
     /// Makes each change count take `delay` longer, for tests.
     pub fn set_count_delay(&self, delay: Duration) {
         let ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
@@ -530,6 +540,23 @@ impl Service {
         self.refuse_removed(&req)?;
         match req {
             Request::ThreadDiff { thread } => self.thread_changes(thread).await,
+            Request::CheckPrs => {
+                self.check_prs(true).await;
+                Ok(serde_json::Value::Null)
+            }
+            Request::OpenPr {
+                thread,
+                title,
+                base,
+                repos,
+            } => self.open_pr(thread, title, base, repos).await,
+            Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
+            Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
+            Request::PrAct {
+                thread,
+                repo,
+                action,
+            } => self.pr_act(thread, repo, action).await,
             Request::Commit {
                 thread,
                 repo,
@@ -748,6 +775,30 @@ impl Service {
                     .set_title_settings(&titles)
                     .map_err(|e| e.to_string())?;
                 self.publish_global(&mut db, ServerMsg::TitleSettingsChanged { titles });
+                Ok(serde_json::Value::Null)
+            }
+            Request::CheckPrs => unreachable!("handled in `handle`"),
+            Request::OpenPr { .. } => unreachable!("handled in `handle`"),
+            Request::CleanUp { .. } => unreachable!("handled in `handle`"),
+            Request::PrDetails { .. } => unreachable!("handled in `handle`"),
+            Request::PrAct { .. } => unreachable!("handled in `handle`"),
+            Request::SetControl { on } => {
+                let mut db = self.db();
+                db.store.set_control(on).map_err(|e| e.to_string())?;
+                self.publish_global(&mut db, ServerMsg::ControlChanged { on });
+                Ok(serde_json::Value::Null)
+            }
+            // Not knowing the setting is not a yes.
+            Request::ControlHello => match self.db().store.control() {
+                Ok(true) => Ok(serde_json::Value::Null),
+                _ => Err(CONTROL_OFF.into()),
+            },
+            Request::SetPrSettings { settings } => {
+                let mut db = self.db();
+                db.store
+                    .set_auto_cleanup(settings.auto_cleanup)
+                    .map_err(|e| e.to_string())?;
+                self.publish_global(&mut db, ServerMsg::PrSettingsChanged { settings });
                 Ok(serde_json::Value::Null)
             }
             Request::RunHistory { before, limit } => json(
@@ -1505,6 +1556,14 @@ impl Service {
             limits: db.store.limits()?,
             titles: db.store.title_settings()?,
             jobs,
+            pulls: Box::new(crew_proto::PrSnapshot {
+                prs: db.store.thread_prs()?,
+                pr_settings: crew_proto::PrSettings {
+                    auto_cleanup: db.store.auto_cleanup()?,
+                },
+                gh: self.gh_status(),
+                control: db.store.control()?,
+            }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,
                 job_notes,

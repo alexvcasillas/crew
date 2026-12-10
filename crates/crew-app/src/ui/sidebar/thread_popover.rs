@@ -11,7 +11,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::channel_view::CardStatus;
-use super::super::common::{ago, elapsed, now_ms, runtime_chip};
+use super::super::common::{
+    ago, elapsed, now_ms, pr_chip, pr_chip_id, pr_label, pr_state_word, runtime_chip,
+};
 use super::super::workspace::{Place, Workspace};
 use super::threads::{plural, span, wants};
 use crate::theme::color;
@@ -163,7 +165,11 @@ impl Workspace {
             .max(summary.map_or(0, |s| s.last_activity_at));
         let reviewable = stored.worktree.is_some() && files > 0;
         let x = self.sidebar_width() + ui_px(8.);
-        let kv = |key: &'static str, id: &'static str, label: String, value: AnyElement| {
+        let described = |key: &'static str,
+                         id: &'static str,
+                         label: String,
+                         description: Option<String>,
+                         value: AnyElement| {
             div()
                 .flex()
                 .gap(ui_px(12.))
@@ -185,10 +191,15 @@ impl Workspace {
                         .min_w_0()
                         .text_color(color("text-primary"))
                         .aria_label(label)
+                        .when_some(description, |el, d| el.aria_description(d))
                         .child(value)
                         .test_support(),
                 )
         };
+        let kv = |key: &'static str, id: &'static str, label: String, value: AnyElement| {
+            described(key, id, label, None, value)
+        };
+        let prs = state.thread_prs(thread);
         let place = format!("{} · #{}", project.name, channel.name);
         let branch = stored.worktree.as_ref().map(|w| w.branch.clone());
         let pop = div()
@@ -255,6 +266,27 @@ impl Workspace {
                                 .into_any_element(),
                         )
                     }))
+                    .when(!prs.is_empty(), |list| {
+                        let join = |words: Vec<String>| words.join(", ");
+                        list.child(described(
+                            "PR",
+                            "thread-popover-pr",
+                            join(prs.iter().map(pr_label).collect()),
+                            Some(join(
+                                prs.iter()
+                                    .map(|pr| pr_state_word(pr.state).to_string())
+                                    .collect(),
+                            )),
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(ui_px(6.))
+                                .children(prs.iter().map(|pr| {
+                                    pr_chip(pr_chip_id("thread-popover-pr-chip", pr), pr)
+                                }))
+                                .into_any_element(),
+                        ))
+                    })
                     .child(kv(
                         "Changes",
                         "thread-popover-changes",

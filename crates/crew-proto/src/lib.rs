@@ -10,12 +10,13 @@ use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
+pub use crew_core::store::{
+    Cleanup, Limits, PrState, RuntimeUsage, ThreadPr, TitleMode, TitleModel, TitleSettings,
+    TitleSource,
+};
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
     StoredProject, StoredRun, StoredThread,
-};
-pub use crew_core::store::{
-    Limits, RuntimeUsage, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 pub use crew_core::worktree::{Diff, FileChange, RootInfo};
 use serde::de::DeserializeOwned;
@@ -151,6 +152,63 @@ pub enum Request {
     /// client gets a [`ServerMsg::TitleSettingsChanged`].
     SetTitleSettings {
         titles: TitleSettings,
+    },
+    /// Checks every thread's pull request now, however lately it was
+    /// checked. Answered with null once the round is done.
+    CheckPrs,
+    /// Commits what is uncommitted, pushes the thread's branch and opens
+    /// a pull request into `base`, per repo in `repos` (those with
+    /// changes or commits if `None`). Answered with the `Vec<ThreadPr>`.
+    /// Refused while a run in the thread is live.
+    OpenPr {
+        thread: ThreadId,
+        title: String,
+        base: String,
+        #[serde(default)]
+        repos: Option<Vec<String>>,
+    },
+    /// Removes what a thread with a merged pull request left on disk:
+    /// its worktree, its branch and what is remembered of the branch on
+    /// the remote. Without `force`, nothing is removed where work would
+    /// be lost. Answered with a [`CleanUpAnswer`]. Refused while a run in
+    /// the thread is live.
+    CleanUp {
+        thread: ThreadId,
+        #[serde(default)]
+        force: bool,
+    },
+    /// What GitHub tells about a thread's pull request right now, read
+    /// with `gh`. `repo` is empty when the thread's worktree is the repo.
+    /// Answered with a [`PrDetails`]. Refused when the thread has no
+    /// pull request there, or `gh` can't be used.
+    PrDetails {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+    },
+    /// Does something to a thread's pull request on GitHub, as the
+    /// person signed in to `gh`. Answered with null. Refused when the
+    /// thread has no pull request there, `gh` can't be used, or GitHub
+    /// says no; then the error is what GitHub said.
+    PrAct {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+        action: PrAction,
+    },
+    /// Lets AI tools control Crew through its MCP server, or stops
+    /// that. Off unless turned on. Answered with null; every client gets
+    /// a [`ServerMsg::ControlChanged`].
+    SetControl {
+        on: bool,
+    },
+    /// What Crew's MCP server sends first on each connection it makes to
+    /// control Crew. Answered with null, or refused while that is off.
+    ControlHello,
+    /// Saves the pull request settings. Answered with null; every client
+    /// gets a [`ServerMsg::PrSettingsChanged`].
+    SetPrSettings {
+        settings: PrSettings,
     },
     /// Ended runs that started (any final status), newest first. `before`
     /// is an inclusive `ended_at` in Unix ms, so a page repeats the runs
@@ -573,6 +631,10 @@ pub struct ThreadChanges {
     /// Files the thread's runs changed outside any repo. Git can't show
     /// or undo them.
     pub outside_git: Vec<OutsideFile>,
+    /// What the thread's branch holds since it was made: the files of
+    /// its commits, paths as in `files`. Not what `files` lists: those
+    /// aren't committed yet.
+    pub committed: Vec<FileChange>,
 }
 
 /// One repo's part of [`ThreadChanges`].
@@ -802,6 +864,252 @@ pub enum WorktreeState {
     },
 }
 
+/// Whether crewd can use GitHub's `gh` for pull requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GhStatus {
+    /// Not looked at yet.
+    #[default]
+    Unknown,
+    Ready,
+    /// `gh` isn't installed.
+    Missing,
+    /// `gh` is there and nobody is signed in.
+    SignedOut,
+}
+
+/// What you set about pull requests in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSettings {
+    /// A thread is cleaned up by itself once its pull request is merged.
+    pub auto_cleanup: bool,
+}
+
+impl Default for PrSettings {
+    fn default() -> Self {
+        Self { auto_cleanup: true }
+    }
+}
+
+/// What a snapshot says about pull requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrSnapshot {
+    /// Every thread's pull request crewd knows.
+    #[serde(default)]
+    pub prs: Vec<ThreadPr>,
+    #[serde(default)]
+    pub pr_settings: PrSettings,
+    /// Whether crewd can use `gh`.
+    #[serde(default)]
+    pub gh: GhStatus,
+    /// Whether AI tools may control Crew through its MCP server. Not
+    /// about pull requests: it rides here to keep the snapshot small.
+    #[serde(default)]
+    pub control: bool,
+}
+
+/// What [`Request::PrAct`] does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum PrAction {
+    /// Merges it, or with `auto` once its checks pass and its reviews
+    /// are in. `head` is the commit you looked at: GitHub refuses if the
+    /// branch moved since.
+    Merge {
+        method: MergeMethod,
+        #[serde(default)]
+        auto: bool,
+        #[serde(default)]
+        head: String,
+    },
+    /// Brings the branch up to date with the one it merges into.
+    UpdateBranch {
+        #[serde(default)]
+        rebase: bool,
+    },
+    /// Marks a draft as ready for review.
+    Ready,
+    /// Turns it back into a draft.
+    Draft,
+    /// Leaves a review. Requesting changes and commenting need `body`.
+    Review {
+        verdict: ReviewVerdict,
+        #[serde(default)]
+        body: String,
+    },
+    /// Adds a comment.
+    Comment { body: String },
+    /// Runs the failed checks again.
+    RerunFailed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    /// One commit with all of it.
+    #[default]
+    Squash,
+    /// A merge commit.
+    Merge,
+    Rebase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewVerdict {
+    Approve,
+    RequestChanges,
+    Comment,
+}
+
+/// The answer to [`Request::PrDetails`]: a pull request as GitHub has
+/// it. Times are Unix ms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrDetails {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// `open`, `merged` or `closed`.
+    pub state: String,
+    pub draft: bool,
+    /// The login of who opened it.
+    pub author: String,
+    /// The branch it merges into.
+    pub base: String,
+    /// The branch it comes from.
+    pub head: String,
+    /// Its description, as Markdown.
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub merged_at: Option<i64>,
+    pub merged_by: Option<String>,
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
+    /// Oldest first.
+    pub commits: Vec<PrCommit>,
+    pub checks: Vec<PrCheck>,
+    /// Each reviewer's latest review.
+    pub reviews: Vec<PrReview>,
+    /// Who was asked for a review and hasn't given one.
+    pub review_requests: Vec<String>,
+    /// What the reviews add up to, where the repo asks for reviews.
+    pub review_decision: Option<ReviewDecision>,
+    pub mergeable: Mergeable,
+    /// GitHub's own word for whether it can merge: `CLEAN`, `UNSTABLE`,
+    /// `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT`, `HAS_HOOKS` or `UNKNOWN`.
+    pub merge_state: String,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub milestone: Option<String>,
+    /// Oldest first.
+    pub comments: Vec<PrComment>,
+    /// When crewd read this.
+    pub fetched_at: i64,
+    /// The login of who is signed in to `gh`: GitHub lets nobody
+    /// approve their own pull request. Empty when crewd couldn't tell.
+    pub viewer: String,
+    /// The head commit, to merge exactly what was looked at.
+    pub head_sha: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrCommit {
+    pub sha: String,
+    /// The first line of its message.
+    pub headline: String,
+    pub at: i64,
+}
+
+/// A CI check or a commit status of a pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrCheck {
+    pub name: String,
+    /// The workflow it belongs to, if it is a workflow's job.
+    pub workflow: String,
+    pub state: CheckState,
+    /// Its page on GitHub.
+    pub url: String,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Passed,
+    Failed,
+    Running,
+    /// Waiting to start.
+    #[default]
+    Queued,
+    Cancelled,
+    Skipped,
+    /// Ended without passing or failing.
+    Neutral,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrReview {
+    pub author: String,
+    pub state: ReviewState,
+    pub body: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    #[default]
+    Commented,
+    Dismissed,
+    /// Started and not sent yet.
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+/// Whether a pull request merges without conflicts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mergeable {
+    Yes,
+    Conflicts,
+    /// GitHub hasn't worked it out yet.
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrComment {
+    pub author: String,
+    pub body: String,
+    pub at: i64,
+    pub url: String,
+}
+
+/// The answer to [`Request::CleanUp`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanUpAnswer {
+    /// What would be lost, when nothing was removed because of it.
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
 /// One agent CLI crewd can find. The answer to [`Request::Runtimes`] is a
 /// `Vec` of these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -992,6 +1300,10 @@ pub enum ServerMsg {
         /// Every scheduled job.
         #[serde(default)]
         jobs: Vec<StoredJob>,
+        /// Pull requests, as the `prs`, `pr_settings` and `gh` fields.
+        /// Boxed to keep messages small.
+        #[serde(flatten)]
+        pulls: Box<PrSnapshot>,
         /// Jobs' recent runs and crewd's notes about them, as the
         /// `job_runs` and `job_notes` fields. Boxed to keep messages small.
         #[serde(flatten)]
@@ -1005,6 +1317,15 @@ pub enum ServerMsg {
     LimitsChanged { limits: Limits },
     /// How new threads get their titles was saved.
     TitleSettingsChanged { titles: TitleSettings },
+    /// A thread's pull request was found or changed, or what it left on
+    /// disk was cleaned up.
+    ThreadPrChanged { pr: Box<ThreadPr> },
+    /// The pull request settings were saved.
+    PrSettingsChanged { settings: PrSettings },
+    /// Whether AI tools may control Crew through its MCP server changed.
+    ControlChanged { on: bool },
+    /// Whether crewd can use `gh` changed.
+    GhStatusChanged { status: GhStatus },
     /// A terminal session appeared or changed.
     TerminalSessionChanged { session: TerminalSession },
     /// A terminal session's file was deleted, or it was not used for 14
@@ -1401,6 +1722,7 @@ mod tests {
                 path: "notes.md".into(),
                 exists: true,
             }],
+            committed: Vec::new(),
         };
         let json = serde_json::to_value(&changes).unwrap();
         let plain: Diff = serde_json::from_value(json.clone()).unwrap();
@@ -1553,6 +1875,111 @@ mod tests {
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
     }
 
+    #[test]
+    fn pr_messages_round_trip() {
+        let thread = ThreadId::new();
+        let pr = ThreadPr {
+            thread,
+            repo: String::new(),
+            branch: "crew/fix-it".into(),
+            number: 42,
+            url: "https://github.com/a/b/pull/42".into(),
+            state: PrState::Merged,
+            base: "development".into(),
+            title: "Fix it".into(),
+            head_sha: "abc".into(),
+            seen_open: true,
+            cleanup: Some(Cleanup::Skipped {
+                reason: "1 uncommitted file".into(),
+            }),
+            checked_at: 9,
+        };
+        for req in [
+            Request::CheckPrs,
+            Request::OpenPr {
+                thread,
+                title: "Fix it".into(),
+                base: "main".into(),
+                repos: Some(vec!["api".into()]),
+            },
+            Request::CleanUp {
+                thread,
+                force: true,
+            },
+            Request::PrDetails {
+                thread,
+                repo: "api".into(),
+            },
+            Request::PrAct {
+                thread,
+                repo: String::new(),
+                action: PrAction::Merge {
+                    method: MergeMethod::Squash,
+                    auto: true,
+                    head: "abc".into(),
+                },
+            },
+            Request::PrAct {
+                thread,
+                repo: String::new(),
+                action: PrAction::Review {
+                    verdict: ReviewVerdict::RequestChanges,
+                    body: "No.".into(),
+                },
+            },
+            Request::SetPrSettings {
+                settings: PrSettings {
+                    auto_cleanup: false,
+                },
+            },
+        ] {
+            let msg = ClientMsg::Request { id: 1, req };
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), msg);
+        }
+        for msg in [
+            ServerMsg::ThreadPrChanged { pr: Box::new(pr) },
+            ServerMsg::PrSettingsChanged {
+                settings: PrSettings {
+                    auto_cleanup: false,
+                },
+            },
+            ServerMsg::GhStatusChanged {
+                status: GhStatus::SignedOut,
+            },
+        ] {
+            let json = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
+        }
+        let answer = CleanUpAnswer {
+            blocked: Some("1 uncommitted file".into()),
+        };
+        let json = serde_json::to_string(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CleanUpAnswer>(&json).unwrap(),
+            answer
+        );
+    }
+
+    #[test]
+    fn an_old_snapshot_reads_without_pr_fields() {
+        let old = r#"{"type":"snapshot","projects":[],"channels":[],"threads":[],
+            "agents":[],"runs":[],"approvals":[]}"#;
+        let ServerMsg::Snapshot { pulls, .. } = serde_json::from_str(old).unwrap() else {
+            panic!("not a snapshot");
+        };
+        let PrSnapshot {
+            prs,
+            pr_settings,
+            gh,
+            control,
+        } = *pulls;
+        assert!(!control, "off unless it says on");
+        assert!(prs.is_empty());
+        assert!(pr_settings.auto_cleanup);
+        assert_eq!(gh, GhStatus::Unknown);
+    }
+
     fn sample_new_job() -> crew_core::store::NewJob {
         crew_core::store::NewJob {
             name: "Check".into(),
@@ -1656,6 +2083,7 @@ mod tests {
             limits: Limits::default(),
             titles: TitleSettings::default(),
             jobs: vec![job.clone()],
+            pulls: Box::default(),
             job_history: Box::new(JobHistory {
                 job_runs: vec![],
                 job_notes: vec![],

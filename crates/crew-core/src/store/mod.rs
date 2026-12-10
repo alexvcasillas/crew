@@ -3,6 +3,7 @@
 
 mod approval;
 mod job;
+mod pr;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,11 +26,12 @@ pub use approval::{
     paused_text, permission_text, short_ask, short_input,
 };
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
+pub use pr::{Cleanup, PrState, ThreadPr};
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -48,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v15.sql"),
     include_str!("migrate_v16.sql"),
     include_str!("migrate_v17.sql"),
+    include_str!("migrate_v18.sql"),
 ];
 
 /// How a new thread gets its title.

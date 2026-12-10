@@ -1,0 +1,51 @@
+#!/bin/sh
+# A stand-in for GitHub's gh. It keeps its state in the `state` folder
+# beside it: `auth` (the exit code of `auth status`), `delay` (seconds to
+# sleep before a `pr` command), `fail` (what `pr create` says on stderr before it fails),
+# `<repo folder>__<branch>.json` (what `pr list` answers),
+# `<repo folder>__view_<number>.json` (what `pr view` answers), `refuse`
+# (what an action on a pull request says on stderr before it fails), `calls` and
+# `created` (what it was asked).
+S="$(dirname "$0")/state"
+mkdir -p "$S"
+printf '%s\n' "$*" >> "$S/calls"
+if [ "$1" = pr ] && [ -f "$S/delay" ]; then sleep "$(cat "$S/delay")"; fi
+head=""; base=""; title=""; body=""; prev=""
+for a in "$@"; do
+  case "$prev" in
+    --head) head="$a";;
+    --base) base="$a";;
+    --title) title="$a";;
+    --body) body="$a";;
+  esac
+  prev="$a"
+done
+key="$(basename "$PWD")__$(printf '%s' "$head" | tr '/' '_')"
+case "$1 $2" in
+  "auth status")
+    if [ -f "$S/auth" ]; then exit "$(cat "$S/auth")"; fi
+    exit 0;;
+  "pr view")
+    # `pr view <number>`: what `<repo folder>__view_<number>.json` holds.
+    if [ -f "$S/$(basename "$PWD")__view_$3.json" ]; then
+      cat "$S/$(basename "$PWD")__view_$3.json"
+    else
+      echo "no pull requests found" >&2; exit 1
+    fi;;
+  "api user")
+    echo "alex";;
+  "pr merge"|"pr review"|"pr comment"|"pr ready"|"pr update-branch"|"run rerun")
+    # What GitHub does is not played: `refuse` is what it says instead.
+    if [ -f "$S/refuse" ]; then cat "$S/refuse" >&2; exit 1; fi;;
+  "pr list")
+    if [ -f "$S/$key.json" ]; then cat "$S/$key.json"; else echo '[]'; fi;;
+  "pr create")
+    if [ -f "$S/fail" ]; then cat "$S/fail" >&2; exit 1; fi
+    printf 'title=%s\nbase=%s\nhead=%s\nbody=%s\n' "$title" "$base" "$head" "$body" >> "$S/created"
+    sha="$(git rev-parse "$head")"
+    printf '[{"number":1,"url":"https://github.com/demo/demo/pull/1","state":"OPEN","baseRefName":"%s","title":"%s","headRefOid":"%s"}]' \
+      "$base" "$title" "$sha" > "$S/$key.json"
+    echo "https://github.com/demo/demo/pull/1";;
+  *)
+    echo "unexpected: $*" >&2; exit 2;;
+esac

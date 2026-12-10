@@ -13,7 +13,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::run_of;
 use super::test_ui::{
-    bounds_of, click, has, label_of, notifications, press, shows, wait_to_show, wait_until,
+    bounds_of, click, has, label_of, notifications, press, shows, type_text, wait_to_show,
+    wait_until,
 };
 use super::thread_tests::{World, agent, ask, go_to, open_thread, world_named};
 use super::title_bar::home_relative;
@@ -119,12 +120,22 @@ struct Folder {
 /// crewd with the writing claude and `root` (made by `make` inside a
 /// temp folder) added as `name`.
 fn folder(name: &str, mode: Option<WorkMode>, make: impl FnOnce(&Path)) -> Folder {
+    folder_with(name, mode, make, false)
+}
+
+/// [`folder`], with the fake `gh` when `gh` is on.
+fn folder_with(name: &str, mode: Option<WorkMode>, make: impl FnOnce(&Path), gh: bool) -> Folder {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(name);
     make(&root);
     let claude = writing_claude(tmp.path());
     let home = short_home();
-    let daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let daemon = if gh {
+        let gh = crate::test_support::fake_gh(tmp.path());
+        Daemon::start_with_gh(home.path().to_path_buf(), claude, gh)
+    } else {
+        Daemon::start_with(home.path().to_path_buf(), claude)
+    };
     let w = world_named(home.path(), &root, name, mode, &[]);
     Folder {
         tmp,
@@ -552,4 +563,65 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     wait_until(cx, "nothing left to commit", |cx| {
         !has(cx, window, ("review-commit-repo", 0usize))
     });
+}
+
+#[gpui_kit::test]
+fn open_pr_in_a_folder_takes_the_repos_you_pick(cx: &mut TestAppContext) {
+    let f = folder_with("platform", Some(WorkMode::OwnCopy), platform, true);
+    for repo in ["api", "web"] {
+        let bare = format!("{repo}.git");
+        git(f.tmp.path(), &["init", "-q", "--bare", "-b", "main", &bare]);
+        let origin = f.tmp.path().join(&bare);
+        git(
+            &f.root.join(repo),
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&f.root.join(repo), &["push", "-q", "-u", "origin", "main"]);
+    }
+    let forge = writer(&f.w, "Forge");
+    set_edits(f.tmp.path(), &[("api/a.txt", "two"), ("web/b.txt", "web")]);
+    let (window, ws) = open_thread(cx, f.home.path(), &f.w);
+    f.w.post("@Forge fix it");
+    run_of(cx, &ws, f.w.thread, forge, RunStatus::Done);
+    wait_until(cx, "the thread's changes", |cx| {
+        ws.read_with(cx, |ws, _| ws.thread_change_count() == Some(2))
+    });
+    click(cx, window, "inspector-tab-changes");
+    click(cx, window, "changes-review");
+    wait_label(cx, window, "review-summary", "2 files in 2 repos · +2 −2");
+    wait_until(cx, "Open PR", |cx| has(cx, window, "review-open-pr"));
+    click(cx, window, "review-open-pr");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "open-pr-dialog"));
+    for repo in ["api", "web", "infra"] {
+        assert!(has(cx, window, format!("open-pr-repo-{repo}")), "{repo}");
+    }
+
+    // Not web, and no target yet: a folder has no main branch of its own.
+    click(cx, window, "open-pr-repo-web");
+    click(cx, window, "dialog-confirm");
+    wait_label(cx, window, "dialog-error", "Name the branch to merge into.");
+    click(cx, window, "open-pr-base");
+    type_text(cx, window, "main");
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "open-pr-dialog")
+    });
+    // infra had nothing to push, so it was left out.
+    let thread = f.w.thread;
+    let repos: Vec<String> = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .thread_prs(thread)
+            .iter()
+            .map(|pr| pr.repo.clone())
+            .collect()
+    });
+    assert_eq!(repos, ["api"]);
+    assert_eq!(
+        git(
+            &f.tmp.path().join("web.git"),
+            &["branch", "--list", "crew/*"]
+        ),
+        ""
+    );
+    assert!(has(cx, window, "review-open-pr"), "web can still get one");
 }

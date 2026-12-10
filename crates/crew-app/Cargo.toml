@@ -6,6 +6,11 @@ license.workspace = true
 description = "Crew: a macOS app where coding agents work as chat members"
 publish = false
 
+[features]
+# Lets Crew's MCP server see and drive the window: the element ids the
+# window tests use, kept in every frame, and a socket to ask through.
+ui-control = ["gpui-kit/test-support"]
+
 [dependencies]
 crew-core = { path = "../crew-core" }
 crew-proto = { path = "../crew-proto" }

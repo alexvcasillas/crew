@@ -726,8 +726,14 @@ fn inspector_shows_activity_changes_and_the_working_copy(cx: &mut TestAppContext
     });
     assert!(shows(cx, window, "test failed"), "the failed run's output");
 
+    // What the working copy holds, as the review will show it: not the
+    // edit the run reported of a file that isn't there.
     click(cx, window, "inspector-tab-changes");
-    assert!(shows(cx, window, "src/lib.rs"));
+    assert_eq!(
+        label_of(cx, window, ("change-file", 0usize)).as_deref(),
+        Some("new.txt")
+    );
+    assert!(!has(cx, window, ("change-file", 1usize)));
     assert!(has(cx, window, "changes-review"));
 }
 

@@ -8,11 +8,13 @@ use crew_core::agent::PermissionMode;
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ThreadId};
 use crew_proto::Request;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{git_repo, run_of};
 use super::test_ui::{
-    click, has, label_of, notifications, press, shows, type_text, wait_to_show, wait_until,
+    click, description_of, has, label_of, notifications, open, press, shows, shows_within,
+    type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, open_thread, world};
 use super::workspace::Workspace;
@@ -66,13 +68,15 @@ fn setup(script: &str) -> Setup {
 }
 
 fn setup_with(script: &str, replay: &str) -> Setup {
+    setup_script(&format!("{script}\ncat '{}'", fixture(replay).display()))
+}
+
+/// Like [`setup`], with all of what the claude runs.
+fn setup_script(script: &str) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     repo_with_readme(&root);
-    let claude = fake_claude(
-        tmp.path(),
-        &format!("{script}\ncat '{}'", fixture(replay).display()),
-    );
+    let claude = fake_claude(tmp.path(), script);
     let home = short_home();
     let daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let w = world(home.path(), &root, &[]);
@@ -873,5 +877,398 @@ fn the_file_bar_names_the_shown_file_and_marks_it_viewed(cx: &mut TestAppContext
     assert_eq!(
         ws.read_with(cx, |ws, _| ws.viewed_files(s.w.thread)),
         ["top.txt"]
+    );
+}
+
+#[gpui_kit::test]
+fn the_review_opens_with_the_changes_the_thread_already_has(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 1);
+
+    // Nothing is waited for: the files are there as the review opens.
+    let thread = s.w.thread;
+    let files = cx
+        .update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_review(thread, window, cx);
+                ws.review_files()
+            })
+        })
+        .unwrap();
+    assert_eq!(files, Some(vec!["new.txt".to_string()]));
+    assert!(has(cx, window, "review-diff"));
+    assert!(!has(cx, window, "review-loading"));
+
+    // What crewd reads afterwards replaces it.
+    let dir = worktree(cx, &ws, thread).unwrap();
+    std::fs::write(dir.join("more.txt"), "two\n").unwrap();
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.close_review(window, cx);
+            ws.open_review(thread, window, cx);
+        })
+    })
+    .unwrap();
+    wait_until(cx, "the fresh read", |cx| {
+        label_of(cx, window, "review-summary").as_deref() == Some("2 files changed · +2 −0")
+    });
+}
+
+#[gpui_kit::test]
+fn the_review_shows_it_is_reading_until_the_changes_come(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open(cx, s._home.path());
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+
+    // The thread wasn't open, so nothing is known of its changes yet.
+    let thread = s.w.thread;
+    let files = cx
+        .update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_review(thread, window, cx);
+                ws.review_files()
+            })
+        })
+        .unwrap();
+    assert_eq!(files, None, "still reading");
+    assert_eq!(
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.try_find("review-loading").is_some(),
+                window.try_find("review-files-loading").is_some(),
+            )
+        })
+        .unwrap(),
+        (true, true)
+    );
+    wait_until(cx, "the changes", |cx| has(cx, window, "review-diff"));
+    assert!(!has(cx, window, "review-loading"));
+    assert!(!has(cx, window, "review-files-loading"));
+}
+
+#[gpui_kit::test]
+fn another_threads_changes_are_not_shown_as_this_ones(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 1);
+
+    let other: ThreadId = s.w.ask(Request::CreateThread {
+        channel: s.w.channel,
+        title: "something else".into(),
+        first_line: false,
+    });
+    wait_until(cx, "the other thread", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().thread(other).is_some())
+    });
+    let files = cx
+        .update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_review(other, window, cx);
+                ws.review_files()
+            })
+        })
+        .unwrap();
+    assert_eq!(files, None, "not the first thread's file");
+    wait_to_show(cx, window, "No changes to review.");
+}
+
+#[gpui_kit::test]
+fn the_done_card_counts_what_the_review_will_show(cx: &mut TestAppContext) {
+    // Seven files written by a script, which no edit of the agent's own
+    // tells of; its one edit is of a file that isn't there.
+    let s = setup("for i in 1 2 3 4 5 6 7; do seq 1 $i > f$i.txt; done");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    let run = run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done).id;
+    wait_for_changes(cx, &ws, 7);
+
+    let card = format!("done-card-{run}");
+    wait_until(cx, "the card's counts", |cx| {
+        label_of(cx, window, format!("run-counts-{run}")).as_deref() == Some("7 files · +28 −0")
+    });
+    for shown in ["f7.txt", "f6.txt", "f5.txt", "f4.txt", "f3.txt"] {
+        assert!(shows_within(cx, window, card.clone(), shown), "{shown}");
+    }
+    assert!(!shows_within(cx, window, card.clone(), "f2.txt"));
+    assert!(!shows_within(cx, window, card.clone(), "src/lib.rs"));
+    assert_eq!(
+        label_of(cx, window, format!("run-more-{run}")).as_deref(),
+        Some("and 2 more")
+    );
+    assert!(!has(cx, window, format!("run-outside-{run}")));
+    assert_eq!(
+        label_of(cx, window, "inspector-changes-count").as_deref(),
+        Some("7")
+    );
+
+    // The tab lists them all, and the review counts the same.
+    click(cx, window, "inspector-tab-changes");
+    assert_eq!(
+        label_of(cx, window, "changes-summary").as_deref(),
+        Some("7 files changed · +28 −0")
+    );
+    assert_eq!(
+        label_of(cx, window, ("change-file", 0usize)).as_deref(),
+        Some("f1.txt")
+    );
+    assert!(has(cx, window, ("change-file", 6usize)));
+    click(cx, window, "changes-review");
+    wait_until(cx, "the review", |cx| {
+        label_of(cx, window, "review-summary").as_deref() == Some("7 files changed · +28 −0")
+    });
+    assert!(!has(cx, window, "review-outside-repo"));
+}
+
+#[gpui_kit::test]
+fn files_edited_outside_the_repo_are_listed_apart(cx: &mut TestAppContext) {
+    // The agent's edit is of a note in /tmp; a script changes the repo.
+    let replay = fixture("edit_and_test.jsonl");
+    let s = setup_script(&format!(
+        "printf 'one\\n' > new.txt\nsed 's|/work/demo/src/lib.rs|/tmp/crew-notes.md|' '{}'",
+        replay.display()
+    ));
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    let run = run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done).id;
+    wait_for_changes(cx, &ws, 1);
+
+    let card = format!("done-card-{run}");
+    wait_until(cx, "the card's counts", |cx| {
+        label_of(cx, window, format!("run-counts-{run}")).as_deref() == Some("1 file · +1 −0")
+    });
+    assert!(shows_within(cx, window, card.clone(), "new.txt"));
+    assert_eq!(
+        label_of(cx, window, format!("run-outside-{run}")).as_deref(),
+        Some("Outside the repo · 1 file · not part of the commit")
+    );
+    assert!(shows_within(cx, window, card.clone(), "/tmp/crew-notes.md"));
+    assert_eq!(
+        label_of(cx, window, "inspector-changes-count").as_deref(),
+        Some("1")
+    );
+
+    click(cx, window, "inspector-tab-changes");
+    assert_eq!(
+        label_of(cx, window, "changes-outside").as_deref(),
+        Some("Outside the repo · 1 file · not part of the commit")
+    );
+    assert_eq!(
+        label_of(cx, window, ("change-outside-file", 0usize)).as_deref(),
+        Some("/tmp/crew-notes.md")
+    );
+
+    click(cx, window, "changes-review");
+    wait_until(cx, "the review", |cx| {
+        label_of(cx, window, "review-summary").as_deref() == Some("1 file changed · +1 −0")
+    });
+    assert_eq!(
+        label_of(cx, window, "review-outside-repo").as_deref(),
+        Some("Outside the repo · 1 file · not part of the commit")
+    );
+    assert_eq!(
+        label_of(cx, window, ("review-outside-file", 0usize)).as_deref(),
+        Some("/tmp/crew-notes.md +1 −1")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-commit").as_deref(),
+        Some("Commit 1 file")
+    );
+}
+
+/// The files whose diff the review draws, in order.
+fn drawn(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    ws.read_with(cx, |ws, _| ws.review_drawn_files())
+}
+
+fn summary(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    label_of(cx, window, "review-summary")
+}
+
+#[gpui_kit::test]
+fn the_review_finds_files_by_name_type_and_status(cx: &mut TestAppContext) {
+    // README.md changes; three files are new.
+    let s = setup(
+        "printf 'hello\\nthere\\n' > README.md\nmkdir -p src/ui docs\nprintf 'a\\n' > src/ui/sidebar.rs\nprintf 'b\\n' > src/ui/panel.rs\nprintf 'c\\n' > docs/notes.md",
+    );
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 4);
+    review_from_inspector(cx, window);
+    wait_until(cx, "the files", |cx| {
+        summary(cx, window).as_deref() == Some("4 files changed · +4 −1")
+    });
+    let all = [
+        "README.md",
+        "docs/notes.md",
+        "src/ui/panel.rs",
+        "src/ui/sidebar.rs",
+    ];
+    assert_eq!(drawn(cx, &ws), all);
+
+    // The chips count what there is.
+    assert_eq!(
+        label_of(cx, window, "review-kind-m").as_deref(),
+        Some("M 1")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-kind-a").as_deref(),
+        Some("A 3")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-kind-d").as_deref(),
+        Some("D 0")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-ext-md").as_deref(),
+        Some(".md 2")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-ext-rs").as_deref(),
+        Some(".rs 2")
+    );
+
+    // A word: the list and the diff keep the files that match.
+    click(cx, window, "review-filter");
+    type_text(cx, window, "ui");
+    wait_until(cx, "the filtered files", |cx| {
+        summary(cx, window).as_deref() == Some("2 of 4 files · +2 −0")
+    });
+    assert_eq!(drawn(cx, &ws), ["src/ui/panel.rs", "src/ui/sidebar.rs"]);
+    assert!(!has(cx, window, ("review-file", 0usize)));
+    assert!(has(cx, window, ("review-file", 2usize)));
+    // The commit still takes everything.
+    assert_eq!(
+        label_of(cx, window, "review-commit").as_deref(),
+        Some("Commit 4 files")
+    );
+    // Picking a file still goes to it.
+    click(cx, window, ("review-file", 3usize));
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.review_file()).as_deref(),
+        Some("src/ui/sidebar.rs")
+    );
+
+    // More words, a type and what to leave out.
+    click(cx, window, "review-filter");
+    type_text(cx, window, " -panel");
+    wait_until(cx, "one file", |cx| drawn(cx, &ws) == ["src/ui/sidebar.rs"]);
+    click(cx, window, "review-filter-clear");
+    wait_until(cx, "all again", |cx| drawn(cx, &ws) == all);
+    click(cx, window, "review-filter");
+    type_text(cx, window, ".md is:added");
+    wait_until(cx, "the new note", |cx| drawn(cx, &ws) == ["docs/notes.md"]);
+    assert_eq!(summary(cx, window).as_deref(), Some("1 of 4 files · +1 −0"));
+
+    // Nothing matches.
+    type_text(cx, window, " zzz");
+    wait_until(cx, "no match", |cx| has(cx, window, "review-no-match"));
+    assert!(drawn(cx, &ws).is_empty());
+    assert_eq!(summary(cx, window).as_deref(), Some("0 of 4 files · +0 −0"));
+
+    // Esc empties the field and keeps the review.
+    press(cx, window, "escape");
+    wait_until(cx, "all again", |cx| drawn(cx, &ws) == all);
+    assert!(has(cx, window, "review"));
+    assert_eq!(
+        summary(cx, window).as_deref(),
+        Some("4 files changed · +4 −1")
+    );
+}
+
+#[gpui_kit::test]
+fn the_reviews_chips_narrow_by_status_type_and_viewed(cx: &mut TestAppContext) {
+    let s = setup(
+        "printf 'hello\\nthere\\n' > README.md\nmkdir -p src/ui docs\nprintf 'a\\n' > src/ui/sidebar.rs\nprintf 'b\\n' > src/ui/panel.rs\nprintf 'c\\n' > docs/notes.md",
+    );
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 4);
+    review_from_inspector(cx, window);
+    wait_until(cx, "the files", |cx| drawn(cx, &ws).len() == 4);
+    let on = |cx: &mut TestAppContext, id: &'static str| description_of(cx, window, id);
+
+    // A status.
+    assert_eq!(on(cx, "review-kind-m").as_deref(), Some("off"));
+    click(cx, window, "review-kind-m");
+    assert_eq!(on(cx, "review-kind-m").as_deref(), Some("on"));
+    assert_eq!(drawn(cx, &ws), ["README.md"]);
+    assert_eq!(summary(cx, window).as_deref(), Some("1 of 4 files · +1 −1"));
+    // A second one adds to it; a click again takes it away.
+    click(cx, window, "review-kind-a");
+    assert_eq!(drawn(cx, &ws).len(), 4);
+    click(cx, window, "review-kind-m");
+    assert_eq!(drawn(cx, &ws).len(), 3);
+    click(cx, window, "review-kind-a");
+    assert_eq!(drawn(cx, &ws).len(), 4);
+
+    // A type, together with what is typed.
+    click(cx, window, "review-ext-rs");
+    assert_eq!(drawn(cx, &ws), ["src/ui/panel.rs", "src/ui/sidebar.rs"]);
+    click(cx, window, "review-filter");
+    type_text(cx, window, "side");
+    wait_until(cx, "one file", |cx| drawn(cx, &ws) == ["src/ui/sidebar.rs"]);
+    press(cx, window, "escape");
+    click(cx, window, "review-ext-rs");
+    assert_eq!(drawn(cx, &ws).len(), 4);
+
+    // Viewed files, hidden as they are marked.
+    click(cx, window, ("review-viewed", 0usize));
+    assert_eq!(drawn(cx, &ws).len(), 4);
+    click(cx, window, "review-hide-viewed");
+    assert_eq!(on(cx, "review-hide-viewed").as_deref(), Some("on"));
+    assert_eq!(drawn(cx, &ws).len(), 3);
+    assert!(!drawn(cx, &ws).contains(&"README.md".to_string()));
+    assert_eq!(
+        label_of(cx, window, "review-viewed-count").as_deref(),
+        Some("Viewed 1 of 4 files")
+    );
+
+    // ⌘F goes to the field.
+    click(cx, window, "review-hide-viewed");
+    press(cx, window, "cmd-f");
+    type_text(cx, window, "notes");
+    wait_until(cx, "the note", |cx| drawn(cx, &ws) == ["docs/notes.md"]);
+}
+
+#[gpui_kit::test]
+fn committed_work_still_shows_on_the_card_and_the_tab(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    let run = run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done).id;
+    wait_for_changes(cx, &ws, 1);
+    review_from_inspector(cx, window);
+    wait_until(cx, "the commit button", |cx| {
+        label_of(cx, window, "review-commit").as_deref() == Some("Commit 1 file")
+    });
+    click(cx, window, "review-commit");
+    wait_to_show(cx, window, "No changes to review.");
+    press(cx, window, "escape");
+
+    // Nothing is left to commit; the branch still holds the file.
+    wait_until(cx, "the card's counts", |cx| {
+        label_of(cx, window, format!("run-counts-{run}")).as_deref()
+            == Some("1 file · +1 −0 · committed")
+    });
+    assert_eq!(
+        label_of(cx, window, "inspector-changes-count").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        label_of(cx, window, "changes-summary").as_deref(),
+        Some("1 file changed · +1 −0 · committed")
+    );
+    assert_eq!(
+        label_of(cx, window, ("change-file", 0usize)).as_deref(),
+        Some("new.txt")
     );
 }

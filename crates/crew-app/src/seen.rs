@@ -20,6 +20,9 @@ pub struct Seen {
     /// When you settled each thread, in Unix ms. It stays settled until
     /// something new happens in it.
     pub settled: HashMap<ThreadId, i64>,
+    /// The cleanup of each thread the app settled it for, by when crewd
+    /// did it, so each cleanup settles its thread once.
+    pub cleaned: HashMap<ThreadId, i64>,
 }
 
 impl Seen {
@@ -53,5 +56,30 @@ mod tests {
         seen.settled.insert(ThreadId::new(), 30);
         seen.save(home.path()).unwrap();
         assert_eq!(Seen::load(home.path()), seen);
+    }
+
+    #[test]
+    fn cleaned_round_trips() {
+        let home = tempfile::tempdir().unwrap();
+        let mut seen = Seen::default();
+        let thread = ThreadId::new();
+        seen.cleaned.insert(thread, 40);
+        seen.save(home.path()).unwrap();
+        assert_eq!(Seen::load(home.path()).cleaned.get(&thread), Some(&40));
+    }
+
+    #[test]
+    fn an_old_file_without_cleaned_loads() {
+        let home = tempfile::tempdir().unwrap();
+        let thread = ThreadId::new();
+        let old = serde_json::json!({
+            "channels": {},
+            "threads": {},
+            "settled": { thread.to_string(): 30 },
+        });
+        crate::prefs::write(home.path(), super::KEY, old).unwrap();
+        let seen = Seen::load(home.path());
+        assert_eq!(seen.settled.get(&thread), Some(&30));
+        assert!(seen.cleaned.is_empty());
     }
 }

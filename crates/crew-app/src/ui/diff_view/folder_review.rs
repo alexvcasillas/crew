@@ -307,7 +307,9 @@ impl Workspace {
                     .test_support()
                     .into_any_element(),
             );
-            let file_rows = group.files.clone().map(|ix| {
+            // The filter leaves files out of the list as out of the diff.
+            let left = group.files.clone().filter(|ix| !review.hidden.contains(ix));
+            let file_rows = left.map(|ix| {
                 let file = &review.files[ix];
                 let path = in_repo(&group.repo, &file.path).to_string();
                 let outside = group.outside.contains(&file.path);
@@ -661,6 +663,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(ui_px(8.))
+                            .children(self.render_open_pr(thread, cx))
                             .child(
                                 Button::new("review-ask")
                                     .outline()

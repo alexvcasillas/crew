@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::approval_card::outside_sandbox;
+use super::changes::Changed;
 use super::common::{elapsed, now_ms, rolling_text, spinner};
 use super::inspector::NOTHING_TO_REVIEW;
 use super::workspace::Workspace;
@@ -412,7 +413,8 @@ impl Workspace {
             );
         }
         if let Some(counts) = summary.counts() {
-            header = header.child(counts_line(id, summary, counts));
+            let (n, added, removed) = (summary.files.len(), summary.added(), summary.removed());
+            header = header.child(counts_line(id, n, added, removed, counts));
         }
         header = header
             .child(div().flex_1())
@@ -457,9 +459,12 @@ impl Workspace {
         &self,
         run: RunId,
         summary: &RunSummary,
+        changed: &Changed,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let counts = summary.counts().unwrap_or_default();
+        let counts = changed.counts();
+        let (top, more) = changed.top();
+        let (n, added, removed) = (changed.files.len(), changed.added(), changed.removed());
         let stored = self.state().run(run);
         let thread = stored.map(|r| r.thread);
         let skill_header = stored.and_then(|r| self.render_skill_header(r, Some(summary)));
@@ -487,8 +492,8 @@ impl Workspace {
                             .child("Done"),
                     )
                     .children(skill_header)
-                    .when(!skill && !summary.files.is_empty(), |row| {
-                        row.child(counts_line(run, summary, counts))
+                    .when_some(counts.filter(|_| !skill), |row, counts| {
+                        row.child(counts_line(run, n, added, removed, counts))
                     })
                     .child(div().flex_1())
                     .child(
@@ -517,24 +522,43 @@ impl Workspace {
                             .children(summary.steps.iter().enumerate().map(step_row))
                     })
                     .when(!skill, |body| {
-                        body.children(summary.files.iter().map(|f| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(ui_px(8.))
-                                .h(scale::row(24.))
-                                .font_family(code_family())
-                                .text_size(scale::mono(12.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(color("text-secondary"))
-                                        .child(f.path.clone()),
-                                )
-                                .child(plus_minus(f.added, f.removed))
-                        }))
+                        body.children(
+                            top.into_iter()
+                                .enumerate()
+                                .map(|(ix, f)| card_file(format!("run-file-{run}-{ix}"), f, false)),
+                        )
+                        .when(more > 0, |body| {
+                            let text = format!("and {more} more");
+                            body.child(
+                                div()
+                                    .id(format!("run-more-{run}"))
+                                    .flex()
+                                    .items_center()
+                                    .h(scale::row(24.))
+                                    .text_size(scale::text(12.))
+                                    .text_color(color("text-tertiary"))
+                                    .aria_label(text.clone())
+                                    .child(text)
+                                    .test_support(),
+                            )
+                        })
+                        .when(!changed.outside.is_empty(), |body| {
+                            body.child(
+                                div()
+                                    .mt(scale::row(4.))
+                                    .pt(scale::row(4.))
+                                    .when(n > 0, |g| {
+                                        g.border_t_1().border_color(color("border-100"))
+                                    })
+                                    .child(outside_heading(
+                                        format!("run-outside-{run}"),
+                                        changed.outside.len(),
+                                    ))
+                                    .children(changed.outside.iter().enumerate().map(|(ix, f)| {
+                                        card_file(format!("run-outside-file-{run}-{ix}"), f, true)
+                                    })),
+                            )
+                        })
                     }),
             )
             .test_support()
@@ -654,8 +678,8 @@ fn card(run: RunId, kind: &str) -> Stateful<Div> {
 }
 
 /// `· 2 files · +42 −3`, labelled for tests and screen readers.
-fn counts_line(run: RunId, summary: &RunSummary, counts: String) -> impl IntoElement {
-    let n = summary.files.len();
+fn counts_line(run: RunId, n: usize, added: u32, removed: u32, counts: String) -> impl IntoElement {
+    let committed = counts.ends_with(" · committed");
     div()
         .id(format!("run-counts-{run}"))
         .flex()
@@ -664,7 +688,66 @@ fn counts_line(run: RunId, summary: &RunSummary, counts: String) -> impl IntoEle
         .text_color(color("text-secondary"))
         .aria_label(counts)
         .child(format!("· {n} {} ·", if n == 1 { "file" } else { "files" }))
-        .child(plus_minus(summary.added(), summary.removed()))
+        .child(plus_minus(added, removed))
+        .when(committed, |line| line.child("· committed"))
+        .test_support()
+}
+
+/// A file of a Done card: its path and counts.
+fn card_file(id: String, f: &FileChange, quiet: bool) -> impl IntoElement {
+    div()
+        .id(id)
+        .aria_label(f.path.clone())
+        .flex()
+        .items_center()
+        .gap(ui_px(8.))
+        .h(scale::row(24.))
+        .font_family(code_family())
+        .text_size(scale::mono(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(color(if quiet {
+                    "text-tertiary"
+                } else {
+                    "text-secondary"
+                }))
+                .child(f.path.clone()),
+        )
+        .child(plus_minus(f.added, f.removed))
+        .test_support()
+}
+
+/// What an "Outside the repo" group is called, for `n` files.
+pub(super) fn outside_label(n: usize) -> String {
+    format!(
+        "Outside the repo · {} · not part of the commit",
+        super::changes::files_count(n)
+    )
+}
+
+/// The heading of the files a thread's agents edited outside the repo.
+pub(super) fn outside_heading(id: impl Into<ElementId>, n: usize) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(ui_px(6.))
+        .h(scale::row(24.))
+        .text_size(scale::text(12.))
+        .text_color(color("text-secondary"))
+        .aria_label(outside_label(n))
+        .child(format!(
+            "Outside the repo · {}",
+            super::changes::files_count(n)
+        ))
+        .child(
+            div()
+                .text_color(color("text-tertiary"))
+                .child("not part of the commit"),
+        )
         .test_support()
 }
 

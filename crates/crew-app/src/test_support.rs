@@ -42,6 +42,20 @@ impl Daemon {
         )
     }
 
+    /// Like [`Daemon::start_with`], asking the fake `gh` about pull
+    /// requests.
+    pub fn start_with_gh(home: PathBuf, claude_bin: PathBuf, gh: PathBuf) -> Self {
+        Self::start_with_options(
+            home,
+            crewd::ServeOptions {
+                no_title_runs: true,
+                claude_bin: Some(claude_bin),
+                gh_bin: Some(gh),
+                ..Default::default()
+            },
+        )
+    }
+
     /// Like [`Daemon::start_with`], with more settings. crew-mcp is always
     /// off, and Codex too unless `opts` names a fake one.
     pub fn start_with_options(home: PathBuf, opts: crewd::ServeOptions) -> Self {
@@ -57,6 +71,11 @@ impl Daemon {
                         .clone()
                         .or_else(|| Some(PathBuf::from("/nonexistent/codex"))),
                     crew_mcp_bin: None,
+                    // Never the real gh.
+                    gh_bin: opts
+                        .gh_bin
+                        .clone()
+                        .or_else(|| Some(PathBuf::from("/nonexistent/gh"))),
                     ..opts
                 };
                 let shutdown = async move {
@@ -167,6 +186,18 @@ pub fn fake_claude(dir: &Path, run: &str) -> PathBuf {
     );
     std::fs::write(&bin, body).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// A copy in `dir` of the fake `gh` of crewd's tests. It answers from,
+/// and logs to, `dir/state`.
+pub fn fake_gh(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crewd/tests/fake/gh.sh");
+    let bin = dir.join("gh.sh");
+    std::fs::copy(from, &bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(dir.join("state")).unwrap();
     bin
 }
 
