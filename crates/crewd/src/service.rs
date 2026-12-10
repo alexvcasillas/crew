@@ -552,6 +552,7 @@ impl Service {
             } => self.open_pr(thread, title, base, repos).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
             Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
+            Request::PrThreads { thread, repo } => self.pr_threads(thread, repo).await,
             Request::PrAct {
                 thread,
                 repo,
@@ -790,7 +791,9 @@ impl Service {
             Request::CheckPrs => unreachable!("handled in `handle`"),
             Request::OpenPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
-            Request::PrDetails { .. } => unreachable!("handled in `handle`"),
+            Request::PrDetails { .. } | Request::PrThreads { .. } => {
+                unreachable!("handled in `handle`")
+            }
             Request::PrAct { .. } => unreachable!("handled in `handle`"),
             Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
             Request::StartReview { .. } => unreachable!("handled in `handle`"),

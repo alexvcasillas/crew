@@ -9,6 +9,7 @@ mod overview;
 mod peer;
 mod power;
 mod pr_details;
+mod pr_threads;
 mod profile;
 mod prs;
 mod review;

@@ -216,6 +216,32 @@ impl Gh {
         self.run(Some(repo), &args).await.is_ok()
     }
 
+    /// Asks GitHub's GraphQL API `query` with `vars` (each `-F`, so
+    /// numbers stay numbers), from the repo at `repo`.
+    pub(crate) async fn graphql(
+        &self,
+        repo: &Path,
+        query: &str,
+        vars: &[(&str, String)],
+    ) -> Result<serde_json::Value, GhError> {
+        let query = format!("query={query}");
+        let vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let mut args = vec!["api", "graphql", "-f", query.as_str()];
+        for v in &vars {
+            args.extend(["-F", v.as_str()]);
+        }
+        let out = self.run(Some(repo), &args).await?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&out).map_err(|e| GhError::Failed(e.to_string()))?;
+        if let Some(errors) = value.get("errors").and_then(|e| e.as_array())
+            && let Some(first) = errors.first()
+        {
+            let said = first["message"].as_str().unwrap_or("GitHub refused it.");
+            return Err(GhError::Failed(said.to_string()));
+        }
+        Ok(value)
+    }
+
     /// The login of who is signed in.
     pub(crate) async fn viewer(&self) -> Result<String, GhError> {
         let out = self.run(None, &["api", "user", "--jq", ".login"]).await?;
@@ -598,6 +624,38 @@ impl Service {
             .map_err(|e| e.to_string())?;
         details.viewer = self.gh_viewer().await;
         json(details)
+    }
+
+    /// The comment threads on the lines of the thread's pull request in
+    /// `repo`, page by page.
+    pub(crate) async fn pr_threads(&self, thread: ThreadId, repo: String) -> Reply {
+        let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        let (owner, name) = crate::pr_threads::owner_name(&pr.url)
+            .ok_or_else(|| format!("Can't tell which repo #{} is in.", pr.number))?;
+        let mut threads = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut vars = vec![
+                ("owner", owner.clone()),
+                ("name", name.clone()),
+                ("number", pr.number.to_string()),
+            ];
+            if let Some(after) = &after {
+                vars.push(("after", after.clone()));
+            }
+            let page = self
+                .gh()
+                .graphql(&src, crate::pr_threads::THREADS, &vars)
+                .await
+                .map_err(|e| e.to_string())?;
+            let (mut got, next) = crate::pr_threads::parse_page(&page);
+            threads.append(&mut got);
+            match next {
+                Some(cursor) => after = Some(cursor),
+                None => break,
+            }
+        }
+        json(threads)
     }
 
     /// Who is signed in to `gh`, asked once. Empty when it can't tell.

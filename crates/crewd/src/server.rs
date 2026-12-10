@@ -665,6 +665,7 @@ async fn requests_and_notices(
                     | Request::OpenPr { .. }
                     | Request::CleanUp { .. }
                     | Request::PrDetails { .. }
+                    | Request::PrThreads { .. }
                     | Request::PrAct { .. }
                     | Request::LookUpPr { .. }
                     | Request::StartReview { .. }

@@ -186,6 +186,13 @@ pub enum Request {
         #[serde(default)]
         repo: String,
     },
+    /// The comment threads on the lines of a thread's pull request in
+    /// `repo`, read from GitHub. Answered with a list of [`PrThread`].
+    PrThreads {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+    },
     /// Does something to a thread's pull request on GitHub, as the
     /// person signed in to `gh`. Answered with null. Refused when the
     /// thread has no pull request there, `gh` can't be used, or GitHub
@@ -1145,9 +1152,42 @@ pub enum Mergeable {
     Unknown,
 }
 
+/// A comment thread on lines of a pull request's diff, as GitHub keeps
+/// it. The answer to [`Request::PrThreads`] is a list of these.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrThread {
+    /// GitHub's id of the thread, to reply to it.
+    pub id: String,
+    /// Path in the repo.
+    pub path: String,
+    /// The line it is on; when outdated, the line it was on. None when
+    /// GitHub knows no line.
+    pub line: Option<u32>,
+    pub side: Side,
+    /// The code it is on changed since.
+    pub outdated: bool,
+    pub resolved: bool,
+    /// Oldest first.
+    pub comments: Vec<PrComment>,
+}
+
+/// Which side of a diff a line is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    /// The new code.
+    #[default]
+    Right,
+    /// The old code: a removed line.
+    Left,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrComment {
+    /// GitHub's id, when known.
+    pub id: String,
     pub author: String,
     pub body: String,
     pub at: i64,

@@ -974,3 +974,49 @@ async fn the_prs_changes_outlive_its_checkout() {
     let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["sync.txt"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn review_threads_come_from_github() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let node = |id: &str, line: &str, outdated: bool| {
+        format!(
+            r#"{{"id":"{id}","isResolved":false,"isOutdated":{outdated},"path":"sync.txt","line":{line},"originalLine":3,"diffSide":"RIGHT","comments":{{"nodes":[{{"id":"C{id}","author":{{"login":"nick"}},"body":"Hm","createdAt":"2026-12-10T14:31:27Z","url":"u"}}]}}}}"#
+        )
+    };
+    let page = |nodes: String, next: Option<&str>| {
+        format!(
+            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"pageInfo":{{"hasNextPage":{},"endCursor":{}}},"nodes":[{nodes}]}}}}}}}}}}"#,
+            next.is_some(),
+            next.map(|c| format!("\"{c}\"")).unwrap_or("null".into())
+        )
+    };
+    std::fs::write(
+        w.state().join("graphql_reviewThreads.json"),
+        page(node("T1", "1", false), Some("c1")),
+    )
+    .unwrap();
+    std::fs::write(
+        w.state().join("graphql_reviewThreads_c1.json"),
+        page(node("T2", "null", true), None),
+    )
+    .unwrap();
+    let v =
+        w.c.call(Request::PrThreads {
+            thread,
+            repo: String::new(),
+        })
+        .await
+        .unwrap();
+    let threads: Vec<crew_proto::PrThread> = serde_json::from_value(v).unwrap();
+    let got: Vec<_> = threads
+        .iter()
+        .map(|t| (t.id.as_str(), t.line, t.outdated))
+        .collect();
+    assert_eq!(got, [("T1", Some(1), false), ("T2", Some(3), true)]);
+    // Asked of the repo GitHub names, for the pull request by its number.
+    let calls = std::fs::read_to_string(w.state().join("calls")).unwrap();
+    assert!(calls.contains("owner=demo"), "{calls}");
+    assert!(calls.contains("number=1766"), "{calls}");
+}
