@@ -287,9 +287,9 @@ impl CrewContext {
                     r.number, r.title, r.author, r.head, r.base
                 ));
                 lines.push(if drafts {
-                    "Leave every comment with the draft_comment or draft_reply tool, as a draft Alex reads before it goes: never post to GitHub with gh.".into()
+                    "Leave every comment with the draft_comment or draft_reply tool, as a draft the person using Crew reads before it goes: never post to GitHub with gh.".into()
                 } else {
-                    format!("{REVIEW_FORMAT} Never post to GitHub with gh: Alex sends the review.")
+                    format!("{REVIEW_FORMAT} Never post to GitHub with gh: the person using Crew sends the review.")
                 });
             }
             None => lines.push(REVIEW_FORMAT.into()),

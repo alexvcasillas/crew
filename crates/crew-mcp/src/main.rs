@@ -292,7 +292,7 @@ fn tools(ctx: &Ctx) -> Value {
         },
         {
             "name": "draft_comment",
-            "description": "Drafts a comment on a line of the pull request's diff. It waits in Crew until Alex approves it; nothing reaches GitHub now.",
+            "description": "Drafts a comment on a line of the pull request's diff. It waits in Crew until it is approved; nothing reaches GitHub now.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -306,7 +306,7 @@ fn tools(ctx: &Ctx) -> Value {
         },
         {
             "name": "draft_reply",
-            "description": "Drafts a reply to a comment thread on GitHub, by its id from pr_threads. It waits in Crew until Alex approves it.",
+            "description": "Drafts a reply to a comment thread on GitHub, by its id from pr_threads. It waits in Crew until it is approved.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -318,12 +318,12 @@ fn tools(ctx: &Ctx) -> Value {
         },
         {
             "name": "drafts",
-            "description": "The review's drafts so far, with their ids, lines and whether Alex approved them.",
+            "description": "The review's drafts so far, with their ids, lines and whether they are approved.",
             "inputSchema": {"type": "object", "properties": {}},
         },
         {
             "name": "edit_draft",
-            "description": "Changes a draft's text. An approved draft goes back to waiting for Alex.",
+            "description": "Changes a draft's text. An approved draft waits for approval again.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"id": {"type": "string"}, "body": {"type": "string"}},
@@ -341,7 +341,7 @@ fn tools(ctx: &Ctx) -> Value {
         },
         {
             "name": "set_review",
-            "description": "Sets what the review says of the pull request as a whole: the verdict and a summary. Alex approves it before it goes.",
+            "description": "Sets what the review says of the pull request as a whole: the verdict and a summary. It is approved before it goes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -353,12 +353,12 @@ fn tools(ctx: &Ctx) -> Value {
         },
         {
             "name": "send_review",
-            "description": "Sends what Alex approved as one review on GitHub. Drafts not approved stay in Crew.",
+            "description": "Sends what was approved as one review on GitHub. Drafts not approved stay in Crew.",
             "inputSchema": {"type": "object", "properties": {}},
         },
         {
             "name": "approve_draft",
-            "description": "Approves a draft to be sent. Only served when Alex lets AI approve.",
+            "description": "Approves a draft to be sent. Only served when AI may approve.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"id": {"type": "string"}},
