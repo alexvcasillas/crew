@@ -578,3 +578,83 @@ async fn pr_details_work_for_a_reviewed_pr() {
     .unwrap();
     assert_eq!((details.number, details.author.as_str()), (1766, "nick"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_never_touches_a_worktree_that_took_its_folder_name() {
+    let mut w = Rv::start().await;
+    let head = w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let old = w.reviews().await.remove(0).path;
+    // The PR merges and its checkout goes.
+    w.set_view("demo", 1766, "MERGED", &head);
+    w.check().await;
+    w.review_where(|r| !r.checked_out).await;
+    assert!(!old.exists());
+
+    // A task thread's worktree takes the same folder, with work in it.
+    git(
+        &w.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "crew/review-1766",
+            old.to_str().unwrap(),
+            "main",
+        ],
+    );
+    std::fs::write(old.join("mine.txt"), "uncommitted work\n").unwrap();
+
+    // Archiving the review leaves it alone.
+    w.c.call(Request::ArchiveThread {
+        thread,
+        archived: true,
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        old.join("mine.txt").exists(),
+        "the task's work is still there"
+    );
+
+    // So does using the review again: it checks out somewhere else.
+    w.c.call(Request::ArchiveThread {
+        thread,
+        archived: false,
+    })
+    .await
+    .unwrap();
+    post(&mut w.c, thread, "@Scout look again").await;
+    until_run(&mut w.c, thread, RunStatus::Done).await;
+    let review = w.reviews().await.remove(0);
+    assert_ne!(review.path, old, "a folder of its own");
+    assert!(review.checked_out);
+    assert!(old.join("mine.txt").exists());
+    assert_eq!(git(&old, &["branch", "--show-current"]), "crew/review-1766");
+    assert_eq!(git(&review.path, &["rev-parse", "HEAD"]), head);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_thread_never_takes_a_review_s_folder() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    w.start_review("#1766", "").await.unwrap();
+    let review = w.reviews().await.remove(0).path;
+    // A task named like the review's folder, with a writing agent.
+    let channel = w.channel;
+    let task = new_thread(&mut w.c, channel, "review 1766").await;
+    post(&mut w.c, task, "@Forge do it").await;
+    until_run(&mut w.c, task, RunStatus::Done).await;
+    let wt = stored_thread(&mut w.c, channel, task)
+        .await
+        .worktree
+        .unwrap();
+    assert_ne!(wt.path, review);
+    assert_eq!(
+        git(&review, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD",
+        "still detached"
+    );
+}

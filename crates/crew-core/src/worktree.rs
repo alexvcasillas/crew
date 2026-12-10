@@ -809,6 +809,26 @@ pub fn add_detached(root: &Path, dest: &Path, sha: &str) -> Result<()> {
     .map(drop)
 }
 
+/// Whether `dest` is a worktree of the repo at `root` with no branch
+/// checked out: what [`add_detached`] makes, and nothing a thread works
+/// on. Only such a folder is moved or removed as a review's checkout.
+pub fn is_detached_worktree(root: &Path, dest: &Path) -> bool {
+    let Ok(want) = fs::canonicalize(dest) else {
+        return false;
+    };
+    let Ok(listing) = git(root, ["worktree", "list", "--porcelain"]) else {
+        return false;
+    };
+    listing.split("\n\n").any(|block| {
+        let here = block
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("worktree "))
+            .and_then(|p| fs::canonicalize(p).ok());
+        here.as_deref() == Some(want.as_path()) && block.lines().any(|l| l == "detached")
+    })
+}
+
 /// Moves the detached worktree at `dest` to `sha`. What isn't committed
 /// there is dropped: the checkout is Crew's own, not anyone's work.
 pub fn move_detached(dest: &Path, sha: &str) -> Result<()> {

@@ -314,20 +314,33 @@ impl Service {
             review.number,
             review.base.clone(),
         );
-        let head = blocking(move || {
+        let ours = review.checked_out;
+        let (head, path) = blocking(move || {
             let head = worktree::fetch_pull(&src, number)?;
             if let Err(e) = worktree::fetch_branch(&src, &base) {
                 log(format!("couldn't fetch {base}: {e}"));
             }
-            if path.is_dir() {
+            // Only our own checkout is moved. A folder removed once may
+            // be someone else's by now: then a new one is made.
+            if ours && path.is_dir() && worktree::is_detached_worktree(&src, &path) {
                 worktree::move_detached(&path, &head)?;
-            } else {
-                worktree::add_detached(&src, &path, &head)?;
+                return Ok((head, path));
             }
-            Ok::<_, worktree::WorktreeError>(head)
+            let dir = path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            let path = if path.exists() {
+                free_path(&dir, number)
+            } else {
+                path
+            };
+            worktree::add_detached(&src, &path, &head)?;
+            Ok::<_, worktree::WorktreeError>((head, path))
         })
         .await
         .map_err(|e| e.to_string())?;
+        review.path = path;
         review.head_sha = head.clone();
         review.latest_sha = None;
         review.new_commits = 0;
@@ -389,6 +402,10 @@ impl Service {
         let Some((mut review, project)) = found else {
             return;
         };
+        // Removed already: the folder may be someone else's by now.
+        if !review.checked_out {
+            return;
+        }
         let claimed = match self.claim_work(thread, |name| format!("{name} is working there.")) {
             Ok(claimed) => claimed,
             Err(e) => {
@@ -404,7 +421,18 @@ impl Service {
             review.path.clone(),
             review.number,
         );
-        let removed = blocking(move || worktree::remove_review(&src, &path, number)).await;
+        let removed = blocking(move || {
+            // Only our own checkout goes; a folder that isn't one is left.
+            if path.exists() && !worktree::is_detached_worktree(&src, &path) {
+                log(format!(
+                    "{} isn't the checkout of #{number}: left alone",
+                    path.display()
+                ));
+                return Ok(());
+            }
+            worktree::remove_review(&src, &path, number)
+        })
+        .await;
         self.after_change(thread, &claimed.0, &claimed.1);
         if let Err(e) = removed {
             log(format!("couldn't remove the checkout of #{number}: {e}"));
