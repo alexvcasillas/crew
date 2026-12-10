@@ -690,3 +690,58 @@ async fn a_merge_during_a_run_is_noted_once_the_checkout_goes() {
     w.check().await;
     assert_eq!(w.messages_saying("#1766 merged · checkout removed"), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_place_review_is_not_the_project_folders_work() {
+    let mut w = Rv::start_in(Some(WorkMode::InPlace)).await;
+    w.open_pr(1766, "sync.txt");
+    let review = w.start_review("#1766", "").await.unwrap();
+    // Another thread writes in the project folder meanwhile.
+    let channel = w.channel;
+    let task = new_thread(&mut w.c, channel, "a task").await;
+    post(&mut w.c, task, "@Sleeper wait").await;
+    let run = until_run(&mut w.c, task, RunStatus::Working).await;
+
+    // The review's own business isn't held up by it.
+    w.c.call(Request::UpdateReview { thread: review })
+        .await
+        .unwrap();
+    // Nor does it see the folder's changes as its own.
+    std::fs::write(w.root.join("theirs.txt"), "the task's\n").unwrap();
+    let changes: crew_proto::ThreadChanges = serde_json::from_value(
+        w.c.call(Request::ThreadDiff { thread: review })
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(changes.files.is_empty(), "{:?}", changes.files);
+    w.c.call(Request::StopRun { run: run.id }).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_run_is_not_told_to_edit_the_project_folder() {
+    let mut w = Rv::start_in(Some(WorkMode::InPlace)).await;
+    // A task in this project is told so.
+    let channel = w.channel;
+    let task = new_thread(&mut w.c, channel, "a task").await;
+    post(&mut w.c, task, "@Forge do it").await;
+    until_run(&mut w.c, task, RunStatus::Done).await;
+    // The system prompt spans lines: read the log as it is.
+    let file = w.scripts.path().join("calls.log");
+    let log = || std::fs::read_to_string(&file).unwrap();
+    let before = log();
+    assert!(before.contains("project folder itself"));
+
+    w.open_pr(1766, "sync.txt");
+    let thread = w
+        .start_review("#1766", "@Forge review this PR")
+        .await
+        .unwrap();
+    until_run(&mut w.c, thread, RunStatus::Done).await;
+    let review = log()[before.len()..].to_string();
+    assert!(review.contains("cwd="), "the review's run is logged");
+    assert!(
+        !review.contains("project folder itself"),
+        "a review works in its checkout: {review}"
+    );
+}

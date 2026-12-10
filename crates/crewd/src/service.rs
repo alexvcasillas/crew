@@ -2407,7 +2407,9 @@ impl Service {
             .as_ref()
             .is_some_and(|wt| !wt.repos.is_empty())
             .then(|| project.root.clone());
-        let in_place = worktree.is_none() && project.work_mode == WorkMode::InPlace;
+        // A review thread works in its checkout, not the project folder.
+        let reviews = db.store.thread_review(job.thread)?.is_some();
+        let in_place = worktree.is_none() && project.work_mode == WorkMode::InPlace && !reviews;
         let filter = RunFilter {
             status: None,
             thread: Some(job.thread),

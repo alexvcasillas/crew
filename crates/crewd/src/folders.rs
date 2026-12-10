@@ -582,9 +582,12 @@ impl Service {
             .store
             .project_of_thread(thread)
             .map_err(|e| e.to_string())?;
+        // A review thread works in its checkout: none of the project
+        // folder is its work.
+        let reviews = matches!(self.db().store.thread_review(thread), Ok(Some(_)));
         let work = match wt {
             Some(wt) => Work::Copy(wt),
-            None if project.work_mode == WorkMode::InPlace => Work::InPlace,
+            None if project.work_mode == WorkMode::InPlace && !reviews => Work::InPlace,
             None => Work::None,
         };
         Ok((project, work))
