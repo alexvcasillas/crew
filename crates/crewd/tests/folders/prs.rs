@@ -2,7 +2,10 @@
 //! them, and cleaning up once they are merged.
 
 use crew_core::store::{Cleanup, PrState, ThreadPr, ThreadWorktree};
-use crew_proto::{CheckState, CleanUpAnswer, GhStatus, PrDetails, PrSettings, PrSnapshot};
+use crew_proto::{
+    CheckState, CleanUpAnswer, GhStatus, MergeMethod, PrAction, PrDetails, PrSettings, PrSnapshot,
+    ReviewVerdict,
+};
 
 use super::*;
 
@@ -1212,4 +1215,157 @@ async fn committed_work_is_told_apart_from_uncommitted() {
     assert_eq!(paths(&changes.files), ["draft.txt"]);
     assert_eq!(paths(&changes.committed), ["fix.txt"]);
     assert_eq!(changes.committed[0].added, 1);
+}
+
+/// Sends `action` for the world's thread.
+async fn act(w: &mut World, action: PrAction) -> Result<serde_json::Value, String> {
+    let thread = w.thread;
+    w.c.call(Request::PrAct {
+        thread,
+        repo: String::new(),
+        action,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pr_actions_run_gh() {
+    let mut w = World::start().await;
+    let comment = PrAction::Comment { body: "Hi".into() };
+    assert_eq!(
+        act(&mut w, comment.clone()).await.unwrap_err(),
+        "This thread has no pull request."
+    );
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    w.check().await;
+    assert_eq!(w.told().await.number, 7);
+    let said = |w: &World, call: &str| w.gh_calls().iter().any(|c| c == call);
+
+    act(
+        &mut w,
+        PrAction::Merge {
+            method: MergeMethod::Squash,
+            auto: true,
+            head: "abc123".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        said(&w, "pr merge 7 --squash --auto --match-head-commit abc123"),
+        "{:?}",
+        w.gh_calls()
+    );
+    let merge = PrAction::Merge {
+        method: MergeMethod::Rebase,
+        auto: false,
+        head: String::new(),
+    };
+    act(&mut w, merge).await.unwrap();
+    assert!(said(&w, "pr merge 7 --rebase"));
+
+    act(&mut w, PrAction::UpdateBranch { rebase: false })
+        .await
+        .unwrap();
+    assert!(said(&w, "pr update-branch 7"));
+    act(&mut w, PrAction::Ready).await.unwrap();
+    assert!(said(&w, "pr ready 7"));
+    act(&mut w, PrAction::Draft).await.unwrap();
+    assert!(said(&w, "pr ready 7 --undo"));
+
+    let review = |verdict, body: &str| PrAction::Review {
+        verdict,
+        body: body.into(),
+    };
+    act(&mut w, review(ReviewVerdict::Approve, " "))
+        .await
+        .unwrap();
+    assert!(said(&w, "pr review 7 --approve"));
+    act(
+        &mut w,
+        review(ReviewVerdict::RequestChanges, "Fix the loop"),
+    )
+    .await
+    .unwrap();
+    assert!(said(
+        &w,
+        "pr review 7 --request-changes --body Fix the loop"
+    ));
+    act(&mut w, comment).await.unwrap();
+    assert!(said(&w, "pr comment 7 --body Hi"));
+
+    // Nothing to say is caught before GitHub is asked.
+    for empty in [
+        review(ReviewVerdict::RequestChanges, " "),
+        review(ReviewVerdict::Comment, ""),
+        PrAction::Comment { body: "\n".into() },
+    ] {
+        assert_eq!(
+            act(&mut w, empty).await.unwrap_err(),
+            "Write what you have to say first."
+        );
+    }
+
+    // What GitHub refuses is told as it said it.
+    std::fs::write(
+        w.state().join("refuse"),
+        "Can not approve your own pull request",
+    )
+    .unwrap();
+    assert_eq!(
+        act(&mut w, review(ReviewVerdict::Approve, ""))
+            .await
+            .unwrap_err(),
+        "Can not approve your own pull request"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_checks_are_run_again_by_their_runs() {
+    let mut w = World::start().await;
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    w.check().await;
+    assert_eq!(w.told().await.number, 7);
+    let view =
+        |checks: &str| format!(r#"{{"number":7,"state":"OPEN","statusCheckRollup":[{checks}]}}"#);
+    let check = |name: &str, conclusion: &str, run: u32| {
+        format!(
+            r#"{{"__typename":"CheckRun","name":"{name}","status":"COMPLETED","conclusion":"{conclusion}","detailsUrl":"https://github.com/demo/demo/actions/runs/{run}/job/1"}}"#
+        )
+    };
+    let path = w.state().join("demo__view_7.json");
+    std::fs::write(&path, view(&check("build", "SUCCESS", 5))).unwrap();
+    assert_eq!(
+        act(&mut w, PrAction::RerunFailed).await.unwrap_err(),
+        "No failed check to run again."
+    );
+    let checks = [
+        check("build", "SUCCESS", 5),
+        check("test", "FAILURE", 6),
+        check("lint", "FAILURE", 6),
+        check("docs", "FAILURE", 9),
+    ]
+    .join(",");
+    std::fs::write(&path, view(&checks)).unwrap();
+    act(&mut w, PrAction::RerunFailed).await.unwrap();
+    let reruns: Vec<String> = w
+        .gh_calls()
+        .into_iter()
+        .filter(|c| c.starts_with("run rerun"))
+        .collect();
+    assert_eq!(reruns, ["run rerun 6 --failed", "run rerun 9 --failed"]);
+
+    // The details say who is signed in.
+    let details: PrDetails = serde_json::from_value(
+        w.c.call(Request::PrDetails {
+            thread: w.thread,
+            repo: String::new(),
+        })
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(details.viewer, "alex");
 }

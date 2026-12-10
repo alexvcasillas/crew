@@ -186,6 +186,16 @@ pub enum Request {
         #[serde(default)]
         repo: String,
     },
+    /// Does something to a thread's pull request on GitHub, as the
+    /// person signed in to `gh`. Answered with null. Refused when the
+    /// thread has no pull request there, `gh` can't be used, or GitHub
+    /// says no; then the error is what GitHub said.
+    PrAct {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+        action: PrAction,
+    },
     /// Saves the pull request settings. Answered with null; every client
     /// gets a [`ServerMsg::PrSettingsChanged`].
     SetPrSettings {
@@ -885,6 +895,60 @@ pub struct PrSnapshot {
     pub gh: GhStatus,
 }
 
+/// What [`Request::PrAct`] does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum PrAction {
+    /// Merges it, or with `auto` once its checks pass and its reviews
+    /// are in. `head` is the commit you looked at: GitHub refuses if the
+    /// branch moved since.
+    Merge {
+        method: MergeMethod,
+        #[serde(default)]
+        auto: bool,
+        #[serde(default)]
+        head: String,
+    },
+    /// Brings the branch up to date with the one it merges into.
+    UpdateBranch {
+        #[serde(default)]
+        rebase: bool,
+    },
+    /// Marks a draft as ready for review.
+    Ready,
+    /// Turns it back into a draft.
+    Draft,
+    /// Leaves a review. Requesting changes and commenting need `body`.
+    Review {
+        verdict: ReviewVerdict,
+        #[serde(default)]
+        body: String,
+    },
+    /// Adds a comment.
+    Comment { body: String },
+    /// Runs the failed checks again.
+    RerunFailed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMethod {
+    /// One commit with all of it.
+    #[default]
+    Squash,
+    /// A merge commit.
+    Merge,
+    Rebase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewVerdict {
+    Approve,
+    RequestChanges,
+    Comment,
+}
+
 /// The answer to [`Request::PrDetails`]: a pull request as GitHub has
 /// it. Times are Unix ms.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -931,6 +995,11 @@ pub struct PrDetails {
     pub comments: Vec<PrComment>,
     /// When crewd read this.
     pub fetched_at: i64,
+    /// The login of who is signed in to `gh`: GitHub lets nobody
+    /// approve their own pull request. Empty when crewd couldn't tell.
+    pub viewer: String,
+    /// The head commit, to merge exactly what was looked at.
+    pub head_sha: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1825,6 +1894,23 @@ mod tests {
             Request::PrDetails {
                 thread,
                 repo: "api".into(),
+            },
+            Request::PrAct {
+                thread,
+                repo: String::new(),
+                action: PrAction::Merge {
+                    method: MergeMethod::Squash,
+                    auto: true,
+                    head: "abc".into(),
+                },
+            },
+            Request::PrAct {
+                thread,
+                repo: String::new(),
+                action: PrAction::Review {
+                    verdict: ReviewVerdict::RequestChanges,
+                    body: "No.".into(),
+                },
             },
             Request::SetPrSettings {
                 settings: PrSettings {

@@ -8,7 +8,7 @@ use crew_proto::{
 use serde::Deserialize;
 
 /// The fields asked of `gh pr view`.
-pub(crate) const FIELDS: &str = "additions,assignees,author,baseRefName,body,changedFiles,comments,commits,createdAt,deletions,headRefName,isDraft,labels,latestReviews,mergeStateStatus,mergeable,mergedAt,mergedBy,milestone,number,reviewDecision,reviewRequests,state,statusCheckRollup,title,updatedAt,url";
+pub(crate) const FIELDS: &str = "additions,assignees,author,baseRefName,body,changedFiles,comments,commits,createdAt,deletions,headRefName,headRefOid,isDraft,labels,latestReviews,mergeStateStatus,mergeable,mergedAt,mergedBy,milestone,number,reviewDecision,reviewRequests,state,statusCheckRollup,title,updatedAt,url";
 
 type Time = Option<DateTime<Utc>>;
 
@@ -90,6 +90,7 @@ struct Viewed {
     author: Option<Who>,
     base_ref_name: String,
     head_ref_name: String,
+    head_ref_oid: String,
     body: String,
     created_at: Time,
     updated_at: Time,
@@ -233,7 +234,28 @@ pub(crate) fn parse(json: &[u8], now: i64) -> Result<PrDetails, String> {
             })
             .collect(),
         fetched_at: now,
+        viewer: String::new(),
+        head_sha: v.head_ref_oid,
     })
+}
+
+/// The ids of the Actions runs whose checks failed, each once, read off
+/// the checks' pages (`…/actions/runs/<id>/job/<job>`).
+pub(crate) fn failed_runs(details: &PrDetails) -> Vec<String> {
+    let mut runs: Vec<String> = Vec::new();
+    for check in &details.checks {
+        if check.state != CheckState::Failed {
+            continue;
+        }
+        let Some(rest) = check.url.split("/actions/runs/").nth(1) else {
+            continue;
+        };
+        let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !id.is_empty() && !runs.contains(&id) {
+            runs.push(id);
+        }
+    }
+    runs
 }
 
 #[cfg(test)]
@@ -245,7 +267,7 @@ mod tests {
       "additions": 770, "deletions": 5537, "changedFiles": 187,
       "assignees": [{"login": "mara"}],
       "author": {"id": "x", "is_bot": false, "login": "alexvcasillas", "name": "Alex"},
-      "baseRefName": "main", "headRefName": "crew/sentinel",
+      "baseRefName": "main", "headRefName": "crew/sentinel", "headRefOid": "60db6bd0",
       "body": "Why\n\n- one",
       "comments": [{"author": {"login": "mara"}, "body": "Nice.", "createdAt": "2026-12-10T10:30:00Z", "url": "https://github.com/a/b/pull/31#issuecomment-1"}],
       "commits": [{"authoredDate": "2026-12-10T10:16:39Z", "committedDate": "2026-12-10T10:16:39Z", "messageBody": "", "messageHeadline": "feat: optimize", "oid": "60db6bd0"}],
@@ -305,6 +327,7 @@ mod tests {
         assert_eq!(d.mergeable, Mergeable::Yes);
         assert_eq!(d.merge_state, "UNSTABLE");
         assert_eq!(d.fetched_at, 99);
+        assert_eq!(d.head_sha, "60db6bd0");
 
         let reviews: Vec<(&str, ReviewState)> = d
             .reviews
@@ -354,6 +377,25 @@ mod tests {
             "https://github.com/a/b/actions/runs/1/job/2"
         );
         assert_eq!(d.checks[6].url, "https://vercel.com/x");
+    }
+
+    #[test]
+    fn failed_checks_name_their_runs_once() {
+        let mut d = parse(OPEN.as_bytes(), 0).unwrap();
+        // "test" failed with the page `u3`, which names no run.
+        assert!(failed_runs(&d).is_empty());
+        for (ix, url) in [
+            "https://github.com/a/b/actions/runs/77/job/1",
+            "https://github.com/a/b/actions/runs/77/job/2",
+            "https://github.com/a/b/actions/runs/91/job/3",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            d.checks[ix].state = CheckState::Failed;
+            d.checks[ix].url = url.into();
+        }
+        assert_eq!(failed_runs(&d), ["77", "91"]);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 # beside it: `auth` (the exit code of `auth status`), `delay` (seconds to
 # sleep before a `pr` command), `fail` (what `pr create` says on stderr before it fails),
 # `<repo folder>__<branch>.json` (what `pr list` answers),
-# `<repo folder>__view_<number>.json` (what `pr view` answers), `calls` and
+# `<repo folder>__view_<number>.json` (what `pr view` answers), `refuse`
+# (what an action on a pull request says on stderr before it fails), `calls` and
 # `created` (what it was asked).
 S="$(dirname "$0")/state"
 mkdir -p "$S"
@@ -31,6 +32,11 @@ case "$1 $2" in
     else
       echo "no pull requests found" >&2; exit 1
     fi;;
+  "api user")
+    echo "alex";;
+  "pr merge"|"pr review"|"pr comment"|"pr ready"|"pr update-branch"|"run rerun")
+    # What GitHub does is not played: `refuse` is what it says instead.
+    if [ -f "$S/refuse" ]; then cat "$S/refuse" >&2; exit 1; fi;;
   "pr list")
     if [ -f "$S/$key.json" ]; then cat "$S/$key.json"; else echo '[]'; fi;;
   "pr create")

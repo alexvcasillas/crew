@@ -12,7 +12,9 @@ use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
 use crew_core::store::{Author, Cleanup, PrState, StoredProject, ThreadPr};
 use crew_core::worktree;
-use crew_proto::{CleanUpAnswer, GhStatus, PrDetails, ServerMsg};
+use crew_proto::{
+    CleanUpAnswer, GhStatus, MergeMethod, PrAction, PrDetails, ReviewVerdict, ServerMsg,
+};
 use serde::Deserialize;
 use tokio::task::JoinHandle;
 
@@ -192,6 +194,18 @@ impl Gh {
         crate::pr_details::parse(&out, now_ms()).map_err(GhError::Failed)
     }
 
+    /// The login of who is signed in.
+    pub(crate) async fn viewer(&self) -> Result<String, GhError> {
+        let out = self.run(None, &["api", "user", "--jq", ".login"]).await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Runs `gh` with `args` in the repo at `repo` for what it does,
+    /// not for what it prints.
+    pub(crate) async fn act(&self, repo: &Path, args: &[&str]) -> Result<(), GhError> {
+        self.run(Some(repo), args).await.map(drop)
+    }
+
     /// Opens a pull request from `branch` into `base` in the repo at
     /// `repo`.
     pub(crate) async fn create(
@@ -293,6 +307,8 @@ pub(crate) struct Prs {
     /// When each pushed branch without a pull request was last asked
     /// about, in Unix ms.
     asked: Mutex<HashMap<(ThreadId, String), i64>>,
+    /// Who is signed in to `gh`, once asked.
+    viewer: OnceLock<String>,
 }
 
 impl Default for Prs {
@@ -303,6 +319,7 @@ impl Default for Prs {
             round: tokio::sync::Mutex::new(()),
             full: AtomicBool::new(false),
             asked: Mutex::new(HashMap::new()),
+            viewer: OnceLock::new(),
         }
     }
 }
@@ -550,6 +567,30 @@ impl Service {
     /// Answers `PrDetails`: what GitHub says of the thread's pull request
     /// in `repo` now.
     pub(crate) async fn pr_details(&self, thread: ThreadId, repo: String) -> Reply {
+        let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        let mut details = self
+            .gh()
+            .view(&src, pr.number)
+            .await
+            .map_err(|e| e.to_string())?;
+        details.viewer = self.gh_viewer().await;
+        json(details)
+    }
+
+    /// Who is signed in to `gh`, asked once. Empty when it can't tell.
+    async fn gh_viewer(&self) -> String {
+        if let Some(known) = self.pr_state().viewer.get() {
+            return known.clone();
+        }
+        match self.gh().viewer().await {
+            Ok(login) if !login.is_empty() => self.pr_state().viewer.get_or_init(|| login).clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// The thread's pull request in `repo` and the project's checkout
+    /// of that repo, with `gh` ready to be used.
+    async fn pr_for_gh(&self, thread: ThreadId, repo: &str) -> Result<(ThreadPr, PathBuf), String> {
         let (pr, root) = {
             let db = self.db();
             let pr = db
@@ -568,16 +609,102 @@ impl Service {
         if self.refresh_gh_status().await != GhStatus::Ready {
             return Err("GitHub's gh isn't ready.".into());
         }
-        let src = match repo.as_str() {
+        let src = match repo {
             "" => root,
             repo => root.join(repo),
         };
-        let details = self
-            .gh()
-            .view(&src, pr.number)
-            .await
-            .map_err(|e| e.to_string())?;
-        json(details)
+        Ok((pr, src))
+    }
+
+    /// Answers `PrAct`: does `action` to the thread's pull request in
+    /// `repo` on GitHub.
+    pub(crate) async fn pr_act(&self, thread: ThreadId, repo: String, action: PrAction) -> Reply {
+        let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        let number = pr.number.to_string();
+        let n = number.as_str();
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        let call = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        match &action {
+            PrAction::Merge { method, auto, head } => {
+                let how = match method {
+                    MergeMethod::Squash => "--squash",
+                    MergeMethod::Merge => "--merge",
+                    MergeMethod::Rebase => "--rebase",
+                };
+                let mut args = vec!["pr", "merge", n, how];
+                if *auto {
+                    args.push("--auto");
+                }
+                // Only what was looked at: not a push that came since.
+                if !head.is_empty() {
+                    args.extend(["--match-head-commit", head.as_str()]);
+                }
+                calls.push(call(&args));
+            }
+            PrAction::UpdateBranch { rebase } => {
+                let mut args = vec!["pr", "update-branch", n];
+                if *rebase {
+                    args.push("--rebase");
+                }
+                calls.push(call(&args));
+            }
+            PrAction::Ready => calls.push(call(&["pr", "ready", n])),
+            PrAction::Draft => calls.push(call(&["pr", "ready", n, "--undo"])),
+            PrAction::Review { verdict, body } => {
+                let body = body.trim();
+                let how = match verdict {
+                    ReviewVerdict::Approve => "--approve",
+                    ReviewVerdict::RequestChanges => "--request-changes",
+                    ReviewVerdict::Comment => "--comment",
+                };
+                if body.is_empty() && *verdict != ReviewVerdict::Approve {
+                    return Err("Write what you have to say first.".into());
+                }
+                let mut args = vec!["pr", "review", n, how];
+                if !body.is_empty() {
+                    args.extend(["--body", body]);
+                }
+                calls.push(call(&args));
+            }
+            PrAction::Comment { body } => {
+                let body = body.trim();
+                if body.is_empty() {
+                    return Err("Write what you have to say first.".into());
+                }
+                calls.push(call(&["pr", "comment", n, "--body", body]));
+            }
+            PrAction::RerunFailed => {
+                let details = self
+                    .gh()
+                    .view(&src, pr.number)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let runs = crate::pr_details::failed_runs(&details);
+                if runs.is_empty() {
+                    return Err("No failed check to run again.".into());
+                }
+                for id in &runs {
+                    calls.push(call(&["run", "rerun", id.as_str(), "--failed"]));
+                }
+            }
+        }
+        for args in &calls {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.gh()
+                .act(&src, &args)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // A merge shows, and is cleaned up after, without waiting for
+        // the next look.
+        if matches!(
+            action,
+            PrAction::Merge { .. } | PrAction::Ready | PrAction::Draft
+        ) {
+            let svc = self.clone();
+            tokio::spawn(async move { svc.check_prs(true).await });
+        }
+        Ok(serde_json::Value::Null)
     }
 
     /// Answers `OpenPr`.
