@@ -277,6 +277,16 @@ pub enum Request {
     SendReview {
         thread: ThreadId,
     },
+    /// A review tool an agent run called through crew-mcp, for the
+    /// pull request its thread reviews: `pr_files`, `pr_threads`,
+    /// `draft_comment`, `draft_reply`, `drafts`, `edit_draft`,
+    /// `drop_draft`, `set_review`, `send_review` or `approve_draft`, with
+    /// the tool's arguments. Answered with text for the agent.
+    ReviewTool {
+        run: RunId,
+        tool: String,
+        args: serde_json::Value,
+    },
     /// Lets AI approve review drafts, or stops that. Only from Crew
     /// itself: refused from AI tools and agents.
     SetAiApproval {

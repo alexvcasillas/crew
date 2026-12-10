@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crew_core::ids::{DraftId, ThreadId};
+use crew_core::ids::{DraftId, RunId, ThreadId};
 use crew_core::store::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side, ThreadReview};
 use crew_proto::{Request, ServerMsg};
 
@@ -108,6 +108,190 @@ impl Service {
             }
             _ => unreachable!("not a draft request"),
         }
+    }
+
+    /// A review tool `run` called through crew-mcp, done for its thread
+    /// as its agent. Answers with text for the agent.
+    pub(crate) async fn review_tool(
+        &self,
+        run: RunId,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Reply {
+        let (thread, agent) = {
+            let db = self.db();
+            let r = db.store.run(run).map_err(|e| e.to_string())?;
+            let agent = db.store.agent(r.agent).map_err(|e| e.to_string())?;
+            (r.thread, agent.spec.name)
+        };
+        let review = self.review_of(thread)?;
+        let text = |k: &str| {
+            args.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let id = || -> Result<DraftId, String> {
+            let id: DraftId = serde_json::from_value(args["id"].clone())
+                .map_err(|_| "Name the draft by its id, as drafts lists it.".to_string())?;
+            // Only this thread's drafts.
+            match self.db().store.draft(id).map_err(|e| e.to_string())? {
+                Some(d) if d.thread == thread => Ok(id),
+                _ => Err("No such draft in this review.".into()),
+            }
+        };
+        let said = match tool {
+            "pr_files" => {
+                let changes = self.review_diff(thread, &review).await?;
+                changes
+                    .files
+                    .iter()
+                    .map(|f| format!("{} {} +{} -{}", f.status, f.path, f.added, f.removed))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            "pr_threads" => {
+                let threads: Vec<crew_proto::PrThread> =
+                    serde_json::from_value(self.pr_threads(thread, review.repo.clone()).await?)
+                        .map_err(|e| e.to_string())?;
+                if threads.is_empty() {
+                    "No comment threads on its lines yet.".into()
+                } else {
+                    threads
+                        .iter()
+                        .map(|t| {
+                            let mut s = format!(
+                                "{} · {}:{}{}{}",
+                                t.id,
+                                t.path,
+                                t.line.map(|l| l.to_string()).unwrap_or_default(),
+                                if t.outdated { " · outdated" } else { "" },
+                                if t.resolved { " · resolved" } else { "" },
+                            );
+                            for c in &t.comments {
+                                s.push_str(&format!("\n  {}: {}", c.author, c.body));
+                            }
+                            s
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            "draft_comment" => {
+                let line = args["line"].as_u64().ok_or("draft_comment needs a line.")? as u32;
+                let side = match text("side").to_uppercase().as_str() {
+                    "LEFT" => Side::Left,
+                    _ => Side::Right,
+                };
+                let path = text("path");
+                let id = self
+                    .add_draft(
+                        thread,
+                        review.repo.clone(),
+                        path.clone(),
+                        line,
+                        side,
+                        None,
+                        text("body"),
+                        Some(agent),
+                    )
+                    .await?;
+                format!("Drafted {id} on {path}:{line}. It goes to GitHub once approved.")
+            }
+            "draft_reply" => {
+                let on = text("thread_id");
+                let threads: Vec<crew_proto::PrThread> =
+                    serde_json::from_value(self.pr_threads(thread, review.repo.clone()).await?)
+                        .map_err(|e| e.to_string())?;
+                let t = threads
+                    .iter()
+                    .find(|t| t.id == on)
+                    .ok_or_else(|| format!("No thread {on} on #{}.", review.number))?;
+                let id = self
+                    .add_draft(
+                        thread,
+                        review.repo.clone(),
+                        t.path.clone(),
+                        t.line.unwrap_or(0),
+                        t.side,
+                        Some(on.clone()),
+                        text("body"),
+                        Some(agent),
+                    )
+                    .await?;
+                format!("Drafted reply {id} to {on}. It goes to GitHub once approved.")
+            }
+            "drafts" => {
+                let drafts = self.db().store.drafts(thread).map_err(|e| e.to_string())?;
+                if drafts.is_empty() {
+                    "No drafts yet.".into()
+                } else {
+                    drafts
+                        .iter()
+                        .map(|d| {
+                            format!(
+                                "{} · {}:{} · {} · {}: {}",
+                                d.id,
+                                d.path,
+                                d.line,
+                                if d.approved { "approved" } else { "draft" },
+                                d.agent.as_deref().unwrap_or("you"),
+                                d.body
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
+            }
+            "edit_draft" => {
+                self.edit_draft(id()?, &text("body"), Some(agent))?;
+                "Changed. It waits for approval again.".into()
+            }
+            "drop_draft" => {
+                let id = id()?;
+                self.draft_request(Request::DropDraft { draft: id }, Some(agent))
+                    .await?;
+                "Dropped.".into()
+            }
+            "set_review" => {
+                let verdict = match text("verdict").as_str() {
+                    "approve" => ReviewVerdict::Approve,
+                    "request_changes" => ReviewVerdict::RequestChanges,
+                    _ => ReviewVerdict::Comment,
+                };
+                self.draft_request(
+                    Request::SetReviewVerdict {
+                        thread,
+                        verdict,
+                        summary: text("summary"),
+                    },
+                    Some(agent),
+                )
+                .await?;
+                "Set. It goes once approved.".into()
+            }
+            "send_review" => {
+                self.send_review(thread).await?;
+                "Sent.".into()
+            }
+            "approve_draft" => {
+                if !self.ai_approval() {
+                    return Err(ONLY_YOU_APPROVE.into());
+                }
+                let id = id()?;
+                self.draft_request(
+                    Request::ApproveDraft {
+                        draft: id,
+                        approved: true,
+                    },
+                    Some(agent),
+                )
+                .await?;
+                "Approved.".into()
+            }
+            other => return Err(format!("No review tool {other}.")),
+        };
+        json(said)
     }
 
     #[allow(clippy::too_many_arguments)]

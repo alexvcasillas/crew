@@ -565,6 +565,7 @@ impl Service {
                 message,
             } => self.start_review(channel, pr, message).await,
             Request::UpdateReview { thread } => self.update_review(thread).await,
+            Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
             req @ (Request::AddDraft { .. }
             | Request::EditDraft { .. }
             | Request::DropDraft { .. }
@@ -806,7 +807,9 @@ impl Service {
             Request::PrAct { .. } => unreachable!("handled in `handle`"),
             Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
             Request::StartReview { .. } => unreachable!("handled in `handle`"),
-            Request::UpdateReview { .. } => unreachable!("handled in `handle`"),
+            Request::UpdateReview { .. } | Request::ReviewTool { .. } => {
+                unreachable!("handled in `handle`")
+            }
             Request::AddDraft { .. }
             | Request::EditDraft { .. }
             | Request::DropDraft { .. }
@@ -2503,13 +2506,23 @@ impl Service {
         {
             self.add_message(db, job.thread, Author::System, NO_CREW_MCP, Some(job.run))?;
         }
+        let reviewing = db.store.thread_review(job.thread)?;
         let wiring = self.0.crew_mcp.as_ref().map(|(bin, home)| McpWiring {
             crew_mcp_bin: bin.clone(),
             run: job.run,
             crew_home: home.clone(),
             report: job_run,
+            review: reviewing.is_some(),
+            approve_drafts: db.store.ai_approval().unwrap_or(false),
         });
         let context = CrewContext {
+            review: reviewing.map(|r| crew_core::claude::command::Reviewing {
+                number: r.number,
+                title: r.title,
+                author: r.author,
+                head: r.head_ref,
+                base: r.base,
+            }),
             in_place,
             project: project.name.clone(),
             team: db

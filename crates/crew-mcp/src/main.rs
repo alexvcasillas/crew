@@ -33,6 +33,19 @@ const DEFAULT_PROTOCOL: &str = "2025-06-18";
 pub(crate) const UNREACHABLE: &str = "Crew isn't reachable right now.";
 /// Tools of this server, which `approve` lets through without asking.
 const OWN_TOOLS: &str = "mcp__crew_run__";
+/// The tools `--tools review` serves: a review run's draft tools.
+const REVIEW_TOOLS: [&str; 9] = [
+    "pr_files",
+    "pr_threads",
+    "draft_comment",
+    "draft_reply",
+    "drafts",
+    "edit_draft",
+    "drop_draft",
+    "set_review",
+    "send_review",
+];
+
 /// The tools served when `--tools` names none.
 const DEFAULT_TOOLS: [&str; 2] = ["handoff", "approve"];
 
@@ -52,7 +65,7 @@ struct Args {
     control: bool,
     /// Serve only these tools, comma separated. `handoff` and `approve`
     /// by default.
-    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report"])]
+    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft"])]
     tools: Vec<String>,
 }
 
@@ -70,6 +83,10 @@ struct Ctx {
 
 impl Ctx {
     fn serves(&self, tool: &str) -> bool {
+        // `review` names the draft tools as a group.
+        if REVIEW_TOOLS.contains(&tool) {
+            return self.tools.iter().any(|t| t == "review");
+        }
         if self.tools.is_empty() {
             DEFAULT_TOOLS.contains(&tool)
         } else {
@@ -264,6 +281,91 @@ fn tools(ctx: &Ctx) -> Value {
             },
         },
         {
+            "name": "pr_files",
+            "description": "The files the pull request you review changes, with lines added and removed.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "pr_threads",
+            "description": "The comment threads already on the pull request's lines on GitHub, with their ids.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "draft_comment",
+            "description": "Drafts a comment on a line of the pull request's diff. It waits in Crew until Alex approves it; nothing reaches GitHub now.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The file, relative to the repo."},
+                    "line": {"type": "integer", "description": "The line number, in the new code unless side is LEFT."},
+                    "side": {"type": "string", "enum": ["RIGHT", "LEFT"], "description": "LEFT for a removed line. RIGHT by default."},
+                    "body": {"type": "string", "description": "The comment, in Markdown."},
+                },
+                "required": ["path", "line", "body"],
+            },
+        },
+        {
+            "name": "draft_reply",
+            "description": "Drafts a reply to a comment thread on GitHub, by its id from pr_threads. It waits in Crew until Alex approves it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread_id": {"type": "string"},
+                    "body": {"type": "string"},
+                },
+                "required": ["thread_id", "body"],
+            },
+        },
+        {
+            "name": "drafts",
+            "description": "The review's drafts so far, with their ids, lines and whether Alex approved them.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "edit_draft",
+            "description": "Changes a draft's text. An approved draft goes back to waiting for Alex.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "body": {"type": "string"}},
+                "required": ["id", "body"],
+            },
+        },
+        {
+            "name": "drop_draft",
+            "description": "Drops a draft.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"],
+            },
+        },
+        {
+            "name": "set_review",
+            "description": "Sets what the review says of the pull request as a whole: the verdict and a summary. Alex approves it before it goes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "verdict": {"type": "string", "enum": ["comment", "approve", "request_changes"]},
+                    "summary": {"type": "string"},
+                },
+                "required": ["verdict"],
+            },
+        },
+        {
+            "name": "send_review",
+            "description": "Sends what Alex approved as one review on GitHub. Drafts not approved stay in Crew.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "approve_draft",
+            "description": "Approves a draft to be sent. Only served when Alex lets AI approve.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"],
+            },
+        },
+        {
             "name": "report",
             "description": "Tell Crew whether this run found something worth telling the user about. Call it once, at the end.",
             "inputSchema": {
@@ -328,6 +430,18 @@ async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
             };
             match ask(&ctx.home, req).await {
                 Ok(_) => text(id, "Reported.", false),
+                Err(e) => text(id, &e, true),
+            }
+        }
+        Some(tool) if REVIEW_TOOLS.contains(&tool) || tool == "approve_draft" => {
+            let req = Request::ReviewTool {
+                run: ctx.run,
+                tool: tool.to_string(),
+                args: args.clone(),
+            };
+            match ask(&ctx.home, req).await {
+                Ok(Value::String(s)) => text(id, &s, false),
+                Ok(other) => text(id, &other.to_string(), false),
                 Err(e) => text(id, &e, true),
             }
         }

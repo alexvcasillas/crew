@@ -25,6 +25,11 @@ impl Rv {
 
     /// [`Rv::start`] with the project working in `mode`.
     pub(super) async fn start_in(mode: Option<WorkMode>) -> Rv {
+        Self::start_with(mode, false).await
+    }
+
+    /// [`Rv::start_in`], with runs given crew-mcp when `wired`.
+    pub(super) async fn start_with(mode: Option<WorkMode>, wired: bool) -> Rv {
         let scripts = tempfile::tempdir().unwrap();
         let gh = fake_gh(scripts.path());
         let tmp = tempfile::tempdir().unwrap();
@@ -32,7 +37,12 @@ impl Rv {
         let opts = ServeOptions {
             no_title_runs: true,
             claude_bin: Some(fake_claude(scripts.path())),
-            crew_mcp_bin: None,
+            crew_mcp_bin: wired.then(|| {
+                // Never run: crewd only names it to the agent.
+                let bin = scripts.path().join("crew-mcp");
+                std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+                bin
+            }),
             gh_bin: Some(gh),
             gh_timeout: Some(Duration::from_secs(5)),
             ..ServeOptions::default()

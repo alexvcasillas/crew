@@ -2,6 +2,7 @@
 
 use crew_core::ids::DraftId;
 use crew_proto::{ReviewDraft, ReviewVerdict, Side};
+use serde_json::json;
 
 use super::review::Rv;
 use super::*;
@@ -430,4 +431,120 @@ async fn your_own_pr_takes_a_comment_only() {
         w.c.call(Request::SendReview { thread }).await.unwrap_err(),
         "You can't approve or request changes on your own pull request. Send it as a comment."
     );
+}
+
+/// What `run` is answered when it calls review `tool` with `args`.
+async fn tool(
+    w: &mut Rv,
+    run: crew_core::ids::RunId,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<String, String> {
+    w.c.call(Request::ReviewTool {
+        run,
+        tool: tool.into(),
+        args,
+    })
+    .await
+    .map(|v| v.as_str().unwrap_or_default().to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_drafts_through_its_run() {
+    let (mut w, thread) = reviewing().await;
+    post(&mut w.c, thread, "@Sleeper wait").await;
+    let run = until_run(&mut w.c, thread, RunStatus::Working).await.id;
+
+    let files = tool(&mut w, run, "pr_files", json!({})).await.unwrap();
+    assert!(files.contains("sync.txt"), "{files}");
+    let said = tool(
+        &mut w,
+        run,
+        "draft_comment",
+        json!({"path": "sync.txt", "line": 1, "body": "Why?"}),
+    )
+    .await
+    .unwrap();
+    assert!(said.starts_with("Drafted "), "{said}");
+    let d = drafts(&mut w, thread).await.remove(0);
+    assert_eq!(d.agent.as_deref(), Some("Sleeper"));
+    // A line outside the changes is refused, as for you.
+    assert_eq!(
+        tool(
+            &mut w,
+            run,
+            "draft_comment",
+            json!({"path": "sync.txt", "line": 9, "body": "x"})
+        )
+        .await
+        .unwrap_err(),
+        "That line isn't part of #1766's changes."
+    );
+    // You approve; the agent changes it: back to a draft, and it says who.
+    w.c.call(Request::ApproveDraft {
+        draft: d.id,
+        approved: true,
+    })
+    .await
+    .unwrap();
+    tool(
+        &mut w,
+        run,
+        "edit_draft",
+        json!({"id": d.id.to_string(), "body": "Why not?"}),
+    )
+    .await
+    .unwrap();
+    let seen = w
+        .c
+        .until(|m| matches!(m, ServerMsg::DraftsChanged { drafts, .. } if drafts.iter().any(|d| d.body == "Why not?")))
+        .await;
+    let Some(ServerMsg::DraftsChanged { drafts: list, .. }) = seen.last() else {
+        unreachable!()
+    };
+    assert!(!list[0].approved);
+    assert!(list[0].changed_by_agent);
+    let listed = tool(&mut w, run, "drafts", json!({})).await.unwrap();
+    assert!(listed.contains("Why not?"), "{listed}");
+    // Approving is yours.
+    assert_eq!(
+        tool(
+            &mut w,
+            run,
+            "approve_draft",
+            json!({"id": d.id.to_string()})
+        )
+        .await
+        .unwrap_err(),
+        "Only you can approve, in Crew."
+    );
+    // Not another run's thread.
+    let channel = w.channel;
+    let task = new_thread(&mut w.c, channel, "a task").await;
+    post(&mut w.c, task, "@Sleeper wait").await;
+    let other = until_run(&mut w.c, task, RunStatus::Working).await.id;
+    assert_eq!(
+        tool(&mut w, other, "drafts", json!({})).await.unwrap_err(),
+        "This thread reviews no pull request."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_run_is_told_what_it_reviews() {
+    let mut w = Rv::start_with(None, true).await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w
+        .start_review("#1766", "@Forge review this PR")
+        .await
+        .unwrap();
+    until_run(&mut w.c, thread, RunStatus::Done).await;
+    let log = std::fs::read_to_string(w.scripts.path().join("calls.log")).unwrap();
+    assert!(
+        log.contains(
+            "You are reviewing pull request #1766 (Fix flaky sync) by nick, nick/fix-sync → main."
+        ),
+        "{log}"
+    );
+    assert!(log.contains("handoff,approve,review"), "{log}");
+    assert!(log.contains("mcp__crew_run__draft_comment"));
 }

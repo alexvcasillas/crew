@@ -613,3 +613,67 @@ async fn a_screenshot_comes_back_as_a_picture() {
     assert_eq!(content[1]["mimeType"], "image/png");
     assert_eq!(content[1]["data"], "iVBORwECAw==");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_is_drafted_and_sending_asks_first() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, Value::Null);
+    let mut mcp = Mcp::start(&home);
+    let reply = mcp.request("tools/list", json!({})).await;
+    let names: Vec<String> = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for tool in [
+        "pr_threads",
+        "draft_comment",
+        "draft_reply",
+        "edit_draft",
+        "drop_draft",
+        "approve_draft",
+        "set_review",
+        "approve_review",
+        "send_review",
+    ] {
+        assert!(names.iter().any(|n| n == tool), "{tool} in {names:?}");
+    }
+    let thread = ThreadId::new();
+    let t = thread.to_string();
+    let (text, is_error) = mcp
+        .call(
+            "draft_comment",
+            json!({"thread": t, "path": "a.rs", "line": 3, "body": "Why?", "side": "left"}),
+        )
+        .await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        got(&mut rx),
+        [Request::AddDraft {
+            thread,
+            repo: String::new(),
+            path: "a.rs".into(),
+            line: 3,
+            side: crew_proto::Side::Left,
+            reply_to: None,
+            body: "Why?".into(),
+        }]
+    );
+    // Sending asks for its word first.
+    let (text, _) = mcp.call("send_review", json!({"thread": t})).await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(got(&mut rx).is_empty());
+    mcp.call("send_review", json!({"thread": t, "confirm": word(&text)}))
+        .await;
+    assert_eq!(got(&mut rx), [Request::SendReview { thread }]);
+    // Letting AI approve is never this server's.
+    let (text, is_error) = mcp
+        .call(
+            "request",
+            json!({"request": {"type": "set_ai_approval", "on": true}}),
+        )
+        .await;
+    assert!(is_error, "{text}");
+    assert!(got(&mut rx).is_empty());
+}

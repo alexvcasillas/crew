@@ -325,7 +325,8 @@ fn agent_may(req: &Request, own: Option<RunId>) -> bool {
         Request::Hello { .. } => true,
         Request::Handoff { run, .. }
         | Request::PermissionAsk { run, .. }
-        | Request::Report { run, .. } => own == Some(*run),
+        | Request::Report { run, .. }
+        | Request::ReviewTool { run, .. } => own == Some(*run),
         _ => false,
     }
 }
@@ -683,7 +684,9 @@ async fn requests_and_notices(
                     | Request::PrAct { .. }
                     | Request::LookUpPr { .. }
                     | Request::StartReview { .. }
-                    | Request::UpdateReview { .. }) => {
+                    | Request::UpdateReview { .. }
+                    | Request::ReviewTool { .. }
+                    | Request::SendReview { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;
