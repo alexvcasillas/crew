@@ -714,7 +714,9 @@ async fn an_in_place_review_is_not_the_project_folders_work() {
             .unwrap(),
     )
     .unwrap();
-    assert!(changes.files.is_empty(), "{:?}", changes.files);
+    // Only the pull request's own.
+    let paths: Vec<_> = changes.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["sync.txt"]);
     w.c.call(Request::StopRun { run: run.id }).await.unwrap();
 }
 
@@ -936,4 +938,39 @@ async fn what_is_done_on_github_is_told_in_the_thread() {
             .is_err()
     );
     assert_eq!(w.messages_saying("You approved #1766 on GitHub."), before);
+}
+
+async fn changes(w: &mut Rv, thread: ThreadId) -> crew_proto::ThreadChanges {
+    let v = w.c.call(Request::ThreadDiff { thread }).await.unwrap();
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_threads_changes_are_the_prs() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let c = changes(&mut w, thread).await;
+    assert_eq!(c.review, Some(1766));
+    let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["sync.txt"]);
+    assert!(c.patch.contains("sync.txt"), "{}", c.patch);
+    assert!(c.committed.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prs_changes_outlive_its_checkout() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    w.c.call(Request::ArchiveThread {
+        thread,
+        archived: true,
+    })
+    .await
+    .unwrap();
+    w.review_where(|r| !r.checked_out).await;
+    let c = changes(&mut w, thread).await;
+    let paths: Vec<_> = c.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["sync.txt"]);
 }

@@ -658,6 +658,9 @@ pub struct ThreadChanges {
     /// its commits, paths as in `files`. Not what `files` lists: those
     /// aren't committed yet.
     pub committed: Vec<FileChange>,
+    /// Set when these are a reviewed pull request's changes, by its
+    /// number: the pull request's diff against its base.
+    pub review: Option<u64>,
 }
 
 /// One repo's part of [`ThreadChanges`].
@@ -1774,6 +1777,7 @@ mod tests {
                 exists: true,
             }],
             committed: Vec::new(),
+            review: Some(1766),
         };
         let json = serde_json::to_value(&changes).unwrap();
         let plain: Diff = serde_json::from_value(json.clone()).unwrap();

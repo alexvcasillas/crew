@@ -137,10 +137,13 @@ pub fn diff_scoped(
 
 /// The diff of pull request `number`, fetched as `refs/crew/pull/<n>`,
 /// against where it branched from `base_ref` (such as `origin/main`). Read
-/// from the repo at `dir`; no checkout is needed or touched.
-pub fn pull_diff(dir: &Path, base_ref: &str, number: u64) -> Result<Diff> {
+/// from the repo at `dir`; no checkout is needed or touched. The patch
+/// names files under `prefix`, as [`diff_scoped`] does.
+pub fn pull_diff(dir: &Path, base_ref: &str, number: u64, prefix: &str) -> Result<Diff> {
     let head = pull_ref(number);
     let base = merge_base(dir, base_ref, &head)?;
+    let src = format!("--src-prefix=a/{prefix}");
+    let dst = format!("--dst-prefix=b/{prefix}");
     let diff = |opts: &[&str]| {
         let mut args = vec!["diff", "--no-renames"];
         args.extend_from_slice(opts);
@@ -149,7 +152,7 @@ pub fn pull_diff(dir: &Path, base_ref: &str, number: u64) -> Result<Diff> {
     };
     let names = diff(&["-z", "--name-status"])?;
     let counts = diff(&["-z", "--numstat"])?;
-    let patch = diff(&[])?;
+    let patch = diff(&[src.as_str(), dst.as_str()])?;
     Ok(parse_diff(&names, &counts, patch))
 }
 

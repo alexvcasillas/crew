@@ -802,7 +802,7 @@ fn a_pull_requests_diff_is_against_its_merge_base() {
     );
 
     worktree::fetch_pull_with_base(&root, "origin", 7, &main).unwrap();
-    let diff = worktree::pull_diff(&root, &format!("origin/{main}"), 7).unwrap();
+    let diff = worktree::pull_diff(&root, &format!("origin/{main}"), 7, "").unwrap();
     let mut paths: Vec<_> = diff.files.iter().map(|f| f.path.as_str()).collect();
     paths.sort();
     assert_eq!(paths, ["a.txt", "new.txt"], "only the pull request's files");

@@ -78,7 +78,7 @@ pub(crate) fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
 }
 
 /// Adds one repo's changes to the whole.
-fn push_repo(
+pub(crate) fn push_repo(
     out: &mut ThreadChanges,
     repo: &str,
     branch: Option<String>,
@@ -596,6 +596,14 @@ impl Service {
     /// Answers `ThreadDiff`: the thread's uncommitted changes per repo.
     /// Files copied in from the project folder are left out.
     pub(crate) async fn thread_changes(&self, thread: ThreadId) -> Reply {
+        let review = self
+            .db()
+            .store
+            .thread_review(thread)
+            .map_err(|e| e.to_string())?;
+        if let Some(review) = review {
+            return self.review_changes(thread, review).await;
+        }
         let wt = self
             .db()
             .store

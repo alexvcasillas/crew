@@ -5,7 +5,7 @@
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
 use crew_core::worktree;
-use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup, ServerMsg};
+use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges};
 
 use crate::prs::GhError;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
@@ -607,6 +607,47 @@ fn not_its_head(number: u64, name: &str) -> String {
     format!(
         "The code fetched for #{number} isn't its head on GitHub. Is a remote of this repo {name}?"
     )
+}
+
+impl Service {
+    /// What a review thread's changes are: its pull request's diff against
+    /// where it branched from its base, read from the project's repo, so
+    /// it is there with or without the checkout.
+    pub(crate) async fn review_changes(&self, thread: ThreadId, review: ThreadReview) -> Reply {
+        let project = self
+            .db()
+            .store
+            .project_of_thread(thread)
+            .map_err(|e| e.to_string())?;
+        let dir = src(&project, &review.repo);
+        let name = repo_of_url(&review.url);
+        let (number, base, repo) = (review.number, review.base.clone(), review.repo.clone());
+        let prefix = if review.repo.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", review.repo)
+        };
+        let changes = blocking(move || {
+            let from = worktree::remote_named(&dir, &name);
+            let base_ref = format!("{from}/{base}");
+            // Crew's ref of the pull request goes with the checkout.
+            let diff = match worktree::pull_diff(&dir, &base_ref, number, &prefix) {
+                Ok(diff) => diff,
+                Err(_) => {
+                    worktree::fetch_pull_with_base(&dir, &from, number, &base)?;
+                    worktree::pull_diff(&dir, &base_ref, number, &prefix)?
+                }
+            };
+            let mut out = ThreadChanges {
+                review: Some(number),
+                ..Default::default()
+            };
+            crate::folders::push_repo(&mut out, &repo, None, diff, Vec::new());
+            Ok::<_, anyhow::Error>(out)
+        })
+        .await?;
+        json(changes)
+    }
 }
 
 /// `owner/name` out of a pull request's address on GitHub.
