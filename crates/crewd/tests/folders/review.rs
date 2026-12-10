@@ -772,3 +772,83 @@ async fn a_review_leaves_the_authors_branch_alone() {
     assert!(!calls.contains("update-branch"), "{calls}");
     assert!(!calls.contains("pr ready"), "{calls}");
 }
+
+impl Rv {
+    /// A second remote `name` at `<tmp>/github/<path>.git` whose
+    /// `refs/pull/<number>/head` is a commit of its own. Returns its head.
+    fn remote_with_pr(&self, name: &str, path: &str, number: u64) -> String {
+        let bare = self.d.tmp.path().join("github").join(format!("{path}.git"));
+        std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        git(
+            self.d.tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                self.origin.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        git(&self.root, &["remote", "add", name, bare.to_str().unwrap()]);
+        let other = self.d.tmp.path().join(format!("{name}-work"));
+        git(
+            self.d.tmp.path(),
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        git(&other, &["config", "user.name", "Nick"]);
+        git(&other, &["config", "user.email", "nick@example.com"]);
+        std::fs::write(other.join("upstream.txt"), "the real PR\n").unwrap();
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "the real one"]);
+        git(
+            &other,
+            &[
+                "push",
+                "-q",
+                "origin",
+                &format!("HEAD:refs/pull/{number}/head"),
+            ],
+        );
+        git(&other, &["rev-parse", "HEAD"])
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_clone_reviews_the_pr_github_names() {
+    let mut w = Rv::start().await;
+    // origin is a fork with a PR #7 of its own; GitHub's demo/demo is
+    // the `upstream` remote, and its #7 is what `gh` describes.
+    w.open_pr(7, "fork.txt");
+    let real = w.remote_with_pr("upstream", "demo/demo", 7);
+    w.set_view("demo", 7, "OPEN", &real);
+    w.start_review("#7", "").await.unwrap();
+    let review = w.reviews().await.remove(0);
+    assert_eq!(review.head_sha, real);
+    assert_eq!(git(&review.path, &["rev-parse", "HEAD"]), real);
+    assert!(review.path.join("upstream.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn code_that_isnt_the_prs_head_is_not_reviewed() {
+    let mut w = Rv::start().await;
+    w.open_pr(7, "fork.txt");
+    // GitHub says the head is a commit origin doesn't have as #7.
+    w.set_view(
+        "demo",
+        7,
+        "OPEN",
+        "0123456789abcdef0123456789abcdef01234567",
+    );
+    assert_eq!(
+        w.start_review("#7", "").await.unwrap_err(),
+        "The code fetched for #7 isn't its head on GitHub. Is a remote of this repo demo/demo?"
+    );
+    let channel = w.channel;
+    let threads: Vec<StoredThread> = w.c.ok(Request::ListThreads { channel }).await;
+    assert!(threads.is_empty());
+}

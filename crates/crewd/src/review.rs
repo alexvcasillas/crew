@@ -102,6 +102,8 @@ fn lookup_of(repo: &str, details: PrDetails) -> PrLookup {
 /// folder), and what GitHub says of it.
 pub(crate) struct Found {
     pub(crate) repo: String,
+    /// The repo as GitHub names it, `owner/name`.
+    pub(crate) name: String,
     pub(crate) details: PrDetails,
 }
 
@@ -199,6 +201,11 @@ impl Service {
         match self.gh().view(&src(project, dir), number).await {
             Ok(details) => Ok(Some(Found {
                 repo: dir.to_string(),
+                name: self
+                    .gh()
+                    .repo_name(&src(project, dir))
+                    .await
+                    .unwrap_or_default(),
                 details,
             })),
             Err(GhError::Failed(_)) => Ok(None),
@@ -246,17 +253,29 @@ impl Service {
         let dir = self.worktrees().join(slug);
         let src = src(&project, &found.repo);
         let base = found.details.base.clone();
+        let (name, expected) = (found.name.clone(), found.details.head_sha.clone());
         let (path, head) = blocking(move || {
-            let head = worktree::fetch_pull(&src, number)?;
+            let from = worktree::remote_named(&src, &name);
+            let head = worktree::fetch_pull(&src, &from, number).map_err(|e| e.to_string())?;
+            // Not the commits GitHub describes: some other repo's #N.
+            if !expected.is_empty() && head != expected {
+                return Err(not_its_head(number, &name));
+            }
             if let Err(e) = worktree::fetch_branch(&src, &base) {
                 log(format!("couldn't fetch {base}: {e}"));
             }
             let path = free_path(&dir, number);
-            worktree::add_detached(&src, &path, &head)?;
-            Ok::<_, worktree::WorktreeError>((path, head))
+            worktree::add_detached(&src, &path, &head).map_err(|e| e.to_string())?;
+            Ok::<_, String>((path, head))
         })
         .await
-        .map_err(|e| format!("Couldn't check #{number} out: {e}"))?;
+        .map_err(|e| {
+            if e.starts_with("The code fetched") {
+                e
+            } else {
+                format!("Couldn't check #{number} out: {e}")
+            }
+        })?;
         let title = format!("Review #{number} · {}", found.details.title);
         let thread = match self.create_thread(channel, &title, true) {
             Ok(thread) => thread,
@@ -315,8 +334,10 @@ impl Service {
             review.base.clone(),
         );
         let ours = review.checked_out;
+        let name = repo_of_url(&review.url);
         let (head, path) = blocking(move || {
-            let head = worktree::fetch_pull(&src, number)?;
+            let from = worktree::remote_named(&src, &name);
+            let head = worktree::fetch_pull(&src, &from, number)?;
             if let Err(e) = worktree::fetch_branch(&src, &base) {
                 log(format!("couldn't fetch {base}: {e}"));
             }
@@ -520,8 +541,10 @@ impl Service {
         let known = review.latest_sha.as_deref().unwrap_or(&review.head_sha);
         if !head.is_empty() && head != known {
             let (from, src2) = (review.head_sha.clone(), src.clone());
+            let name = repo_of_url(&review.url);
             let fetched = blocking(move || {
-                let fetched = worktree::fetch_pull(&src2, number)?;
+                let remote = worktree::remote_named(&src2, &name);
+                let fetched = worktree::fetch_pull(&src2, &remote, number)?;
                 worktree::commits_between(&src2, &from, &fetched)
             })
             .await
@@ -535,6 +558,22 @@ impl Service {
         }
         self.save_review(&review)
     }
+}
+
+/// What a fetch that isn't the pull request's head says.
+fn not_its_head(number: u64, name: &str) -> String {
+    format!(
+        "The code fetched for #{number} isn't its head on GitHub. Is a remote of this repo {name}?"
+    )
+}
+
+/// `owner/name` out of a pull request's address on GitHub.
+fn repo_of_url(url: &str) -> String {
+    url.split("github.com/")
+        .nth(1)
+        .and_then(|rest| rest.split("/pull/").next())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// "#1766 merged · checkout removed".

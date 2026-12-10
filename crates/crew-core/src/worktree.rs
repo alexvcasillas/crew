@@ -774,13 +774,34 @@ fn pull_ref(number: u64) -> String {
     format!("refs/crew/pull/{number}")
 }
 
-/// Fetches pull request `number`'s head from `origin` into
-/// `refs/crew/pull/<number>`, and gives its sha. A force-push replaces
-/// what was there.
-pub fn fetch_pull(dir: &Path, number: u64) -> Result<String> {
+/// The remote of the repo at `dir` that is GitHub's `owner/name`: the
+/// one whose address ends with it. `origin` when none does.
+pub fn remote_named(dir: &Path, owner_name: &str) -> String {
+    let want = owner_name.trim_end_matches(".git").to_lowercase();
+    let listing = git(dir, ["remote", "-v"]).unwrap_or_default();
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            Some((parts.next()?, parts.next()?))
+        })
+        .find(|(_, url)| {
+            let url = url
+                .trim_end_matches('/')
+                .trim_end_matches(".git")
+                .to_lowercase();
+            url.ends_with(&format!("/{want}")) || url.ends_with(&format!(":{want}"))
+        })
+        .map_or_else(|| "origin".to_string(), |(name, _)| name.to_string())
+}
+
+/// Fetches pull request `number`'s head from `from` (a remote's name)
+/// into `refs/crew/pull/<number>`, and gives its sha. A force-push
+/// replaces what was there.
+pub fn fetch_pull(dir: &Path, from: &str, number: u64) -> Result<String> {
     let into = pull_ref(number);
     let spec = format!("+refs/pull/{number}/head:{into}");
-    remote(dir, ["fetch", "-q", "origin", spec.as_str()])?;
+    remote(dir, ["fetch", "-q", from, spec.as_str()])?;
     Ok(git(dir, ["rev-parse", into.as_str()])?.trim().to_string())
 }
 

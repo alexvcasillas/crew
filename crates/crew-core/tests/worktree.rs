@@ -694,7 +694,7 @@ fn a_pull_request_is_checked_out_detached() {
     let first = git(&other, &["rev-parse", "HEAD"]);
     let branches = git(&root, &["branch", "--list"]);
 
-    let sha = worktree::fetch_pull(&root, 7).unwrap();
+    let sha = worktree::fetch_pull(&root, "origin", 7).unwrap();
     assert_eq!(sha, first);
     assert_eq!(git(&root, &["rev-parse", "refs/crew/pull/7"]), first);
     let review = tmp.path().join("review-7");
@@ -724,7 +724,7 @@ fn a_pull_request_is_checked_out_detached() {
     );
     let second = git(&other, &["rev-parse", "HEAD"]);
     fs::write(review.join("scratch.txt"), "left by a run\n").unwrap();
-    let sha = worktree::fetch_pull(&root, 7).unwrap();
+    let sha = worktree::fetch_pull(&root, "origin", 7).unwrap();
     assert_eq!(sha, second);
     worktree::move_detached(&review, &sha).unwrap();
     assert_eq!(worktree::head_sha(&review).unwrap(), second);
@@ -746,7 +746,20 @@ fn a_pull_request_is_checked_out_detached() {
         .unwrap();
     assert!(!gone.success(), "Crew's own ref goes with it");
     assert_eq!(git(&root, &["branch", "--list"]), branches);
-    assert!(worktree::fetch_pull(&root, 8).is_err());
+    assert!(worktree::fetch_pull(&root, "origin", 8).is_err());
+    // The remote GitHub's name points to, else origin.
+    assert_eq!(worktree::remote_named(&root, "someone/else"), "origin");
+    git(
+        &root,
+        &["remote", "add", "upstream", "git@github.com:Demo/Repo.git"],
+    );
+    assert_eq!(worktree::remote_named(&root, "demo/repo"), "upstream");
+    git(
+        &root,
+        &["remote", "add", "web", "https://github.com/demo/web/"],
+    );
+    assert_eq!(worktree::remote_named(&root, "demo/web"), "web");
+    assert_eq!(worktree::remote_named(&root, "o/demo/web"), "origin");
     // Removing again finds nothing to do.
     worktree::remove_review(&root, &review, 7).unwrap();
 }
