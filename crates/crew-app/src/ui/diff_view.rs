@@ -18,7 +18,7 @@ use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Siz
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::common::{dot, spinner};
+use super::common::{dot, skeleton, spinner};
 use super::folder::{
     BRANCH_ICON, FILE_ICON, FolderMode, and_list, files_count, folder_mode, in_place_chip,
     mode_chip, small_icon, warning_note,
@@ -34,7 +34,7 @@ use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
 
 mod folder_review;
 
-use folder_review::{FolderReview, group_files, in_repo};
+use folder_review::{FolderReview, RepoGroup, group_files, in_repo};
 
 actions!(
     review,
@@ -166,6 +166,11 @@ fn next_hunk(rows: &[Row], top: usize, forward: bool) -> Option<usize> {
 }
 
 impl Review {
+    /// Whether its changes are still being read for the first time.
+    fn reading(&self) -> bool {
+        !self.loaded && self.failed.is_none()
+    }
+
     /// Measures every row again, as after a text size change.
     pub(super) fn remeasure(&self) {
         self.list.remeasure();
@@ -422,9 +427,32 @@ impl Workspace {
             change_row: None,
             window: window.window_handle(),
         });
+        // What the thread already knows of its changes shows at once;
+        // the read below then brings them up to date.
+        if self.inspector.diff_thread == Some(thread)
+            && let Some(changes) = self.inspector.diff.clone()
+            && let Some(review) = self.review.as_mut()
+        {
+            let parsed = parse_changes(&changes, review.folder.is_some());
+            fill_review(review, &changes, parsed);
+        }
         self.sync_review_comments(cx);
         self.load_thread_diff(thread, cx);
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|r| r.folder.is_some() && r.loaded)
+        {
+            self.ensure_repo_messages(window, cx);
+        }
         cx.notify();
+    }
+
+    /// The files of the open review once they are read, by path.
+    #[cfg(test)]
+    pub(super) fn review_files(&self) -> Option<Vec<String>> {
+        let review = self.review.as_ref().filter(|r| r.loaded)?;
+        Some(review.files.iter().map(|f| f.path.clone()).collect())
     }
 
     /// Shows the thread's changes, scrolled to `file` once they are read.
@@ -728,14 +756,7 @@ impl Workspace {
                 (Ok(changes), Some(by_repo)) => {
                     let copy = changes.clone();
                     let parsed = background
-                        .spawn(async move {
-                            if by_repo {
-                                let (files, groups) = group_files(&copy);
-                                (files, Some(groups))
-                            } else {
-                                (parse(&copy.patch), None)
-                            }
-                        })
+                        .spawn(async move { parse_changes(&copy, by_repo) })
                         .await;
                     Ok((changes, Some(parsed)))
                 }
@@ -749,26 +770,8 @@ impl Workspace {
                 let review = this.review.as_mut().filter(|r| r.thread == thread);
                 match read {
                     Ok((changes, parsed)) => {
-                        if let (Some(review), Some((files, groups))) = (review, parsed) {
-                            let kept = keep_scroll(review);
-                            review.loaded = true;
-                            review.failed = None;
-                            review.files = files;
-                            if let (Some(folder), Some(groups)) = (review.folder.as_mut(), groups) {
-                                folder.groups = groups;
-                                folder.outside_git = changes.outside_git.clone();
-                            }
-                            review
-                                .shown
-                                .retain(|p| review.files.iter().any(|f| &f.path == p));
-                            if review
-                                .current_file
-                                .as_ref()
-                                .is_some_and(|p| !review.files.iter().any(|f| &f.path == p))
-                            {
-                                review.current_file = None;
-                            }
-                            rebuild_rows_from(review, kept);
+                        if let (Some(review), Some(parsed)) = (review, parsed) {
+                            fill_review(review, &changes, parsed);
                             if let Some(path) = review.reveal_file.take()
                                 && let Some(ix) = review.files.iter().position(|f| f.path == path)
                                 && let Some(&row) = review.file_rows.get(ix)
@@ -781,6 +784,7 @@ impl Workspace {
                             }
                         }
                         this.inspector.diff = Some(changes);
+                        this.inspector.diff_thread = Some(thread);
                     }
                     Err(e) => {
                         if let Some(review) = review {
@@ -1639,7 +1643,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_review_files(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_review_files(&self, cx: &mut Context<Self>) -> AnyElement {
         let review = self.review.as_ref();
         let files: Vec<(String, FileKind, u32, u32)> = review
             .map(|r| {
@@ -1667,6 +1671,20 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let reading = review.is_some_and(Review::reading);
+        if reading {
+            return div()
+                .id("review-files")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(self.sidebar_width())
+                .h_full()
+                .border_r_1()
+                .border_color(color("border-100"))
+                .child(files_skeleton())
+                .into_any_element();
+        }
         div()
             .id("review-files")
             .flex()
@@ -1813,16 +1831,23 @@ impl Workspace {
                         })),
                 )
             })
+            .into_any_element()
     }
 
-    fn render_review_diff(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_review_diff(&self, cx: &mut Context<Self>) -> AnyElement {
         let review = self.review.as_ref();
+        if review.is_some_and(Review::reading) {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(diff_skeleton())
+                .into_any_element();
+        }
         let empty = match review {
-            Some(r) if !r.loaded => Some(
-                r.failed
-                    .clone()
-                    .unwrap_or_else(|| "Reading the changes…".to_string()),
-            ),
+            Some(r) if !r.loaded => Some(r.failed.clone().unwrap_or_default()),
             Some(r) if r.files.is_empty() => Some(NOTHING_TO_REVIEW.to_string()),
             Some(_) => None,
             None => Some(NOTHING_TO_REVIEW.to_string()),
@@ -1874,6 +1899,7 @@ impl Workspace {
                 )
             })
             .child(body)
+            .into_any_element()
     }
 
     /// Open PR for the reviewed thread, or why it can't be offered: shown
@@ -2224,6 +2250,136 @@ fn shown_file(review: &Review) -> Option<usize> {
         .as_ref()
         .and_then(|p| review.files.iter().position(|f| &f.path == p));
     Some(picked.filter(|&p| p > at).unwrap_or(at))
+}
+
+/// What the review says while its changes are read.
+const READING: &str = "Reading the changes…";
+
+/// The file list's place while the changes are read: a summary line
+/// and a few file rows.
+fn files_skeleton() -> impl IntoElement {
+    let row = |ix: usize| {
+        div()
+            .flex()
+            .items_center()
+            .gap(ui_px(8.))
+            .h(scale::row(28.))
+            .px(ui_px(16.))
+            .child(skeleton(
+                format!("review-files-skeleton-{ix}"),
+                relative([0.7, 0.5, 0.62, 0.44][ix % 4]),
+                scale::line(10.),
+            ))
+            .child(div().flex_1())
+            .child(skeleton(
+                format!("review-files-skeleton-{ix}-count"),
+                ui_px(32.),
+                scale::line(10.),
+            ))
+    };
+    div()
+        .id("review-files-loading")
+        .flex()
+        .flex_col()
+        .aria_label(READING)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(scale::row(40.))
+                .px(ui_px(16.))
+                .child(skeleton(
+                    "review-files-skeleton-summary",
+                    ui_px(96.),
+                    scale::line(10.),
+                )),
+        )
+        .children((0..6).map(row))
+        .test_support()
+}
+
+/// The diff's place while the changes are read: a file's bar and lines
+/// of code.
+fn diff_skeleton() -> impl IntoElement {
+    let line = |ix: usize| {
+        div()
+            .flex()
+            .items_center()
+            .gap(ui_px(16.))
+            .h(scale::row(22.))
+            .px(ui_px(16.))
+            .child(skeleton(
+                format!("review-skeleton-{ix}-n"),
+                ui_px(24.),
+                scale::line(10.),
+            ))
+            .child(skeleton(
+                format!("review-skeleton-{ix}"),
+                relative([0.52, 0.34, 0.6, 0.18, 0.46, 0.28, 0.4][ix % 7]),
+                scale::line(10.),
+            ))
+    };
+    div()
+        .id("review-loading")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .aria_label(READING)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(scale::row(40.))
+                .px(ui_px(16.))
+                .border_b_1()
+                .border_color(color("border-100"))
+                .child(skeleton(
+                    "review-skeleton-file",
+                    ui_px(220.),
+                    scale::line(12.),
+                )),
+        )
+        .child(div().h(scale::row(8.)))
+        .children((0..18).map(line))
+        .test_support()
+}
+
+/// A review's files, and their groups when read by repo.
+type Parsed = (Vec<FileDiff>, Option<Vec<RepoGroup>>);
+
+/// The files of `changes`, and their groups when read by repo.
+fn parse_changes(changes: &ThreadChanges, by_repo: bool) -> Parsed {
+    if by_repo {
+        let (files, groups) = group_files(changes);
+        (files, Some(groups))
+    } else {
+        (parse(&changes.patch), None)
+    }
+}
+
+/// Puts what was read into the review, keeping its place.
+fn fill_review(review: &mut Review, changes: &ThreadChanges, (files, groups): Parsed) {
+    let kept = keep_scroll(review);
+    review.loaded = true;
+    review.failed = None;
+    review.files = files;
+    if let (Some(folder), Some(groups)) = (review.folder.as_mut(), groups) {
+        folder.groups = groups;
+        folder.outside_git = changes.outside_git.clone();
+    }
+    review
+        .shown
+        .retain(|p| review.files.iter().any(|f| &f.path == p));
+    if review
+        .current_file
+        .as_ref()
+        .is_some_and(|p| !review.files.iter().any(|f| &f.path == p))
+    {
+        review.current_file = None;
+    }
+    rebuild_rows_from(review, kept);
 }
 
 /// Notes where the list is scrolled, before its rows or files change.

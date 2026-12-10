@@ -62,6 +62,8 @@ pub(super) struct Inspector {
     choices: Vec<(RunId, SharedString)>,
     /// Uncommitted changes in the open thread's working copy, per repo.
     pub(super) diff: Option<ThreadChanges>,
+    /// The thread `diff` was read for.
+    pub(super) diff_thread: Option<ThreadId>,
     /// What `diff` was asked for: thread, worktree and finished runs.
     diff_for: Option<(ThreadId, Option<PathBuf>, usize)>,
     pub(super) diff_task: Option<Task<()>>,
@@ -102,6 +104,7 @@ impl Default for Inspector {
             select: None,
             choices: Vec::new(),
             diff: None,
+            diff_thread: None,
             diff_for: None,
             diff_task: None,
             top_files: None,

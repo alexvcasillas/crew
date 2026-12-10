@@ -8,11 +8,12 @@ use crew_core::agent::PermissionMode;
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ThreadId};
 use crew_proto::Request;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{git_repo, run_of};
 use super::test_ui::{
-    click, has, label_of, notifications, press, shows, type_text, wait_to_show, wait_until,
+    click, has, label_of, notifications, open, press, shows, type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, open_thread, world};
 use super::workspace::Workspace;
@@ -874,4 +875,103 @@ fn the_file_bar_names_the_shown_file_and_marks_it_viewed(cx: &mut TestAppContext
         ws.read_with(cx, |ws, _| ws.viewed_files(s.w.thread)),
         ["top.txt"]
     );
+}
+
+#[gpui_kit::test]
+fn the_review_opens_with_the_changes_the_thread_already_has(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 1);
+
+    // Nothing is waited for: the files are there as the review opens.
+    let thread = s.w.thread;
+    let files = cx
+        .update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_review(thread, window, cx);
+                ws.review_files()
+            })
+        })
+        .unwrap();
+    assert_eq!(files, Some(vec!["new.txt".to_string()]));
+    assert!(has(cx, window, "review-diff"));
+    assert!(!has(cx, window, "review-loading"));
+
+    // What crewd reads afterwards replaces it.
+    let dir = worktree(cx, &ws, thread).unwrap();
+    std::fs::write(dir.join("more.txt"), "two\n").unwrap();
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.close_review(window, cx);
+            ws.open_review(thread, window, cx);
+        })
+    })
+    .unwrap();
+    wait_until(cx, "the fresh read", |cx| {
+        label_of(cx, window, "review-summary").as_deref() == Some("2 files changed · +2 −0")
+    });
+}
+
+#[gpui_kit::test]
+fn the_review_shows_it_is_reading_until_the_changes_come(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open(cx, s._home.path());
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+
+    // The thread wasn't open, so nothing is known of its changes yet.
+    let thread = s.w.thread;
+    let files = cx
+        .update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_review(thread, window, cx);
+                ws.review_files()
+            })
+        })
+        .unwrap();
+    assert_eq!(files, None, "still reading");
+    assert_eq!(
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.try_find("review-loading").is_some(),
+                window.try_find("review-files-loading").is_some(),
+            )
+        })
+        .unwrap(),
+        (true, true)
+    );
+    wait_until(cx, "the changes", |cx| has(cx, window, "review-diff"));
+    assert!(!has(cx, window, "review-loading"));
+    assert!(!has(cx, window, "review-files-loading"));
+}
+
+#[gpui_kit::test]
+fn another_threads_changes_are_not_shown_as_this_ones(cx: &mut TestAppContext) {
+    let s = setup("printf 'one\\n' > new.txt");
+    let (window, ws) = open_thread(cx, s._home.path(), &s.w);
+    s.w.post("@Forge fix it");
+    run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
+    wait_for_changes(cx, &ws, 1);
+
+    let other: ThreadId = s.w.ask(Request::CreateThread {
+        channel: s.w.channel,
+        title: "something else".into(),
+        first_line: false,
+    });
+    wait_until(cx, "the other thread", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().thread(other).is_some())
+    });
+    let files = cx
+        .update_window(window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_review(other, window, cx);
+                ws.review_files()
+            })
+        })
+        .unwrap();
+    assert_eq!(files, None, "not the first thread's file");
+    wait_to_show(cx, window, "No changes to review.");
 }
