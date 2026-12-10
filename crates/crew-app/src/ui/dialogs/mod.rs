@@ -9,6 +9,7 @@ mod clean_up;
 mod discard;
 mod job;
 mod open_pr;
+mod pr_actions;
 mod project;
 mod rename;
 
@@ -85,6 +86,29 @@ pub(super) enum DialogKind {
     },
     RemoveProject {
         project: ProjectId,
+    },
+    /// How to merge a pull request.
+    MergePr {
+        thread: ThreadId,
+        repo: String,
+        number: u64,
+        /// The commit that was looked at.
+        head: String,
+        method: crew_proto::MergeMethod,
+        /// Leave it to GitHub to merge once it can.
+        auto: bool,
+        /// It can merge now.
+        ready: bool,
+    },
+    /// What to say about a pull request.
+    ReviewPr {
+        thread: ThreadId,
+        repo: String,
+        number: u64,
+        verdict: crew_proto::ReviewVerdict,
+        body: Entity<gpui_kit::component::input::TextareaState>,
+        /// You opened it: GitHub takes a comment only.
+        own: bool,
     },
     /// Cleaning up would lose work: what, to confirm.
     CleanUp {
@@ -168,6 +192,20 @@ impl Workspace {
             DialogKind::RenameProject { name, .. } => self.rename_project_body(name),
             DialogKind::RemoveProject { project } => self.remove_project_body(*project),
             DialogKind::CleanUp { blocked, .. } => clean_up::body(blocked),
+            DialogKind::MergePr {
+                number,
+                method,
+                auto,
+                ready,
+                ..
+            } => self.merge_pr_body(*number, *method, *auto, *ready, this.clone()),
+            DialogKind::ReviewPr {
+                number,
+                verdict,
+                body,
+                own,
+                ..
+            } => self.review_pr_body(*number, *verdict, body, *own, this.clone()),
             DialogKind::OpenPr {
                 title, base, repos, ..
             } => self.open_pr_body(title, base, repos, this.clone(), cx),
@@ -186,6 +224,12 @@ impl Workspace {
             DialogKind::RenameProject { .. } => ("Rename".to_string(), false),
             DialogKind::RemoveProject { .. } => ("Remove".to_string(), true),
             DialogKind::CleanUp { .. } => ("Remove anyway".to_string(), true),
+            DialogKind::MergePr { method, auto, .. } => {
+                (pr_actions::merge_label(*method, *auto).to_string(), false)
+            }
+            DialogKind::ReviewPr { verdict, .. } => {
+                (pr_actions::review_label(*verdict).to_string(), false)
+            }
             DialogKind::OpenPr { .. } => ("Open PR".to_string(), false),
             DialogKind::Job(form) if form.editing().is_some() => ("Save".to_string(), false),
             DialogKind::Job(_) => ("Create job".to_string(), false),
@@ -196,6 +240,8 @@ impl Workspace {
             _ if !busy => confirm,
             DialogKind::OpenPr { .. } => "Opening PR…".to_string(),
             DialogKind::CleanUp { .. } => "Removing…".to_string(),
+            DialogKind::MergePr { auto: false, .. } => "Merging…".to_string(),
+            DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
             DialogKind::AddProject(_) => "Adding…".to_string(),
             _ => confirm,
         };
@@ -375,6 +421,29 @@ impl Workspace {
                 thread: *thread,
                 force: true,
             }),
+            DialogKind::MergePr {
+                thread,
+                repo,
+                head,
+                method,
+                auto,
+                ..
+            } => Ok(Request::PrAct {
+                thread: *thread,
+                repo: repo.clone(),
+                action: crew_proto::PrAction::Merge {
+                    method: *method,
+                    auto: *auto,
+                    head: head.clone(),
+                },
+            }),
+            DialogKind::ReviewPr {
+                thread,
+                repo,
+                verdict,
+                body,
+                ..
+            } => pr_actions::checked_review(*thread, repo, *verdict, &body.read(cx).value()),
             DialogKind::OpenPr {
                 thread,
                 title,
@@ -403,6 +472,12 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+        };
+        // A pull request acted on is read again once GitHub answered.
+        let acted_on = match &open.kind {
+            DialogKind::MergePr { thread, repo, .. }
+            | DialogKind::ReviewPr { thread, repo, .. } => Some((*thread, repo.clone())),
+            _ => None,
         };
         let answer = self.client.request(request);
         let client = self.client.clone();
@@ -433,6 +508,9 @@ impl Workspace {
                     Ok(_) => {
                         this.dialog = None;
                         window.close_dialog(cx);
+                        if let Some((thread, repo)) = acted_on {
+                            this.load_pr_details(thread, repo, cx);
+                        }
                         if let Some(channel) = made {
                             this.leave_pages(cx);
                             this.select_channel(channel, window, cx);

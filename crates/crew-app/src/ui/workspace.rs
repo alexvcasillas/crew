@@ -138,6 +138,9 @@ pub struct Workspace {
     requests: HashMap<u64, Task<()>>,
     /// Threads whose Clean up is on its way to crewd.
     pub(super) cleaning: HashSet<ThreadId>,
+    /// What is being done to a pull request, by thread, repo and the
+    /// button that asked.
+    pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
     next_request: u64,
     /// Starting crewd and waiting for it to answer.
     pub(super) service_task: Option<Task<()>>,
@@ -377,6 +380,7 @@ impl Workspace {
             ticker: None,
             requests: HashMap::new(),
             cleaning: HashSet::new(),
+            pr_acting: HashSet::new(),
             next_request: 0,
             service_task: None,
             bundled_crewd,

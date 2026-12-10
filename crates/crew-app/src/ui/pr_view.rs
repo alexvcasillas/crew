@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use crew_core::ids::ThreadId;
 use crew_core::store::{Cleanup, PrState, ThreadPr};
-use crew_proto::{CheckState, Mergeable, PrCheck, PrDetails, Request, ReviewDecision, ReviewState};
+use crew_proto::{
+    CheckState, Mergeable, PrAction, PrCheck, PrDetails, Request, ReviewDecision, ReviewState,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -285,6 +287,39 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Does `action` to the pull request of `thread` in `repo` at once,
+    /// without asking: the button named `what` waits meanwhile, and the
+    /// details are read again after. What GitHub refuses is shown.
+    pub(super) fn pr_act(
+        &mut self,
+        thread: ThreadId,
+        repo: String,
+        what: &'static str,
+        action: PrAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread, repo.clone(), what);
+        if !self.pr_acting.insert(key.clone()) {
+            return;
+        }
+        let answer = self.client.request(Request::PrAct {
+            thread,
+            repo: repo.clone(),
+            action,
+        });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let result = answer.await;
+            this.update(cx, |this, cx| {
+                this.pr_acting.remove(&key);
+                this.load_pr_details(thread, repo, cx);
+            })
+            .ok();
+            result.map(drop).map_err(|e| (e, None))
+        });
+        cx.notify();
+    }
+
     /// While the PR tab shows: reads the details that are missing, old,
     /// or no longer what crewd knows of the pull request.
     pub(super) fn sync_pr_tab(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
@@ -525,6 +560,83 @@ impl Workspace {
             return col.into_any_element();
         };
 
+        // What can be done to it.
+        if d.state == "open" {
+            let (tone, _) = verdict(d);
+            let ready = tone == Tone::Good;
+            let own = !d.viewer.is_empty() && d.viewer == d.author;
+            let (number, head) = (d.number, d.head_sha.clone());
+            let acting =
+                |what: &'static str| self.pr_acting.contains(&(thread, pr.repo.clone(), what));
+            let (merge_repo, review_repo) = (pr.repo.clone(), pr.repo.clone());
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_px(6.))
+                .mt(scale::row(10.))
+                .child(
+                    Button::new(id("pr-merge"))
+                        .map(|b| if ready { b.primary() } else { b.outline() })
+                        .small()
+                        .label("Merge…")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.merge_pr_dialog(
+                                thread,
+                                merge_repo.clone(),
+                                (number, head.clone()),
+                                ready,
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new(id("pr-review"))
+                        .outline()
+                        .small()
+                        .label(if own { "Comment…" } else { "Review…" })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.review_pr_dialog(
+                                thread,
+                                review_repo.clone(),
+                                number,
+                                own,
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            if d.merge_state == "BEHIND" {
+                let repo = pr.repo.clone();
+                row = row.child(
+                    Button::new(id("pr-update-branch"))
+                        .outline()
+                        .small()
+                        .label("Update branch")
+                        .loading(acting("update"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let action = PrAction::UpdateBranch { rebase: false };
+                            this.pr_act(thread, repo.clone(), "update", action, window, cx);
+                        })),
+                );
+            }
+            if d.draft {
+                let repo = pr.repo.clone();
+                row = row.child(
+                    Button::new(id("pr-ready"))
+                        .outline()
+                        .small()
+                        .label("Ready for review")
+                        .loading(acting("ready"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pr_act(thread, repo.clone(), "ready", PrAction::Ready, window, cx);
+                        })),
+                );
+            }
+            col = col.child(row);
+        }
+
         // Merge.
         let (tone, says) = verdict(d);
         col = col.child(heading("Merge")).child(
@@ -564,11 +676,43 @@ impl Workspace {
         // Checks.
         if !d.checks.is_empty() {
             let summary = checks_summary(&d.checks);
+            let can_rerun = d.state == "open"
+                && d.checks
+                    .iter()
+                    .any(|c| c.state == CheckState::Failed && c.url.contains("/actions/runs/"));
+            let rerun_repo = pr.repo.clone();
+            let rerunning = self.pr_acting.contains(&(thread, pr.repo.clone(), "rerun"));
             col = col.child(heading("Checks")).child(
-                line(id("pr-checks-summary"), summary.clone())
-                    .text_color(color("text-secondary"))
-                    .child(summary)
-                    .test_support(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .child(
+                        line(id("pr-checks-summary"), summary.clone())
+                            .flex_1()
+                            .text_color(color("text-secondary"))
+                            .child(summary)
+                            .test_support(),
+                    )
+                    .when(can_rerun, |row| {
+                        row.child(
+                            Button::new(id("pr-rerun"))
+                                .ghost()
+                                .xsmall()
+                                .label("Re-run failed")
+                                .loading(rerunning)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.pr_act(
+                                        thread,
+                                        rerun_repo.clone(),
+                                        "rerun",
+                                        PrAction::RerunFailed,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
             );
             for (ix, check) in d.checks.iter().enumerate() {
                 let (word, tone) = check_word(check.state);

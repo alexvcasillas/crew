@@ -584,13 +584,26 @@ fn open_pr_says_it_is_working(cx: &mut TestAppContext) {
 
 /// What the fake gh answers to `pr view 42`.
 fn set_view(s: &Setup, checks: &str, reviews: &str) {
+    set_view_as(s, "alex", false, "CLEAN", checks, reviews);
+}
+
+/// [`set_view`], with who opened it, whether it is a draft and what
+/// GitHub says of merging it.
+fn set_view_as(
+    s: &Setup,
+    author: &str,
+    draft: bool,
+    merge_state: &str,
+    checks: &str,
+    reviews: &str,
+) {
     let json = format!(
-        r#"{{"number":42,"title":"Fix the login","state":"OPEN","isDraft":false,
-        "url":"https://github.com/demo/demo/pull/42","author":{{"login":"alex"}},
-        "baseRefName":"development","headRefName":"crew/fix-the-login",
+        r#"{{"number":42,"title":"Fix the login","state":"OPEN","isDraft":{draft},
+        "url":"https://github.com/demo/demo/pull/42","author":{{"login":"{author}"}},
+        "baseRefName":"development","headRefName":"crew/fix-the-login","headRefOid":"abc123",
         "body":"Why\n\nThe login failed.","additions":10,"deletions":4,"changedFiles":3,
         "commits":[{{"oid":"a1","messageHeadline":"fix login"}},{{"oid":"b2","messageHeadline":"add a test"}}],
-        "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"",
+        "mergeable":"MERGEABLE","mergeStateStatus":"{merge_state}","reviewDecision":"",
         "labels":[{{"name":"bug"}}],
         "comments":[{{"author":{{"login":"mara"}},"body":"Looks close.","createdAt":"2026-12-10T10:30:00Z","url":"https://github.com/demo/demo/pull/42#c1"}}],
         "statusCheckRollup":[{checks}],"latestReviews":[{reviews}]}}"#
@@ -601,7 +614,7 @@ fn set_view(s: &Setup, checks: &str, reviews: &str) {
 }
 
 const PASSED: &str = r#"{"__typename":"CheckRun","name":"clippy","status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI","startedAt":"2026-12-10T10:00:00Z","completedAt":"2026-12-10T10:02:03Z","detailsUrl":"https://github.com/demo/demo/runs/1"}"#;
-const FAILED: &str = r#"{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","workflowName":"CI","startedAt":"2026-12-10T10:00:00Z","completedAt":"2026-12-10T10:04:12Z","detailsUrl":"https://github.com/demo/demo/runs/2"}"#;
+const FAILED: &str = r#"{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","workflowName":"CI","startedAt":"2026-12-10T10:00:00Z","completedAt":"2026-12-10T10:04:12Z","detailsUrl":"https://github.com/demo/demo/actions/runs/2/job/9"}"#;
 const ASKED: &str = r#"{"author":{"login":"mara"},"state":"CHANGES_REQUESTED","body":"The retry still polls.\nSee prs.rs.","submittedAt":"2026-12-10T10:40:00Z"}"#;
 
 #[gpui_kit::test]
@@ -671,4 +684,136 @@ fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
     click(cx, window, "pr-refresh");
     wait_until(cx, "the error", |cx| has(cx, window, "pr-error"));
     assert_eq!(label(cx, "pr-verdict").as_deref(), Some("Ready to merge"));
+}
+
+/// What the fake gh was asked to do, the look-ups aside.
+fn acted(s: &Setup) -> Vec<String> {
+    const DOES: [&str; 6] = [
+        "pr merge",
+        "pr review",
+        "pr comment",
+        "pr ready",
+        "pr update-branch",
+        "run rerun",
+    ];
+    std::fs::read_to_string(s.tmp.path().join("state/calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|c| DOES.iter().any(|p| c.starts_with(p)))
+        .map(str::to_string)
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_pr_tab_merges_and_comments_on_your_own_pr(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    // The fake gh is signed in as alex, who opened this one.
+    set_view(&s, PASSED, "");
+    open_pr_42(&s, cx, window, &ws);
+    click(cx, window, "inspector-tab-pr");
+    wait_until(cx, "the details", |cx| has(cx, window, "pr-verdict"));
+    for absent in ["pr-update-branch", "pr-ready", "pr-rerun"] {
+        assert!(!has(cx, window, absent), "{absent}");
+    }
+
+    // Merge asks how first.
+    click(cx, window, "pr-merge");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "merge-pr-dialog"));
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Squash and merge")
+    );
+    click(cx, window, "merge-method-rebase");
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Rebase and merge")
+    );
+    assert!(acted(&s).is_empty(), "nothing before you say so");
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "merge-pr-dialog")
+    });
+    assert_eq!(
+        acted(&s),
+        ["pr merge 42 --rebase --match-head-commit abc123"]
+    );
+
+    // Your own pull request takes a comment only.
+    click(cx, window, "pr-review");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "review-pr-dialog"));
+    assert!(!has(cx, window, "review-verdict-approve"));
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the error", |cx| {
+        label_of(cx, window, "dialog-error").as_deref() == Some("Write a comment first.")
+    });
+    click(cx, window, "review-pr-body");
+    type_text(cx, window, "Looks good");
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "review-pr-dialog")
+    });
+    assert_eq!(
+        acted(&s).last().map(String::as_str),
+        Some("pr review 42 --comment --body Looks good")
+    );
+}
+
+#[gpui_kit::test]
+fn the_pr_tab_offers_what_the_pull_request_needs(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    // Someone else's draft, behind its base, with a failed check.
+    set_view_as(
+        &s,
+        "mara",
+        true,
+        "BEHIND",
+        &format!("{PASSED},{FAILED}"),
+        "",
+    );
+    open_pr_42(&s, cx, window, &ws);
+    click(cx, window, "inspector-tab-pr");
+    wait_until(cx, "the details", |cx| has(cx, window, "pr-verdict"));
+
+    click(cx, window, "pr-update-branch");
+    wait_until(cx, "the update", |_| acted(&s) == ["pr update-branch 42"]);
+    click(cx, window, "pr-ready");
+    wait_until(cx, "ready", |_| acted(&s).len() == 2);
+    click(cx, window, "pr-rerun");
+    wait_until(cx, "the re-run", |_| acted(&s).len() == 3);
+    assert_eq!(acted(&s)[1..], ["pr ready 42", "run rerun 2 --failed"]);
+
+    // Not ready: merging is left to GitHub unless you say otherwise.
+    click(cx, window, "pr-merge");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "merge-pr-dialog"));
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Merge when ready")
+    );
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "merge-pr-dialog")
+    });
+    assert_eq!(
+        acted(&s).last().map(String::as_str),
+        Some("pr merge 42 --squash --auto --match-head-commit abc123")
+    );
+
+    // Someone else's can be approved.
+    click(cx, window, "pr-review");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "review-pr-dialog"));
+    click(cx, window, "review-verdict-approve");
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Approve")
+    );
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "review-pr-dialog")
+    });
+    assert_eq!(
+        acted(&s).last().map(String::as_str),
+        Some("pr review 42 --approve")
+    );
 }
