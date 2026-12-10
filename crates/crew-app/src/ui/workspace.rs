@@ -1583,6 +1583,8 @@ impl Workspace {
             return;
         }
         self.creating = Some(channel);
+        // Busy at once: the button says it is starting.
+        self.sync(cx);
         let answer = self.client.request(Request::StartReview {
             channel,
             pr,

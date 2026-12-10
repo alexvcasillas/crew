@@ -747,6 +747,14 @@ fn a_pull_request_is_checked_out_detached() {
     assert!(!gone.success(), "Crew's own ref goes with it");
     assert_eq!(git(&root, &["branch", "--list"]), branches);
     assert!(worktree::fetch_pull(&root, "origin", 8).is_err());
+    // The pull request and its base in one fetch.
+    git(&other, &["push", "-q", "origin", "HEAD:refs/heads/release"]);
+    let sha = worktree::fetch_pull_with_base(&root, "origin", 7, "release").unwrap();
+    assert_eq!(sha, second);
+    assert_eq!(git(&root, &["rev-parse", "origin/release"]), second);
+    // A base the remote doesn't have still brings the pull request.
+    let sha = worktree::fetch_pull_with_base(&root, "origin", 7, "no-such-base").unwrap();
+    assert_eq!(sha, second);
     // The remote GitHub's name points to, else origin.
     assert_eq!(worktree::remote_named(&root, "someone/else"), "origin");
     git(

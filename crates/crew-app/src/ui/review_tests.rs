@@ -334,3 +334,52 @@ fn leaving_the_new_thread_forgets_the_review(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "review-pr-card"), "nothing found yet");
     assert!(!can_start(cx, &ws));
 }
+
+#[gpui_kit::test]
+fn enter_while_looking_up_starts_once_it_is_found(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = super::test_ui::open(cx, s.home.path());
+    nick_pr(&s, 7, "sync.txt");
+    // GitHub answers slowly.
+    std::fs::write(s.tmp.path().join("state/delay"), "0.6").unwrap();
+    review_composer(cx, window, &ws, &s);
+    click(cx, window, "review-pr-field");
+    super::test_ui::type_text(cx, window, "#7");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    super::test_ui::press(cx, window, "enter");
+    // It says it will, and does.
+    assert_eq!(
+        label_of(cx, window, "new-thread-start").as_deref(),
+        Some("Starting review…")
+    );
+    wait_until(cx, "the review thread", |cx| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        has(cx, window, "thread-header-review")
+    });
+}
+
+#[gpui_kit::test]
+fn starting_a_review_says_it_is_working(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = super::test_ui::open(cx, s.home.path());
+    nick_pr(&s, 7, "sync.txt");
+    review_composer(cx, window, &ws, &s);
+    click(cx, window, "review-pr-field");
+    super::test_ui::type_text(cx, window, "#7");
+    wait_until(cx, "the pull request", |cx| {
+        card(cx, window);
+        can_start(cx, &ws)
+    });
+    std::fs::write(s.tmp.path().join("state/delay"), "0.6").unwrap();
+    click(cx, window, "new-thread-start");
+    assert_eq!(
+        label_of(cx, window, "new-thread-start").as_deref(),
+        Some("Starting review…")
+    );
+    assert!(!can_start(cx, &ws), "once is enough");
+    wait_until(cx, "the review thread", |cx| {
+        has(cx, window, "thread-header-review")
+    });
+}

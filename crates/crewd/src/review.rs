@@ -124,7 +124,12 @@ impl Service {
                 .project(channel.project)
                 .map_err(|e| e.to_string())?
         };
-        match self.refresh_gh_status().await {
+        // Known to work: no need to ask `gh` again before each lookup.
+        let status = match self.gh_status() {
+            GhStatus::Ready => GhStatus::Ready,
+            _ => self.refresh_gh_status().await,
+        };
+        match status {
             GhStatus::Ready => {}
             GhStatus::Missing => return Err("Install GitHub's gh to review pull requests.".into()),
             GhStatus::SignedOut | GhStatus::Unknown => {
@@ -146,21 +151,21 @@ impl Service {
                 number,
             } => {
                 let wanted = format!("{owner}/{repo}").to_lowercase();
-                let Some((dir, _)) = repos.iter().find(|(_, name)| name.to_lowercase() == wanted)
+                let Some(found) = repos.iter().find(|(_, name)| name.to_lowercase() == wanted)
                 else {
                     return Err(format!(
                         "That pull request isn't in this project's repo ({}).",
                         names()
                     ));
                 };
-                self.pr_in(&project, dir, number)
+                self.pr_in(&project, found, number)
                     .await?
                     .ok_or_else(|| self.not_a_pr(number, &names()))
             }
             PrRef::Number(number) => {
                 let mut found = Vec::new();
-                for (dir, _) in &repos {
-                    if let Some(pr) = self.pr_in(&project, dir, number).await? {
+                for repo in &repos {
+                    if let Some(pr) = self.pr_in(&project, repo, number).await? {
                         found.push(pr);
                     }
                 }
@@ -195,17 +200,13 @@ impl Service {
     async fn pr_in(
         &self,
         project: &StoredProject,
-        dir: &str,
+        (dir, name): &(String, String),
         number: u64,
     ) -> Result<Option<Found>, String> {
         match self.gh().view(&src(project, dir), number).await {
             Ok(details) => Ok(Some(Found {
-                repo: dir.to_string(),
-                name: self
-                    .gh()
-                    .repo_name(&src(project, dir))
-                    .await
-                    .unwrap_or_default(),
+                repo: dir.clone(),
+                name: name.clone(),
                 details,
             })),
             Err(GhError::Failed(_)) => Ok(None),
@@ -256,13 +257,11 @@ impl Service {
         let (name, expected) = (found.name.clone(), found.details.head_sha.clone());
         let (path, head) = blocking(move || {
             let from = worktree::remote_named(&src, &name);
-            let head = worktree::fetch_pull(&src, &from, number).map_err(|e| e.to_string())?;
+            let head = worktree::fetch_pull_with_base(&src, &from, number, &base)
+                .map_err(|e| e.to_string())?;
             // Not the commits GitHub describes: some other repo's #N.
             if !expected.is_empty() && head != expected {
                 return Err(not_its_head(number, &name));
-            }
-            if let Err(e) = worktree::fetch_branch(&src, &base) {
-                log(format!("couldn't fetch {base}: {e}"));
             }
             let path = free_path(&dir, number);
             worktree::add_detached(&src, &path, &head).map_err(|e| e.to_string())?;
@@ -337,10 +336,7 @@ impl Service {
         let name = repo_of_url(&review.url);
         let (head, path) = blocking(move || {
             let from = worktree::remote_named(&src, &name);
-            let head = worktree::fetch_pull(&src, &from, number)?;
-            if let Err(e) = worktree::fetch_branch(&src, &base) {
-                log(format!("couldn't fetch {base}: {e}"));
-            }
+            let head = worktree::fetch_pull_with_base(&src, &from, number, &base)?;
             // Only our own checkout is moved. A folder removed once may
             // be someone else's by now: then a new one is made.
             if ours && path.is_dir() && worktree::is_detached_worktree(&src, &path) {

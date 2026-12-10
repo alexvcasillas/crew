@@ -805,6 +805,23 @@ pub fn fetch_pull(dir: &Path, from: &str, number: u64) -> Result<String> {
     Ok(git(dir, ["rev-parse", into.as_str()])?.trim().to_string())
 }
 
+/// [`fetch_pull`] and the branch `base` it merges into, in one trip to
+/// the remote. A base the remote doesn't have is left out.
+pub fn fetch_pull_with_base(dir: &Path, from: &str, number: u64, base: &str) -> Result<String> {
+    let into = pull_ref(number);
+    let head = format!("+refs/pull/{number}/head:{into}");
+    let base_spec = format!("+refs/heads/{base}:refs/remotes/{from}/{base}");
+    if remote(
+        dir,
+        ["fetch", "-q", from, head.as_str(), base_spec.as_str()],
+    )
+    .is_err()
+    {
+        return fetch_pull(dir, from, number);
+    }
+    Ok(git(dir, ["rev-parse", into.as_str()])?.trim().to_string())
+}
+
 /// Fetches `branch` from `origin`, which brings `origin/<branch>` up to
 /// date.
 pub fn fetch_branch(dir: &Path, branch: &str) -> Result<()> {

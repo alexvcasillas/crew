@@ -274,6 +274,8 @@ pub struct Composer {
     lookup_wait: Option<Task<()>>,
     /// The agent a review's first message names.
     review_agent: Option<String>,
+    /// Start was asked for while the lookup ran: it starts once found.
+    start_when_found: bool,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -307,6 +309,7 @@ impl Composer {
             lookup: Lookup::Empty,
             lookup_wait: None,
             review_agent: None,
+            start_when_found: false,
             input,
             agents: Vec::new(),
             project: String::new(),
@@ -882,6 +885,7 @@ impl Composer {
     /// The pull request field changed: ask about it once typing stops.
     fn pr_changed(&mut self, cx: &mut Context<Self>) {
         let named = self.pr_field.read(cx).value().trim().to_string();
+        self.start_when_found = false;
         if named.is_empty() {
             self.lookup = Lookup::Empty;
             self.lookup_wait = None;
@@ -911,6 +915,9 @@ impl Composer {
             Ok(found) => Lookup::Found(Box::new(found)),
             Err(why) => Lookup::Refused(why),
         };
+        if std::mem::take(&mut self.start_when_found) {
+            self.start_review(cx);
+        }
         cx.notify();
     }
 
@@ -926,7 +933,16 @@ impl Composer {
     }
 
     fn start_review(&mut self, cx: &mut Context<Self>) {
-        if !self.reviewing() || !self.can_start(cx) {
+        if !self.reviewing() || self.busy {
+            return;
+        }
+        // Still looking it up: it starts as soon as it is found.
+        if matches!(self.lookup, Lookup::Looking(_)) {
+            self.start_when_found = true;
+            cx.notify();
+            return;
+        }
+        if !self.can_start(cx) {
             return;
         }
         let pr = self.pr_field.read(cx).value().trim().to_string();
@@ -953,6 +969,7 @@ impl Composer {
         self.kind = ThreadKind::Task;
         self.lookup = Lookup::Empty;
         self.lookup_wait = None;
+        self.start_when_found = false;
         self.pr_field
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.set_text("", window, cx);
@@ -1465,6 +1482,8 @@ impl Composer {
             "Checks out {what} read-only in a new worktree. Nothing is posted to GitHub without you."
         );
         let can = self.can_start(cx);
+        // Waiting for the lookup to start, or starting: it says so.
+        let starting = self.busy || self.start_when_found;
         div()
             .flex()
             .items_center()
@@ -1505,9 +1524,14 @@ impl Composer {
                 Button::new(id)
                     .primary()
                     .small()
-                    .label("Start review")
-                    .child(keys("↵"))
-                    .disabled(!can)
+                    .label(if starting {
+                        "Starting review…"
+                    } else {
+                        "Start review"
+                    })
+                    .loading(starting)
+                    .when(!starting, |b| b.child(keys("↵")))
+                    .disabled(!can && !starting)
                     .on_click(cx.listener(|this, _, _, cx| this.start_review(cx))),
             )
     }
