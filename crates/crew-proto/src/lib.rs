@@ -11,8 +11,8 @@ use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, Th
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, RuntimeUsage, ThreadPr, TitleMode, TitleModel, TitleSettings,
-    TitleSource,
+    Cleanup, Limits, PrState, RuntimeUsage, ThreadPr, ThreadReview, TitleMode, TitleModel,
+    TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -195,6 +195,29 @@ pub enum Request {
         #[serde(default)]
         repo: String,
         action: PrAction,
+    },
+    /// What GitHub says of the pull request `pr` names (a link, or
+    /// `#1766` in the repo of `channel`'s project), before a review of it
+    /// starts. Answered with a [`PrLookup`], or refused with why: an
+    /// issue, no such pull request, another repo, GitLab, `gh` not ready.
+    LookUpPr {
+        channel: ChannelId,
+        pr: String,
+    },
+    /// Starts a thread in `channel` that reviews the pull request `pr`
+    /// names: checks its code out read-only, then posts `message` as you.
+    /// Answered with the new thread's id; refused as [`Request::LookUpPr`]
+    /// is, with no thread made.
+    StartReview {
+        channel: ChannelId,
+        pr: String,
+        message: String,
+    },
+    /// Moves a review thread's checkout to its pull request's newest
+    /// head, or checks it out again if it was removed. Answered with
+    /// null. Refused while a run in the thread is live.
+    UpdateReview {
+        thread: ThreadId,
     },
     /// Lets AI tools control Crew through its MCP server, or stops
     /// that. Off unless turned on. Answered with null; every client gets
@@ -906,6 +929,32 @@ pub struct PrSnapshot {
     /// about pull requests: it rides here to keep the snapshot small.
     #[serde(default)]
     pub control: bool,
+    /// What each review thread reviews.
+    #[serde(default)]
+    pub reviews: Vec<ThreadReview>,
+}
+
+/// The answer to [`Request::LookUpPr`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrLookup {
+    /// The repo it is in, relative to the project folder; empty when the
+    /// project is the repo.
+    pub repo: String,
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub author: String,
+    /// open, merged or closed.
+    pub state: String,
+    pub draft: bool,
+    pub base: String,
+    pub head_ref: String,
+    pub changed_files: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Its checks in a line, `3 passed · 1 failed`; empty with none.
+    pub checks: String,
 }
 
 /// What [`Request::PrAct`] does.
@@ -1324,6 +1373,8 @@ pub enum ServerMsg {
     PrSettingsChanged { settings: PrSettings },
     /// Whether AI tools may control Crew through its MCP server changed.
     ControlChanged { on: bool },
+    /// What a review thread reviews was saved or changed.
+    ThreadReviewChanged { review: Box<ThreadReview> },
     /// Whether crewd can use `gh` changed.
     GhStatusChanged { status: GhStatus },
     /// A terminal session appeared or changed.
@@ -1932,6 +1983,16 @@ mod tests {
                     auto_cleanup: false,
                 },
             },
+            Request::LookUpPr {
+                channel: ChannelId::new(),
+                pr: "#1766".into(),
+            },
+            Request::StartReview {
+                channel: ChannelId::new(),
+                pr: "https://github.com/a/b/pull/1766".into(),
+                message: "@Sentinel review this PR".into(),
+            },
+            Request::UpdateReview { thread },
         ] {
             let msg = ClientMsg::Request { id: 1, req };
             let json = serde_json::to_string(&msg).unwrap();
@@ -1947,10 +2008,45 @@ mod tests {
             ServerMsg::GhStatusChanged {
                 status: GhStatus::SignedOut,
             },
+            ServerMsg::ThreadReviewChanged {
+                review: Box::new(crew_core::store::ThreadReview {
+                    thread,
+                    repo: String::new(),
+                    number: 1766,
+                    url: "https://github.com/a/b/pull/1766".into(),
+                    title: "Fix flaky sync".into(),
+                    author: "nick".into(),
+                    base: "main".into(),
+                    head_ref: "nick/fix-sync".into(),
+                    head_sha: "4f2c9a1".into(),
+                    latest_sha: Some("9b1e0c2".into()),
+                    state: crew_core::store::PrState::Open,
+                    path: "/w/review-1766".into(),
+                    checked_out: true,
+                    checked_at: 3,
+                }),
+            },
         ] {
             let json = serde_json::to_string(&msg).unwrap();
             assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
         }
+        let lookup = PrLookup {
+            repo: String::new(),
+            number: 1766,
+            url: "u".into(),
+            title: "Fix flaky sync".into(),
+            author: "nick".into(),
+            state: "open".into(),
+            draft: false,
+            base: "main".into(),
+            head_ref: "nick/fix-sync".into(),
+            changed_files: 6,
+            additions: 142,
+            deletions: 38,
+            checks: "3 passed".into(),
+        };
+        let json = serde_json::to_string(&lookup).unwrap();
+        assert_eq!(serde_json::from_str::<PrLookup>(&json).unwrap(), lookup);
         let answer = CleanUpAnswer {
             blocked: Some("1 uncommitted file".into()),
         };
@@ -1973,8 +2069,10 @@ mod tests {
             pr_settings,
             gh,
             control,
+            reviews,
         } = *pulls;
         assert!(!control, "off unless it says on");
+        assert!(reviews.is_empty());
         assert!(prs.is_empty());
         assert!(pr_settings.auto_cleanup);
         assert_eq!(gh, GhStatus::Unknown);

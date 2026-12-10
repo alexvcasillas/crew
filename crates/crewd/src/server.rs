@@ -665,7 +665,10 @@ async fn requests_and_notices(
                     | Request::OpenPr { .. }
                     | Request::CleanUp { .. }
                     | Request::PrDetails { .. }
-                    | Request::PrAct { .. }) => {
+                    | Request::PrAct { .. }
+                    | Request::LookUpPr { .. }
+                    | Request::StartReview { .. }
+                    | Request::UpdateReview { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

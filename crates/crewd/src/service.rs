@@ -557,6 +557,9 @@ impl Service {
                 repo,
                 action,
             } => self.pr_act(thread, repo, action).await,
+            Request::LookUpPr { .. }
+            | Request::StartReview { .. }
+            | Request::UpdateReview { .. } => Err("Not yet.".into()),
             Request::Commit {
                 thread,
                 repo,
@@ -782,6 +785,9 @@ impl Service {
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
             Request::PrDetails { .. } => unreachable!("handled in `handle`"),
             Request::PrAct { .. } => unreachable!("handled in `handle`"),
+            Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
+            Request::StartReview { .. } => unreachable!("handled in `handle`"),
+            Request::UpdateReview { .. } => unreachable!("handled in `handle`"),
             Request::SetControl { on } => {
                 let mut db = self.db();
                 db.store.set_control(on).map_err(|e| e.to_string())?;
@@ -1563,6 +1569,7 @@ impl Service {
                 },
                 gh: self.gh_status(),
                 control: db.store.control()?,
+                reviews: db.store.thread_reviews()?,
             }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,

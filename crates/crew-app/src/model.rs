@@ -210,6 +210,8 @@ pub struct State {
     titles_landed: HashMap<ThreadId, (std::time::Instant, String)>,
     /// Each thread's pull requests, by repo.
     prs: HashMap<ThreadId, Vec<ThreadPr>>,
+    /// What each review thread reviews.
+    reviews: HashMap<ThreadId, crew_core::store::ThreadReview>,
     /// What happens once one merges, as last reported, and as sent but
     /// not yet reported back.
     pr_settings: PrSettings,
@@ -264,8 +266,10 @@ impl State {
                     pr_settings,
                     gh,
                     control,
+                    reviews,
                 } = *pulls;
                 self.control = control;
+                self.reviews = reviews.into_iter().map(|r| (r.thread, r)).collect();
                 self.prs.clear();
                 for pr in prs {
                     self.pr_changed(pr);
@@ -378,6 +382,9 @@ impl State {
             }
             ServerMsg::GhStatusChanged { status } => self.gh = status,
             ServerMsg::ControlChanged { on } => self.control = on,
+            ServerMsg::ThreadReviewChanged { review } => {
+                self.reviews.insert(review.thread, *review);
+            }
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
             | ServerMsg::Resync
@@ -683,6 +690,11 @@ impl State {
     /// Notes limits just sent to crewd.
     pub fn expect_limits(&mut self, limits: Limits) {
         self.sent_limits = Some(limits);
+    }
+
+    /// What `thread` reviews, if it is a review thread.
+    pub fn thread_review(&self, thread: ThreadId) -> Option<&crew_core::store::ThreadReview> {
+        self.reviews.get(&thread)
     }
 
     /// The thread's pull requests, by repo: one, or one per repo of a
@@ -2461,6 +2473,7 @@ pub(crate) mod tests {
                 },
                 gh: GhStatus::Ready,
                 control: false,
+                reviews: Vec::new(),
             }),
             job_history: Default::default(),
         });
@@ -2472,6 +2485,8 @@ pub(crate) mod tests {
         assert_eq!(repos, ["api", "web"], "by repo");
         assert!(!state.pr_settings().auto_cleanup);
         assert_eq!(state.gh(), GhStatus::Ready);
+
+        assert_eq!(state.thread_review(t.id), None);
 
         let before = state.revision();
         state.apply(ServerMsg::ThreadPrChanged {
@@ -2541,5 +2556,61 @@ pub(crate) mod tests {
             with("web", PrState::Merged, Some(Cleanup::Done { at: 70 })),
         );
         assert_eq!(state.cleanups(), [(t.id, 70)], "the newest");
+    }
+
+    #[test]
+    fn a_review_is_known_from_the_snapshot_and_its_changes() {
+        let (mut state, _p, _c, t) = one_thread();
+        let review = |head: &str| crew_core::store::ThreadReview {
+            thread: t.id,
+            repo: String::new(),
+            number: 1766,
+            url: "https://github.com/a/b/pull/1766".into(),
+            title: "Fix flaky sync".into(),
+            author: "nick".into(),
+            base: "main".into(),
+            head_ref: "nick/fix-sync".into(),
+            head_sha: head.into(),
+            latest_sha: None,
+            state: PrState::Open,
+            path: "/w/review-1766".into(),
+            checked_out: true,
+            checked_at: 1,
+        };
+        let before = state.revision();
+        state.apply(ServerMsg::ThreadReviewChanged {
+            review: Box::new(review("4f2c9a1")),
+        });
+        assert_eq!(state.thread_review(t.id).map(|r| r.number), Some(1766));
+        assert!(state.revision() > before);
+        state.apply(ServerMsg::ThreadReviewChanged {
+            review: Box::new(review("9b1e0c2")),
+        });
+        assert_eq!(
+            state.thread_review(t.id).map(|r| r.head_sha.as_str()),
+            Some("9b1e0c2")
+        );
+        // A snapshot says it all again.
+        let snapshot = |reviews| ServerMsg::Snapshot {
+            projects: Vec::new(),
+            channels: Vec::new(),
+            threads: Vec::new(),
+            agents: Vec::new(),
+            runs: Vec::new(),
+            approvals: Vec::new(),
+            terminal_sessions: Vec::new(),
+            limits: Default::default(),
+            titles: Default::default(),
+            jobs: Vec::new(),
+            pulls: Box::new(crew_proto::PrSnapshot {
+                reviews,
+                ..Default::default()
+            }),
+            job_history: Default::default(),
+        };
+        state.apply(snapshot(Vec::new()));
+        assert_eq!(state.thread_review(t.id), None);
+        state.apply(snapshot(vec![review("4f2c9a1")]));
+        assert!(state.thread_review(t.id).is_some());
     }
 }
