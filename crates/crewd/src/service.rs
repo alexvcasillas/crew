@@ -565,7 +565,7 @@ impl Service {
                 message,
             } => self.start_review(channel, pr, message).await,
             Request::UpdateReview { thread } => self.update_review(thread).await,
-            Request::AddDraft { .. }
+            req @ (Request::AddDraft { .. }
             | Request::EditDraft { .. }
             | Request::DropDraft { .. }
             | Request::ApproveDraft { .. }
@@ -573,7 +573,7 @@ impl Service {
             | Request::ApproveReview { .. }
             | Request::SetAutoSend { .. }
             | Request::SendReview { .. }
-            | Request::SetAiApproval { .. } => Err("Not yet.".into()),
+            | Request::SetAiApproval { .. }) => self.draft_request(req, None).await,
             Request::Commit {
                 thread,
                 repo,

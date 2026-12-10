@@ -515,6 +515,8 @@ async fn requests_and_notices(
     // Taken on the first Subscribe, so a connection that only asks never
     // falls behind.
     let mut notices: Option<broadcast::Receiver<Notice>> = None;
+    // Said ControlHello: an AI tool through Crew's MCP server.
+    let mut controlled = false;
     // Answers to requests handled in their own tasks.
     let (answer_tx, mut answer_rx) = mpsc::channel::<(u64, Reply)>(8);
     let mut asks = Asks {
@@ -567,6 +569,18 @@ async fn requests_and_notices(
                     && !agent_may(&req, own)
                 {
                     respond(wr, id, Err(NOT_FROM_AGENTS.into())).await?;
+                    continue;
+                }
+                // An AI tool through Crew's MCP server, or an agent, may
+                // not approve a review unless you let AI do that.
+                if matches!(req, Request::ControlHello) {
+                    controlled = true;
+                }
+                if (controlled || matches!(peer, Who::Agent(_)))
+                    && let Some(why) =
+                        crate::review_drafts::ai_refusal(&req, service.ai_approval())
+                {
+                    respond(wr, id, Err(why.into())).await?;
                     continue;
                 }
                 match req {

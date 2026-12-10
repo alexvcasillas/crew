@@ -614,6 +614,15 @@ impl Service {
     /// where it branched from its base, read from the project's repo, so
     /// it is there with or without the checkout.
     pub(crate) async fn review_changes(&self, thread: ThreadId, review: ThreadReview) -> Reply {
+        json(self.review_diff(thread, &review).await?)
+    }
+
+    /// [`Service::review_changes`], as it is.
+    pub(crate) async fn review_diff(
+        &self,
+        thread: ThreadId,
+        review: &ThreadReview,
+    ) -> Result<ThreadChanges, String> {
         let project = self
             .db()
             .store
@@ -646,7 +655,7 @@ impl Service {
             Ok::<_, anyhow::Error>(out)
         })
         .await?;
-        json(changes)
+        Ok(changes)
     }
 }
 
