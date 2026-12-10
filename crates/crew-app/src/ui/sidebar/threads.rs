@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use super::super::channel_view::card::{MenuFor, thread_menu};
 use super::super::channel_view::{CardStatus, card_status};
-use super::super::common::{elapsed, now_ms, provider_icon};
+use super::super::common::{elapsed, now_ms, provider_icon, spinner};
 use super::super::palette::{highlighted, match_range};
 use super::super::workspace::{Place, Workspace, settled_mark};
 use super::filter::{COMPOSE_SVG, FOLDER_PLUS_SVG, FUNNEL_SVG, icon_button, switch_button};
@@ -1347,6 +1347,7 @@ impl Workspace {
                     .into_any_element();
             }
         };
+        let mut time = None;
         let text = if status == CardStatus::Working {
             let since = self
                 .sidebar
@@ -1355,10 +1356,12 @@ impl Workspace {
                 .get(&thread)
                 .and_then(|f| f.working_since)
                 .unwrap_or_else(now_ms);
+            let took = elapsed(now_ms() - since);
+            time = Some(took.clone());
             div()
                 .font_family(code_family())
                 .text_size(scale::mono(11.))
-                .child(elapsed(now_ms() - since))
+                .child(took)
         } else {
             div().child(status.word())
         };
@@ -1370,7 +1373,17 @@ impl Workspace {
             .gap(ui_px(4.))
             .text_color(color(token))
             .aria_label(status.word())
-            .child(Icon::default().data(svg).size(ui_px(size)))
+            .when_some(time, |el, time| el.aria_description(time))
+            .child(if status == CardStatus::Working {
+                // It turns, like every other working mark.
+                let id = ElementId::Name(format!("thread-row-spinner-{thread}").into());
+                spinner(id, size, token).into_any_element()
+            } else {
+                Icon::default()
+                    .data(svg)
+                    .size(ui_px(size))
+                    .into_any_element()
+            })
             .child(text)
             .test_support()
             .into_any_element()
