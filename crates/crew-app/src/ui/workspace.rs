@@ -138,6 +138,10 @@ pub struct Workspace {
     requests: HashMap<u64, Task<()>>,
     /// Threads whose Clean up is on its way to crewd.
     pub(super) cleaning: HashSet<ThreadId>,
+    /// The socket the window is seen and driven through, while AI
+    /// control is on.
+    #[cfg(any(feature = "ui-control", test))]
+    ui_control: Option<crate::ui_control::UiControl>,
     /// What is being done to a pull request, by thread, repo and the
     /// button that asked.
     pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
@@ -381,6 +385,8 @@ impl Workspace {
             requests: HashMap::new(),
             cleaning: HashSet::new(),
             pr_acting: HashSet::new(),
+            #[cfg(any(feature = "ui-control", test))]
+            ui_control: None,
             next_request: 0,
             service_task: None,
             bundled_crewd,
@@ -798,6 +804,8 @@ impl Workspace {
     /// with what is known and open.
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
         self.save_seen(cx);
+        #[cfg(any(feature = "ui-control", test))]
+        self.sync_ui_control(cx);
         let project = self
             .nav
             .channel
@@ -1486,6 +1494,24 @@ impl Workspace {
             let _ = answer.await;
         })
         .detach();
+    }
+
+    /// Opens the socket the window is driven through while AI control is
+    /// on, and closes it when that is turned off.
+    #[cfg(any(feature = "ui-control", test))]
+    fn sync_ui_control(&mut self, cx: &mut Context<Self>) {
+        let on = self.state.control();
+        if on == self.ui_control.is_some() {
+            return;
+        }
+        self.ui_control = None;
+        if on {
+            let path = crate::ui_control::socket_path(&self.conn.crew_home);
+            match crate::ui_control::start(path, cx) {
+                Ok(listening) => self.ui_control = Some(listening),
+                Err(e) => eprintln!("crew: couldn't open the control socket: {e}"),
+            }
+        }
     }
 
     /// Settles each thread crewd cleaned up after, once per cleanup:

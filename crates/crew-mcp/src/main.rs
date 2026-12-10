@@ -292,8 +292,12 @@ async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return error(id, INVALID_PARAMS, "tools/call needs a name.");
         };
-        let (said, is_error) = control::call(&ctx.home, salt, name, args).await;
-        return text(id, &said, is_error);
+        let said = control::call(&ctx.home, salt, name, args).await;
+        let mut content = vec![json!({"type": "text", "text": said.text})];
+        if let Some(picture) = said.picture {
+            content.push(json!({"type": "image", "data": picture, "mimeType": "image/png"}));
+        }
+        return result(id, json!({"content": content, "isError": said.is_error}));
     }
     let str_arg = |name: &str| args.get(name).and_then(Value::as_str).map(String::from);
     match params.get("name").and_then(Value::as_str) {

@@ -15,6 +15,11 @@ use tokio::net::UnixStream;
 
 use crate::{CONNECT_TIMEOUT, UNREACHABLE, exchange};
 
+/// How long Crew's window may take to answer a command.
+const WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// What a window tool says when there is no window to talk to.
+const NO_WINDOW: &str =
+    "Crew's window isn't reachable. Open Crew, and turn on AI control in Settings › General.";
 /// The most of a patch `changes` gives, in bytes.
 const PATCH_LIMIT: usize = 20_000;
 
@@ -130,6 +135,48 @@ pub(crate) fn tools() -> Value {
             "Searches threads, messages and files across Crew.",
             json!({"query": text_prop("What to look for.")}),
             &["query"],
+        ),
+        tool(
+            "ui_snapshot",
+            "What Crew's window shows right now: its elements with their id, label, description, value and position. Use the ids with ui_click. contains keeps the elements whose id or text has it.",
+            json!({"contains": text_prop("Only elements mentioning this."), "hidden": {"type": "boolean", "description": "Also elements scrolled out of view."}}),
+            &[],
+        ),
+        tool(
+            "ui_click",
+            "Clicks an element of Crew's window, named by its id or by its exact label.",
+            json!({"id": text_prop("The element's id, from ui_snapshot."), "label": text_prop("The element's label, when it has no id of its own.")}),
+            &[],
+        ),
+        tool(
+            "ui_hover",
+            "Moves the pointer over an element of Crew's window, as for what shows on hover.",
+            json!({"id": text_prop("The element's id."), "label": text_prop("Or its label.")}),
+            &[],
+        ),
+        tool(
+            "ui_press",
+            "Presses keys in Crew's window, one after the other: \"cmd-k\", \"escape\", \"enter\", \"cmd-shift-p down down enter\".",
+            json!({"keys": text_prop("Keys, separated by spaces.")}),
+            &["keys"],
+        ),
+        tool(
+            "ui_type",
+            "Types text where the cursor is in Crew's window. Click the field first.",
+            json!({"text": text_prop("What to type.")}),
+            &["text"],
+        ),
+        tool(
+            "ui_screenshot",
+            "A picture of Crew's window as it is drawn now.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "ui_wait",
+            "Waits until an element is on screen in Crew's window, or with gone: true until it no longer is. Gives up after timeout_ms (10 seconds unless said).",
+            json!({"id": text_prop("The element's id."), "label": text_prop("Or its label."), "gone": {"type": "boolean"}, "timeout_ms": {"type": "integer"}}),
+            &[],
         ),
         tool(
             "request",
@@ -295,9 +342,220 @@ fn request_of(name: &str, args: &Value) -> Result<Request, String> {
     }
 }
 
-/// Answers a tool call with `(text, is_error)`. `salt` makes this
-/// server's confirming words its own.
-pub(crate) async fn call(home: &Path, salt: u64, name: &str, args: &Value) -> (String, bool) {
+/// The socket Crew's window listens at: `CREW_UI_SOCK` when set, else
+/// in Crew's home.
+fn window_socket(home: &Path) -> std::path::PathBuf {
+    std::env::var_os("CREW_UI_SOCK")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join("app-ui.sock"), std::path::PathBuf::from)
+}
+
+/// Sends one command to Crew's window and gives what it answered.
+async fn window(home: &Path, cmd: Value) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let asked = async {
+        let stream = UnixStream::connect(window_socket(home)).await.ok()?;
+        let (read, mut write) = stream.into_split();
+        let mut line = cmd.to_string();
+        line.push('\n');
+        write.write_all(line.as_bytes()).await.ok()?;
+        let answer = BufReader::new(read).lines().next_line().await.ok()??;
+        serde_json::from_str::<Value>(&answer).ok()
+    };
+    let answer = match tokio::time::timeout(WINDOW_TIMEOUT, asked).await {
+        Ok(Some(answer)) => answer,
+        Ok(None) => return Err(NO_WINDOW.into()),
+        Err(_) => return Err("Crew's window didn't answer in time.".into()),
+    };
+    match answer.get("error").and_then(Value::as_str) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(answer.get("ok").cloned().unwrap_or(Value::Null)),
+    }
+}
+
+/// A snapshot as lines, one element each: its id, what it says and
+/// where it is. Far shorter to read than the JSON it came as.
+fn listed(snapshot: &Value) -> String {
+    let text = |el: &Value, key: &str| el[key].as_str().map(str::to_string);
+    let mut out = format!(
+        "Window {} × {}. One element a line: id | label | details | x,y w×h\n",
+        snapshot["window"]["w"], snapshot["window"]["h"]
+    );
+    let elements = snapshot["elements"].as_array().cloned().unwrap_or_default();
+    if elements.is_empty() {
+        out.push_str("Nothing matches.");
+    }
+    for el in &elements {
+        let mut details = Vec::new();
+        for (key, word) in [
+            ("description", ""),
+            ("value", "value "),
+            ("placeholder", "placeholder "),
+        ] {
+            if let Some(v) = text(el, key).filter(|v| !v.is_empty()) {
+                details.push(format!("{word}{v}"));
+            }
+        }
+        for flag in ["focused", "disabled", "selected"] {
+            if el[flag] == true {
+                details.push(flag.to_string());
+            }
+        }
+        if let Some(checked) = el["checked"].as_bool() {
+            details.push(if checked { "checked" } else { "unchecked" }.into());
+        }
+        out.push_str(&format!(
+            "{} | {} | {} | {},{} {}×{}\n",
+            text(el, "id").unwrap_or_default(),
+            text(el, "label").unwrap_or_default(),
+            details.join(", "),
+            el["x"],
+            el["y"],
+            el["w"],
+            el["h"],
+        ));
+    }
+    out
+}
+
+/// The element a window tool is pointed at, as the window takes it.
+fn pointed(name: &str, args: &Value, cmd: &mut Value) -> Result<(), String> {
+    match (
+        args.get("id").and_then(Value::as_str),
+        args.get("label").and_then(Value::as_str),
+    ) {
+        (Some(id), _) => cmd["id"] = json!(id),
+        (None, Some(label)) => cmd["label"] = json!(label),
+        (None, None) => return Err(format!("{name} needs an id or a label.")),
+    }
+    Ok(())
+}
+
+/// Whether the window shows what `args` names, now.
+async fn on_screen(home: &Path, args: &Value) -> Result<bool, String> {
+    let snapshot = window(home, json!({"do": "snapshot"})).await?;
+    let (id, label) = (args.get("id"), args.get("label"));
+    Ok(snapshot["elements"].as_array().is_some_and(|elements| {
+        elements.iter().any(|el| match (id, label) {
+            (Some(id), _) if !id.is_null() => el.get("id") == Some(id),
+            (_, Some(label)) => el.get("label") == Some(label),
+            _ => false,
+        })
+    }))
+}
+
+/// A window tool's answer: the text, and a picture for a screenshot.
+async fn window_tool(
+    home: &Path,
+    name: &str,
+    args: &Value,
+) -> Result<(String, Option<String>), String> {
+    let done = |_: Value| Ok(("Done.".to_string(), None));
+    match name {
+        "ui_snapshot" => {
+            let mut cmd = json!({"do": "snapshot"});
+            for key in ["contains", "hidden"] {
+                if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+                    cmd[key] = v.clone();
+                }
+            }
+            Ok((listed(&window(home, cmd).await?), None))
+        }
+        "ui_click" | "ui_hover" => {
+            let mut cmd = json!({"do": &name[3..]});
+            pointed(name, args, &mut cmd)?;
+            done(window(home, cmd).await?)
+        }
+        "ui_press" => match args.get("keys").and_then(Value::as_str) {
+            Some(keys) => done(window(home, json!({"do": "press", "keys": keys})).await?),
+            None => Err("ui_press needs keys.".into()),
+        },
+        "ui_type" => match args.get("text").and_then(Value::as_str) {
+            Some(text) => done(window(home, json!({"do": "type", "text": text})).await?),
+            None => Err("ui_type needs text.".into()),
+        },
+        "ui_screenshot" => {
+            let shot = window(home, json!({"do": "screenshot"})).await?;
+            let path = shot["path"].as_str().ok_or("The window sent no picture.")?;
+            let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
+            let said = format!("Saved at {path} ({} × {}).", shot["w"], shot["h"]);
+            Ok((said, Some(base64(&bytes))))
+        }
+        "ui_wait" => {
+            let mut probe = json!({});
+            pointed(name, args, &mut probe)?;
+            let gone = args.get("gone").and_then(Value::as_bool) == Some(true);
+            let limit = args
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000);
+            let until = tokio::time::Instant::now() + std::time::Duration::from_millis(limit);
+            loop {
+                if on_screen(home, &probe).await? != gone {
+                    return Ok(("Done.".to_string(), None));
+                }
+                if tokio::time::Instant::now() >= until {
+                    let what = probe["id"]
+                        .as_str()
+                        .or(probe["label"].as_str())
+                        .unwrap_or("");
+                    return Err(if gone {
+                        format!("{what} is still on screen after {limit} ms.")
+                    } else {
+                        format!("{what} didn't show within {limit} ms.")
+                    });
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+        other => Err(format!("No tool {other}.")),
+    }
+}
+
+/// `bytes` in base64, as MCP carries a picture.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (ix, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if ix <= chunk.len() {
+                out.push(ABC[(n >> shift) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// What a tool call answers with.
+pub(crate) struct Said {
+    pub(crate) text: String,
+    pub(crate) is_error: bool,
+    /// A PNG in base64, for a screenshot.
+    pub(crate) picture: Option<String>,
+}
+
+/// Answers a tool call. `salt` makes this server's confirming words its
+/// own.
+pub(crate) async fn call(home: &Path, salt: u64, name: &str, args: &Value) -> Said {
+    if name.starts_with("ui_") {
+        return match window_tool(home, name, args).await {
+            Ok((text, picture)) => Said {
+                text,
+                is_error: false,
+                picture,
+            },
+            Err(text) => Said {
+                text,
+                is_error: true,
+                picture: None,
+            },
+        };
+    }
     let done = match name {
         "overview" => overview(home).await,
         "read_thread" => read_thread(home, args).await,
@@ -306,9 +564,14 @@ pub(crate) async fn call(home: &Path, salt: u64, name: &str, args: &Value) -> (S
             Err(e) => Err(e),
         },
     };
-    match done {
+    let (text, is_error) = match done {
         Ok(text) => (text, false),
         Err(e) => (e, true),
+    };
+    Said {
+        text,
+        is_error,
+        picture: None,
     }
 }
 
@@ -472,7 +735,42 @@ mod tests {
     use crew_proto::Request;
     use serde_json::json;
 
-    use super::{risk, shown, trim_patch, word};
+    use super::{base64, listed, risk, shown, trim_patch, word};
+
+    #[test]
+    fn a_snapshot_reads_as_a_line_an_element() {
+        let snapshot = json!({
+            "window": {"w": 1440.0, "h": 900.0},
+            "elements": [
+                {"id": "settings-control", "label": "Let AI tools control Crew", "description": "on",
+                 "x": 476.0, "y": 487.0, "w": 265.0, "h": 21.0, "focused": true},
+                {"id": "review-filter", "placeholder": "Filter files", "value": "ui",
+                 "x": 8.0, "y": 60.0, "w": 135.0, "h": 26.0, "checked": false},
+            ],
+        });
+        let text = listed(&snapshot);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("Window 1440.0 × 900.0."), "{text}");
+        assert_eq!(
+            lines[1],
+            "settings-control | Let AI tools control Crew | on, focused | 476.0,487.0 265.0×21.0"
+        );
+        assert_eq!(
+            lines[2],
+            "review-filter |  | value ui, placeholder Filter files, unchecked | 8.0,60.0 135.0×26.0"
+        );
+        let none = json!({"window": {"w": 1.0, "h": 1.0}, "elements": []});
+        assert!(listed(&none).ends_with("Nothing matches."));
+    }
+
+    #[test]
+    fn base64_pads_what_is_left_over() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
 
     #[test]
     fn the_word_is_for_one_request_in_one_server() {

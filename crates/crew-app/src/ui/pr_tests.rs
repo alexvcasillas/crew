@@ -857,3 +857,105 @@ fn ai_control_is_off_until_you_turn_it_on(cx: &mut TestAppContext) {
         !has(cx, window, "settings-control-command")
     });
 }
+
+/// Sends `commands` to the window's control socket from another thread,
+/// as an outside tool would, and gives the answers.
+fn drive(
+    cx: &mut TestAppContext,
+    socket: &Path,
+    commands: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    use std::io::{BufRead as _, Write as _};
+    let (socket, commands) = (socket.to_path_buf(), commands.to_vec());
+    let client = std::thread::spawn(move || {
+        let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let mut out = stream.try_clone().unwrap();
+        let mut lines = std::io::BufReader::new(stream).lines();
+        commands
+            .iter()
+            .map(|cmd| {
+                writeln!(out, "{cmd}").unwrap();
+                serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap()
+            })
+            .collect::<Vec<serde_json::Value>>()
+    });
+    // The window answers on its own thread, which is this one.
+    while !client.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    client.join().unwrap()
+}
+
+#[gpui_kit::test]
+fn the_window_is_seen_and_driven_through_its_socket(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let s = setup();
+    let (window, _ws) = open(cx, s.home.path());
+    let socket = s.home.path().join("app-ui.sock");
+    cx.run_until_parked();
+    assert!(!socket.exists(), "closed until AI control is on");
+
+    let _: serde_json::Value = s.w.ask(Request::SetControl { on: true });
+    wait_until(cx, "the socket", |_| socket.exists());
+
+    // What is on screen, by id and label.
+    let seen = drive(
+        cx,
+        &socket,
+        &[json!({"do": "snapshot", "contains": "title-"})],
+    );
+    let elements = seen[0]["ok"]["elements"].as_array().expect("elements");
+    let settings = elements
+        .iter()
+        .find(|e| e["id"] == "title-settings")
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    assert_eq!(settings["label"], "Settings");
+    assert!(settings["w"].as_f64().unwrap() > 0.);
+
+    // A click lands where a person's would.
+    assert!(!has(cx, window, "settings-nav-general"));
+    let done = drive(
+        cx,
+        &socket,
+        &[json!({"do": "click", "id": "title-settings"})],
+    );
+    assert_eq!(done[0], json!({"ok": null}));
+    wait_until(cx, "Settings", |cx| has(cx, window, "settings-nav-general"));
+
+    // So do keys and text: ⌘K, then what is typed.
+    let done = drive(
+        cx,
+        &socket,
+        &[
+            json!({"do": "press", "keys": "escape"}),
+            json!({"do": "press", "keys": "cmd-k"}),
+            json!({"do": "type", "text": "zoom"}),
+            json!({"do": "snapshot", "contains": "palette-row"}),
+        ],
+    );
+    let rows = done[3]["ok"]["elements"].as_array().expect("rows");
+    assert!(rows.iter().any(|r| r["label"] == "Reset zoom"), "{rows:?}");
+
+    // What can't be done is said, and nothing breaks.
+    let done = drive(
+        cx,
+        &socket,
+        &[
+            json!({"do": "click", "id": "no-such-thing"}),
+            json!({"do": "click"}),
+            json!({"do": "dance"}),
+        ],
+    );
+    assert_eq!(done[0]["error"], "Nothing on screen has id no-such-thing.");
+    assert!(
+        done[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("by id or by label")
+    );
+    assert!(done[2]["error"].as_str().unwrap().contains("No command"));
+
+    let _: serde_json::Value = s.w.ask(Request::SetControl { on: false });
+    wait_until(cx, "the socket to go", |_| !socket.exists());
+}

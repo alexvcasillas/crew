@@ -431,3 +431,185 @@ async fn a_thread_is_read_as_its_messages() {
     assert!(text.contains("and the logout"), "{text}");
     assert!(!text.contains("fix the login"), "{text}");
 }
+
+/// Listens at `<home>/app-ui.sock` like Crew's window: a JSON command a
+/// line, answered by `answer`. Sends every command to the receiver.
+fn fake_window(
+    home: &Path,
+    answer: Arc<dyn Fn(&Value) -> Value + Send + Sync>,
+) -> mpsc::UnboundedReceiver<Value> {
+    let listener = UnixListener::bind(home.join("app-ui.sock")).unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (tx, answer) = (tx.clone(), answer.clone());
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let cmd: Value = serde_json::from_str(&line).unwrap();
+                    tx.send(cmd.clone()).unwrap();
+                    let mut out = answer(&cmd).to_string();
+                    out.push('\n');
+                    if write.write_all(out.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    rx
+}
+
+fn commands(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+    let mut seen = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        seen.push(cmd);
+    }
+    seen
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_tools_are_listed_and_need_the_window() {
+    let (_tmp, home) = home();
+    let mut mcp = Mcp::start(&home);
+    let reply = mcp.request("tools/list", json!({})).await;
+    let names: Vec<&str> = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in [
+        "ui_snapshot",
+        "ui_click",
+        "ui_hover",
+        "ui_press",
+        "ui_type",
+        "ui_screenshot",
+        "ui_wait",
+    ] {
+        assert!(names.contains(&tool), "{tool} in {names:?}");
+    }
+    // No window to talk to: Crew is closed, or AI control is off.
+    let (text, is_error) = mcp.call("ui_snapshot", json!({})).await;
+    assert!(is_error);
+    assert!(text.contains("AI control"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_tools_pass_on_what_they_are_told() {
+    let (_tmp, home) = home();
+    let mut rx = fake_window(
+        &home,
+        Arc::new(|cmd| match cmd["do"].as_str() {
+            Some("snapshot") => json!({"ok": {
+                "window": {"w": 1440.0, "h": 900.0},
+                "elements": [{"id": "title-settings", "label": "Settings", "x": 1409.0, "y": 14.0, "w": 20.0, "h": 20.0}],
+            }}),
+            Some("click") if cmd["id"] == "gone" => {
+                json!({"error": "Nothing on screen has id gone."})
+            }
+            _ => json!({"ok": null}),
+        }),
+    );
+    let mut mcp = Mcp::start(&home);
+
+    let (text, is_error) = mcp.call("ui_snapshot", json!({"contains": "title"})).await;
+    assert!(!is_error, "{text}");
+    assert!(text.contains("title-settings"), "{text}");
+    assert!(text.contains("Settings"), "{text}");
+    assert_eq!(
+        commands(&mut rx),
+        [json!({"do": "snapshot", "contains": "title"})]
+    );
+
+    mcp.call("ui_click", json!({"id": "title-settings"})).await;
+    mcp.call("ui_click", json!({"label": "Settings"})).await;
+    mcp.call("ui_hover", json!({"id": "title-settings"})).await;
+    mcp.call("ui_press", json!({"keys": "cmd-k"})).await;
+    mcp.call("ui_type", json!({"text": "zoom"})).await;
+    assert_eq!(
+        commands(&mut rx),
+        [
+            json!({"do": "click", "id": "title-settings"}),
+            json!({"do": "click", "label": "Settings"}),
+            json!({"do": "hover", "id": "title-settings"}),
+            json!({"do": "press", "keys": "cmd-k"}),
+            json!({"do": "type", "text": "zoom"}),
+        ]
+    );
+
+    // What the window refuses is the tool's error.
+    let (text, is_error) = mcp.call("ui_click", json!({"id": "gone"})).await;
+    assert!(is_error);
+    assert_eq!(text, "Nothing on screen has id gone.");
+    // What is missing is said before the window is asked.
+    commands(&mut rx);
+    let (text, is_error) = mcp.call("ui_click", json!({})).await;
+    assert!(is_error, "{text}");
+    let (text, is_error) = mcp.call("ui_press", json!({})).await;
+    assert!(is_error, "{text}");
+    assert!(commands(&mut rx).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_looks_until_it_is_there_or_gives_up() {
+    let (_tmp, home) = home();
+    let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = looks.clone();
+    let _rx = fake_window(
+        &home,
+        Arc::new(move |_| {
+            // There from the third look on.
+            let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let elements = if n >= 2 {
+                json!([{"id": "review-diff", "label": "Diff"}])
+            } else {
+                json!([])
+            };
+            json!({"ok": {"window": {"w": 1.0, "h": 1.0}, "elements": elements}})
+        }),
+    );
+    let mut mcp = Mcp::start(&home);
+    let (text, is_error) = mcp.call("ui_wait", json!({"id": "review-diff"})).await;
+    assert!(!is_error, "{text}");
+    assert!(looks.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+
+    let (text, is_error) = mcp
+        .call("ui_wait", json!({"id": "never", "timeout_ms": 300}))
+        .await;
+    assert!(is_error);
+    assert!(text.contains("never"), "{text}");
+    // Waiting for something to go.
+    let (text, is_error) = mcp
+        .call("ui_wait", json!({"id": "never", "gone": true}))
+        .await;
+    assert!(!is_error, "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screenshot_comes_back_as_a_picture() {
+    let (tmp, home) = home();
+    let shot = tmp.path().join("shot.png");
+    std::fs::write(&shot, [0x89, b'P', b'N', b'G', 1, 2, 3]).unwrap();
+    let path = shot.clone();
+    let _rx = fake_window(
+        &home,
+        Arc::new(move |_| json!({"ok": {"path": path, "w": 2880, "h": 1800}})),
+    );
+    let mut mcp = Mcp::start(&home);
+    let reply = mcp
+        .request(
+            "tools/call",
+            json!({"name": "ui_screenshot", "arguments": {}}),
+        )
+        .await;
+    let content = reply["result"]["content"].as_array().expect("content");
+    assert_eq!(content[0]["type"], "text");
+    assert!(content[0]["text"].as_str().unwrap().contains("shot.png"));
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    assert_eq!(content[1]["data"], "iVBORwECAw==");
+}
