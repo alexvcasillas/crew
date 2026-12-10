@@ -10,7 +10,7 @@ use crew_proto::{
 use super::*;
 
 /// The fake `gh`, copied into `dir` so its state is this test's own.
-fn fake_gh(dir: &Path) -> PathBuf {
+pub(super) fn fake_gh(dir: &Path) -> PathBuf {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake/gh.sh");
     let bin = dir.join("gh.sh");
     std::fs::copy(src, &bin).unwrap();

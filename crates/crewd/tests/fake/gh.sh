@@ -25,6 +25,14 @@ case "$1 $2" in
   "auth status")
     if [ -f "$S/auth" ]; then exit "$(cat "$S/auth")"; fi
     exit 0;;
+  "repo view")
+    # What this repo is called on GitHub.
+    if [ -f "$S/$(basename "$PWD")__repo" ]; then cat "$S/$(basename "$PWD")__repo"
+    else echo "demo/$(basename "$PWD")"; fi;;
+  "issue view")
+    # `issue view <number>`: an issue when `<repo folder>__issue_<number>` exists.
+    if [ -f "$S/$(basename "$PWD")__issue_$3" ]; then echo "{\"number\":$3}"
+    else echo "Could not resolve to an issue" >&2; exit 1; fi;;
   "pr view")
     # `pr view <number>`: what `<repo folder>__view_<number>.json` holds.
     if [ -f "$S/$(basename "$PWD")__view_$3.json" ]; then

@@ -11,6 +11,7 @@ mod power;
 mod pr_details;
 mod profile;
 mod prs;
+mod review;
 pub mod runner;
 mod runtimes;
 mod search;

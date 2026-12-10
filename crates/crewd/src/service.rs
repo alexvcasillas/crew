@@ -557,9 +557,8 @@ impl Service {
                 repo,
                 action,
             } => self.pr_act(thread, repo, action).await,
-            Request::LookUpPr { .. }
-            | Request::StartReview { .. }
-            | Request::UpdateReview { .. } => Err("Not yet.".into()),
+            Request::LookUpPr { channel, pr } => self.look_up_pr(channel, pr).await,
+            Request::StartReview { .. } | Request::UpdateReview { .. } => Err("Not yet.".into()),
             Request::Commit {
                 thread,
                 repo,

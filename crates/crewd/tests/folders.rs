@@ -1469,3 +1469,5 @@ async fn existing_projects_learn_their_kind_on_start() {
 
 #[path = "folders/prs.rs"]
 mod prs;
+#[path = "folders/review.rs"]
+mod review;

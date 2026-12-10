@@ -194,6 +194,28 @@ impl Gh {
         crate::pr_details::parse(&out, now_ms()).map_err(GhError::Failed)
     }
 
+    /// The repo at `repo` as GitHub names it, `owner/name`.
+    pub(crate) async fn repo_name(&self, repo: &Path) -> Result<String, GhError> {
+        let args = [
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner",
+            "-q",
+            ".nameWithOwner",
+        ];
+        let out = self.run(Some(repo), &args).await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Whether `number` is an issue (not a pull request) in the repo at
+    /// `repo`.
+    pub(crate) async fn is_issue(&self, repo: &Path, number: u64) -> bool {
+        let number = number.to_string();
+        let args = ["issue", "view", number.as_str(), "--json", "number"];
+        self.run(Some(repo), &args).await.is_ok()
+    }
+
     /// The login of who is signed in.
     pub(crate) async fn viewer(&self) -> Result<String, GhError> {
         let out = self.run(None, &["api", "user", "--jq", ".login"]).await?;
@@ -429,7 +451,7 @@ impl Service {
     }
 
     /// Looks at `gh` again and tells clients if that changed.
-    async fn refresh_gh_status(&self) -> GhStatus {
+    pub(crate) async fn refresh_gh_status(&self) -> GhStatus {
         let status = self.gh().status().await;
         let changed = {
             let mut known = self

@@ -1,0 +1,244 @@
+//! Reviews of other people's pull requests: looking one up, starting a
+//! thread that reviews it, and keeping its checkout on the right commit.
+
+use crew_proto::PrLookup;
+
+use super::prs::fake_gh;
+use super::*;
+
+/// A repo project with a bare `origin` and a channel, crewd asking a
+/// fake `gh`.
+pub(super) struct Rv {
+    pub(super) d: Daemon,
+    pub(super) c: Client,
+    pub(super) scripts: TempDir,
+    #[allow(dead_code)]
+    pub(super) root: PathBuf,
+    pub(super) origin: PathBuf,
+    pub(super) channel: ChannelId,
+}
+
+impl Rv {
+    pub(super) async fn start() -> Rv {
+        let scripts = tempfile::tempdir().unwrap();
+        let gh = fake_gh(scripts.path());
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("crew");
+        let opts = ServeOptions {
+            no_title_runs: true,
+            claude_bin: Some(fake_claude(scripts.path())),
+            crew_mcp_bin: None,
+            gh_bin: Some(gh),
+            gh_timeout: Some(Duration::from_secs(5)),
+            ..ServeOptions::default()
+        };
+        let d = Daemon::start_opts(tmp, home, opts).await;
+        let mut c = d.client().await;
+        agents(&mut c).await;
+        let root = d.tmp.path().join("demo");
+        repo(&root);
+        let origin = d.tmp.path().join("origin.git");
+        git(
+            d.tmp.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        git(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+        let (_project, channel) = add_project(&mut c, &root, None).await;
+        c.call(Request::SubscribeAll).await.unwrap();
+        Rv {
+            d,
+            c,
+            scripts,
+            root,
+            origin,
+            channel,
+        }
+    }
+
+    pub(super) fn state(&self) -> PathBuf {
+        self.scripts.path().join("state")
+    }
+
+    /// Pull request `number` on GitHub: a commit of nick's pushed to
+    /// `refs/pull/<number>/head`, and what `gh pr view` says of it.
+    /// Returns its head.
+    pub(super) fn open_pr(&self, number: u64, file: &str) -> String {
+        let other = self.d.tmp.path().join(format!("nick-{number}-{file}"));
+        git(
+            self.d.tmp.path(),
+            &[
+                "clone",
+                "-q",
+                self.origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        git(&other, &["config", "user.name", "Nick"]);
+        git(&other, &["config", "user.email", "nick@example.com"]);
+        std::fs::write(other.join(file), "nick's change\n").unwrap();
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "fix sync"]);
+        let refspec = format!("HEAD:refs/pull/{number}/head");
+        git(&other, &["push", "-q", "-f", "origin", &refspec]);
+        let head = git(&other, &["rev-parse", "HEAD"]);
+        self.set_view("demo", number, "OPEN", &head);
+        head
+    }
+
+    /// What `gh pr view <number>` answers in the repo folder `folder`.
+    pub(super) fn set_view(&self, folder: &str, number: u64, state: &str, head: &str) {
+        let json = format!(
+            r#"{{"number":{number},"title":"Fix flaky sync","state":"{state}","isDraft":false,
+            "url":"https://github.com/demo/{folder}/pull/{number}","author":{{"login":"nick"}},
+            "baseRefName":"main","headRefName":"nick/fix-sync","headRefOid":"{head}",
+            "additions":142,"deletions":38,"changedFiles":6,"mergeable":"MERGEABLE",
+            "statusCheckRollup":[{{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS"}}]}}"#
+        );
+        std::fs::write(
+            self.state().join(format!("{folder}__view_{number}.json")),
+            json,
+        )
+        .unwrap();
+    }
+
+    pub(super) async fn look_up(&mut self, pr: &str) -> Result<PrLookup, String> {
+        let channel = self.channel;
+        self.c
+            .call(Request::LookUpPr {
+                channel,
+                pr: pr.into(),
+            })
+            .await
+            .map(|v| serde_json::from_value(v).unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_is_looked_up() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    for named in [
+        "#1766",
+        "1766",
+        " https://github.com/demo/demo/pull/1766 ",
+        "https://github.com/demo/demo/pull/1766/files",
+    ] {
+        let found = w.look_up(named).await.unwrap();
+        assert_eq!(found.number, 1766, "{named}");
+        assert_eq!(found.repo, "");
+        assert_eq!(found.title, "Fix flaky sync");
+        assert_eq!(found.author, "nick");
+        assert_eq!(found.state, "open");
+        assert_eq!(
+            (found.base.as_str(), found.head_ref.as_str()),
+            ("main", "nick/fix-sync")
+        );
+        assert_eq!(
+            (found.changed_files, found.additions, found.deletions),
+            (6, 142, 38)
+        );
+        assert_eq!(found.checks, "1 passed");
+        assert_eq!(found.url, "https://github.com/demo/demo/pull/1766");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_is_not_a_pull_request() {
+    let mut w = Rv::start().await;
+    std::fs::write(w.state().join("demo__issue_1765"), "").unwrap();
+    assert_eq!(
+        w.look_up("#1765").await.unwrap_err(),
+        "#1765 is an issue, not a pull request."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_pull_request_says_where_it_looked() {
+    let mut w = Rv::start().await;
+    assert_eq!(
+        w.look_up("#9999").await.unwrap_err(),
+        "No pull request #9999 in demo/demo."
+    );
+    assert_eq!(
+        w.look_up("the login one").await.unwrap_err(),
+        "Paste a GitHub pull request link or #number."
+    );
+    assert_eq!(
+        w.look_up("https://gitlab.com/demo/demo/-/merge_requests/4")
+            .await
+            .unwrap_err(),
+        "GitLab isn't supported yet."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_another_repo_is_refused() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    assert_eq!(
+        w.look_up("https://github.com/someone/else/pull/1766")
+            .await
+            .unwrap_err(),
+        "That pull request isn't in this project's repo (demo/demo)."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_gh_looking_up_says_why() {
+    let mut w = Rv::start().await;
+    std::fs::write(w.state().join("auth"), "1").unwrap();
+    assert_eq!(
+        w.look_up("#1766").await.unwrap_err(),
+        "GitHub's gh isn't signed in. Run gh auth login."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_in_two_repos_asks_for_the_link() {
+    let scripts = tempfile::tempdir().unwrap();
+    let gh = fake_gh(scripts.path());
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("crew");
+    let opts = ServeOptions {
+        no_title_runs: true,
+        claude_bin: Some(fake_claude(scripts.path())),
+        crew_mcp_bin: None,
+        gh_bin: Some(gh),
+        ..ServeOptions::default()
+    };
+    let d = Daemon::start_opts(tmp, home, opts).await;
+    let mut c = d.client().await;
+    agents(&mut c).await;
+    let root = platform(d.tmp.path());
+    let (_, channel) = add_project(&mut c, &root, None).await;
+    let state = scripts.path().join("state");
+    let view = |folder: &str| {
+        let json = format!(
+            r#"{{"number":12,"title":"T","state":"OPEN","url":"https://github.com/demo/{folder}/pull/12","author":{{"login":"nick"}},"baseRefName":"main","headRefName":"x","headRefOid":"abc"}}"#
+        );
+        std::fs::write(state.join(format!("{folder}__view_12.json")), json).unwrap();
+    };
+    let look = |pr: &str| Request::LookUpPr {
+        channel,
+        pr: pr.into(),
+    };
+    view("api");
+    let found: PrLookup = serde_json::from_value(c.call(look("#12")).await.unwrap()).unwrap();
+    assert_eq!(found.repo, "api");
+    view("web");
+    assert_eq!(
+        c.call(look("#12")).await.unwrap_err(),
+        "#12 is a pull request in api and web. Paste its link."
+    );
+    let found: PrLookup = serde_json::from_value(
+        c.call(look("https://github.com/demo/web/pull/12"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(found.repo, "web");
+}
