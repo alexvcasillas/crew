@@ -191,6 +191,14 @@ impl Workspace {
             DialogKind::Job(_) => ("Create job".to_string(), false),
         };
         let busy = open.busy;
+        // Sent and not answered yet: the button says what is going on.
+        let confirm = match &open.kind {
+            _ if !busy => confirm,
+            DialogKind::OpenPr { .. } => "Opening PR…".to_string(),
+            DialogKind::CleanUp { .. } => "Removing…".to_string(),
+            DialogKind::AddProject(_) => "Adding…".to_string(),
+            _ => confirm,
+        };
         // The job form: whether it can be sent, and whether it is new.
         let job = self.job_form_ready(cx);
         let off = busy
@@ -262,6 +270,7 @@ impl Workspace {
                             .map(|b| if danger { b.danger() } else { b.primary() })
                             .label(confirm)
                             .disabled(off)
+                            .loading(busy)
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |ws, cx| ws.confirm_dialog(window, cx)).ok();
                             }),

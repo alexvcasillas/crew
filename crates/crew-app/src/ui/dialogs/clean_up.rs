@@ -36,6 +36,7 @@ impl Workspace {
             .xsmall()
             .label("Clean up")
             .disabled(self.cleaning.contains(&thread))
+            .loading(self.cleaning.contains(&thread))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.clean_up(thread, window, cx);

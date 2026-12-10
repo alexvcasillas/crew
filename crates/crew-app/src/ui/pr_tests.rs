@@ -553,3 +553,31 @@ fn a_skipped_cleanup_says_why(cx: &mut TestAppContext) {
     wait_until(cx, "the question", |cx| has(cx, window2, "clean-up-dialog"));
     assert!(dir.exists());
 }
+
+#[gpui_kit::test]
+fn open_pr_says_it_is_working(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    s.work(cx, &ws);
+    s.review(cx, window, &ws);
+    wait_until(cx, "Open PR", |cx| has(cx, window, "review-open-pr"));
+    click(cx, window, "review-open-pr");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "open-pr-dialog"));
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Open PR")
+    );
+
+    // GitHub takes its time: the button says so until it answers.
+    let state = s.tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("delay"), "0.5").unwrap();
+    click(cx, window, "dialog-confirm");
+    assert_eq!(
+        label_of(cx, window, "dialog-confirm").as_deref(),
+        Some("Opening PR…")
+    );
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "open-pr-dialog")
+    });
+}
