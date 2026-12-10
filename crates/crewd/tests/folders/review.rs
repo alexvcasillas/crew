@@ -375,3 +375,206 @@ async fn a_refused_start_leaves_no_thread() {
     assert!(threads.is_empty(), "{threads:?}");
     assert!(w.reviews().await.is_empty());
 }
+
+impl Rv {
+    async fn check(&mut self) {
+        self.c.call(Request::CheckPrs).await.unwrap();
+    }
+
+    /// Reads on until crewd tells of the thread's review where `want`
+    /// holds, and gives it.
+    async fn review_where(
+        &mut self,
+        want: impl Fn(&crew_core::store::ThreadReview) -> bool,
+    ) -> crew_core::store::ThreadReview {
+        let seen = self
+            .c
+            .until(|m| matches!(m, ServerMsg::ThreadReviewChanged { review } if want(review)))
+            .await;
+        match seen.into_iter().last() {
+            Some(ServerMsg::ThreadReviewChanged { review }) => *review,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Nick pushes one more commit on top of pull request `number`.
+    fn push_more(&self, number: u64, file: &str) -> String {
+        let other = self.d.tmp.path().join(format!("nick-more-{number}-{file}"));
+        git(
+            self.d.tmp.path(),
+            &[
+                "clone",
+                "-q",
+                self.origin.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        git(&other, &["config", "user.name", "Nick"]);
+        git(&other, &["config", "user.email", "nick@example.com"]);
+        let pull = format!("refs/pull/{number}/head");
+        git(&other, &["fetch", "-q", "origin", &pull]);
+        git(&other, &["checkout", "-q", "FETCH_HEAD"]);
+        std::fs::write(other.join(file), "more\n").unwrap();
+        git(&other, &["add", "-A"]);
+        git(&other, &["commit", "-qm", "more"]);
+        let refspec = format!("HEAD:{pull}");
+        git(&other, &["push", "-q", "-f", "origin", &refspec]);
+        let head = git(&other, &["rev-parse", "HEAD"]);
+        self.set_view("demo", number, "OPEN", &head);
+        head
+    }
+
+    fn messages_saying(&self, needle: &str) -> usize {
+        let db = rusqlite::Connection::open(self.d.home.join("crew.db")).unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM messages WHERE body = ?1",
+            [needle],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap() as usize
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_commits_are_told_once() {
+    let mut w = Rv::start().await;
+    let first = w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let newer = w.push_more(1766, "retry.txt");
+    w.check().await;
+    let review = w.review_where(|r| r.latest_sha.is_some()).await;
+    assert_eq!(review.latest_sha.as_deref(), Some(newer.as_str()));
+    assert_eq!(
+        review.head_sha, first,
+        "the checkout doesn't move by itself"
+    );
+    assert_eq!(git(&review.path, &["rev-parse", "HEAD"]), first);
+    w.noted(thread, "1 new commit on #1766.").await;
+    w.check().await;
+    w.check().await;
+    assert_eq!(w.messages_saying("1 new commit on #1766."), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_to_latest_follows_a_force_push() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    // Nick rewrites the branch: the new head doesn't follow the old one.
+    let rewritten = w.open_pr(1766, "other.txt");
+    w.check().await;
+    w.review_where(|r| r.latest_sha.is_some()).await;
+    w.c.call(Request::UpdateReview { thread }).await.unwrap();
+    let review = w
+        .review_where(|r| r.latest_sha.is_none() && r.head_sha == rewritten)
+        .await;
+    assert_eq!(git(&review.path, &["rev-parse", "HEAD"]), rewritten);
+    assert!(review.path.join("other.txt").exists());
+    assert!(!review.path.join("sync.txt").exists());
+    w.noted(thread, &format!("Updated to {}.", &rewritten[..7]))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn update_is_refused_while_a_run_is_live() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "@Sleeper wait").await.unwrap();
+    let run = until_run(&mut w.c, thread, RunStatus::Working).await;
+    assert_eq!(
+        w.c.call(Request::UpdateReview { thread })
+            .await
+            .unwrap_err(),
+        "Stop Sleeper first."
+    );
+    w.c.call(Request::StopRun { run: run.id }).await.unwrap();
+    until_run(&mut w.c, thread, RunStatus::Stopped).await;
+    w.c.call(Request::UpdateReview { thread }).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merged_review_loses_its_checkout_only() {
+    let mut w = Rv::start().await;
+    let head = w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let path = w.reviews().await.remove(0).path;
+    let branches = git(&w.root, &["branch", "-a"]);
+    w.set_view("demo", 1766, "MERGED", &head);
+    w.check().await;
+    let review = w.review_where(|r| !r.checked_out).await;
+    assert_eq!(review.state, crew_core::store::PrState::Merged);
+    assert!(!path.exists());
+    assert_eq!(
+        git(&w.root, &["branch", "-a"]),
+        branches,
+        "no branch touched"
+    );
+    w.noted(thread, "#1766 merged · checkout removed").await;
+    // Nick's branch on GitHub is still there.
+    assert_eq!(git(&w.origin, &["rev-parse", "refs/pull/1766/head"]), head);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_a_review_removes_its_checkout() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let path = w.reviews().await.remove(0).path;
+    w.c.call(Request::ArchiveThread {
+        thread,
+        archived: true,
+    })
+    .await
+    .unwrap();
+    let review = w.review_where(|r| !r.checked_out).await;
+    assert_eq!(review.state, crew_core::store::PrState::Open);
+    assert!(!path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_run_checks_it_out_again() {
+    let mut w = Rv::start().await;
+    let head = w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let path = w.reviews().await.remove(0).path;
+    w.c.call(Request::ArchiveThread {
+        thread,
+        archived: true,
+    })
+    .await
+    .unwrap();
+    w.review_where(|r| !r.checked_out).await;
+    w.c.call(Request::ArchiveThread {
+        thread,
+        archived: false,
+    })
+    .await
+    .unwrap();
+    post(&mut w.c, thread, "@Scout look again").await;
+    until_run(&mut w.c, thread, RunStatus::Done).await;
+    let (cwd, _) = calls(w.scripts.path()).pop().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&cwd).unwrap(),
+        std::fs::canonicalize(&path).unwrap(),
+        "never the project folder"
+    );
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    assert!(w.reviews().await[0].checked_out);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pr_details_work_for_a_reviewed_pr() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let details: crew_proto::PrDetails = serde_json::from_value(
+        w.c.call(Request::PrDetails {
+            thread,
+            repo: String::new(),
+        })
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!((details.number, details.author.as_str()), (1766, "nick"));
+}

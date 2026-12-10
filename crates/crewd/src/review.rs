@@ -359,6 +359,146 @@ impl Service {
     }
 }
 
+impl Service {
+    /// Answers `UpdateReview`: the checkout moves to the newest head.
+    pub(crate) async fn update_review(&self, thread: ThreadId) -> Reply {
+        let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
+        let done = self.check_out_review(thread).await;
+        self.after_change(thread, &project, &work);
+        let review = done?;
+        let short = review.head_sha.get(..7).unwrap_or(&review.head_sha);
+        self.note(thread, &format!("Updated to {short}."));
+        Ok(serde_json::Value::Null)
+    }
+
+    /// Removes a review thread's checkout, saving `state` when given.
+    /// Left in place while a run in the thread is live.
+    pub(crate) async fn remove_review_checkout(&self, thread: ThreadId, state: Option<PrState>) {
+        let found = {
+            let db = self.db();
+            match (
+                db.store.thread_review(thread),
+                db.store.project_of_thread(thread),
+            ) {
+                (Ok(Some(review)), Ok(project)) => Some((review, project)),
+                _ => None,
+            }
+        };
+        let Some((mut review, project)) = found else {
+            return;
+        };
+        let claimed = match self.claim_work(thread, |name| format!("{name} is working there.")) {
+            Ok(claimed) => claimed,
+            Err(e) => {
+                log(format!(
+                    "left the checkout of #{} in place: {e}",
+                    review.number
+                ));
+                return;
+            }
+        };
+        let (src, path, number) = (
+            src(&project, &review.repo),
+            review.path.clone(),
+            review.number,
+        );
+        let removed = blocking(move || worktree::remove_review(&src, &path, number)).await;
+        self.after_change(thread, &claimed.0, &claimed.1);
+        if let Err(e) = removed {
+            log(format!("couldn't remove the checkout of #{number}: {e}"));
+            return;
+        }
+        review.checked_out = false;
+        if let Some(state) = state {
+            review.state = state;
+        }
+        if let Err(e) = self.save_review(&review) {
+            log(e);
+        }
+    }
+
+    /// Looks at each open pull request a thread reviews: new commits are
+    /// told once per head, and a merged or closed one loses its checkout.
+    /// `all` looks at every one now; else each waits its turn.
+    pub(crate) async fn check_reviews(&self, all: bool) {
+        let reviews = match self.db().store.thread_reviews() {
+            Ok(reviews) => reviews,
+            Err(e) => return log(format!("couldn't read reviews: {e}")),
+        };
+        let now = now_ms();
+        let due: Vec<ThreadReview> = reviews
+            .into_iter()
+            .filter(|r| r.state == PrState::Open)
+            .filter(|r| all || now - r.checked_at >= crate::prs::OPEN_EVERY_MS)
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let mut status = self.gh_status();
+        if status == GhStatus::Unknown {
+            status = self.refresh_gh_status().await;
+        }
+        if status != GhStatus::Ready {
+            return;
+        }
+        for review in due {
+            if let Err(e) = self.check_review(review, now).await {
+                log(e);
+            }
+        }
+    }
+
+    async fn check_review(&self, mut review: ThreadReview, now: i64) -> Result<(), String> {
+        let project = self
+            .db()
+            .store
+            .project_of_thread(review.thread)
+            .map_err(|e| e.to_string())?;
+        let src = src(&project, &review.repo);
+        let details = self
+            .gh()
+            .view(&src, review.number)
+            .await
+            .map_err(|e| e.to_string())?;
+        review.checked_at = now;
+        let (thread, number) = (review.thread, review.number);
+        let state = pr_state(&details.state);
+        if state != PrState::Open {
+            self.save_review(&review)?;
+            let word = if state == PrState::Merged {
+                "merged"
+            } else {
+                "closed"
+            };
+            if review.checked_out {
+                self.remove_review_checkout(thread, Some(state)).await;
+            } else {
+                review.state = state;
+                self.save_review(&review)?;
+            }
+            self.note(thread, &format!("#{number} {word} · checkout removed"));
+            return Ok(());
+        }
+        let head = details.head_sha;
+        let known = review.latest_sha.as_deref().unwrap_or(&review.head_sha);
+        if !head.is_empty() && head != known {
+            let (from, src2) = (review.head_sha.clone(), src.clone());
+            let fetched = blocking(move || {
+                let fetched = worktree::fetch_pull(&src2, number)?;
+                worktree::commits_between(&src2, &from, &fetched)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            review.latest_sha = Some(head);
+            self.save_review(&review)?;
+            let word = if fetched == 1 { "commit" } else { "commits" };
+            self.note(thread, &format!("{fetched} new {word} on #{number}."));
+            return Ok(());
+        }
+        self.save_review(&review)
+    }
+}
+
 /// "Checked out #1766 at 4f2c9a1, read-only."
 fn checked_out_note(number: u64, head: &str) -> String {
     let short = head.get(..7).unwrap_or(head);

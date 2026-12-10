@@ -24,7 +24,7 @@ use crate::service::{Reply, Service, blocking, json, log, now_ms};
 /// How long one `gh` call may take, unless set otherwise.
 const GH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often an open pull request is looked at again.
-const OPEN_EVERY_MS: i64 = 120_000;
+pub(crate) const OPEN_EVERY_MS: i64 = 120_000;
 /// How often a pushed branch without a pull request is looked at again,
 /// and a merged or closed one whose branch moved since.
 const QUIET_EVERY_MS: i64 = 300_000;
@@ -583,6 +583,7 @@ impl Service {
             );
             self.save_pr(&pr, target.known.as_ref());
         }
+        self.check_reviews(all).await;
         self.clean_up_merged(&watched).await;
     }
 
@@ -615,12 +616,32 @@ impl Service {
     async fn pr_for_gh(&self, thread: ThreadId, repo: &str) -> Result<(ThreadPr, PathBuf), String> {
         let (pr, root) = {
             let db = self.db();
-            let pr = db
+            let own = db
                 .store
                 .thread_prs()
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .find(|pr| pr.thread == thread && pr.repo == repo)
+                .find(|pr| pr.thread == thread && pr.repo == repo);
+            // Else the one the thread reviews.
+            let reviewed = || -> Option<ThreadPr> {
+                let r = db.store.thread_review(thread).ok()??;
+                (r.repo == repo).then_some(ThreadPr {
+                    thread,
+                    repo: r.repo,
+                    branch: r.head_ref,
+                    number: r.number,
+                    url: r.url,
+                    state: r.state,
+                    base: r.base,
+                    title: r.title,
+                    head_sha: r.head_sha,
+                    seen_open: true,
+                    cleanup: None,
+                    checked_at: r.checked_at,
+                })
+            };
+            let pr = own
+                .or_else(reviewed)
                 .ok_or("This thread has no pull request.")?;
             let project = db
                 .store

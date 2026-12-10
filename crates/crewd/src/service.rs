@@ -563,7 +563,7 @@ impl Service {
                 pr,
                 message,
             } => self.start_review(channel, pr, message).await,
-            Request::UpdateReview { .. } => Err("Not yet.".into()),
+            Request::UpdateReview { thread } => self.update_review(thread).await,
             Request::Commit {
                 thread,
                 repo,
@@ -721,6 +721,9 @@ impl Service {
                 // An archived thread's runs are no longer undone.
                 if archived {
                     self.forget_thread_snapshots(thread);
+                    // A review's checkout goes with it.
+                    let svc = self.clone();
+                    tokio::spawn(async move { svc.remove_review_checkout(thread, None).await });
                 }
                 Ok(serde_json::Value::Null)
             }
