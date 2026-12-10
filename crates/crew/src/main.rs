@@ -742,6 +742,7 @@ async fn watch(
             | ServerMsg::TitleSettingsChanged { .. }
             | ServerMsg::ThreadPrChanged { .. }
             | ServerMsg::PrSettingsChanged { .. }
+            | ServerMsg::ControlChanged { .. }
             | ServerMsg::GhStatusChanged { .. }
             | ServerMsg::TerminalSessionChanged { .. }
             | ServerMsg::TerminalEvent { .. }

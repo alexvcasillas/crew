@@ -138,4 +138,14 @@ impl Store {
     pub fn set_auto_cleanup(&self, on: bool) -> Result<()> {
         self.set_setting("pr_auto_cleanup", if on { "on" } else { "off" })
     }
+
+    /// Whether AI tools may control Crew through its MCP server. Off
+    /// unless turned on.
+    pub fn control(&self) -> Result<bool> {
+        Ok(self.setting("mcp_control")?.as_deref() == Some("on"))
+    }
+
+    pub fn set_control(&self, on: bool) -> Result<()> {
+        self.set_setting("mcp_control", if on { "on" } else { "off" })
+    }
 }

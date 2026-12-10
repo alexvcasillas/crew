@@ -216,6 +216,8 @@ pub struct State {
     sent_pr_settings: Option<PrSettings>,
     /// Whether crewd can use GitHub's `gh`.
     gh: GhStatus,
+    /// Whether AI tools may control Crew through its MCP server.
+    control: bool,
 }
 
 /// How long a generated title counts as just in.
@@ -261,7 +263,9 @@ impl State {
                     prs,
                     pr_settings,
                     gh,
+                    control,
                 } = *pulls;
+                self.control = control;
                 self.prs.clear();
                 for pr in prs {
                     self.pr_changed(pr);
@@ -373,6 +377,7 @@ impl State {
                 self.pr_settings = settings;
             }
             ServerMsg::GhStatusChanged { status } => self.gh = status,
+            ServerMsg::ControlChanged { on } => self.control = on,
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
             | ServerMsg::Resync
@@ -746,6 +751,11 @@ impl State {
     /// Whether crewd can use GitHub's `gh`.
     pub fn gh(&self) -> GhStatus {
         self.gh
+    }
+
+    /// Whether AI tools may control Crew through its MCP server.
+    pub fn control(&self) -> bool {
+        self.control
     }
 
     /// How new threads get their titles: the settings last sent, until
@@ -2450,6 +2460,7 @@ pub(crate) mod tests {
                     auto_cleanup: false,
                 },
                 gh: GhStatus::Ready,
+                control: false,
             }),
             job_history: Default::default(),
         });

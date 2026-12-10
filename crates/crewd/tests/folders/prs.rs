@@ -1369,3 +1369,25 @@ async fn failed_checks_are_run_again_by_their_runs() {
     .unwrap();
     assert_eq!(details.viewer, "alex");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn controlling_crew_is_off_until_turned_on() {
+    let mut w = World::start().await;
+    assert!(!w.snapshot().await.control);
+    assert_eq!(
+        w.c.call(Request::ControlHello).await.unwrap_err(),
+        "Controlling Crew through MCP is turned off. Turn it on in Crew: Settings › General › AI control."
+    );
+    w.c.call(Request::SetControl { on: true }).await.unwrap();
+    let seen =
+        w.c.until(|m| matches!(m, ServerMsg::ControlChanged { .. }))
+            .await;
+    assert!(matches!(
+        seen.last(),
+        Some(ServerMsg::ControlChanged { on: true })
+    ));
+    w.c.call(Request::ControlHello).await.unwrap();
+    assert!(w.snapshot().await.control);
+    w.c.call(Request::SetControl { on: false }).await.unwrap();
+    assert!(w.c.call(Request::ControlHello).await.is_err());
+}

@@ -196,6 +196,15 @@ pub enum Request {
         repo: String,
         action: PrAction,
     },
+    /// Lets AI tools control Crew through its MCP server, or stops
+    /// that. Off unless turned on. Answered with null; every client gets
+    /// a [`ServerMsg::ControlChanged`].
+    SetControl {
+        on: bool,
+    },
+    /// What Crew's MCP server sends first on each connection it makes to
+    /// control Crew. Answered with null, or refused while that is off.
+    ControlHello,
     /// Saves the pull request settings. Answered with null; every client
     /// gets a [`ServerMsg::PrSettingsChanged`].
     SetPrSettings {
@@ -893,6 +902,10 @@ pub struct PrSnapshot {
     /// Whether crewd can use `gh`.
     #[serde(default)]
     pub gh: GhStatus,
+    /// Whether AI tools may control Crew through its MCP server. Not
+    /// about pull requests: it rides here to keep the snapshot small.
+    #[serde(default)]
+    pub control: bool,
 }
 
 /// What [`Request::PrAct`] does.
@@ -1309,6 +1322,8 @@ pub enum ServerMsg {
     ThreadPrChanged { pr: Box<ThreadPr> },
     /// The pull request settings were saved.
     PrSettingsChanged { settings: PrSettings },
+    /// Whether AI tools may control Crew through its MCP server changed.
+    ControlChanged { on: bool },
     /// Whether crewd can use `gh` changed.
     GhStatusChanged { status: GhStatus },
     /// A terminal session appeared or changed.
@@ -1957,7 +1972,9 @@ mod tests {
             prs,
             pr_settings,
             gh,
+            control,
         } = *pulls;
+        assert!(!control, "off unless it says on");
         assert!(prs.is_empty());
         assert!(pr_settings.auto_cleanup);
         assert_eq!(gh, GhStatus::Unknown);

@@ -211,6 +211,9 @@ pub struct CliBins {
     pub no_title_runs: bool,
 }
 
+/// What Crew's MCP server is told while controlling Crew is off.
+pub const CONTROL_OFF: &str = "Controlling Crew through MCP is turned off. Turn it on in Crew: Settings › General › AI control.";
+
 impl Service {
     /// Wraps an open store. `bins` overrides the agent CLIs.
     /// Thread worktrees are made under `worktrees`. `crew_mcp` is the
@@ -779,6 +782,17 @@ impl Service {
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
             Request::PrDetails { .. } => unreachable!("handled in `handle`"),
             Request::PrAct { .. } => unreachable!("handled in `handle`"),
+            Request::SetControl { on } => {
+                let mut db = self.db();
+                db.store.set_control(on).map_err(|e| e.to_string())?;
+                self.publish_global(&mut db, ServerMsg::ControlChanged { on });
+                Ok(serde_json::Value::Null)
+            }
+            // Not knowing the setting is not a yes.
+            Request::ControlHello => match self.db().store.control() {
+                Ok(true) => Ok(serde_json::Value::Null),
+                _ => Err(CONTROL_OFF.into()),
+            },
             Request::SetPrSettings { settings } => {
                 let mut db = self.db();
                 db.store
@@ -1548,6 +1562,7 @@ impl Service {
                     auto_cleanup: db.store.auto_cleanup()?,
                 },
                 gh: self.gh_status(),
+                control: db.store.control()?,
             }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,
