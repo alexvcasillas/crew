@@ -8,6 +8,7 @@ mod jobs;
 mod overview;
 mod peer;
 mod power;
+mod pr_details;
 mod profile;
 mod prs;
 pub mod runner;

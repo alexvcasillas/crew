@@ -2,7 +2,7 @@
 //! them, and cleaning up once they are merged.
 
 use crew_core::store::{Cleanup, PrState, ThreadPr, ThreadWorktree};
-use crew_proto::{CleanUpAnswer, GhStatus, PrSettings, PrSnapshot};
+use crew_proto::{CheckState, CleanUpAnswer, GhStatus, PrDetails, PrSettings, PrSnapshot};
 
 use super::*;
 
@@ -1147,4 +1147,50 @@ async fn files_outside_the_repos_block_the_last_cleanup() {
     .unwrap();
     assert_eq!(answer.blocked, None);
     assert!(!wt.path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pr_details_come_from_github() {
+    let mut w = World::start().await;
+    // Nothing to tell of before there is one.
+    let details = Request::PrDetails {
+        thread: w.thread,
+        repo: String::new(),
+    };
+    assert_eq!(
+        w.c.call(details.clone()).await.unwrap_err(),
+        "This thread has no pull request."
+    );
+
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    w.check().await;
+    assert_eq!(w.told().await.number, 7);
+    std::fs::write(
+        w.state().join("demo__view_7.json"),
+        r#"{"number":7,"title":"Fix login","state":"OPEN","url":"https://github.com/demo/demo/pull/7",
+            "author":{"login":"alex"},"baseRefName":"main","headRefName":"crew/fix-login",
+            "additions":3,"deletions":1,"changedFiles":2,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+            "statusCheckRollup":[{"__typename":"CheckRun","name":"check","status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI"}]}"#,
+    )
+    .unwrap();
+    let got: PrDetails = serde_json::from_value(w.c.call(details.clone()).await.unwrap()).unwrap();
+    assert_eq!((got.number, got.title.as_str()), (7, "Fix login"));
+    assert_eq!(got.author, "alex");
+    assert_eq!(got.checks[0].state, CheckState::Passed);
+    assert!(got.fetched_at > 0);
+    assert!(
+        w.gh_calls()
+            .iter()
+            .any(|c| c.starts_with("pr view 7 --json ")),
+        "{:?}",
+        w.gh_calls()
+    );
+
+    // What gh says when it fails is passed on.
+    std::fs::remove_file(w.state().join("demo__view_7.json")).unwrap();
+    assert_eq!(
+        w.c.call(details).await.unwrap_err(),
+        "no pull requests found"
+    );
 }

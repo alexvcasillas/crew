@@ -177,6 +177,15 @@ pub enum Request {
         #[serde(default)]
         force: bool,
     },
+    /// What GitHub tells about a thread's pull request right now, read
+    /// with `gh`. `repo` is empty when the thread's worktree is the repo.
+    /// Answered with a [`PrDetails`]. Refused when the thread has no
+    /// pull request there, or `gh` can't be used.
+    PrDetails {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+    },
     /// Saves the pull request settings. Answered with null; every client
     /// gets a [`ServerMsg::PrSettingsChanged`].
     SetPrSettings {
@@ -870,6 +879,141 @@ pub struct PrSnapshot {
     /// Whether crewd can use `gh`.
     #[serde(default)]
     pub gh: GhStatus,
+}
+
+/// The answer to [`Request::PrDetails`]: a pull request as GitHub has
+/// it. Times are Unix ms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrDetails {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// `open`, `merged` or `closed`.
+    pub state: String,
+    pub draft: bool,
+    /// The login of who opened it.
+    pub author: String,
+    /// The branch it merges into.
+    pub base: String,
+    /// The branch it comes from.
+    pub head: String,
+    /// Its description, as Markdown.
+    pub body: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub merged_at: Option<i64>,
+    pub merged_by: Option<String>,
+    pub additions: u32,
+    pub deletions: u32,
+    pub changed_files: u32,
+    /// Oldest first.
+    pub commits: Vec<PrCommit>,
+    pub checks: Vec<PrCheck>,
+    /// Each reviewer's latest review.
+    pub reviews: Vec<PrReview>,
+    /// Who was asked for a review and hasn't given one.
+    pub review_requests: Vec<String>,
+    /// What the reviews add up to, where the repo asks for reviews.
+    pub review_decision: Option<ReviewDecision>,
+    pub mergeable: Mergeable,
+    /// GitHub's own word for whether it can merge: `CLEAN`, `UNSTABLE`,
+    /// `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT`, `HAS_HOOKS` or `UNKNOWN`.
+    pub merge_state: String,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub milestone: Option<String>,
+    /// Oldest first.
+    pub comments: Vec<PrComment>,
+    /// When crewd read this.
+    pub fetched_at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrCommit {
+    pub sha: String,
+    /// The first line of its message.
+    pub headline: String,
+    pub at: i64,
+}
+
+/// A CI check or a commit status of a pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrCheck {
+    pub name: String,
+    /// The workflow it belongs to, if it is a workflow's job.
+    pub workflow: String,
+    pub state: CheckState,
+    /// Its page on GitHub.
+    pub url: String,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Passed,
+    Failed,
+    Running,
+    /// Waiting to start.
+    #[default]
+    Queued,
+    Cancelled,
+    Skipped,
+    /// Ended without passing or failing.
+    Neutral,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrReview {
+    pub author: String,
+    pub state: ReviewState,
+    pub body: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Approved,
+    ChangesRequested,
+    #[default]
+    Commented,
+    Dismissed,
+    /// Started and not sent yet.
+    Pending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
+/// Whether a pull request merges without conflicts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mergeable {
+    Yes,
+    Conflicts,
+    /// GitHub hasn't worked it out yet.
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrComment {
+    pub author: String,
+    pub body: String,
+    pub at: i64,
+    pub url: String,
 }
 
 /// The answer to [`Request::CleanUp`].
@@ -1672,6 +1816,10 @@ mod tests {
             Request::CleanUp {
                 thread,
                 force: true,
+            },
+            Request::PrDetails {
+                thread,
+                repo: "api".into(),
             },
             Request::SetPrSettings {
                 settings: PrSettings {

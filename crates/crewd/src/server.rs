@@ -663,7 +663,8 @@ async fn requests_and_notices(
                     // These wait for `gh` and for git over the network.
                     | Request::CheckPrs
                     | Request::OpenPr { .. }
-                    | Request::CleanUp { .. }) => {
+                    | Request::CleanUp { .. }
+                    | Request::PrDetails { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

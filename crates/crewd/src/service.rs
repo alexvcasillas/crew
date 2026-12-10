@@ -548,6 +548,7 @@ impl Service {
                 repos,
             } => self.open_pr(thread, title, base, repos).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
+            Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
             Request::Commit {
                 thread,
                 repo,
@@ -771,6 +772,7 @@ impl Service {
             Request::CheckPrs => unreachable!("handled in `handle`"),
             Request::OpenPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
+            Request::PrDetails { .. } => unreachable!("handled in `handle`"),
             Request::SetPrSettings { settings } => {
                 let mut db = self.db();
                 db.store

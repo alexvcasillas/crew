@@ -2,7 +2,8 @@
 # A stand-in for GitHub's gh. It keeps its state in the `state` folder
 # beside it: `auth` (the exit code of `auth status`), `delay` (seconds to
 # sleep before a `pr` command), `fail` (what `pr create` says on stderr before it fails),
-# `<repo folder>__<branch>.json` (what `pr list` answers), `calls` and
+# `<repo folder>__<branch>.json` (what `pr list` answers),
+# `<repo folder>__view_<number>.json` (what `pr view` answers), `calls` and
 # `created` (what it was asked).
 S="$(dirname "$0")/state"
 mkdir -p "$S"
@@ -23,6 +24,13 @@ case "$1 $2" in
   "auth status")
     if [ -f "$S/auth" ]; then exit "$(cat "$S/auth")"; fi
     exit 0;;
+  "pr view")
+    # `pr view <number>`: what `<repo folder>__view_<number>.json` holds.
+    if [ -f "$S/$(basename "$PWD")__view_$3.json" ]; then
+      cat "$S/$(basename "$PWD")__view_$3.json"
+    else
+      echo "no pull requests found" >&2; exit 1
+    fi;;
   "pr list")
     if [ -f "$S/$key.json" ]; then cat "$S/$key.json"; else echo '[]'; fi;;
   "pr create")

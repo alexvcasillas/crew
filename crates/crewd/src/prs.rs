@@ -12,7 +12,7 @@ use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
 use crew_core::store::{Author, Cleanup, PrState, StoredProject, ThreadPr};
 use crew_core::worktree;
-use crew_proto::{CleanUpAnswer, GhStatus, ServerMsg};
+use crew_proto::{CleanUpAnswer, GhStatus, PrDetails, ServerMsg};
 use serde::Deserialize;
 use tokio::task::JoinHandle;
 
@@ -176,6 +176,20 @@ impl Gh {
             )
             .await?;
         newest(&out, since)
+    }
+
+    /// Pull request `number` of the repo at `repo`, as GitHub has it now.
+    pub(crate) async fn view(&self, repo: &Path, number: u64) -> Result<PrDetails, GhError> {
+        let number = number.to_string();
+        let args = [
+            "pr",
+            "view",
+            number.as_str(),
+            "--json",
+            crate::pr_details::FIELDS,
+        ];
+        let out = self.run(Some(repo), &args).await?;
+        crate::pr_details::parse(&out, now_ms()).map_err(GhError::Failed)
     }
 
     /// Opens a pull request from `branch` into `base` in the repo at
@@ -531,6 +545,39 @@ impl Service {
             self.save_pr(&pr, target.known.as_ref());
         }
         self.clean_up_merged(&watched).await;
+    }
+
+    /// Answers `PrDetails`: what GitHub says of the thread's pull request
+    /// in `repo` now.
+    pub(crate) async fn pr_details(&self, thread: ThreadId, repo: String) -> Reply {
+        let (pr, root) = {
+            let db = self.db();
+            let pr = db
+                .store
+                .thread_prs()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|pr| pr.thread == thread && pr.repo == repo)
+                .ok_or("This thread has no pull request.")?;
+            let project = db
+                .store
+                .project_of_thread(thread)
+                .map_err(|e| e.to_string())?;
+            (pr, project.root)
+        };
+        if self.refresh_gh_status().await != GhStatus::Ready {
+            return Err("GitHub's gh isn't ready.".into());
+        }
+        let src = match repo.as_str() {
+            "" => root,
+            repo => root.join(repo),
+        };
+        let details = self
+            .gh()
+            .view(&src, pr.number)
+            .await
+            .map_err(|e| e.to_string())?;
+        json(details)
     }
 
     /// Answers `OpenPr`.
