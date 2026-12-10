@@ -212,6 +212,12 @@ pub struct State {
     prs: HashMap<ThreadId, Vec<ThreadPr>>,
     /// What each review thread reviews.
     reviews: HashMap<ThreadId, crew_core::store::ThreadReview>,
+    /// Each review thread's drafts, oldest first.
+    drafts: HashMap<ThreadId, Vec<crew_core::store::ReviewDraft>>,
+    /// Each review thread's verdict and summary.
+    verdicts: HashMap<ThreadId, crew_core::store::ReviewVerdictDraft>,
+    /// Whether AI may approve review drafts.
+    pub ai_approval: bool,
     /// What happens once one merges, as last reported, and as sent but
     /// not yet reported back.
     pr_settings: PrSettings,
@@ -267,8 +273,17 @@ impl State {
                     gh,
                     control,
                     reviews,
+                    drafts,
+                    verdicts,
+                    ai_approval,
                 } = *pulls;
                 self.control = control;
+                self.ai_approval = ai_approval;
+                self.drafts.clear();
+                for d in drafts {
+                    self.drafts.entry(d.thread).or_default().push(d);
+                }
+                self.verdicts = verdicts.into_iter().map(|v| (v.thread, v)).collect();
                 self.reviews = reviews.into_iter().map(|r| (r.thread, r)).collect();
                 self.prs.clear();
                 for pr in prs {
@@ -385,6 +400,18 @@ impl State {
             ServerMsg::ThreadReviewChanged { review } => {
                 self.reviews.insert(review.thread, *review);
             }
+            ServerMsg::DraftsChanged {
+                thread,
+                drafts,
+                verdict,
+            } => {
+                self.drafts.insert(thread, drafts);
+                match verdict {
+                    Some(v) => self.verdicts.insert(thread, v),
+                    None => self.verdicts.remove(&thread),
+                };
+            }
+            ServerMsg::AiApprovalChanged { on } => self.ai_approval = on,
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
             | ServerMsg::Resync
@@ -721,6 +748,19 @@ impl State {
     /// What `thread` reviews, if it is a review thread.
     pub fn thread_review(&self, thread: ThreadId) -> Option<&crew_core::store::ThreadReview> {
         self.reviews.get(&thread)
+    }
+
+    /// A review thread's drafts, oldest first.
+    pub fn drafts(&self, thread: ThreadId) -> &[crew_core::store::ReviewDraft] {
+        self.drafts
+            .get(&thread)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// A review thread's verdict and summary, when set.
+    pub fn verdict_draft(&self, thread: ThreadId) -> Option<&crew_core::store::ReviewVerdictDraft> {
+        self.verdicts.get(&thread)
     }
 
     /// The thread's pull requests, by repo: one, or one per repo of a
@@ -2500,6 +2540,9 @@ pub(crate) mod tests {
                 gh: GhStatus::Ready,
                 control: false,
                 reviews: Vec::new(),
+                drafts: Vec::new(),
+                verdicts: Vec::new(),
+                ai_approval: false,
             }),
             job_history: Default::default(),
         });
@@ -2582,6 +2625,53 @@ pub(crate) mod tests {
             with("web", PrState::Merged, Some(Cleanup::Done { at: 70 })),
         );
         assert_eq!(state.cleanups(), [(t.id, 70)], "the newest");
+    }
+
+    #[test]
+    fn a_reviews_drafts_follow_crewd() {
+        let (mut state, _p, _c, t) = one_thread();
+        let draft = crew_core::store::ReviewDraft {
+            id: crew_core::ids::DraftId::new(),
+            thread: t.id,
+            repo: String::new(),
+            path: "a.rs".into(),
+            line: 3,
+            side: crew_core::store::Side::Right,
+            reply_to: None,
+            body: "Why?".into(),
+            agent: None,
+            approved: false,
+            changed_by_agent: false,
+            head_sha: "abc".into(),
+            outdated: false,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let before = state.revision();
+        state.apply(ServerMsg::DraftsChanged {
+            thread: t.id,
+            drafts: vec![draft.clone()],
+            verdict: Some(crew_core::store::ReviewVerdictDraft {
+                thread: t.id,
+                verdict: crew_core::store::ReviewVerdict::Approve,
+                summary: String::new(),
+                approved: false,
+                auto_send: false,
+                updated_at: 1,
+            }),
+        });
+        assert!(state.revision() > before);
+        assert_eq!(state.drafts(t.id), [draft]);
+        assert!(state.verdict_draft(t.id).is_some());
+        state.apply(ServerMsg::DraftsChanged {
+            thread: t.id,
+            drafts: Vec::new(),
+            verdict: None,
+        });
+        assert!(state.drafts(t.id).is_empty());
+        assert!(state.verdict_draft(t.id).is_none());
+        state.apply(ServerMsg::AiApprovalChanged { on: true });
+        assert!(state.ai_approval);
     }
 
     #[test]

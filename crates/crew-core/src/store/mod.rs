@@ -2,6 +2,7 @@
 //! runs and approvals.
 
 mod approval;
+mod draft;
 mod job;
 mod pr;
 mod review;
@@ -26,6 +27,7 @@ pub use approval::{
     ApprovalKind, ApprovalStatus, OUTSIDE_SANDBOX, StoredApproval, blocked_text, handoff_ask_text,
     paused_text, permission_text, short_ask, short_input,
 };
+pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use pr::{Cleanup, PrState, ThreadPr};
 pub use review::ThreadReview;
@@ -33,7 +35,7 @@ pub use review::ThreadReview;
 const SCHEMA: &str = include_str!("schema.sql");
 /// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -54,6 +56,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v17.sql"),
     include_str!("migrate_v18.sql"),
     include_str!("migrate_v19.sql"),
+    include_str!("migrate_v20.sql"),
 ];
 
 /// How a new thread gets its title.

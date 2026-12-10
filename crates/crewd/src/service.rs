@@ -565,6 +565,15 @@ impl Service {
                 message,
             } => self.start_review(channel, pr, message).await,
             Request::UpdateReview { thread } => self.update_review(thread).await,
+            Request::AddDraft { .. }
+            | Request::EditDraft { .. }
+            | Request::DropDraft { .. }
+            | Request::ApproveDraft { .. }
+            | Request::SetReviewVerdict { .. }
+            | Request::ApproveReview { .. }
+            | Request::SetAutoSend { .. }
+            | Request::SendReview { .. }
+            | Request::SetAiApproval { .. } => Err("Not yet.".into()),
             Request::Commit {
                 thread,
                 repo,
@@ -798,6 +807,15 @@ impl Service {
             Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
             Request::StartReview { .. } => unreachable!("handled in `handle`"),
             Request::UpdateReview { .. } => unreachable!("handled in `handle`"),
+            Request::AddDraft { .. }
+            | Request::EditDraft { .. }
+            | Request::DropDraft { .. }
+            | Request::ApproveDraft { .. }
+            | Request::SetReviewVerdict { .. }
+            | Request::ApproveReview { .. }
+            | Request::SetAutoSend { .. }
+            | Request::SendReview { .. }
+            | Request::SetAiApproval { .. } => unreachable!("handled in `handle`"),
             Request::SetControl { on } => {
                 let mut db = self.db();
                 db.store.set_control(on).map_err(|e| e.to_string())?;
@@ -1580,6 +1598,9 @@ impl Service {
                 gh: self.gh_status(),
                 control: db.store.control()?,
                 reviews: db.store.thread_reviews()?,
+                drafts: db.store.all_drafts()?,
+                verdicts: db.store.all_verdict_drafts()?,
+                ai_approval: db.store.ai_approval()?,
             }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,

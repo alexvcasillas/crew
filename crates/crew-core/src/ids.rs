@@ -77,3 +77,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<RunId>(&json).unwrap(), a);
     }
 }
+id_type!(
+    /// Identifies a draft comment of a pull request review.
+    DraftId
+);

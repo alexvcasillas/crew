@@ -7,12 +7,12 @@ use std::io;
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, RunStatus};
-use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ApprovalId, ChannelId, DraftId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, RuntimeUsage, ThreadPr, ThreadReview, TitleMode, TitleModel,
-    TitleSettings, TitleSource,
+    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
+    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -225,6 +225,62 @@ pub enum Request {
     /// null. Refused while a run in the thread is live.
     UpdateReview {
         thread: ThreadId,
+    },
+    /// Drafts a comment on a line of a review thread's pull request, or,
+    /// with `reply_to`, a reply to one of its threads on GitHub. Answered
+    /// with the draft's id.
+    AddDraft {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+        path: String,
+        line: u32,
+        #[serde(default)]
+        side: Side,
+        #[serde(default)]
+        reply_to: Option<String>,
+        body: String,
+    },
+    /// Changes a draft's text. An approved draft becomes a draft again.
+    EditDraft {
+        draft: DraftId,
+        body: String,
+    },
+    DropDraft {
+        draft: DraftId,
+    },
+    /// Approves a draft to be sent, or takes the approval back.
+    ApproveDraft {
+        draft: DraftId,
+        approved: bool,
+    },
+    /// Sets what the review says of the pull request as a whole. Takes
+    /// back its approval when it changes.
+    SetReviewVerdict {
+        thread: ThreadId,
+        verdict: ReviewVerdict,
+        #[serde(default)]
+        summary: String,
+    },
+    /// Approves the verdict and summary, or takes that back.
+    ApproveReview {
+        thread: ThreadId,
+        approved: bool,
+    },
+    /// Whether the review goes by itself once everything is approved.
+    SetAutoSend {
+        thread: ThreadId,
+        on: bool,
+    },
+    /// Sends the approved drafts, verdict and summary as one review on
+    /// GitHub. Answered with null; refused when nothing went.
+    SendReview {
+        thread: ThreadId,
+    },
+    /// Lets AI approve review drafts, or stops that. Only from Crew
+    /// itself: refused from AI tools and agents.
+    SetAiApproval {
+        on: bool,
     },
     /// Lets AI tools control Crew through its MCP server, or stops
     /// that. Off unless turned on. Answered with null; every client gets
@@ -942,6 +998,15 @@ pub struct PrSnapshot {
     /// What each review thread reviews.
     #[serde(default)]
     pub reviews: Vec<ThreadReview>,
+    /// Every review thread's drafts.
+    #[serde(default)]
+    pub drafts: Vec<ReviewDraft>,
+    /// Every review thread's verdict and summary.
+    #[serde(default)]
+    pub verdicts: Vec<ReviewVerdictDraft>,
+    /// Whether AI may approve review drafts.
+    #[serde(default)]
+    pub ai_approval: bool,
 }
 
 /// The answer to [`Request::LookUpPr`].
@@ -1011,14 +1076,6 @@ pub enum MergeMethod {
     /// A merge commit.
     Merge,
     Rebase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewVerdict {
-    Approve,
-    RequestChanges,
-    Comment,
 }
 
 /// The answer to [`Request::PrDetails`]: a pull request as GitHub has
@@ -1170,17 +1227,6 @@ pub struct PrThread {
     pub resolved: bool,
     /// Oldest first.
     pub comments: Vec<PrComment>,
-}
-
-/// Which side of a diff a line is on.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Side {
-    /// The new code.
-    #[default]
-    Right,
-    /// The old code: a removed line.
-    Left,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1418,6 +1464,14 @@ pub enum ServerMsg {
     ControlChanged { on: bool },
     /// What a review thread reviews was saved or changed.
     ThreadReviewChanged { review: Box<ThreadReview> },
+    /// A review thread's drafts, verdict and summary as they are now.
+    DraftsChanged {
+        thread: ThreadId,
+        drafts: Vec<ReviewDraft>,
+        verdict: Option<ReviewVerdictDraft>,
+    },
+    /// Whether AI may approve review drafts changed.
+    AiApprovalChanged { on: bool },
     /// Whether crewd can use `gh` changed.
     GhStatusChanged { status: GhStatus },
     /// A terminal session appeared or changed.
@@ -2052,6 +2106,35 @@ mod tests {
             ServerMsg::GhStatusChanged {
                 status: GhStatus::SignedOut,
             },
+            ServerMsg::DraftsChanged {
+                thread,
+                drafts: vec![ReviewDraft {
+                    id: DraftId::new(),
+                    thread,
+                    repo: String::new(),
+                    path: "a.rs".into(),
+                    line: 3,
+                    side: Side::Left,
+                    reply_to: None,
+                    body: "Why?".into(),
+                    agent: Some("Sentinel".into()),
+                    approved: false,
+                    changed_by_agent: false,
+                    head_sha: "abc".into(),
+                    outdated: false,
+                    created_at: 1,
+                    updated_at: 1,
+                }],
+                verdict: Some(ReviewVerdictDraft {
+                    thread,
+                    verdict: ReviewVerdict::RequestChanges,
+                    summary: "Two things".into(),
+                    approved: true,
+                    auto_send: false,
+                    updated_at: 2,
+                }),
+            },
+            ServerMsg::AiApprovalChanged { on: true },
             ServerMsg::ThreadReviewChanged {
                 review: Box::new(crew_core::store::ThreadReview {
                     thread,
@@ -2115,8 +2198,13 @@ mod tests {
             gh,
             control,
             reviews,
+            drafts,
+            verdicts,
+            ai_approval,
         } = *pulls;
         assert!(!control, "off unless it says on");
+        assert!(!ai_approval, "off unless it says on");
+        assert!(drafts.is_empty() && verdicts.is_empty());
         assert!(reviews.is_empty());
         assert!(prs.is_empty());
         assert!(pr_settings.auto_cleanup);
