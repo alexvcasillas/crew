@@ -852,3 +852,26 @@ async fn code_that_isnt_the_prs_head_is_not_reviewed() {
     let threads: Vec<StoredThread> = w.c.ok(Request::ListThreads { channel }).await;
     assert!(threads.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_round_doesnt_undo_an_update() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let newer = w.push_more(1766, "retry.txt");
+    w.check().await;
+    w.review_where(|r| r.latest_sha.is_some()).await;
+
+    // A round asks GitHub, slowly; an Update lands meanwhile.
+    std::fs::write(w.state().join("delay"), "1.5").unwrap();
+    let mut other = w.d.client().await;
+    let round = other.send(Request::CheckPrs).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    w.c.call(Request::UpdateReview { thread }).await.unwrap();
+    other.response(round).await.unwrap();
+
+    let review = w.reviews().await.remove(0);
+    assert_eq!(review.head_sha, newer);
+    assert_eq!(review.latest_sha, None, "the round didn't put it back");
+    assert_eq!(review.new_commits, 0);
+}

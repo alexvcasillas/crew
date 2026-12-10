@@ -513,7 +513,7 @@ impl Service {
         }
     }
 
-    async fn check_review(&self, mut review: ThreadReview, now: i64) -> Result<(), String> {
+    async fn check_review(&self, review: ThreadReview, now: i64) -> Result<(), String> {
         let project = self
             .db()
             .store
@@ -525,38 +525,84 @@ impl Service {
             .view(&src, review.number)
             .await
             .map_err(|e| e.to_string())?;
-        review.checked_at = now;
         let (thread, number) = (review.thread, review.number);
         let state = pr_state(&details.state);
+        // Asking GitHub took a while: what is written goes on what is
+        // saved now, not on what this round read before it asked.
         if state != PrState::Open {
             // Saved whether or not its checkout can go now.
-            review.state = state;
-            self.save_review(&review)?;
-            if review.checked_out && self.remove_review_checkout(thread, None).await {
-                self.note(thread, &ended_note(&review, state));
+            let Some(now_saved) = self.change_review(thread, |r| {
+                r.state = state;
+                r.checked_at = now;
+            })?
+            else {
+                return Ok(());
+            };
+            if now_saved.checked_out && self.remove_review_checkout(thread, None).await {
+                self.note(thread, &ended_note(&now_saved, state));
             }
             return Ok(());
         }
         let head = details.head_sha;
-        let known = review.latest_sha.as_deref().unwrap_or(&review.head_sha);
-        if !head.is_empty() && head != known {
-            let (from, src2) = (review.head_sha.clone(), src.clone());
-            let name = repo_of_url(&review.url);
-            let fetched = blocking(move || {
-                let remote = worktree::remote_named(&src2, &name);
-                let fetched = worktree::fetch_pull(&src2, &remote, number)?;
-                worktree::commits_between(&src2, &from, &fetched)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            review.latest_sha = Some(head);
-            review.new_commits = fetched;
-            self.save_review(&review)?;
-            let word = if fetched == 1 { "commit" } else { "commits" };
-            self.note(thread, &format!("{fetched} new {word} on #{number}."));
+        let current = self
+            .db()
+            .store
+            .thread_review(thread)
+            .map_err(|e| e.to_string())?
+            .ok_or("The review is gone.")?;
+        let known = current.latest_sha.as_deref().unwrap_or(&current.head_sha);
+        if head.is_empty() || head == known {
+            self.change_review(thread, |r| r.checked_at = now)?;
             return Ok(());
         }
-        self.save_review(&review)
+        let (from, src2) = (current.head_sha.clone(), src.clone());
+        let name = repo_of_url(&current.url);
+        let fetched = blocking(move || {
+            let remote = worktree::remote_named(&src2, &name);
+            let fetched = worktree::fetch_pull(&src2, &remote, number)?;
+            worktree::commits_between(&src2, &from, &fetched)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let latest = head.clone();
+        let changed = self.change_review(thread, move |r| {
+            // An update to this very head landed meanwhile: nothing new.
+            if r.head_sha != latest {
+                r.latest_sha = Some(latest);
+                r.new_commits = fetched;
+            }
+            r.checked_at = now;
+        })?;
+        if changed.is_some_and(|r| r.latest_sha.as_deref() == Some(head.as_str())) {
+            let word = if fetched == 1 { "commit" } else { "commits" };
+            self.note(thread, &format!("{fetched} new {word} on #{number}."));
+        }
+        Ok(())
+    }
+
+    /// Changes what is saved of `thread`'s review with `change`, reading
+    /// and writing under one lock, and tells every client. `None` when
+    /// it reviews nothing any more.
+    fn change_review(
+        &self,
+        thread: ThreadId,
+        change: impl FnOnce(&mut ThreadReview),
+    ) -> Result<Option<ThreadReview>, String> {
+        let mut db = self.db();
+        let Some(mut review) = db.store.thread_review(thread).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        change(&mut review);
+        db.store
+            .upsert_thread_review(&review)
+            .map_err(|e| e.to_string())?;
+        self.publish_global(
+            &mut db,
+            ServerMsg::ThreadReviewChanged {
+                review: Box::new(review.clone()),
+            },
+        );
+        Ok(Some(review))
     }
 }
 
