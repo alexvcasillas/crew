@@ -329,7 +329,7 @@ impl Workspace {
         let now = now_ms();
         let due: Vec<String> = self
             .state()
-            .thread_prs(thread)
+            .tab_prs(thread)
             .iter()
             .filter(|pr| {
                 let Some(known) = self.inspector.pr_details.get(&(thread, pr.repo.clone())) else {
@@ -356,7 +356,7 @@ impl Workspace {
     /// The colour of the PR tab's dot: the thread's first pull request.
     pub(super) fn pr_tab_dot(&self, thread: ThreadId) -> Option<&'static str> {
         self.state()
-            .thread_prs(thread)
+            .tab_prs(thread)
             .first()
             .map(|pr| state_token(pr.state))
     }
@@ -364,7 +364,8 @@ impl Workspace {
     /// The PR tab: each pull request of the thread, or that there is
     /// none yet.
     pub(super) fn render_pr_tab(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
-        let prs = self.state().thread_prs(thread).to_vec();
+        let prs = self.state().tab_prs(thread);
+        let reviewing = self.render_review_lines(thread, cx);
         let several = prs.len() > 1;
         let body: Vec<AnyElement> = if prs.is_empty() {
             vec![self.render_no_pr(thread, cx)]
@@ -381,9 +382,103 @@ impl Workspace {
             .overflow_y_scroll()
             .px(ui_px(16.))
             .pb(scale::row(16.))
+            .children(reviewing)
             .children(body)
             .test_support()
             .into_any_element()
+    }
+
+    /// For a review thread: where its checkout is, and Update to latest
+    /// while the pull request has commits the checkout hasn't.
+    fn render_review_lines(&self, thread: ThreadId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let review = self.state().thread_review(thread)?;
+        let short = review
+            .head_sha
+            .get(..7)
+            .unwrap_or(&review.head_sha)
+            .to_string();
+        let where_ = if review.checked_out {
+            format!("Reviewing · read-only checkout at {short}")
+        } else {
+            "Reviewing · the checkout was removed".to_string()
+        };
+        let newer = review
+            .latest_sha
+            .is_some()
+            .then(|| match review.new_commits {
+                1 => "1 new commit".to_string(),
+                0 => "New commits".to_string(),
+                n => format!("{n} new commits"),
+            });
+        let updating = self
+            .pr_acting
+            .contains(&(thread, review.repo.clone(), "update-review"));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(scale::row(6.))
+                .pt(scale::row(14.))
+                .child(
+                    line("pr-review-checkout", where_.clone())
+                        .text_color(color("text-secondary"))
+                        .child(tone_dot(Tone::Quiet).bg(color("accent-purple")))
+                        .child(where_)
+                        .test_support(),
+                )
+                .children(newer.map(|newer| {
+                    let repo = review.repo.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(8.))
+                        .child(
+                            Button::new("pr-review-update")
+                                .outline()
+                                .small()
+                                .label("Update to latest")
+                                .loading(updating)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.update_review(thread, repo.clone(), window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("pr-review-new")
+                                .text_size(scale::text(12.))
+                                .text_color(color("warning"))
+                                .aria_label(newer.clone())
+                                .child(newer)
+                                .test_support(),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Moves a review thread's checkout to its pull request's newest head.
+    fn update_review(
+        &mut self,
+        thread: ThreadId,
+        repo: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread, repo, "update-review");
+        if !self.pr_acting.insert(key.clone()) {
+            return;
+        }
+        let answer = self.client.request(Request::UpdateReview { thread });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let result = answer.await;
+            this.update(cx, |this, cx| {
+                this.pr_acting.remove(&key);
+                cx.notify();
+            })
+            .ok();
+            result.map(drop).map_err(|e| (e, None))
+        });
+        cx.notify();
     }
 
     fn render_no_pr(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {

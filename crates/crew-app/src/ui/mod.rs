@@ -75,6 +75,8 @@ mod palette_tests;
 #[cfg(test)]
 mod pr_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod running_tests;
 #[cfg(test)]
 mod scheduled_tests;

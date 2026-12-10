@@ -10,6 +10,7 @@ CREATE TABLE thread_reviews (
     head_ref TEXT NOT NULL,
     head_sha TEXT NOT NULL,
     latest_sha TEXT,
+    new_commits INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL,
     path TEXT NOT NULL,
     checked_out INTEGER NOT NULL DEFAULT 1,

@@ -692,6 +692,32 @@ impl State {
         self.sent_limits = Some(limits);
     }
 
+    /// The pull requests the PR tab shows for `thread`: its own, or the
+    /// one it reviews.
+    pub fn tab_prs(&self, thread: ThreadId) -> Vec<ThreadPr> {
+        let own = self.thread_prs(thread);
+        if !own.is_empty() {
+            return own.to_vec();
+        }
+        self.thread_review(thread)
+            .map(|r| ThreadPr {
+                thread,
+                repo: r.repo.clone(),
+                branch: r.head_ref.clone(),
+                number: r.number,
+                url: r.url.clone(),
+                state: r.state,
+                base: r.base.clone(),
+                title: r.title.clone(),
+                head_sha: r.head_sha.clone(),
+                seen_open: true,
+                cleanup: None,
+                checked_at: r.checked_at,
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// What `thread` reviews, if it is a review thread.
     pub fn thread_review(&self, thread: ThreadId) -> Option<&crew_core::store::ThreadReview> {
         self.reviews.get(&thread)
@@ -2572,6 +2598,7 @@ pub(crate) mod tests {
             head_ref: "nick/fix-sync".into(),
             head_sha: head.into(),
             latest_sha: None,
+            new_commits: 0,
             state: PrState::Open,
             path: "/w/review-1766".into(),
             checked_out: true,

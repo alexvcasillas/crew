@@ -2689,6 +2689,7 @@ fn review(thread: crew_core::ids::ThreadId) -> crew_core::store::ThreadReview {
         head_ref: "nick/fix-sync".into(),
         head_sha: "4f2c9a1".into(),
         latest_sha: None,
+        new_commits: 0,
         state: crew_core::store::PrState::Open,
         path: "/work/.crew/worktrees/demo/review-1766".into(),
         checked_out: true,

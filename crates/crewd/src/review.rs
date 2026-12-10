@@ -277,6 +277,7 @@ impl Service {
             head_ref: found.details.head.clone(),
             head_sha: head.clone(),
             latest_sha: None,
+            new_commits: 0,
             state: pr_state(&found.details.state),
             path,
             checked_out: true,
@@ -329,6 +330,7 @@ impl Service {
         .map_err(|e| e.to_string())?;
         review.head_sha = head.clone();
         review.latest_sha = None;
+        review.new_commits = 0;
         review.checked_out = true;
         self.save_review(&review)?;
         self.note(thread, &checked_out_note(number, &head));
@@ -490,6 +492,7 @@ impl Service {
             .await
             .map_err(|e| e.to_string())?;
             review.latest_sha = Some(head);
+            review.new_commits = fetched;
             self.save_review(&review)?;
             let word = if fetched == 1 { "commit" } else { "commits" };
             self.note(thread, &format!("{fetched} new {word} on #{number}."));

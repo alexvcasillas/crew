@@ -31,6 +31,9 @@ pub struct ThreadReview {
     /// The newest head GitHub knows, when it differs from `head_sha`.
     #[serde(default)]
     pub latest_sha: Option<String>,
+    /// How many commits `latest_sha` has that `head_sha` doesn't.
+    #[serde(default)]
+    pub new_commits: u32,
     pub state: PrState,
     /// The checkout's folder.
     pub path: PathBuf,
@@ -40,7 +43,7 @@ pub struct ThreadReview {
     pub checked_at: i64,
 }
 
-const COLUMNS: &str = "thread_id, repo, number, url, title, author, base, head_ref, head_sha, latest_sha, state, path, checked_out, checked_at";
+const COLUMNS: &str = "thread_id, repo, number, url, title, author, base, head_ref, head_sha, latest_sha, state, path, checked_out, checked_at, new_commits";
 
 fn read(row: &Row) -> rusqlite::Result<(ThreadReview, String)> {
     let review = ThreadReview {
@@ -58,6 +61,7 @@ fn read(row: &Row) -> rusqlite::Result<(ThreadReview, String)> {
         path: PathBuf::from(row.get::<_, String>(11)?),
         checked_out: row.get(12)?,
         checked_at: row.get(13)?,
+        new_commits: row.get(14)?,
     };
     Ok((review, row.get(10)?))
 }
@@ -73,14 +77,14 @@ impl Store {
         self.conn.execute(
             &format!(
                 "INSERT INTO thread_reviews ({COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(thread_id) DO UPDATE SET
                      repo = excluded.repo, number = excluded.number, url = excluded.url,
                      title = excluded.title, author = excluded.author, base = excluded.base,
                      head_ref = excluded.head_ref, head_sha = excluded.head_sha,
                      latest_sha = excluded.latest_sha, state = excluded.state,
                      path = excluded.path, checked_out = excluded.checked_out,
-                     checked_at = excluded.checked_at"
+                     checked_at = excluded.checked_at, new_commits = excluded.new_commits"
             ),
             params![
                 r.thread.0.to_string(),
@@ -97,6 +101,7 @@ impl Store {
                 r.path.to_string_lossy(),
                 r.checked_out,
                 r.checked_at,
+                r.new_commits,
             ],
         )?;
         Ok(())

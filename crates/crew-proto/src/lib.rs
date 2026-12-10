@@ -2020,6 +2020,7 @@ mod tests {
                     head_ref: "nick/fix-sync".into(),
                     head_sha: "4f2c9a1".into(),
                     latest_sha: Some("9b1e0c2".into()),
+                    new_commits: 0,
                     state: crew_core::store::PrState::Open,
                     path: "/w/review-1766".into(),
                     checked_out: true,
