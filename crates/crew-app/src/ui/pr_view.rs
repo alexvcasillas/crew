@@ -702,7 +702,9 @@ impl Workspace {
                             );
                         })),
                 );
-            if d.merge_state == "BEHIND" {
+            // A pull request under review is its author's to update.
+            let reviewing = self.state().thread_review(thread).is_some();
+            if d.merge_state == "BEHIND" && !reviewing {
                 let repo = pr.repo.clone();
                 row = row.child(
                     Button::new(id("pr-update-branch"))
@@ -716,7 +718,7 @@ impl Workspace {
                         })),
                 );
             }
-            if d.draft {
+            if d.draft && !reviewing {
                 let repo = pr.repo.clone();
                 row = row.child(
                     Button::new(id("pr-ready"))

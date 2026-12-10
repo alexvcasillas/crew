@@ -663,6 +663,17 @@ impl Service {
     /// `repo` on GitHub.
     pub(crate) async fn pr_act(&self, thread: ThreadId, repo: String, action: PrAction) -> Reply {
         let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        // Someone else's pull request: its branch and its draft state
+        // are theirs.
+        let reviewed = matches!(self.db().store.thread_review(thread), Ok(Some(_)));
+        if reviewed
+            && matches!(
+                action,
+                PrAction::UpdateBranch { .. } | PrAction::Ready | PrAction::Draft
+            )
+        {
+            return Err(format!("That's for the author of #{} to do.", pr.number));
+        }
         let number = pr.number.to_string();
         let n = number.as_str();
         let mut calls: Vec<Vec<String>> = Vec::new();

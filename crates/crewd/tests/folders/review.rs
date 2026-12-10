@@ -745,3 +745,30 @@ async fn a_review_run_is_not_told_to_edit_the_project_folder() {
         "a review works in its checkout: {review}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_leaves_the_authors_branch_alone() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    for action in [
+        crew_proto::PrAction::UpdateBranch { rebase: false },
+        crew_proto::PrAction::Ready,
+        crew_proto::PrAction::Draft,
+    ] {
+        let refused =
+            w.c.call(Request::PrAct {
+                thread,
+                repo: String::new(),
+                action,
+            })
+            .await;
+        assert_eq!(
+            refused.unwrap_err(),
+            "That's for the author of #1766 to do."
+        );
+    }
+    let calls = std::fs::read_to_string(w.state().join("calls")).unwrap_or_default();
+    assert!(!calls.contains("update-branch"), "{calls}");
+    assert!(!calls.contains("pr ready"), "{calls}");
+}

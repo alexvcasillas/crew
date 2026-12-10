@@ -276,3 +276,24 @@ fn a_gitlab_link_is_not_supported(cx: &mut TestAppContext) {
         Some("Start thread")
     );
 }
+
+#[gpui_kit::test]
+fn a_review_offers_nothing_that_changes_the_authors_branch(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    let head = nick_pr(&s, 7, "sync.txt");
+    // Someone else's draft, behind its base.
+    let json = format!(
+        r#"{{"number":7,"title":"Fix the login","state":"OPEN","isDraft":true,
+        "url":"https://github.com/demo/demo/pull/7","author":{{"login":"nick"}},
+        "baseRefName":"main","headRefName":"nick/fix-sync","headRefOid":"{head}",
+        "mergeable":"MERGEABLE","mergeStateStatus":"BEHIND"}}"#
+    );
+    std::fs::write(s.tmp.path().join("state/demo__view_7.json"), json).unwrap();
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-pr");
+    wait_until(cx, "the details", |cx| has(cx, window, "pr-verdict"));
+    assert!(has(cx, window, "pr-review"), "reviewing is what it's for");
+    assert!(!has(cx, window, "pr-update-branch"));
+    assert!(!has(cx, window, "pr-ready"));
+}
