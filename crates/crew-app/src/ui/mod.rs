@@ -21,6 +21,7 @@ mod job_thread;
 mod markdown_view;
 mod mention_menu;
 pub mod palette;
+mod pr_view;
 mod project_view;
 mod run_card;
 pub mod running_view;

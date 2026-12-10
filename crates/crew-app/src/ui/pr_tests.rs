@@ -581,3 +581,94 @@ fn open_pr_says_it_is_working(cx: &mut TestAppContext) {
         !has(cx, window, "open-pr-dialog")
     });
 }
+
+/// What the fake gh answers to `pr view 42`.
+fn set_view(s: &Setup, checks: &str, reviews: &str) {
+    let json = format!(
+        r#"{{"number":42,"title":"Fix the login","state":"OPEN","isDraft":false,
+        "url":"https://github.com/demo/demo/pull/42","author":{{"login":"alex"}},
+        "baseRefName":"development","headRefName":"crew/fix-the-login",
+        "body":"Why\n\nThe login failed.","additions":10,"deletions":4,"changedFiles":3,
+        "commits":[{{"oid":"a1","messageHeadline":"fix login"}},{{"oid":"b2","messageHeadline":"add a test"}}],
+        "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"",
+        "labels":[{{"name":"bug"}}],
+        "comments":[{{"author":{{"login":"mara"}},"body":"Looks close.","createdAt":"2026-12-10T10:30:00Z","url":"https://github.com/demo/demo/pull/42#c1"}}],
+        "statusCheckRollup":[{checks}],"latestReviews":[{reviews}]}}"#
+    );
+    let dir = s.tmp.path().join("state");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("demo__view_42.json"), json).unwrap();
+}
+
+const PASSED: &str = r#"{"__typename":"CheckRun","name":"clippy","status":"COMPLETED","conclusion":"SUCCESS","workflowName":"CI","startedAt":"2026-12-10T10:00:00Z","completedAt":"2026-12-10T10:02:03Z","detailsUrl":"https://github.com/demo/demo/runs/1"}"#;
+const FAILED: &str = r#"{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE","workflowName":"CI","startedAt":"2026-12-10T10:00:00Z","completedAt":"2026-12-10T10:04:12Z","detailsUrl":"https://github.com/demo/demo/runs/2"}"#;
+const ASKED: &str = r#"{"author":{"login":"mara"},"state":"CHANGES_REQUESTED","body":"The retry still polls.\nSee prs.rs.","submittedAt":"2026-12-10T10:40:00Z"}"#;
+
+#[gpui_kit::test]
+fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    let label = |cx: &mut TestAppContext, id: &'static str| label_of(cx, window, id);
+
+    // Before there is one, the tab says so.
+    click(cx, window, "inspector-tab-pr");
+    assert_eq!(label(cx, "pr-none").as_deref(), Some("No pull request yet"));
+
+    set_view(&s, &format!("{PASSED},{FAILED}"), ASKED);
+    open_pr_42(&s, cx, window, &ws);
+    // The title is known at once; the rest comes from GitHub.
+    wait_until(cx, "the details", |cx| has(cx, window, "pr-verdict"));
+    assert_eq!(label(cx, "pr-title").as_deref(), Some("Fix the login"));
+    assert_eq!(
+        label(cx, "pr-verdict").as_deref(),
+        Some("Can't merge yet · 1 check failing, changes requested")
+    );
+    assert_eq!(
+        label(cx, "pr-branches").as_deref(),
+        Some("crew/fix-the-login → development")
+    );
+    let meta = label(cx, "pr-meta").unwrap();
+    assert!(meta.starts_with("#42 · open · alex opened "), "{meta}");
+    assert_eq!(
+        label(cx, "pr-checks-summary").as_deref(),
+        Some("1 passed · 1 failed")
+    );
+    assert_eq!(
+        label_of(cx, window, ("pr-check", 0usize)).as_deref(),
+        Some("clippy passed 2m 3s")
+    );
+    assert_eq!(
+        label_of(cx, window, ("pr-check", 1usize)).as_deref(),
+        Some("test failed 4m 12s")
+    );
+    assert_eq!(
+        label_of(cx, window, ("pr-review", 0usize)).as_deref(),
+        Some("mara requested changes: The retry still polls.")
+    );
+    assert_eq!(
+        label(cx, "pr-changes").as_deref(),
+        Some("2 commits · 3 files · +10 −4")
+    );
+    assert_eq!(label(cx, "pr-labels").as_deref(), Some("bug"));
+    assert_eq!(
+        label_of(cx, window, ("pr-comment", 0usize)).as_deref(),
+        Some("mara: Looks close.")
+    );
+    assert!(has(cx, window, "pr-description"));
+    assert!(has(cx, window, "pr-open-github"));
+    assert!(!has(cx, window, "pr-error"));
+
+    // Asked again, it shows what changed.
+    set_view(&s, PASSED, "");
+    click(cx, window, "pr-refresh");
+    wait_until(cx, "the new verdict", |cx| {
+        label(cx, "pr-verdict").as_deref() == Some("Ready to merge")
+    });
+    assert!(!has(cx, window, ("pr-review", 0usize)));
+
+    // GitHub out of reach: what was known stays, with why.
+    std::fs::remove_file(s.tmp.path().join("state/demo__view_42.json")).unwrap();
+    click(cx, window, "pr-refresh");
+    wait_until(cx, "the error", |cx| has(cx, window, "pr-error"));
+    assert_eq!(label(cx, "pr-verdict").as_deref(), Some("Ready to merge"));
+}

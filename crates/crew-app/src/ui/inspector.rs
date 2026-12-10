@@ -36,6 +36,8 @@ pub enum InspectorTab {
     Changes,
     Terminal,
     Thread,
+    /// The thread's pull request, as GitHub has it.
+    Pr,
 }
 
 type RunSelect = SelectState<Vec<SharedString>>;
@@ -61,6 +63,8 @@ pub(super) struct Inspector {
     /// The picker's runs and their labels, oldest first.
     choices: Vec<(RunId, SharedString)>,
     /// Uncommitted changes in the open thread's working copy, per repo.
+    /// What GitHub said of the threads' pull requests.
+    pub(super) pr_details: super::pr_view::PrDetailsCache,
     pub(super) diff: Option<ThreadChanges>,
     /// The thread `diff` was read for.
     pub(super) diff_thread: Option<ThreadId>,
@@ -103,6 +107,7 @@ impl Default for Inspector {
             changes: Vec::new(),
             select: None,
             choices: Vec::new(),
+            pr_details: Default::default(),
             diff: None,
             diff_thread: None,
             diff_for: None,
@@ -353,6 +358,7 @@ impl Workspace {
         }
 
         self.read_top_files(thread, cx);
+        self.sync_pr_tab(thread, cx);
 
         // Read on every tab: the Done card and Changes need it to offer a
         // review.
@@ -513,6 +519,7 @@ impl Workspace {
             InspectorTab::Changes => self.render_changes(thread, cx).into_any_element(),
             InspectorTab::Terminal => self.render_commands(cx).into_any_element(),
             InspectorTab::Thread => self.render_thread_tab(thread, cx).into_any_element(),
+            InspectorTab::Pr => self.render_pr_tab(thread, cx),
         };
         div()
             .id("inspector")
@@ -633,6 +640,7 @@ impl Workspace {
             .nav
             .thread
             .map_or(0, |t| self.thread_changed(t).files.len());
+        let pr_dot = self.nav.thread.and_then(|t| self.pr_tab_dot(t));
         let tab = |id: &'static str, label: &'static str, which: InspectorTab| {
             let selected = self.inspector.tab == which;
             div()
@@ -692,6 +700,13 @@ impl Workspace {
             )
             .child(tab("inspector-tab-terminal", "Terminal", InspectorTab::Terminal).test_support())
             .child(tab("inspector-tab-thread", "Thread", InspectorTab::Thread).test_support())
+            .child(
+                tab("inspector-tab-pr", "PR", InspectorTab::Pr)
+                    .children(
+                        pr_dot.map(|token| div().size(ui_px(6.)).rounded_full().bg(color(token))),
+                    )
+                    .test_support(),
+            )
     }
 
     /// The run picker, once the thread has several runs.
