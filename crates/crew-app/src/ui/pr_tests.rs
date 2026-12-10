@@ -817,3 +817,43 @@ fn the_pr_tab_offers_what_the_pull_request_needs(cx: &mut TestAppContext) {
         Some("pr review 42 --approve")
     );
 }
+
+#[gpui_kit::test]
+fn ai_control_is_off_until_you_turn_it_on(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open(cx, s.home.path());
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_settings(super::settings::Page::General, window, cx)
+        });
+    })
+    .unwrap();
+    wait_until(cx, "the setting", |cx| has(cx, window, "settings-control"));
+    assert_eq!(
+        label_of(cx, window, "settings-control").as_deref(),
+        Some("Let AI tools control Crew through MCP")
+    );
+    assert_eq!(
+        description_of(cx, window, "settings-control").as_deref(),
+        Some("off")
+    );
+    assert!(!has(cx, window, "settings-control-command"));
+
+    click(cx, window, "settings-control");
+    wait_until(cx, "it on", |cx| {
+        description_of(cx, window, "settings-control").as_deref() == Some("on")
+    });
+    assert!(ws.read_with(cx, |ws, _| ws.state().control()));
+    // Then it says how to connect.
+    let command = label_of(cx, window, "settings-control-command").unwrap();
+    assert!(
+        command.starts_with("claude mcp add crew -- \""),
+        "{command}"
+    );
+    assert!(command.ends_with("crew-mcp\" --control"), "{command}");
+
+    click(cx, window, "settings-control");
+    wait_until(cx, "it off", |cx| {
+        !has(cx, window, "settings-control-command")
+    });
+}

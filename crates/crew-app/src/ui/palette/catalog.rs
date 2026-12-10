@@ -112,6 +112,14 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
         Scope::Global,
+        "field-general-ai-control",
+        "AI control",
+        &["mcp", "claude", "llm", "control", "tools"],
+        &["On", "Off"],
+    ),
+    entry(
+        Page::General,
+        Scope::Global,
         "field-general-home",
         "Crew home",
         &["folder", "directory", "database", "socket", "worktrees"],
@@ -502,6 +510,7 @@ pub fn current_value(
             }
             .into(),
         ),
+        "field-general-ai-control" => Some(if ws.state().control() { "On" } else { "Off" }.into()),
         "field-general-editor" => Some(ws.editor_app().unwrap_or_else(|| "Finder".into())),
         "field-appearance-ui-size" => Some(look.ui_size.to_string()),
         "field-appearance-code-size" => Some(look.code_size.to_string()),

@@ -790,10 +790,10 @@ fn typing_lists_commands_then_settings(cx: &mut TestAppContext) {
 
     // Places come first.
     press(cx, window, "cmd-a backspace");
-    search(cx, window, "gen", "Settings · 7");
+    search(cx, window, "gen", "Settings · 8");
     assert_eq!(
         section_titles(cx, window),
-        ["Channels · 1", "Settings · 7", "Actions"]
+        ["Channels · 1", "Settings · 8", "Actions"]
     );
     assert_eq!(
         rows(cx, window)[..2],

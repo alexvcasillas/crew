@@ -4,6 +4,7 @@
 use crew_proto::{PrSettings, Request, TitleMode, TitleModel, TitleSettings};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{control, field, segment, segmented};
@@ -49,6 +50,19 @@ fn model_index(model: TitleModel) -> Option<IndexPath> {
         .iter()
         .position(|(m, _)| *m == model)
         .map(IndexPath::new)
+}
+
+/// What the AI control switch says.
+const CONTROL: &str = "Let AI tools control Crew through MCP";
+
+/// The command that adds Crew's control server to Claude Code: the
+/// `crew-mcp` beside this app's own executable.
+fn control_command() -> String {
+    let bin = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("crew-mcp")))
+        .map_or_else(|| "crew-mcp".to_string(), |p| p.display().to_string());
+    format!("claude mcp add crew -- \"{bin}\" --control")
 }
 
 /// What the Pull requests switch says.
@@ -189,6 +203,86 @@ impl Workspace {
                     .child(PR_CLEANUP)
                     .test_support(),
             ),
+        ))
+        .into_any_element()
+    }
+
+    /// The AI control row: whether AI tools may control Crew through
+    /// its MCP server and, while they may, the command that adds it.
+    pub(super) fn render_control_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let jump = self.jump(cx);
+        let on = self.state().control();
+        let command = control_command();
+        let copied = command.clone();
+        board_row(field(
+            &jump,
+            "field-general-ai-control",
+            "AI control",
+            Some(
+                "Whatever connects can do what you can: post as you, commit, merge and discard. Merging and what loses work still ask first.",
+            ),
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui_px(10.))
+                .child(
+                    div().flex().child(
+                        div()
+                            .id("settings-control")
+                            .flex()
+                            .items_center()
+                            .gap(ui_px(8.))
+                            .cursor_pointer()
+                            .text_size(scale::text(13.))
+                            .role(Role::Switch)
+                            .aria_label(CONTROL)
+                            .aria_description(if on { "on" } else { "off" })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.request(Request::SetControl { on: !on }, window, cx);
+                            }))
+                            .child(switch(on))
+                            .child(CONTROL)
+                            .test_support(),
+                    ),
+                )
+                .when(on, |col| {
+                    col.child(
+                        div()
+                            .text_size(scale::text(12.))
+                            .text_color(color("text-tertiary"))
+                            .child("Add it to Claude Code with:"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui_px(8.))
+                            .child(
+                                div()
+                                    .id("settings-control-command")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(ui_px(8.))
+                                    .py(scale::row(6.))
+                                    .rounded(ui_px(6.))
+                                    .bg(color("surface-200"))
+                                    .font_family(crate::theme::scale::code_family())
+                                    .text_size(scale::mono(11.))
+                                    .aria_label(command.clone())
+                                    .child(command)
+                                    .test_support(),
+                            )
+                            .child(
+                                gpui_kit::component::button::Button::new("settings-control-copy")
+                                    .label("Copy")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copied.clone(),
+                                        ));
+                                    }),
+                            ),
+                    )
+                }),
         ))
         .into_any_element()
     }
