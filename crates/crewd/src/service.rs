@@ -558,7 +558,12 @@ impl Service {
                 action,
             } => self.pr_act(thread, repo, action).await,
             Request::LookUpPr { channel, pr } => self.look_up_pr(channel, pr).await,
-            Request::StartReview { .. } | Request::UpdateReview { .. } => Err("Not yet.".into()),
+            Request::StartReview {
+                channel,
+                pr,
+                message,
+            } => self.start_review(channel, pr, message).await,
+            Request::UpdateReview { .. } => Err("Not yet.".into()),
             Request::Commit {
                 thread,
                 repo,
@@ -1127,7 +1132,7 @@ impl Service {
 
     /// Saves a thread and tells `SubscribeAll` clients.
     /// A `chosen` title is never replaced by a generated one.
-    fn create_thread(
+    pub(crate) fn create_thread(
         &self,
         channel: ChannelId,
         title: &str,
@@ -2012,6 +2017,10 @@ impl Service {
     /// didn't finish. Store errors say no, so `prepare` reports them.
     fn needs_worktree(&self, job: &Job) -> bool {
         let db = self.db();
+        // A review thread needs its checkout, whoever runs.
+        if let Ok(Some(review)) = db.store.thread_review(job.thread) {
+            return !(review.checked_out && review.path.is_dir());
+        }
         let writes = db.store.agents().is_ok_and(|agents| {
             agents.iter().any(|(id, spec)| {
                 *id == job.agent && spec.permission_mode != PermissionMode::ReadOnly
@@ -2190,6 +2199,14 @@ impl Service {
     ) -> Result<(), RunOutcome> {
         let failed =
             |what: &str, e: &dyn std::fmt::Display| RunOutcome::Failed(format!("{what}: {e}"));
+        let review = self.db().store.thread_review(job.thread);
+        if let Ok(Some(_)) = review {
+            return self
+                .check_out_review(job.thread)
+                .await
+                .map(drop)
+                .map_err(|e| failed("Couldn't check the pull request out", &e));
+        }
         let (project, project_slug, thread) = {
             let db = self.db();
             let found = db.store.project_of_thread(job.thread).and_then(|project| {
@@ -2885,7 +2902,7 @@ where
 
 /// The folder name of a project's worktrees: its name as a slug, with
 /// `-2`, `-3`, ... for projects made later under the same slug.
-fn project_slug(projects: &[StoredProject], id: ProjectId) -> String {
+pub(crate) fn project_slug(projects: &[StoredProject], id: ProjectId) -> String {
     let mut taken: Vec<String> = Vec::new();
     for project in projects {
         let slug = slugify(&project.name, &|s| taken.iter().any(|t| t == s));

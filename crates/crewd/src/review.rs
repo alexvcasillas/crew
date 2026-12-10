@@ -2,12 +2,13 @@
 //! reviews, found by a link or a number, and the read-only checkout of
 //! its code the thread's runs work in.
 
-use crew_core::ids::ChannelId;
-use crew_core::store::StoredProject;
-use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup};
+use crew_core::ids::{ChannelId, ThreadId};
+use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
+use crew_core::worktree;
+use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup, ServerMsg};
 
 use crate::prs::GhError;
-use crate::service::{Reply, Service, json};
+use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
 
 /// A pull request as you name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +217,173 @@ impl Service {
         }
         named
     }
+}
+
+impl Service {
+    /// Answers `StartReview`: the thread, the checkout of the pull
+    /// request, the note, then your message. Nothing is left behind when
+    /// it is refused.
+    pub(crate) async fn start_review(
+        &self,
+        channel: ChannelId,
+        pr: String,
+        message: String,
+    ) -> Reply {
+        let found = self.find_pr(channel, &pr).await?;
+        let (project, slug) = {
+            let db = self.db();
+            let channel = db.store.channel(channel).map_err(|e| e.to_string())?;
+            let project = db
+                .store
+                .project(channel.project)
+                .map_err(|e| e.to_string())?;
+            // Removed ones too, so slugs stay as they were.
+            let all = db.store.all_projects().map_err(|e| e.to_string())?;
+            let slug = project_slug(&all, project.id);
+            (project, slug)
+        };
+        let number = found.details.number;
+        let dir = self.worktrees().join(slug);
+        let src = src(&project, &found.repo);
+        let base = found.details.base.clone();
+        let (path, head) = blocking(move || {
+            let head = worktree::fetch_pull(&src, number)?;
+            if let Err(e) = worktree::fetch_branch(&src, &base) {
+                log(format!("couldn't fetch {base}: {e}"));
+            }
+            let path = free_path(&dir, number);
+            worktree::add_detached(&src, &path, &head)?;
+            Ok::<_, worktree::WorktreeError>((path, head))
+        })
+        .await
+        .map_err(|e| format!("Couldn't check #{number} out: {e}"))?;
+        let title = format!("Review #{number} · {}", found.details.title);
+        let thread = match self.create_thread(channel, &title, true) {
+            Ok(thread) => thread,
+            Err(e) => {
+                let (src, gone) = (self::src(&project, &found.repo), path.clone());
+                let _ = blocking(move || worktree::remove_review(&src, &gone, number)).await;
+                return Err(e.to_string());
+            }
+        };
+        let review = ThreadReview {
+            thread,
+            repo: found.repo.clone(),
+            number,
+            url: found.details.url.clone(),
+            title: found.details.title.clone(),
+            author: found.details.author.clone(),
+            base: found.details.base.clone(),
+            head_ref: found.details.head.clone(),
+            head_sha: head.clone(),
+            latest_sha: None,
+            state: pr_state(&found.details.state),
+            path,
+            checked_out: true,
+            checked_at: now_ms(),
+        };
+        self.save_review(&review)?;
+        self.note(thread, &checked_out_note(number, &head));
+        if !message.trim().is_empty() {
+            self.post_message(thread, &message, None, None)?;
+        }
+        json(thread)
+    }
+
+    /// Checks the pull request a thread reviews out again, at its newest
+    /// head, where it was: for a run in a thread whose checkout was
+    /// removed.
+    pub(crate) async fn check_out_review(&self, thread: ThreadId) -> Result<ThreadReview, String> {
+        let (mut review, project) = {
+            let db = self.db();
+            let review = db
+                .store
+                .thread_review(thread)
+                .map_err(|e| e.to_string())?
+                .ok_or("This thread reviews no pull request.")?;
+            let project = db
+                .store
+                .project_of_thread(thread)
+                .map_err(|e| e.to_string())?;
+            (review, project)
+        };
+        let (src, path, number, base) = (
+            src(&project, &review.repo),
+            review.path.clone(),
+            review.number,
+            review.base.clone(),
+        );
+        let head = blocking(move || {
+            let head = worktree::fetch_pull(&src, number)?;
+            if let Err(e) = worktree::fetch_branch(&src, &base) {
+                log(format!("couldn't fetch {base}: {e}"));
+            }
+            if path.is_dir() {
+                worktree::move_detached(&path, &head)?;
+            } else {
+                worktree::add_detached(&src, &path, &head)?;
+            }
+            Ok::<_, worktree::WorktreeError>(head)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        review.head_sha = head.clone();
+        review.latest_sha = None;
+        review.checked_out = true;
+        self.save_review(&review)?;
+        self.note(thread, &checked_out_note(number, &head));
+        Ok(review)
+    }
+
+    /// Saves what a thread reviews and tells every client.
+    pub(crate) fn save_review(&self, review: &ThreadReview) -> Result<(), String> {
+        let mut db = self.db();
+        db.store
+            .upsert_thread_review(review)
+            .map_err(|e| e.to_string())?;
+        self.publish_global(
+            &mut db,
+            ServerMsg::ThreadReviewChanged {
+                review: Box::new(review.clone()),
+            },
+        );
+        Ok(())
+    }
+
+    /// A note in `thread`.
+    pub(crate) fn note(&self, thread: ThreadId, body: &str) {
+        let mut db = self.db();
+        if let Err(e) = self.add_message(&mut db, thread, Author::System, body, None) {
+            log(format!("couldn't note in thread {thread}: {e}"));
+        }
+    }
+}
+
+/// "Checked out #1766 at 4f2c9a1, read-only."
+fn checked_out_note(number: u64, head: &str) -> String {
+    let short = head.get(..7).unwrap_or(head);
+    format!("Checked out #{number} at {short}, read-only.")
+}
+
+/// A pull request's state as `gh` words it.
+fn pr_state(state: &str) -> PrState {
+    match state {
+        "merged" => PrState::Merged,
+        "closed" => PrState::Closed,
+        _ => PrState::Open,
+    }
+}
+
+/// `<dir>/review-<number>`, or `review-<number>-2` and on when taken.
+fn free_path(dir: &std::path::Path, number: u64) -> std::path::PathBuf {
+    let first = dir.join(format!("review-{number}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| dir.join(format!("review-{number}-{n}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 /// The project's own checkout of its repo `dir`.

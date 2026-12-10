@@ -20,6 +20,11 @@ pub(super) struct Rv {
 
 impl Rv {
     pub(super) async fn start() -> Rv {
+        Self::start_in(None).await
+    }
+
+    /// [`Rv::start`] with the project working in `mode`.
+    pub(super) async fn start_in(mode: Option<WorkMode>) -> Rv {
         let scripts = tempfile::tempdir().unwrap();
         let gh = fake_gh(scripts.path());
         let tmp = tempfile::tempdir().unwrap();
@@ -47,7 +52,7 @@ impl Rv {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
         git(&root, &["push", "-q", "-u", "origin", "main"]);
-        let (_project, channel) = add_project(&mut c, &root, None).await;
+        let (_project, channel) = add_project(&mut c, &root, mode).await;
         c.call(Request::SubscribeAll).await.unwrap();
         Rv {
             d,
@@ -241,4 +246,132 @@ async fn a_number_in_two_repos_asks_for_the_link() {
     )
     .unwrap();
     assert_eq!(found.repo, "web");
+}
+
+impl Rv {
+    /// What a client connecting now is told about reviews.
+    pub(super) async fn reviews(&self) -> Vec<crew_core::store::ThreadReview> {
+        let mut c = self.d.client().await;
+        c.call(Request::SubscribeAll).await.unwrap();
+        loop {
+            if let ServerMsg::Snapshot { pulls, .. } = c.recv().await {
+                return pulls.reviews;
+            }
+        }
+    }
+
+    pub(super) async fn start_review(
+        &mut self,
+        pr: &str,
+        message: &str,
+    ) -> Result<ThreadId, String> {
+        let channel = self.channel;
+        self.c
+            .call(Request::StartReview {
+                channel,
+                pr: pr.into(),
+                message: message.into(),
+            })
+            .await
+            .map(|v| serde_json::from_value(v).unwrap())
+    }
+
+    /// Reads on until the thread gets a note saying `body`.
+    pub(super) async fn noted(&mut self, thread: ThreadId, body: &str) {
+        self.c
+            .until(|m| {
+                matches!(m, ServerMsg::Message { thread: t, message }
+                    if *t == thread && message.body == body)
+            })
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_a_review_checks_the_pr_out() {
+    let mut w = Rv::start().await;
+    let head = w.open_pr(1766, "sync.txt");
+    let thread = w.start_review("#1766", "").await.unwrap();
+    let sha7 = &head[..7];
+    w.noted(thread, &format!("Checked out #1766 at {sha7}, read-only."))
+        .await;
+    let stored = stored_thread(&mut w.c, w.channel, thread).await;
+    assert_eq!(stored.title, "Review #1766 · Fix flaky sync");
+    assert_eq!(stored.worktree, None, "a review has no worktree of its own");
+
+    let reviews = w.reviews().await;
+    assert_eq!(reviews.len(), 1);
+    let review = &reviews[0];
+    assert_eq!((review.thread, review.number), (thread, 1766));
+    assert_eq!(review.head_sha, head);
+    assert_eq!(
+        (review.author.as_str(), review.base.as_str()),
+        ("nick", "main")
+    );
+    assert_eq!(review.head_ref, "nick/fix-sync");
+    assert!(review.checked_out);
+    assert!(review.path.ends_with("review-1766"), "{:?}", review.path);
+    assert_eq!(git(&review.path, &["rev-parse", "HEAD"]), head);
+    assert!(review.path.join("sync.txt").exists());
+    assert_eq!(git(&w.root, &["branch", "--list", "crew/*"]), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_run_works_in_the_checkout() {
+    let mut w = Rv::start().await;
+    w.open_pr(1766, "sync.txt");
+    set_edits(w.scripts.path(), &[("notes.txt", "looked")]);
+    // Forge may write, and the project gives each thread its own copy:
+    // still no worktree of its own.
+    let thread = w
+        .start_review("#1766", "@Forge review this PR")
+        .await
+        .unwrap();
+    until_run(&mut w.c, thread, RunStatus::Done).await;
+    let review = w.reviews().await.remove(0);
+    let (cwd, _) = calls(w.scripts.path()).pop().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&cwd).unwrap(),
+        std::fs::canonicalize(&review.path).unwrap()
+    );
+    assert!(review.path.join("notes.txt").exists());
+    assert!(!w.root.join("notes.txt").exists());
+    assert_eq!(
+        stored_thread(&mut w.c, w.channel, thread).await.worktree,
+        None
+    );
+    assert_eq!(git(&w.root, &["branch", "--list", "crew/*"]), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_place_project_reviews_in_its_checkout_too() {
+    let mut w = Rv::start_in(Some(WorkMode::InPlace)).await;
+    w.open_pr(1766, "sync.txt");
+    set_edits(w.scripts.path(), &[("notes.txt", "looked")]);
+    let thread = w
+        .start_review("#1766", "@Forge review this PR")
+        .await
+        .unwrap();
+    until_run(&mut w.c, thread, RunStatus::Done).await;
+    let review = w.reviews().await.remove(0);
+    assert!(review.path.join("notes.txt").exists());
+    assert!(
+        !w.root.join("notes.txt").exists(),
+        "the project folder isn't touched"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_start_leaves_no_thread() {
+    let mut w = Rv::start().await;
+    assert_eq!(
+        w.start_review("#9999", "@Scout review this PR")
+            .await
+            .unwrap_err(),
+        "No pull request #9999 in demo/demo."
+    );
+    let channel = w.channel;
+    let threads: Vec<StoredThread> = w.c.ok(Request::ListThreads { channel }).await;
+    assert!(threads.is_empty(), "{threads:?}");
+    assert!(w.reviews().await.is_empty());
 }
