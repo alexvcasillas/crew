@@ -312,6 +312,10 @@ impl Workspace {
                         this.open_settings(Page::Skills, window, cx);
                     }
                     ComposerEvent::Cancel => this.cancel_new_thread(window, cx),
+                    ComposerEvent::LookUpPr(pr) => this.look_up_pr(pr.clone(), cx),
+                    ComposerEvent::StartReview { pr, message } => {
+                        this.start_review(pr.clone(), message.clone(), window, cx);
+                    }
                     ComposerEvent::OpenAgentSettings => {
                         this.open_settings(Page::Agents, window, cx);
                         this.new_agent(window, cx);
@@ -898,8 +902,10 @@ impl Workspace {
                 .map(|s| (p, s.rev))
         });
         let skills = &self.skills;
+        let review_agent = self.reviewing_agent();
         self.composer.update(cx, |composer, cx| {
             composer.set_context(agents, project, hint, cx);
+            composer.set_review_agent(review_agent.clone());
             composer.set_busy(busy, cx);
             composer.set_base(base, cx);
             composer.set_skill_context(recent, models, reply_to, cx);
@@ -1512,6 +1518,95 @@ impl Workspace {
                 Err(e) => eprintln!("crew: couldn't open the control socket: {e}"),
             }
         }
+    }
+
+    /// The agent a review's first message names: the one that ran last
+    /// in the drafted channel's project, else a read-only one, else any.
+    fn reviewing_agent(&self) -> Option<String> {
+        let state = &self.state;
+        let project = self
+            .nav
+            .channel
+            .and_then(|c| state.channel(c))
+            .map(|c| c.project);
+        let last = state
+            .all_runs()
+            .filter(|r| project.is_some() && state.thread_project(r.thread) == project)
+            .max_by_key(|r| r.started_at)
+            .and_then(|r| state.agent(r.agent))
+            .map(|a| a.spec.name.clone());
+        let agents = state.agents();
+        last.or_else(|| {
+            agents
+                .iter()
+                .find(|a| a.spec.permission_mode == crew_core::agent::PermissionMode::ReadOnly)
+                .or(agents.first())
+                .map(|a| a.spec.name.clone())
+        })
+    }
+
+    /// Asks crewd about the pull request the composer's field names.
+    fn look_up_pr(&mut self, pr: String, cx: &mut Context<Self>) {
+        let Some(channel) = self.nav.channel else {
+            return;
+        };
+        let answer = self.client.request(Request::LookUpPr {
+            channel,
+            pr: pr.clone(),
+        });
+        let composer = self.composer.clone();
+        cx.spawn(async move |_, cx| {
+            let found = answer.await.and_then(|v| {
+                serde_json::from_value::<crew_proto::PrLookup>(v).map_err(|e| e.to_string())
+            });
+            composer.update(cx, |composer, cx| composer.set_lookup(&pr, found, cx));
+        })
+        .detach();
+    }
+
+    /// Starts a thread that reviews `pr` and opens it.
+    fn start_review(
+        &mut self,
+        pr: String,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(channel) = self.nav.channel else {
+            return;
+        };
+        if self.creating.is_some() {
+            return;
+        }
+        self.creating = Some(channel);
+        let answer = self.client.request(Request::StartReview {
+            channel,
+            pr,
+            message,
+        });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let made = answer
+                .await
+                .and_then(|v| serde_json::from_value::<ThreadId>(v).map_err(|e| e.to_string()));
+            this.update_in(cx, |this, window, cx| {
+                this.creating = None;
+                if let Ok(thread) = &made {
+                    this.composer
+                        .update(cx, |composer, cx| composer.reset_review(window, cx));
+                    this.open_thread(*thread, window, cx);
+                }
+                this.sync(cx);
+            })
+            .ok();
+            made.map(drop).map_err(|e| (e, None))
+        });
+        cx.notify();
+    }
+
+    /// Whether the composer's Start would start now, for tests.
+    #[cfg(test)]
+    pub(super) fn composer_can_start(&self, cx: &App) -> bool {
+        self.composer.read(cx).can_start(cx)
     }
 
     /// Settles each thread crewd cleaned up after, once per cleanup:

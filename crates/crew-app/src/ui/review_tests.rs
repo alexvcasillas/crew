@@ -32,6 +32,7 @@ pub(super) fn nick_pr(s: &Setup, number: u64, file: &str) -> String {
         .arg("-C")
         .arg(&clone)
         .args(["fetch", "-q", "origin", &pull])
+        .stderr(std::process::Stdio::null())
         .status()
         .unwrap();
     if fetched.success() {
@@ -161,4 +162,117 @@ fn update_to_latest_moves_the_checkout(cx: &mut TestAppContext) {
         !has(cx, window, "pr-review-update") && head(&dir) == newer
     });
     assert!(dir.join("retry.txt").exists());
+}
+
+/// Opens the channel's new-thread composer and switches it to Review PR.
+fn review_composer(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    s: &Setup,
+) {
+    super::test_ui::open_channel(cx, window, s.w.channel);
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.new_thread(window, cx));
+    })
+    .unwrap();
+    wait_until(cx, "the switch", |cx| {
+        has(cx, window, "new-thread-kind-review")
+    });
+    click(cx, window, "new-thread-kind-review");
+    wait_until(cx, "the field", |cx| has(cx, window, "review-pr-field"));
+}
+
+/// The pull request card's text once the lookup had its moment.
+fn card(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    label_of(cx, window, "review-pr-card")
+}
+
+/// Whether the composer's start button would start now.
+fn can_start(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
+    ws.read_with(cx, |ws, cx| ws.composer_can_start(cx))
+}
+
+#[gpui_kit::test]
+fn review_pr_looks_the_pr_up_as_you_type(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = super::test_ui::open(cx, s.home.path());
+    review_composer(cx, window, &ws, &s);
+    assert_eq!(
+        label_of(cx, window, "new-thread-start").as_deref(),
+        Some("Start review")
+    );
+    assert!(!can_start(cx, &ws), "nothing named yet");
+    assert!(!has(cx, window, "review-pr-card"));
+
+    click(cx, window, "review-pr-field");
+    super::test_ui::type_text(cx, window, "#99");
+    wait_until(cx, "the refusal", |cx| {
+        card(cx, window).as_deref() == Some("No pull request #99 in demo/demo.")
+    });
+    assert!(!can_start(cx, &ws));
+
+    nick_pr(&s, 7, "sync.txt");
+    super::test_ui::press(cx, window, "backspace backspace");
+    super::test_ui::type_text(cx, window, "7");
+    wait_until(cx, "the pull request", |cx| {
+        card(cx, window).as_deref()
+            == Some("#7 Fix the login · by nick · open · nick/fix-sync → main · 1 file +3 −1")
+    });
+    assert!(can_start(cx, &ws));
+}
+
+#[gpui_kit::test]
+fn start_review_opens_the_review_thread(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = super::test_ui::open(cx, s.home.path());
+    nick_pr(&s, 7, "sync.txt");
+    review_composer(cx, window, &ws, &s);
+    click(cx, window, "review-pr-field");
+    super::test_ui::type_text(cx, window, "#7");
+    wait_until(cx, "the pull request", |cx| {
+        card(cx, window);
+        can_start(cx, &ws)
+    });
+    click(cx, window, "new-thread-start");
+    wait_until(cx, "the review thread", |cx| {
+        has(cx, window, "thread-header-review")
+    });
+    let thread = ws.read_with(cx, |ws, _| ws.nav.thread).expect("opened");
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws
+            .state()
+            .thread(thread)
+            .map(|t| t.title.clone())),
+        Some("Review #7 · Fix the login".to_string())
+    );
+    let sha = checkout_head(cx, &ws, thread);
+    let note = format!("Checked out #7 at {}, read-only.", &sha[..7]);
+    assert!(super::test_ui::shows(cx, window, &note));
+}
+
+fn checkout_head(cx: &mut TestAppContext, ws: &Entity<Workspace>, thread: ThreadId) -> String {
+    head(&checkout(cx, ws, thread))
+}
+
+#[gpui_kit::test]
+fn a_gitlab_link_is_not_supported(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = super::test_ui::open(cx, s.home.path());
+    review_composer(cx, window, &ws, &s);
+    click(cx, window, "review-pr-field");
+    super::test_ui::type_text(cx, window, "https://gitlab.com/a/b/-/merge_requests/4");
+    wait_until(cx, "the refusal", |cx| {
+        card(cx, window).as_deref() == Some("GitLab isn't supported yet.")
+    });
+    assert!(!can_start(cx, &ws));
+    // Back to a task: the button starts a thread again.
+    click(cx, window, "new-thread-kind-task");
+    assert!(!has(cx, window, "review-pr-field"));
+    assert_eq!(
+        label_of(cx, window, "new-thread-start").as_deref(),
+        Some("Start thread")
+    );
 }
