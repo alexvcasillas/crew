@@ -4,6 +4,7 @@
 mod approval;
 mod job;
 mod pr;
+mod review;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,11 +28,12 @@ pub use approval::{
 };
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use pr::{Cleanup, PrState, ThreadPr};
+pub use review::ThreadReview;
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -51,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v16.sql"),
     include_str!("migrate_v17.sql"),
     include_str!("migrate_v18.sql"),
+    include_str!("migrate_v19.sql"),
 ];
 
 /// How a new thread gets its title.
@@ -1323,14 +1326,16 @@ impl Store {
     }
 
     /// Working directory for a thread: its worktree if it has one, else
-    /// the project root.
+    /// the checkout of the pull request it reviews, else the project
+    /// root.
     pub fn thread_cwd(&self, t: ThreadId) -> Result<PathBuf> {
         let root: Option<String> = self
             .conn
             .query_row(
-                "SELECT COALESCE(t.worktree_path, p.root) FROM threads t
+                "SELECT COALESCE(t.worktree_path, r.path, p.root) FROM threads t
                  JOIN channels c ON c.id = t.channel_id
                  JOIN projects p ON p.id = c.project_id
+                 LEFT JOIN thread_reviews r ON r.thread_id = t.id
                  WHERE t.id = ?1",
                 [t.to_string()],
                 |r| r.get(0),

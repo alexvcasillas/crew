@@ -157,3 +157,20 @@ CREATE TABLE thread_prs (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (thread_id, repo)
 );
+
+CREATE TABLE thread_reviews (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id),
+    repo TEXT NOT NULL DEFAULT '',
+    number INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    base TEXT NOT NULL,
+    head_ref TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    latest_sha TEXT,
+    state TEXT NOT NULL,
+    path TEXT NOT NULL,
+    checked_out INTEGER NOT NULL DEFAULT 1,
+    checked_at INTEGER NOT NULL
+);
