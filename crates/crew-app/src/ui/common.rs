@@ -13,9 +13,28 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 /// Unix ms, like crewd's timestamps.
 pub fn now_ms() -> i64 {
-    SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    #[cfg(test)]
+    let now = now + test_motion::CLOCK_SHIFT.get();
+    now
+}
+
+/// A shift of the app's clock, and each animation's last phase, for tests.
+#[cfg(test)]
+pub(crate) mod test_motion {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+
+    thread_local! {
+        pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
+        pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn record(id: &str, phase: f32) {
+        PHASES.with(|p| p.borrow_mut().insert(id.to_string(), phase));
+    }
 }
 
 pub fn runtime_chip(spec: &AgentSpec) -> String {
@@ -378,10 +397,15 @@ const PULSE: Duration = Duration::from_millis(1600);
 
 /// `id` keeps its turn going across redraws.
 pub fn spinner(id: impl Into<ElementId>, size: f32, token: &str) -> impl IntoElement {
+    let id = id.into();
+    #[cfg(test)]
+    let key = id.to_string();
     Icon::new(IconName::LoaderCircle)
         .size(ui_px(size))
         .text_color(color(token))
-        .with_animation(id, Animation::new(SPIN).repeat(), |icon, turn| {
+        .with_animation(id, Animation::new(SPIN).repeat(), move |icon, turn| {
+            #[cfg(test)]
+            test_motion::record(&key, turn);
             icon.transform(Transformation::rotate(percentage(turn)))
         })
 }
@@ -407,7 +431,12 @@ pub fn pulsing<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
 ) -> impl IntoElement {
-    element.with_animation(id, Animation::new(PULSE).repeat(), |el, phase| {
+    let id = id.into();
+    #[cfg(test)]
+    let key = id.to_string();
+    element.with_animation(id, Animation::new(PULSE).repeat(), move |el, phase| {
+        #[cfg(test)]
+        test_motion::record(&key, phase);
         el.opacity(pulse_opacity(phase))
     })
 }

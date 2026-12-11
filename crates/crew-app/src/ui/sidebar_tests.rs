@@ -8,8 +8,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::test_ui::{
-    bounds_of, click, description_of, has, label_of, open, press, shows, shows_within, type_text,
-    wait_until,
+    bounds_of, click, clock_moves_on, description_of, has, label_of, moves, open, press, shows,
+    shows_within, type_text, wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -782,4 +782,39 @@ fn the_popover_closes_again_after_one_of_its_buttons_is_clicked(cx: &mut TestApp
         !has(cx, window, "project-popover"),
         "leaving the card closes it"
     );
+}
+
+#[gpui_kit::test]
+fn a_working_card_spins_and_its_popover_ticks(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = crate::test_support::fake_claude(tmp.path(), "exec sleep 60");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open(cx, home.path());
+    let p = w.project;
+    wait_has(cx, window, project_row(p));
+    w.post("@Forge look at the tests");
+    wait_until(cx, "the working count", |cx| {
+        label_of(cx, window, format!("project-live-{p}")).as_deref() == Some("1 working")
+    });
+    assert!(
+        moves(cx, window, &format!("project-spinner-{p}")),
+        "the working mark turns"
+    );
+    assert_eq!(
+        label_of(cx, window, format!("project-working-count-{p}")).as_deref(),
+        Some("1")
+    );
+
+    hover(cx, window, project_row(p));
+    wait_until(cx, "the working popover", |cx| {
+        label_of(cx, window, "project-popover-status").is_some_and(|s| s.starts_with("Working"))
+    });
+    assert!(
+        clock_moves_on(cx, &ws, 60_000) > 0,
+        "the clock redraws the card"
+    );
+    let status = label_of(cx, window, "project-popover-status").unwrap();
+    assert!(status.contains(" · 1m "), "a minute later: {status}");
 }

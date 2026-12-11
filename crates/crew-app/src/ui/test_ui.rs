@@ -267,3 +267,42 @@ pub fn open_channel(cx: &mut TestAppContext, window: AnyWindowHandle, channel: C
     click(cx, window, row);
     wait_until(cx, "the channel view", |cx| has(cx, window, "channel-view"));
 }
+
+/// Whether animation `id` advances into the next frame, drawn as the
+/// platform draws it rather than by a full refresh.
+pub fn moves(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    use super::common::test_motion::PHASES;
+    let phase = || PHASES.with(|p| p.borrow_mut().remove(id));
+    PHASES.with(|p| p.borrow_mut().clear());
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let Some(before) = phase() else {
+        return false;
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    cx.update_window(window, |_, window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    let Some(after) = phase() else {
+        return false;
+    };
+    (after - before).rem_euclid(1.) > 0.05
+}
+
+/// How many times `ws` redraws while the clock moves `ms` on.
+pub fn clock_moves_on(cx: &mut TestAppContext, ws: &Entity<Workspace>, ms: i64) -> usize {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let redraws = Rc::new(Cell::new(0));
+    let watch = {
+        let redraws = redraws.clone();
+        cx.update(|cx| cx.observe(ws, move |_, _| redraws.set(redraws.get() + 1)))
+    };
+    super::common::test_motion::CLOCK_SHIFT.set(super::common::test_motion::CLOCK_SHIFT.get() + ms);
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    cx.run_until_parked();
+    drop(watch);
+    redraws.get()
+}

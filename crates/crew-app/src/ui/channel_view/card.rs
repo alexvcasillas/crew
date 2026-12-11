@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::super::common::{
     clean_line, dot, elapsed, generating_title, monogram, now_ms, pr_chip, pr_chip_id, pulsing,
-    runtime_badge_for, runtime_chip, spinner, thread_title_text,
+    rolling_text, runtime_badge_for, runtime_chip, spinner, thread_title_text,
 };
 use super::super::run_card::summarize;
 use super::super::workspace::Workspace;
@@ -271,8 +271,8 @@ impl Workspace {
             (CardStatus::Queued, _) => "Waiting to start.".to_string(),
             _ => clean_line(&summary.excerpt),
         };
-        let running = working.map(|r| elapsed(now - r.started_at));
-        let counts = counts_line(summary, running.as_deref());
+        let running_ms = working.map(|r| now - r.started_at);
+        let counts = counts_line(summary, running_ms.map(elapsed).as_deref());
         let has_changes = matches!(
             summary.worktree,
             crew_proto::WorktreeState::Uncommitted { .. }
@@ -405,7 +405,7 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .aria_label(counts.clone())
-                            .child(render_counts(card, running))
+                            .child(render_counts(card, running_ms))
                             .test_support(),
                     )
                     .child(self.render_strip(card)),
@@ -677,7 +677,7 @@ impl Workspace {
     }
 }
 
-fn render_counts(card: &Card, running: Option<String>) -> impl IntoElement {
+fn render_counts(card: &Card, running_ms: Option<i64>) -> impl IntoElement {
     let s = &card.summary;
     let runs = u32::try_from(s.runs.len()).unwrap_or(u32::MAX);
     let part = |n: u32, one: &'static str, many: &'static str| {
@@ -708,14 +708,24 @@ fn render_counts(card: &Card, running: Option<String>) -> impl IntoElement {
                     .child(format!("−{}", super::thousands(s.removed))),
             )
     });
-    let last = match running {
-        Some(elapsed) => div()
-            .flex()
-            .flex_none()
-            .gap(ui_px(4.))
-            .text_color(color("accent-blue"))
-            .child("running")
-            .child(div().font_family(code_family()).child(elapsed)),
+    let last = match running_ms {
+        Some(ms) => {
+            let time = elapsed(ms);
+            // It ticks once a second, so the last value is a second ago.
+            let prev = elapsed(ms - 1000);
+            div()
+                .flex()
+                .flex_none()
+                .gap(ui_px(4.))
+                .text_color(color("accent-blue"))
+                .child("running")
+                .child(
+                    rolling_text(format!("thread-running-{}", card.thread), &prev, &time)
+                        .font_family(code_family())
+                        .aria_label(time.clone())
+                        .test_support(),
+                )
+        }
         None => div()
             .flex()
             .flex_none()
