@@ -7,12 +7,12 @@ use std::io;
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, RunStatus};
-use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ApprovalId, ChannelId, DraftId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, RuntimeUsage, ThreadPr, TitleMode, TitleModel, TitleSettings,
-    TitleSource,
+    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
+    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -186,6 +186,13 @@ pub enum Request {
         #[serde(default)]
         repo: String,
     },
+    /// The comment threads on the lines of a thread's pull request in
+    /// `repo`, read from GitHub. Answered with a list of [`PrThread`].
+    PrThreads {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+    },
     /// Does something to a thread's pull request on GitHub, as the
     /// person signed in to `gh`. Answered with null. Refused when the
     /// thread has no pull request there, `gh` can't be used, or GitHub
@@ -195,6 +202,99 @@ pub enum Request {
         #[serde(default)]
         repo: String,
         action: PrAction,
+    },
+    /// What GitHub says of the pull request `pr` names (a link, or
+    /// `#1766` in the repo of `channel`'s project), before a review of it
+    /// starts. Answered with a [`PrLookup`], or refused with why: an
+    /// issue, no such pull request, another repo, GitLab, `gh` not ready.
+    LookUpPr {
+        channel: ChannelId,
+        pr: String,
+    },
+    /// Starts a thread in `channel` that reviews the pull request `pr`
+    /// names: checks its code out read-only, then posts `message` as you.
+    /// Answered with the new thread's id; refused as [`Request::LookUpPr`]
+    /// is, with no thread made.
+    StartReview {
+        channel: ChannelId,
+        pr: String,
+        message: String,
+    },
+    /// Moves a review thread's checkout to its pull request's newest
+    /// head, or checks it out again if it was removed. Answered with
+    /// null. Refused while a run in the thread is live.
+    UpdateReview {
+        thread: ThreadId,
+    },
+    /// Drafts a comment on a line of a review thread's pull request, or,
+    /// with `reply_to`, a reply to one of its threads on GitHub. Answered
+    /// with the draft's id.
+    AddDraft {
+        thread: ThreadId,
+        #[serde(default)]
+        repo: String,
+        path: String,
+        line: u32,
+        #[serde(default)]
+        side: Side,
+        #[serde(default)]
+        reply_to: Option<String>,
+        body: String,
+    },
+    /// Changes a draft's text. An approved draft becomes a draft again.
+    EditDraft {
+        draft: DraftId,
+        body: String,
+    },
+    DropDraft {
+        draft: DraftId,
+    },
+    /// Approves a draft to be sent, or takes the approval back.
+    ApproveDraft {
+        draft: DraftId,
+        approved: bool,
+        /// When the draft you approve last changed, as you saw it: a draft
+        /// changed since is refused.
+        #[serde(default)]
+        seen: Option<i64>,
+    },
+    /// Sets what the review says of the pull request as a whole. Takes
+    /// back its approval when it changes.
+    SetReviewVerdict {
+        thread: ThreadId,
+        verdict: ReviewVerdict,
+        #[serde(default)]
+        summary: String,
+    },
+    /// Approves the verdict and summary, or takes that back.
+    ApproveReview {
+        thread: ThreadId,
+        approved: bool,
+    },
+    /// Whether the review goes by itself once everything is approved.
+    SetAutoSend {
+        thread: ThreadId,
+        on: bool,
+    },
+    /// Sends the approved drafts, verdict and summary as one review on
+    /// GitHub. Answered with null; refused when nothing went.
+    SendReview {
+        thread: ThreadId,
+    },
+    /// A review tool an agent run called through crew-mcp, for the
+    /// pull request its thread reviews: `pr_files`, `pr_threads`,
+    /// `draft_comment`, `draft_reply`, `drafts`, `edit_draft`,
+    /// `drop_draft`, `set_review`, `send_review` or `approve_draft`, with
+    /// the tool's arguments. Answered with text for the agent.
+    ReviewTool {
+        run: RunId,
+        tool: String,
+        args: serde_json::Value,
+    },
+    /// Lets AI approve review drafts, or stops that. Only from Crew
+    /// itself: refused from AI tools and agents.
+    SetAiApproval {
+        on: bool,
     },
     /// Lets AI tools control Crew through its MCP server, or stops
     /// that. Off unless turned on. Answered with null; every client gets
@@ -635,6 +735,9 @@ pub struct ThreadChanges {
     /// its commits, paths as in `files`. Not what `files` lists: those
     /// aren't committed yet.
     pub committed: Vec<FileChange>,
+    /// Set when these are a reviewed pull request's changes, by its
+    /// number: the pull request's diff against its base.
+    pub review: Option<u64>,
 }
 
 /// One repo's part of [`ThreadChanges`].
@@ -906,6 +1009,41 @@ pub struct PrSnapshot {
     /// about pull requests: it rides here to keep the snapshot small.
     #[serde(default)]
     pub control: bool,
+    /// What each review thread reviews.
+    #[serde(default)]
+    pub reviews: Vec<ThreadReview>,
+    /// Every review thread's drafts.
+    #[serde(default)]
+    pub drafts: Vec<ReviewDraft>,
+    /// Every review thread's verdict and summary.
+    #[serde(default)]
+    pub verdicts: Vec<ReviewVerdictDraft>,
+    /// Whether AI may approve review drafts.
+    #[serde(default)]
+    pub ai_approval: bool,
+}
+
+/// The answer to [`Request::LookUpPr`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrLookup {
+    /// The repo it is in, relative to the project folder; empty when the
+    /// project is the repo.
+    pub repo: String,
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub author: String,
+    /// open, merged or closed.
+    pub state: String,
+    pub draft: bool,
+    pub base: String,
+    pub head_ref: String,
+    pub changed_files: u32,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Its checks in a line, `3 passed · 1 failed`; empty with none.
+    pub checks: String,
 }
 
 /// What [`Request::PrAct`] does.
@@ -952,14 +1090,6 @@ pub enum MergeMethod {
     /// A merge commit.
     Merge,
     Rebase,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewVerdict {
-    Approve,
-    RequestChanges,
-    Comment,
 }
 
 /// The answer to [`Request::PrDetails`]: a pull request as GitHub has
@@ -1093,9 +1223,31 @@ pub enum Mergeable {
     Unknown,
 }
 
+/// A comment thread on lines of a pull request's diff, as GitHub keeps
+/// it. The answer to [`Request::PrThreads`] is a list of these.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrThread {
+    /// GitHub's id of the thread, to reply to it.
+    pub id: String,
+    /// Path in the repo.
+    pub path: String,
+    /// The line it is on; when outdated, the line it was on. None when
+    /// GitHub knows no line.
+    pub line: Option<u32>,
+    pub side: Side,
+    /// The code it is on changed since.
+    pub outdated: bool,
+    pub resolved: bool,
+    /// Oldest first.
+    pub comments: Vec<PrComment>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrComment {
+    /// GitHub's id, when known.
+    pub id: String,
     pub author: String,
     pub body: String,
     pub at: i64,
@@ -1324,6 +1476,16 @@ pub enum ServerMsg {
     PrSettingsChanged { settings: PrSettings },
     /// Whether AI tools may control Crew through its MCP server changed.
     ControlChanged { on: bool },
+    /// What a review thread reviews was saved or changed.
+    ThreadReviewChanged { review: Box<ThreadReview> },
+    /// A review thread's drafts, verdict and summary as they are now.
+    DraftsChanged {
+        thread: ThreadId,
+        drafts: Vec<ReviewDraft>,
+        verdict: Option<ReviewVerdictDraft>,
+    },
+    /// Whether AI may approve review drafts changed.
+    AiApprovalChanged { on: bool },
     /// Whether crewd can use `gh` changed.
     GhStatusChanged { status: GhStatus },
     /// A terminal session appeared or changed.
@@ -1723,6 +1885,7 @@ mod tests {
                 exists: true,
             }],
             committed: Vec::new(),
+            review: Some(1766),
         };
         let json = serde_json::to_value(&changes).unwrap();
         let plain: Diff = serde_json::from_value(json.clone()).unwrap();
@@ -1932,6 +2095,16 @@ mod tests {
                     auto_cleanup: false,
                 },
             },
+            Request::LookUpPr {
+                channel: ChannelId::new(),
+                pr: "#1766".into(),
+            },
+            Request::StartReview {
+                channel: ChannelId::new(),
+                pr: "https://github.com/a/b/pull/1766".into(),
+                message: "@Sentinel review this PR".into(),
+            },
+            Request::UpdateReview { thread },
         ] {
             let msg = ClientMsg::Request { id: 1, req };
             let json = serde_json::to_string(&msg).unwrap();
@@ -1947,10 +2120,75 @@ mod tests {
             ServerMsg::GhStatusChanged {
                 status: GhStatus::SignedOut,
             },
+            ServerMsg::DraftsChanged {
+                thread,
+                drafts: vec![ReviewDraft {
+                    id: DraftId::new(),
+                    thread,
+                    repo: String::new(),
+                    path: "a.rs".into(),
+                    line: 3,
+                    side: Side::Left,
+                    reply_to: None,
+                    body: "Why?".into(),
+                    agent: Some("Sentinel".into()),
+                    approved: false,
+                    changed_by_agent: false,
+                    head_sha: "abc".into(),
+                    outdated: false,
+                    created_at: 1,
+                    updated_at: 1,
+                }],
+                verdict: Some(ReviewVerdictDraft {
+                    thread,
+                    verdict: ReviewVerdict::RequestChanges,
+                    summary: "Two things".into(),
+                    approved: true,
+                    auto_send: false,
+                    updated_at: 2,
+                }),
+            },
+            ServerMsg::AiApprovalChanged { on: true },
+            ServerMsg::ThreadReviewChanged {
+                review: Box::new(crew_core::store::ThreadReview {
+                    thread,
+                    repo: String::new(),
+                    number: 1766,
+                    url: "https://github.com/a/b/pull/1766".into(),
+                    title: "Fix flaky sync".into(),
+                    author: "nick".into(),
+                    base: "main".into(),
+                    head_ref: "nick/fix-sync".into(),
+                    head_sha: "4f2c9a1".into(),
+                    latest_sha: Some("9b1e0c2".into()),
+                    new_commits: 0,
+                    state: crew_core::store::PrState::Open,
+                    path: "/w/review-1766".into(),
+                    checked_out: true,
+                    checked_at: 3,
+                }),
+            },
         ] {
             let json = serde_json::to_string(&msg).unwrap();
             assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), msg);
         }
+        let lookup = PrLookup {
+            repo: String::new(),
+            number: 1766,
+            url: "u".into(),
+            title: "Fix flaky sync".into(),
+            author: "nick".into(),
+            state: "open".into(),
+            draft: false,
+            base: "main".into(),
+            head_ref: "nick/fix-sync".into(),
+            changed_files: 6,
+            additions: 142,
+            deletions: 38,
+            checks: "3 passed".into(),
+        };
+        let json = serde_json::to_string(&lookup).unwrap();
+        assert_eq!(serde_json::from_str::<PrLookup>(&json).unwrap(), lookup);
         let answer = CleanUpAnswer {
             blocked: Some("1 uncommitted file".into()),
         };
@@ -1973,8 +2211,15 @@ mod tests {
             pr_settings,
             gh,
             control,
+            reviews,
+            drafts,
+            verdicts,
+            ai_approval,
         } = *pulls;
         assert!(!control, "off unless it says on");
+        assert!(!ai_approval, "off unless it says on");
+        assert!(drafts.is_empty() && verdicts.is_empty());
+        assert!(reviews.is_empty());
         assert!(prs.is_empty());
         assert!(pr_settings.auto_cleanup);
         assert_eq!(gh, GhStatus::Unknown);

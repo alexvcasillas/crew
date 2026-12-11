@@ -78,7 +78,7 @@ pub(crate) fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
 }
 
 /// Adds one repo's changes to the whole.
-fn push_repo(
+pub(crate) fn push_repo(
     out: &mut ThreadChanges,
     repo: &str,
     branch: Option<String>,
@@ -582,9 +582,12 @@ impl Service {
             .store
             .project_of_thread(thread)
             .map_err(|e| e.to_string())?;
+        // A review thread works in its checkout: none of the project
+        // folder is its work.
+        let reviews = matches!(self.db().store.thread_review(thread), Ok(Some(_)));
         let work = match wt {
             Some(wt) => Work::Copy(wt),
-            None if project.work_mode == WorkMode::InPlace => Work::InPlace,
+            None if project.work_mode == WorkMode::InPlace && !reviews => Work::InPlace,
             None => Work::None,
         };
         Ok((project, work))
@@ -593,6 +596,14 @@ impl Service {
     /// Answers `ThreadDiff`: the thread's uncommitted changes per repo.
     /// Files copied in from the project folder are left out.
     pub(crate) async fn thread_changes(&self, thread: ThreadId) -> Reply {
+        let review = self
+            .db()
+            .store
+            .thread_review(thread)
+            .map_err(|e| e.to_string())?;
+        if let Some(review) = review {
+            return self.review_changes(thread, review).await;
+        }
         let wt = self
             .db()
             .store
@@ -1200,7 +1211,8 @@ impl Service {
             return None;
         }
         let thread = db.store.thread(job.thread).ok()?;
-        if thread.worktree.is_some() {
+        // A review thread works in its checkout, never in the project.
+        if thread.worktree.is_some() || !matches!(db.store.thread_review(job.thread), Ok(None)) {
             return None;
         }
         let project = db.store.project_of_thread(job.thread).ok()?;

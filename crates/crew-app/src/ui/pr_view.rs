@@ -329,7 +329,7 @@ impl Workspace {
         let now = now_ms();
         let due: Vec<String> = self
             .state()
-            .thread_prs(thread)
+            .tab_prs(thread)
             .iter()
             .filter(|pr| {
                 let Some(known) = self.inspector.pr_details.get(&(thread, pr.repo.clone())) else {
@@ -353,10 +353,49 @@ impl Workspace {
         }
     }
 
+    /// Reads GitHub's comment threads on a review thread's pull request,
+    /// once and then again when they are old.
+    pub(super) fn sync_pr_threads(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        let Some(repo) = self.state().thread_review(thread).map(|r| r.repo.clone()) else {
+            return;
+        };
+        let now = now_ms();
+        if self
+            .inspector
+            .pr_threads
+            .get(&thread)
+            .is_some_and(|(asked, _)| now - asked < STALE_MS)
+        {
+            return;
+        }
+        // Asked now: a failed read waits as long as a good one.
+        let known = self
+            .inspector
+            .pr_threads
+            .get(&thread)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default();
+        self.inspector.pr_threads.insert(thread, (now, known));
+        let answer = self.client.request(Request::PrThreads { thread, repo });
+        self.inspector.pr_threads_task = Some(cx.spawn(async move |this, cx| {
+            let read = answer.await.and_then(|v| {
+                serde_json::from_value::<Vec<crew_proto::PrThread>>(v).map_err(|e| e.to_string())
+            });
+            this.update(cx, |this, cx| {
+                if let Ok(threads) = read {
+                    this.inspector.pr_threads.insert(thread, (now, threads));
+                    this.review_threads_read(thread, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// The colour of the PR tab's dot: the thread's first pull request.
     pub(super) fn pr_tab_dot(&self, thread: ThreadId) -> Option<&'static str> {
         self.state()
-            .thread_prs(thread)
+            .tab_prs(thread)
             .first()
             .map(|pr| state_token(pr.state))
     }
@@ -364,7 +403,8 @@ impl Workspace {
     /// The PR tab: each pull request of the thread, or that there is
     /// none yet.
     pub(super) fn render_pr_tab(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
-        let prs = self.state().thread_prs(thread).to_vec();
+        let prs = self.state().tab_prs(thread);
+        let reviewing = self.render_review_lines(thread, cx);
         let several = prs.len() > 1;
         let body: Vec<AnyElement> = if prs.is_empty() {
             vec![self.render_no_pr(thread, cx)]
@@ -381,9 +421,227 @@ impl Workspace {
             .overflow_y_scroll()
             .px(ui_px(16.))
             .pb(scale::row(16.))
+            .children(reviewing)
             .children(body)
             .test_support()
             .into_any_element()
+    }
+
+    /// For a review thread: where its checkout is, and Update to latest
+    /// while the pull request has commits the checkout hasn't.
+    fn render_review_lines(&self, thread: ThreadId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let review = self.state().thread_review(thread)?;
+        let short = review
+            .head_sha
+            .get(..7)
+            .unwrap_or(&review.head_sha)
+            .to_string();
+        let where_ = if review.checked_out {
+            format!("Reviewing · read-only checkout at {short}")
+        } else {
+            "Reviewing · the checkout was removed".to_string()
+        };
+        let newer = review
+            .latest_sha
+            .is_some()
+            .then(|| match review.new_commits {
+                1 => "1 new commit".to_string(),
+                0 => "New commits".to_string(),
+                n => format!("{n} new commits"),
+            });
+        let updating = self
+            .pr_acting
+            .contains(&(thread, review.repo.clone(), "update-review"));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(scale::row(6.))
+                .pt(scale::row(14.))
+                .child(
+                    line("pr-review-checkout", where_.clone())
+                        .text_color(color("text-secondary"))
+                        .child(tone_dot(Tone::Quiet).bg(color("accent-purple")))
+                        .child(where_)
+                        .test_support(),
+                )
+                .children(newer.map(|newer| {
+                    let repo = review.repo.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(8.))
+                        .child(
+                            Button::new("pr-review-update")
+                                .outline()
+                                .small()
+                                .label("Update to latest")
+                                .loading(updating)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.update_review(thread, repo.clone(), window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("pr-review-new")
+                                .text_size(scale::text(12.))
+                                .text_color(color("warning"))
+                                .aria_label(newer.clone())
+                                .child(newer)
+                                .test_support(),
+                        )
+                }))
+                .child(self.render_pr_files(thread, cx))
+                .children(self.render_review_conversation(thread))
+                .into_any_element(),
+        )
+    }
+
+    /// The pull request's files, each opening its diff in the review.
+    fn render_pr_files(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
+        let files = self.thread_changed(thread).files;
+        let mut col = div().flex().flex_col().child(heading(match files.len() {
+            1 => "Files · 1".to_string(),
+            n => format!("Files · {n}"),
+        }));
+        for (ix, f) in files.into_iter().enumerate() {
+            let path = f.path.clone();
+            col = col.child(
+                div()
+                    .id(("pr-file", ix))
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .h(scale::row(24.))
+                    .rounded(ui_px(4.))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(color("surface-100")))
+                    .font_family(code_family())
+                    .text_size(scale::mono(12.))
+                    .aria_label(f.path.clone())
+                    .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
+                    .child(
+                        div()
+                            .text_color(color("success"))
+                            .child(format!("+{}", f.added)),
+                    )
+                    .child(
+                        div()
+                            .text_color(color("danger"))
+                            .child(format!("−{}", f.removed)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_review_at(thread, path.clone(), window, cx);
+                    }))
+                    .test_support(),
+            );
+        }
+        col.into_any_element()
+    }
+
+    /// GitHub's comment threads on the pull request's lines: who started
+    /// each, where, and the first line of what they said.
+    fn render_review_conversation(&self, thread: ThreadId) -> Option<AnyElement> {
+        let threads = &self.inspector.pr_threads.get(&thread)?.1;
+        if threads.is_empty() {
+            return None;
+        }
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .child(heading(format!("Conversation · {}", threads.len())));
+        for (ix, t) in threads.iter().enumerate() {
+            let Some(first) = t.comments.first() else {
+                continue;
+            };
+            let at = match t.line {
+                Some(line) => format!("{}:{line}", t.path),
+                None => t.path.clone(),
+            };
+            let said = first_line(&first.body).to_string();
+            let label = format!("{} · {at} · {said}", first.author);
+            let mut marks = Vec::new();
+            if t.comments.len() > 1 {
+                marks.push(match t.comments.len() - 1 {
+                    1 => "1 reply".to_string(),
+                    n => format!("{n} replies"),
+                });
+            }
+            if t.outdated {
+                marks.push("outdated".to_string());
+            }
+            if t.resolved {
+                marks.push("resolved".to_string());
+            }
+            col = col.child(
+                div()
+                    .id(("pr-conversation", ix))
+                    .flex()
+                    .flex_col()
+                    .py(scale::row(3.))
+                    .text_size(scale::text(12.))
+                    .when(t.resolved || t.outdated, |row| row.opacity(0.7))
+                    .aria_label(label)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(ui_px(6.))
+                            .child(
+                                div()
+                                    .font_weight(weight(FontWeight::MEDIUM))
+                                    .child(first.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(code_family())
+                                    .text_color(color("text-tertiary"))
+                                    .child(at),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_color(color("text-tertiary"))
+                                    .child(marks.join(" · ")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color("text-secondary"))
+                            .child(said),
+                    )
+                    .test_support(),
+            );
+        }
+        Some(col.into_any_element())
+    }
+
+    /// Moves a review thread's checkout to its pull request's newest head.
+    fn update_review(
+        &mut self,
+        thread: ThreadId,
+        repo: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread, repo, "update-review");
+        if !self.pr_acting.insert(key.clone()) {
+            return;
+        }
+        let answer = self.client.request(Request::UpdateReview { thread });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let result = answer.await;
+            this.update(cx, |this, cx| {
+                this.pr_acting.remove(&key);
+                cx.notify();
+            })
+            .ok();
+            result.map(drop).map_err(|e| (e, None))
+        });
+        cx.notify();
     }
 
     fn render_no_pr(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
@@ -607,7 +865,9 @@ impl Workspace {
                             );
                         })),
                 );
-            if d.merge_state == "BEHIND" {
+            // A pull request under review is its author's to update.
+            let reviewing = self.state().thread_review(thread).is_some();
+            if d.merge_state == "BEHIND" && !reviewing {
                 let repo = pr.repo.clone();
                 row = row.child(
                     Button::new(id("pr-update-branch"))
@@ -621,7 +881,7 @@ impl Workspace {
                         })),
                 );
             }
-            if d.draft {
+            if d.draft && !reviewing {
                 let repo = pr.repo.clone();
                 row = row.child(
                     Button::new(id("pr-ready"))
@@ -671,6 +931,74 @@ impl Workspace {
                     .child(text)
                     .test_support(),
             );
+        }
+
+        // Reviews.
+        if !d.reviews.is_empty() || !d.review_requests.is_empty() {
+            col = col.child(heading("Reviews"));
+            for (ix, review) in d.reviews.iter().enumerate() {
+                let (word, tone) = review_word(review.state);
+                let said = first_line(&review.body).to_string();
+                let label = if said.is_empty() {
+                    format!("{} {word}", review.author)
+                } else {
+                    format!("{} {word}: {said}", review.author)
+                };
+                col = col.child(
+                    div()
+                        .id((id("pr-review"), ix))
+                        .flex()
+                        .flex_col()
+                        .py(scale::row(3.))
+                        .text_size(scale::text(12.))
+                        .aria_label(label)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(ui_px(6.))
+                                .child(
+                                    div()
+                                        .font_weight(weight(FontWeight::MEDIUM))
+                                        .child(review.author.clone()),
+                                )
+                                .child(div().text_color(color(tone.token())).child(word))
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .text_color(color("text-tertiary"))
+                                        .child(ago(review.at, now)),
+                                ),
+                        )
+                        .when(!said.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(color("text-secondary"))
+                                    .child(said),
+                            )
+                        })
+                        .test_support(),
+                );
+            }
+            for (ix, who) in d.review_requests.iter().enumerate() {
+                let label = format!("{who} review requested");
+                col = col.child(
+                    line((id("pr-review-request"), ix), label)
+                        .child(
+                            div()
+                                .font_weight(weight(FontWeight::MEDIUM))
+                                .child(who.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(color("text-tertiary"))
+                                .child("review requested"),
+                        )
+                        .test_support(),
+                );
+            }
         }
 
         // Checks.
@@ -774,74 +1102,6 @@ impl Workspace {
                                 cx.open_url(&url);
                             }
                         })
-                        .test_support(),
-                );
-            }
-        }
-
-        // Reviews.
-        if !d.reviews.is_empty() || !d.review_requests.is_empty() {
-            col = col.child(heading("Reviews"));
-            for (ix, review) in d.reviews.iter().enumerate() {
-                let (word, tone) = review_word(review.state);
-                let said = first_line(&review.body).to_string();
-                let label = if said.is_empty() {
-                    format!("{} {word}", review.author)
-                } else {
-                    format!("{} {word}: {said}", review.author)
-                };
-                col = col.child(
-                    div()
-                        .id((id("pr-review"), ix))
-                        .flex()
-                        .flex_col()
-                        .py(scale::row(3.))
-                        .text_size(scale::text(12.))
-                        .aria_label(label)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(ui_px(6.))
-                                .child(
-                                    div()
-                                        .font_weight(weight(FontWeight::MEDIUM))
-                                        .child(review.author.clone()),
-                                )
-                                .child(div().text_color(color(tone.token())).child(word))
-                                .child(div().flex_1())
-                                .child(
-                                    div()
-                                        .text_color(color("text-tertiary"))
-                                        .child(ago(review.at, now)),
-                                ),
-                        )
-                        .when(!said.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(color("text-secondary"))
-                                    .child(said),
-                            )
-                        })
-                        .test_support(),
-                );
-            }
-            for (ix, who) in d.review_requests.iter().enumerate() {
-                let label = format!("{who} review requested");
-                col = col.child(
-                    line((id("pr-review-request"), ix), label)
-                        .child(
-                            div()
-                                .font_weight(weight(FontWeight::MEDIUM))
-                                .child(who.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(color("text-tertiary"))
-                                .child("review requested"),
-                        )
                         .test_support(),
                 );
             }

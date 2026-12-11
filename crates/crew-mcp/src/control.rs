@@ -131,6 +131,76 @@ pub(crate) fn tools() -> Value {
             &["thread"],
         ),
         tool(
+            "pr_threads",
+            "The comment threads on the lines of a review thread's pull request on GitHub, with their ids.",
+            json!({"thread": thread(), "repo": repo()}),
+            &["thread"],
+        ),
+        tool(
+            "draft_comment",
+            "Drafts a comment on a line of a review thread's pull request. It waits in Crew until approved; nothing reaches GitHub now.",
+            json!({
+                "thread": thread(), "repo": repo(),
+                "path": text_prop("The file, relative to the repo."),
+                "line": {"type": "integer", "description": "The line, in the new code unless side is left."},
+                "side": {"type": "string", "enum": ["right", "left"], "description": "left for a removed line; right by default."},
+                "body": text_prop("The comment, in Markdown."),
+            }),
+            &["thread", "path", "line", "body"],
+        ),
+        tool(
+            "draft_reply",
+            "Drafts a reply to a comment thread on GitHub, by its id from pr_threads, with its path and line.",
+            json!({
+                "thread": thread(), "repo": repo(),
+                "reply_to": text_prop("The GitHub thread's id."),
+                "path": text_prop("Its file."),
+                "line": {"type": "integer"},
+                "body": text_prop("The reply."),
+            }),
+            &["thread", "reply_to", "path", "line", "body"],
+        ),
+        tool(
+            "edit_draft",
+            "Changes a draft's text. An approved draft waits for approval again.",
+            json!({"draft": text_prop("The draft's id."), "body": text_prop("The new text.")}),
+            &["draft", "body"],
+        ),
+        tool(
+            "drop_draft",
+            "Drops a draft.",
+            json!({"draft": text_prop("The draft's id.")}),
+            &["draft"],
+        ),
+        tool(
+            "approve_draft",
+            "Approves a draft to be sent, or takes that back. Refused unless the person using Crew lets AI approve.",
+            json!({"draft": text_prop("The draft's id."), "approved": {"type": "boolean"}}),
+            &["draft"],
+        ),
+        tool(
+            "set_review",
+            "Sets what a review says of the pull request as a whole.",
+            json!({
+                "thread": thread(),
+                "verdict": {"type": "string", "enum": ["comment", "approve", "request_changes"]},
+                "summary": text_prop("The review's summary."),
+            }),
+            &["thread", "verdict"],
+        ),
+        tool(
+            "approve_review",
+            "Approves the review's verdict and summary, or takes that back. Refused unless the person using Crew lets AI approve.",
+            json!({"thread": thread(), "approved": {"type": "boolean"}}),
+            &["thread"],
+        ),
+        tool(
+            "send_review",
+            "Sends what was approved as one review on GitHub, in the person's name. Asks first.",
+            json!({"thread": thread(), "confirm": confirm_prop()}),
+            &["thread"],
+        ),
+        tool(
             "search",
             "Searches threads, messages and files across Crew.",
             json!({"query": text_prop("What to look for.")}),
@@ -208,6 +278,13 @@ fn risk(req: &Request) -> Option<String> {
         Request::DeleteAgent { .. } => "delete the agent".into(),
         Request::DeleteJob { .. } => "delete the scheduled job".into(),
         Request::StopAll => "stop every run in Crew".into(),
+        Request::SendReview { .. } => {
+            "send the approved review to GitHub in the person's name".into()
+        }
+        Request::SetAutoSend { on: true, .. } => {
+            "send the review to GitHub by itself, in the person's name, once everything is approved"
+                .into()
+        }
         _ => return None,
     })
 }
@@ -220,6 +297,8 @@ fn shut(req: &Request) -> bool {
         Request::Hello { .. }
             | Request::ControlHello
             | Request::SetControl { .. }
+            | Request::SetAiApproval { .. }
+            | Request::ReviewTool { .. }
             | Request::Subscribe { .. }
             | Request::SubscribeAll
             | Request::SubscribeTerminal { .. }
@@ -336,6 +415,35 @@ fn request_of(name: &str, args: &Value) -> Result<Request, String> {
             "type": "clean_up", "thread": need("thread")?,
             "force": args.get("force").and_then(Value::as_bool).unwrap_or(false),
         })),
+        "pr_threads" => read(json!({
+            "type": "pr_threads", "thread": need("thread")?,
+            "repo": args.get("repo").and_then(Value::as_str).unwrap_or(""),
+        })),
+        "draft_comment" | "draft_reply" => read(json!({
+            "type": "add_draft", "thread": need("thread")?,
+            "repo": args.get("repo").and_then(Value::as_str).unwrap_or(""),
+            "path": need("path")?, "line": need("line")?,
+            "side": args.get("side").and_then(Value::as_str).unwrap_or("right").to_lowercase(),
+            "reply_to": opt("reply_to"),
+            "body": need("body")?,
+        })),
+        "edit_draft" => {
+            read(json!({"type": "edit_draft", "draft": need("draft")?, "body": need("body")?}))
+        }
+        "drop_draft" => read(json!({"type": "drop_draft", "draft": need("draft")?})),
+        "approve_draft" => read(json!({
+            "type": "approve_draft", "draft": need("draft")?,
+            "approved": args.get("approved").and_then(Value::as_bool).unwrap_or(true),
+        })),
+        "set_review" => read(json!({
+            "type": "set_review_verdict", "thread": need("thread")?, "verdict": need("verdict")?,
+            "summary": args.get("summary").and_then(Value::as_str).unwrap_or(""),
+        })),
+        "approve_review" => read(json!({
+            "type": "approve_review", "thread": need("thread")?,
+            "approved": args.get("approved").and_then(Value::as_bool).unwrap_or(true),
+        })),
+        "send_review" => read(json!({"type": "send_review", "thread": need("thread")?})),
         "search" => read(json!({"type": "search", "query": need("query")?})),
         "request" => read(need("request")?),
         other => Err(format!("No tool {other}.")),

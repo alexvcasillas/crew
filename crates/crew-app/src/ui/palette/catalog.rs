@@ -102,6 +102,23 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
         Scope::Global,
+        "field-general-reviews",
+        "Reviews",
+        &[
+            "review",
+            "approve",
+            "approval",
+            "ai",
+            "draft",
+            "drafts",
+            "github",
+            "pull request",
+        ],
+        &["On", "Off"],
+    ),
+    entry(
+        Page::General,
+        Scope::Global,
         "field-general-pull-requests",
         "Pull requests",
         &[
@@ -502,6 +519,7 @@ pub fn current_value(
             }
             .into(),
         ),
+        "field-general-reviews" => Some(if ws.state().ai_approval { "On" } else { "Off" }.into()),
         "field-general-pull-requests" => Some(
             if ws.state().pr_settings().auto_cleanup {
                 "On"

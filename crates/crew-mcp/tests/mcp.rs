@@ -576,3 +576,68 @@ fn unknown_tools_are_refused() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("nope"));
 }
+
+const REVIEW_TOOLS: [&str; 9] = [
+    "pr_files",
+    "pr_threads",
+    "draft_comment",
+    "draft_reply",
+    "drafts",
+    "edit_draft",
+    "drop_draft",
+    "set_review",
+    "send_review",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_run_gets_the_draft_tools() {
+    let (_tmp, home) = home();
+    let names = |reply: Value| -> Vec<String> {
+        reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut mcp = Mcp::start_with(&home, &["--tools", "handoff,approve,review"]);
+    let got = names(mcp.request(1, "tools/list", json!({})).await);
+    let mut want = vec!["handoff".to_string(), "approve".to_string()];
+    want.extend(REVIEW_TOOLS.iter().map(|t| t.to_string()));
+    assert_eq!(got, want);
+    // Approving drafts only when crewd let AI do that.
+    let mut may = Mcp::start_with(&home, &["--tools", "handoff,review,approve_draft"]);
+    let got = names(may.request(1, "tools/list", json!({})).await);
+    assert!(got.contains(&"approve_draft".to_string()));
+    assert!(!got.contains(&"approve".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_tools_go_to_crewd_as_the_run() {
+    let (_tmp, home) = home();
+    let mut seen = fake_crewd(
+        &home,
+        Duration::ZERO,
+        answer(|_| {
+            Ok(json!(
+                "Drafted d1 on a.rs:3. It goes to GitHub once approved."
+            ))
+        }),
+    );
+    let mut mcp = Mcp::start_with(&home, &["--tools", "handoff,review"]);
+    let args = json!({"path": "a.rs", "line": 3, "body": "Why?"});
+    let (text, is_error) = mcp.call(1, "draft_comment", args.clone()).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        text,
+        "Drafted d1 on a.rs:3. It goes to GitHub once approved."
+    );
+    assert_eq!(
+        seen.recv().await.unwrap(),
+        Request::ReviewTool {
+            run: mcp.run,
+            tool: "draft_comment".into(),
+            args,
+        }
+    );
+}

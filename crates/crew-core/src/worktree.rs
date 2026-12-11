@@ -132,7 +132,38 @@ pub fn diff_scoped(
     let names = diff(&["-z", "--name-status"])?;
     let counts = diff(&["-z", "--numstat"])?;
     let patch = diff(&[src.as_str(), dst.as_str()])?;
+    Ok(parse_diff(&names, &counts, patch))
+}
 
+/// The diff of a pull request at commit `head`, against where it
+/// branched from `base_ref` (such as `origin/main`). Read from the repo at
+/// `dir`; no checkout is needed or touched. The patch names files under
+/// `prefix`, as [`diff_scoped`] does.
+pub fn pull_diff(dir: &Path, base_ref: &str, head: &str, prefix: &str) -> Result<Diff> {
+    let head = head.to_string();
+    let base = merge_base(dir, base_ref, &head)?;
+    let src = format!("--src-prefix=a/{prefix}");
+    let dst = format!("--dst-prefix=b/{prefix}");
+    let diff = |opts: &[&str]| {
+        let mut args = vec!["diff", "--no-renames"];
+        args.extend_from_slice(opts);
+        args.extend([base.as_str(), head.as_str(), "--"]);
+        git(dir, args)
+    };
+    let names = diff(&["-z", "--name-status"])?;
+    let counts = diff(&["-z", "--numstat"])?;
+    let patch = diff(&[src.as_str(), dst.as_str()])?;
+    Ok(parse_diff(&names, &counts, patch))
+}
+
+/// Where `a` and `b` branched from each other.
+pub fn merge_base(dir: &Path, a: &str, b: &str) -> Result<String> {
+    Ok(git(dir, ["merge-base", a, b])?.trim().to_string())
+}
+
+/// A [`Diff`] from git's `-z --name-status` and `-z --numstat` output and
+/// the patch.
+fn parse_diff(names: &str, counts: &str, patch: String) -> Diff {
     let mut files = Vec::new();
     let mut fields = names.split('\0').filter(|s| !s.is_empty());
     while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
@@ -154,7 +185,7 @@ pub fn diff_scoped(
             f.removed = removed.parse().unwrap_or(0);
         }
     }
-    Ok(Diff { files, patch })
+    Diff { files, patch }
 }
 
 /// How much a worktree changed, for a summary.
@@ -767,6 +798,144 @@ pub fn fetch(dir: &Path) -> Result<()> {
 pub fn fetch_pull_head(dir: &Path, number: u64) -> Result<()> {
     let refname = format!("refs/pull/{number}/head");
     remote(dir, ["fetch", "-q", "origin", refname.as_str()]).map(drop)
+}
+
+/// The ref Crew keeps pull request `number`'s head under.
+fn pull_ref(number: u64) -> String {
+    format!("refs/crew/pull/{number}")
+}
+
+/// The remote of the repo at `dir` that is GitHub's `owner/name`: the
+/// one whose address ends with it. `origin` when none does.
+pub fn remote_named(dir: &Path, owner_name: &str) -> String {
+    let want = owner_name.trim_end_matches(".git").to_lowercase();
+    let listing = git(dir, ["remote", "-v"]).unwrap_or_default();
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            Some((parts.next()?, parts.next()?))
+        })
+        .find(|(_, url)| {
+            let url = url
+                .trim_end_matches('/')
+                .trim_end_matches(".git")
+                .to_lowercase();
+            url.ends_with(&format!("/{want}")) || url.ends_with(&format!(":{want}"))
+        })
+        .map_or_else(|| "origin".to_string(), |(name, _)| name.to_string())
+}
+
+/// Fetches pull request `number`'s head from `from` (a remote's name)
+/// into `refs/crew/pull/<number>`, and gives its sha. A force-push
+/// replaces what was there.
+pub fn fetch_pull(dir: &Path, from: &str, number: u64) -> Result<String> {
+    let into = pull_ref(number);
+    let spec = format!("+refs/pull/{number}/head:{into}");
+    remote(dir, ["fetch", "-q", from, spec.as_str()])?;
+    Ok(git(dir, ["rev-parse", into.as_str()])?.trim().to_string())
+}
+
+/// [`fetch_pull`] and the branch `base` it merges into, in one trip to
+/// the remote. A base the remote doesn't have is left out.
+pub fn fetch_pull_with_base(dir: &Path, from: &str, number: u64, base: &str) -> Result<String> {
+    let into = pull_ref(number);
+    let head = format!("+refs/pull/{number}/head:{into}");
+    let base_spec = format!("+refs/heads/{base}:refs/remotes/{from}/{base}");
+    if remote(
+        dir,
+        ["fetch", "-q", from, head.as_str(), base_spec.as_str()],
+    )
+    .is_err()
+    {
+        return fetch_pull(dir, from, number);
+    }
+    Ok(git(dir, ["rev-parse", into.as_str()])?.trim().to_string())
+}
+
+/// Fetches `branch` from `origin`, which brings `origin/<branch>` up to
+/// date.
+pub fn fetch_branch(dir: &Path, branch: &str) -> Result<()> {
+    remote(dir, ["fetch", "-q", "origin", branch]).map(drop)
+}
+
+/// A worktree at `dest` on `sha`, with no branch checked out.
+pub fn add_detached(root: &Path, dest: &Path, sha: &str) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    git(
+        root,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("-q"),
+            OsStr::new("--detach"),
+            dest.as_os_str(),
+            OsStr::new(sha),
+        ],
+    )
+    .map(drop)
+}
+
+/// Whether `dest` is a worktree of the repo at `root` with no branch
+/// checked out: what [`add_detached`] makes, and nothing a thread works
+/// on. Only such a folder is moved or removed as a review's checkout.
+pub fn is_detached_worktree(root: &Path, dest: &Path) -> bool {
+    let Ok(want) = fs::canonicalize(dest) else {
+        return false;
+    };
+    let Ok(listing) = git(root, ["worktree", "list", "--porcelain"]) else {
+        return false;
+    };
+    listing.split("\n\n").any(|block| {
+        let here = block
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("worktree "))
+            .and_then(|p| fs::canonicalize(p).ok());
+        here.as_deref() == Some(want.as_path()) && block.lines().any(|l| l == "detached")
+    })
+}
+
+/// Moves the detached worktree at `dest` to `sha`. What isn't committed
+/// there is dropped: the checkout is Crew's own, not anyone's work.
+pub fn move_detached(dest: &Path, sha: &str) -> Result<()> {
+    git(dest, ["checkout", "-q", "--detach", "--force", sha])?;
+    git(dest, ["clean", "-fdq"]).map(drop)
+}
+
+/// Removes the worktree at `dest` and the ref [`fetch_pull`] kept for
+/// pull request `number`. Nothing else: no branch is touched.
+pub fn remove_review(root: &Path, dest: &Path, number: u64) -> Result<()> {
+    if dest.exists() {
+        git(
+            root,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                dest.as_os_str(),
+            ],
+        )?;
+    } else {
+        git(root, ["worktree", "prune"])?;
+    }
+    let refname = pull_ref(number);
+    let known = command(root)
+        .args(["rev-parse", "-q", "--verify", refname.as_str()])
+        .output()?;
+    if known.status.success() {
+        git(root, ["update-ref", "-d", refname.as_str()])?;
+    }
+    Ok(())
+}
+
+/// How many commits `sha` has that `from` doesn't.
+pub fn commits_between(dir: &Path, from: &str, sha: &str) -> Result<u32> {
+    let range = format!("{from}..{sha}");
+    let count = git(dir, ["rev-list", "--count", range.as_str()])?;
+    Ok(count.trim().parse().unwrap_or(0))
 }
 
 /// Whether `ancestor` is `descendant` or one of its ancestors. A sha the

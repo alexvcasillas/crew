@@ -69,7 +69,7 @@ fn control_command() -> String {
 const PR_CLEANUP: &str = "Clean up a thread when its PR is merged";
 
 /// A form row as the boards draw them: 16 above and below, a rule on top.
-pub(super) fn board_row(row: impl Styled + IntoElement) -> impl IntoElement {
+pub(crate) fn board_row(row: impl Styled + IntoElement) -> impl IntoElement {
     row.py(scale::row(16.)).border_b_0().border_t_1()
 }
 

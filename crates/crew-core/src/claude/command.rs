@@ -23,10 +23,6 @@ pub const HANDOFF_TOOL: &str = "mcp__crew_run__handoff";
 /// The tool a job run reports what it found with.
 pub const REPORT_TOOL: &str = "mcp__crew_run__report";
 
-/// The crew-mcp tools a Claude job run gets: what every run gets, and
-/// `report`.
-const JOB_TOOLS: &str = "handoff,approve,report";
-
 /// Edits an `EditFiles` agent may make without asking when crew-mcp is
 /// wired: only under its working folder. Edits anywhere else ask.
 const EDIT_TOOLS: [&str; 4] = [
@@ -127,6 +123,10 @@ pub struct McpWiring {
     pub crew_home: PathBuf,
     /// A job run, which also gets the `report` tool.
     pub report: bool,
+    /// A run in a review thread, which also gets the draft tools.
+    pub review: bool,
+    /// It may approve drafts too: you let AI approve.
+    pub approve_drafts: bool,
 }
 
 #[derive(Serialize)]
@@ -161,8 +161,12 @@ impl McpWiring {
     /// The `--mcp-config` value: one stdio server named [`MCP_SERVER`].
     pub fn config_json(&self) -> String {
         let mut args = vec!["--run".into(), self.run.to_string()];
-        if self.report {
-            args.extend(["--tools".into(), JOB_TOOLS.into()]);
+        if self.report || self.review {
+            let mut tools = vec!["handoff", "approve"];
+            tools.extend(self.report.then_some("report"));
+            tools.extend(self.review.then_some("review"));
+            tools.extend((self.review && self.approve_drafts).then_some("approve_draft"));
+            args.extend(["--tools".into(), tools.join(",")]);
         }
         let config = McpConfig {
             mcp_servers: McpServers {
@@ -193,6 +197,31 @@ pub struct Teammate {
 const REVIEW_FORMAT: &str =
     "When you review changes, list each finding on its own line as `path:line: comment`.";
 
+/// The pull request a review thread's agent reviews.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reviewing {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    /// The branch it comes from.
+    pub head: String,
+    /// The branch it merges into.
+    pub base: String,
+}
+
+/// The tools crew-mcp serves a review run, as Claude names them.
+pub const REVIEW_TOOLS: [&str; 9] = [
+    "mcp__crew_run__pr_files",
+    "mcp__crew_run__pr_threads",
+    "mcp__crew_run__draft_comment",
+    "mcp__crew_run__draft_reply",
+    "mcp__crew_run__drafts",
+    "mcp__crew_run__edit_draft",
+    "mcp__crew_run__drop_draft",
+    "mcp__crew_run__set_review",
+    "mcp__crew_run__send_review",
+];
+
 /// Where the agent works and with whom. Told to it in the system prompt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrewContext {
@@ -201,6 +230,8 @@ pub struct CrewContext {
     pub team: Vec<Teammate>,
     /// Agents work in the project folder itself, not a worktree.
     pub in_place: bool,
+    /// A review thread: the pull request it reviews.
+    pub review: Option<Reviewing>,
 }
 
 impl CrewContext {
@@ -211,7 +242,7 @@ impl CrewContext {
                 "To bring in another agent, call the {HANDOFF_TOOL} tool with the agent's name and a short brief. Writing @Name in your final reply also works."
             )
         });
-        self.render_with(agent, handoff)
+        self.render_with(agent, handoff, wired)
     }
 
     /// [`CrewContext::render`] for a Codex agent, which sees crew-mcp's
@@ -220,10 +251,12 @@ impl CrewContext {
         let handoff = wired.then(|| {
             "To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.".to_string()
         });
-        self.render_with(agent, handoff)
+        // Codex runs get no draft tools.
+        self.render_with(agent, handoff, false)
     }
 
-    fn render_with(&self, agent: &AgentSpec, handoff: Option<String>) -> String {
+    /// `drafts`: the agent has crew-mcp's draft tools.
+    fn render_with(&self, agent: &AgentSpec, handoff: Option<String>, drafts: bool) -> String {
         let who = if agent.role.trim().is_empty() {
             agent.name.clone()
         } else {
@@ -247,7 +280,20 @@ impl CrewContext {
                 "You are read-only: review and report, don't change files.".into()
             }
         });
-        lines.push(REVIEW_FORMAT.into());
+        match &self.review {
+            Some(r) => {
+                lines.push(format!(
+                    "You are reviewing pull request #{} ({}) by {}, {} → {}. Its code is checked out read-only in your working folder.",
+                    r.number, r.title, r.author, r.head, r.base
+                ));
+                lines.push(if drafts {
+                    "Leave every comment with the draft_comment or draft_reply tool, as a draft the person using Crew reads before it goes: never post to GitHub with gh.".into()
+                } else {
+                    format!("{REVIEW_FORMAT} Never post to GitHub with gh: the person using Crew sends the review.")
+                });
+            }
+            None => lines.push(REVIEW_FORMAT.into()),
+        }
         if !self.team.is_empty() {
             lines.push("Other agents here:".into());
             for mate in &self.team {
@@ -433,6 +479,8 @@ pub fn build_claude(
             .chain(extra.iter().copied())
             .chain([HANDOFF_TOOL])
             .chain(mcp.report.then_some(REPORT_TOOL))
+            .chain(REVIEW_TOOLS.iter().copied().filter(|_| mcp.review))
+            .chain((mcp.review && mcp.approve_drafts).then_some("mcp__crew_run__approve_draft"))
         {
             if !merged.iter().any(|t| t == tool) {
                 merged.push(tool.to_string());
@@ -631,6 +679,8 @@ mod tests {
 
     fn wiring(run: RunId) -> McpWiring {
         McpWiring {
+            review: false,
+            approve_drafts: false,
             crew_mcp_bin: PathBuf::from("/work/bin/crew-mcp"),
             run,
             crew_home: PathBuf::from("/work/crew \"home\""),
@@ -803,6 +853,7 @@ mod tests {
                 },
             ],
             in_place: false,
+            review: None,
         }
     }
 
@@ -812,6 +863,64 @@ mod tests {
             .filter(|w| w[0] == "--append-system-prompt")
             .map(|w| &w[1])
             .collect()
+    }
+
+    #[test]
+    fn a_review_run_gets_the_draft_tools_and_is_told_what_it_reviews() {
+        let agent = agent(PermissionMode::ReadOnly);
+        let wiring = |approve_drafts| McpWiring {
+            crew_mcp_bin: "/bin/crew-mcp".into(),
+            run: RunId::new(),
+            crew_home: "/h".into(),
+            report: false,
+            review: true,
+            approve_drafts,
+        };
+        let context = CrewContext {
+            review: Some(Reviewing {
+                number: 1766,
+                title: "Fix flaky sync".into(),
+                author: "nick".into(),
+                head: "nick/fix-sync".into(),
+                base: "main".into(),
+            }),
+            ..context()
+        };
+        let inv = build_claude(
+            &agent,
+            "go",
+            Path::new("/w"),
+            SessionArg::New(Uuid::new_v4()),
+            Some(wiring(false)),
+            Some(&context),
+            &[],
+        );
+        let joined = inv.args.join(" ");
+        assert!(
+            joined.contains(r#""--tools","handoff,approve,review""#),
+            "{joined}"
+        );
+        assert!(joined.contains("mcp__crew_run__draft_comment"));
+        assert!(!joined.contains("approve_draft"));
+        let system = system_prompt(&inv).into_iter().cloned().collect::<String>();
+        assert!(system.contains(
+            "You are reviewing pull request #1766 (Fix flaky sync) by nick, nick/fix-sync → main."
+        ));
+        assert!(system.contains("never post to GitHub with gh"));
+        let inv = build_claude(
+            &agent,
+            "go",
+            Path::new("/w"),
+            SessionArg::New(Uuid::new_v4()),
+            Some(wiring(true)),
+            Some(&context),
+            &[],
+        );
+        assert!(
+            inv.args
+                .join(" ")
+                .contains(r#""--tools","handoff,approve,review,approve_draft""#)
+        );
     }
 
     #[test]
@@ -849,6 +958,7 @@ mod tests {
             project: "demo".into(),
             team: vec![],
             in_place: false,
+            review: None,
         };
         let inv = build_claude(
             &a,
@@ -975,6 +1085,7 @@ mod tests {
             project: "notes".into(),
             team: vec![],
             in_place: true,
+            review: None,
         };
         let text = ctx.render(&agent(PermissionMode::EditFiles), false);
         assert!(
@@ -990,6 +1101,7 @@ mod tests {
             project: "demo".into(),
             team: vec![],
             in_place: false,
+            review: None,
         };
         assert_eq!(
             ctx.render(&agent(PermissionMode::Auto), false),

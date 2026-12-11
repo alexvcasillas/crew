@@ -227,6 +227,7 @@ pub(crate) fn parse(json: &[u8], now: i64) -> Result<PrDetails, String> {
             .comments
             .into_iter()
             .map(|c| PrComment {
+                id: String::new(),
                 author: who(c.author),
                 body: c.body,
                 at: ms(c.created_at).unwrap_or(0),

@@ -552,11 +552,29 @@ impl Service {
             } => self.open_pr(thread, title, base, repos).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
             Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
+            Request::PrThreads { thread, repo } => self.pr_threads(thread, repo).await,
             Request::PrAct {
                 thread,
                 repo,
                 action,
             } => self.pr_act(thread, repo, action).await,
+            Request::LookUpPr { channel, pr } => self.look_up_pr(channel, pr).await,
+            Request::StartReview {
+                channel,
+                pr,
+                message,
+            } => self.start_review(channel, pr, message).await,
+            Request::UpdateReview { thread } => self.update_review(thread).await,
+            Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
+            req @ (Request::AddDraft { .. }
+            | Request::EditDraft { .. }
+            | Request::DropDraft { .. }
+            | Request::ApproveDraft { .. }
+            | Request::SetReviewVerdict { .. }
+            | Request::ApproveReview { .. }
+            | Request::SetAutoSend { .. }
+            | Request::SendReview { .. }
+            | Request::SetAiApproval { .. }) => self.draft_request(req, None).await,
             Request::Commit {
                 thread,
                 repo,
@@ -714,6 +732,9 @@ impl Service {
                 // An archived thread's runs are no longer undone.
                 if archived {
                     self.forget_thread_snapshots(thread);
+                    // A review's checkout goes with it.
+                    let svc = self.clone();
+                    tokio::spawn(async move { svc.remove_review_checkout(thread, None).await });
                 }
                 Ok(serde_json::Value::Null)
             }
@@ -780,8 +801,24 @@ impl Service {
             Request::CheckPrs => unreachable!("handled in `handle`"),
             Request::OpenPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
-            Request::PrDetails { .. } => unreachable!("handled in `handle`"),
+            Request::PrDetails { .. } | Request::PrThreads { .. } => {
+                unreachable!("handled in `handle`")
+            }
             Request::PrAct { .. } => unreachable!("handled in `handle`"),
+            Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
+            Request::StartReview { .. } => unreachable!("handled in `handle`"),
+            Request::UpdateReview { .. } | Request::ReviewTool { .. } => {
+                unreachable!("handled in `handle`")
+            }
+            Request::AddDraft { .. }
+            | Request::EditDraft { .. }
+            | Request::DropDraft { .. }
+            | Request::ApproveDraft { .. }
+            | Request::SetReviewVerdict { .. }
+            | Request::ApproveReview { .. }
+            | Request::SetAutoSend { .. }
+            | Request::SendReview { .. }
+            | Request::SetAiApproval { .. } => unreachable!("handled in `handle`"),
             Request::SetControl { on } => {
                 let mut db = self.db();
                 db.store.set_control(on).map_err(|e| e.to_string())?;
@@ -1122,7 +1159,7 @@ impl Service {
 
     /// Saves a thread and tells `SubscribeAll` clients.
     /// A `chosen` title is never replaced by a generated one.
-    fn create_thread(
+    pub(crate) fn create_thread(
         &self,
         channel: ChannelId,
         title: &str,
@@ -1563,6 +1600,10 @@ impl Service {
                 },
                 gh: self.gh_status(),
                 control: db.store.control()?,
+                reviews: db.store.thread_reviews()?,
+                drafts: db.store.all_drafts()?,
+                verdicts: db.store.all_verdict_drafts()?,
+                ai_approval: db.store.ai_approval()?,
             }),
             job_history: Box::new(crew_proto::JobHistory {
                 job_runs,
@@ -2006,6 +2047,10 @@ impl Service {
     /// didn't finish. Store errors say no, so `prepare` reports them.
     fn needs_worktree(&self, job: &Job) -> bool {
         let db = self.db();
+        // A review thread needs its checkout, whoever runs.
+        if let Ok(Some(review)) = db.store.thread_review(job.thread) {
+            return !(review.checked_out && review.path.is_dir());
+        }
         let writes = db.store.agents().is_ok_and(|agents| {
             agents.iter().any(|(id, spec)| {
                 *id == job.agent && spec.permission_mode != PermissionMode::ReadOnly
@@ -2184,6 +2229,14 @@ impl Service {
     ) -> Result<(), RunOutcome> {
         let failed =
             |what: &str, e: &dyn std::fmt::Display| RunOutcome::Failed(format!("{what}: {e}"));
+        let review = self.db().store.thread_review(job.thread);
+        if let Ok(Some(_)) = review {
+            return self
+                .check_out_review(job.thread)
+                .await
+                .map(drop)
+                .map_err(|e| failed("Couldn't check the pull request out", &e));
+        }
         let (project, project_slug, thread) = {
             let db = self.db();
             let found = db.store.project_of_thread(job.thread).and_then(|project| {
@@ -2381,7 +2434,9 @@ impl Service {
             .as_ref()
             .is_some_and(|wt| !wt.repos.is_empty())
             .then(|| project.root.clone());
-        let in_place = worktree.is_none() && project.work_mode == WorkMode::InPlace;
+        // A review thread works in its checkout, not the project folder.
+        let reviews = db.store.thread_review(job.thread)?.is_some();
+        let in_place = worktree.is_none() && project.work_mode == WorkMode::InPlace && !reviews;
         let filter = RunFilter {
             status: None,
             thread: Some(job.thread),
@@ -2451,13 +2506,23 @@ impl Service {
         {
             self.add_message(db, job.thread, Author::System, NO_CREW_MCP, Some(job.run))?;
         }
+        let reviewing = db.store.thread_review(job.thread)?;
         let wiring = self.0.crew_mcp.as_ref().map(|(bin, home)| McpWiring {
             crew_mcp_bin: bin.clone(),
             run: job.run,
             crew_home: home.clone(),
             report: job_run,
+            review: reviewing.is_some(),
+            approve_drafts: db.store.ai_approval().unwrap_or(false),
         });
         let context = CrewContext {
+            review: reviewing.map(|r| crew_core::claude::command::Reviewing {
+                number: r.number,
+                title: r.title,
+                author: r.author,
+                head: r.head_ref,
+                base: r.base,
+            }),
             in_place,
             project: project.name.clone(),
             team: db
@@ -2879,7 +2944,7 @@ where
 
 /// The folder name of a project's worktrees: its name as a slug, with
 /// `-2`, `-3`, ... for projects made later under the same slug.
-fn project_slug(projects: &[StoredProject], id: ProjectId) -> String {
+pub(crate) fn project_slug(projects: &[StoredProject], id: ProjectId) -> String {
     let mut taken: Vec<String> = Vec::new();
     for project in projects {
         let slug = slugify(&project.name, &|s| taken.iter().any(|t| t == s));

@@ -829,6 +829,8 @@ mod tests {
             run,
             crew_home: "/work/home".into(),
             report: false,
+            review: false,
+            approve_drafts: false,
         });
         assert_eq!(
             i.args(),
@@ -853,6 +855,8 @@ mod tests {
             run,
             crew_home: "/work/home".into(),
             report: true,
+            review: false,
+            approve_drafts: false,
         });
         let tools =
             format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,report"]"#);

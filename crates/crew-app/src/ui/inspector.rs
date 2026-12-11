@@ -65,6 +65,10 @@ pub(super) struct Inspector {
     /// Uncommitted changes in the open thread's working copy, per repo.
     /// What GitHub said of the threads' pull requests.
     pub(super) pr_details: super::pr_view::PrDetailsCache,
+    /// GitHub's comment threads on each review thread's pull request,
+    /// and when they were asked for.
+    pub(super) pr_threads: HashMap<ThreadId, (i64, Vec<crew_proto::PrThread>)>,
+    pub(super) pr_threads_task: Option<Task<()>>,
     pub(super) diff: Option<ThreadChanges>,
     /// The thread `diff` was read for.
     pub(super) diff_thread: Option<ThreadId>,
@@ -108,6 +112,8 @@ impl Default for Inspector {
             select: None,
             choices: Vec::new(),
             pr_details: Default::default(),
+            pr_threads: HashMap::new(),
+            pr_threads_task: None,
             diff: None,
             diff_thread: None,
             diff_for: None,
@@ -360,6 +366,7 @@ impl Workspace {
 
         self.read_top_files(thread, cx);
         self.sync_pr_tab(thread, cx);
+        self.sync_pr_threads(thread, cx);
 
         // Read on every tab: the Done card and Changes need it to offer a
         // review.
@@ -813,6 +820,8 @@ impl Workspace {
 
     fn render_changes(&self, thread: ThreadId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let can_review = self.can_review(thread);
+        // A review thread's changes are its pull request's.
+        let reviewing = self.state().thread_review(thread).map(|r| r.number);
         let changed = self.thread_changed(thread);
         // All of it committed: nothing is left to review.
         let committed = if changed.committed {
@@ -834,13 +843,16 @@ impl Workspace {
             .child(
                 div()
                     .id("changes-summary")
-                    .aria_label(if n == 0 {
-                        "No changes yet.".to_string()
-                    } else {
-                        format!(
+                    .aria_label(match reviewing {
+                        Some(pr) => format!(
+                            "{n} {} in #{pr} · +{added} −{removed}",
+                            if n == 1 { "file" } else { "files" }
+                        ),
+                        None if n == 0 => "No changes yet.".to_string(),
+                        None => format!(
                             "{n} {} changed · +{added} −{removed}{committed}",
                             if n == 1 { "file" } else { "files" }
-                        )
+                        ),
                     })
                     .flex()
                     .items_center()
@@ -848,19 +860,18 @@ impl Workspace {
                     .px(ui_px(16.))
                     .py(scale::row(10.))
                     .text_size(scale::text(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(color("text-secondary"))
-                            .child(if n == 0 {
-                                "No changes yet.".to_string()
-                            } else {
-                                format!(
-                                    "{n} {} changed{committed}",
-                                    if n == 1 { "file" } else { "files" }
-                                )
-                            }),
-                    )
+                    .child(div().flex_1().text_color(color("text-secondary")).child(
+                        match reviewing {
+                            Some(pr) => {
+                                format!("{n} {} in #{pr}", if n == 1 { "file" } else { "files" })
+                            }
+                            None if n == 0 => "No changes yet.".to_string(),
+                            None => format!(
+                                "{n} {} changed{committed}",
+                                if n == 1 { "file" } else { "files" }
+                            ),
+                        },
+                    ))
                     .when(n > 0, |row| {
                         row.child(
                             div()
@@ -953,7 +964,10 @@ impl Workspace {
                     Button::new("changes-review")
                         .outline()
                         .small()
-                        .label("Review changes")
+                        .label(match reviewing {
+                            Some(pr) => format!("Review #{pr}"),
+                            None => "Review changes".to_string(),
+                        })
                         .disabled(!can_review)
                         .when(!can_review, |b| b.tooltip(NOTHING_TO_REVIEW))
                         .on_click(cx.listener(move |this, _, window, cx| {

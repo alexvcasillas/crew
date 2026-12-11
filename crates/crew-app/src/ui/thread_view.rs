@@ -276,6 +276,9 @@ impl Workspace {
                     .into_any_element()
             }));
         }
+        if let Some(review) = self.state().thread_review(thread) {
+            controls.insert(0, review_chip(review).into_any_element());
+        }
         controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
         controls.push(self.render_activity_toggle(cx).into_any_element());
@@ -843,6 +846,34 @@ fn code_spans(body: &str) -> Vec<Range<usize>> {
         .iter()
         .map(|[open, close]| *open..*close + 1)
         .collect()
+}
+
+/// The header's chip of a review thread: `#1766 ← nick/fix-sync`, purple,
+/// opening the pull request.
+fn review_chip(review: &crew_core::store::ThreadReview) -> impl IntoElement + use<> {
+    let label = format!("#{} ← {}", review.number, review.head_ref);
+    let url = review.url.clone();
+    div()
+        .id("thread-header-review")
+        .flex_none()
+        .px(ui_px(6.))
+        .rounded(ui_px(4.))
+        .border_1()
+        .border_color(color("accent-purple"))
+        .font_family(code_family())
+        .text_size(scale::mono(11.))
+        .text_color(color("accent-purple"))
+        .cursor_pointer()
+        .aria_label(label.clone())
+        .aria_description("reviewing")
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            if url.starts_with("https://") {
+                cx.open_url(&url);
+            }
+        })
+        .child(label)
+        .test_support()
 }
 
 #[cfg(test)]

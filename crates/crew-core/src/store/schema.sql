@@ -157,3 +157,50 @@ CREATE TABLE thread_prs (
     checked_at INTEGER NOT NULL,
     PRIMARY KEY (thread_id, repo)
 );
+
+CREATE TABLE thread_reviews (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id),
+    repo TEXT NOT NULL DEFAULT '',
+    number INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    base TEXT NOT NULL,
+    head_ref TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    latest_sha TEXT,
+    new_commits INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    path TEXT NOT NULL,
+    checked_out INTEGER NOT NULL DEFAULT 1,
+    checked_at INTEGER NOT NULL
+);
+
+-- A review's drafts: comments and replies waiting to go to GitHub, and
+-- the review's verdict and summary.
+CREATE TABLE review_drafts (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id),
+    repo TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    side TEXT NOT NULL,
+    reply_to TEXT,
+    body TEXT NOT NULL,
+    agent TEXT,
+    approved INTEGER NOT NULL DEFAULT 0,
+    changed_by_agent INTEGER NOT NULL DEFAULT 0,
+    head_sha TEXT NOT NULL,
+    outdated INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX review_drafts_thread ON review_drafts(thread_id);
+CREATE TABLE review_verdicts (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id),
+    verdict TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 0,
+    auto_send INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);

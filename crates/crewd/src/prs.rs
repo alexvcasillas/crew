@@ -24,7 +24,7 @@ use crate::service::{Reply, Service, blocking, json, log, now_ms};
 /// How long one `gh` call may take, unless set otherwise.
 const GH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often an open pull request is looked at again.
-const OPEN_EVERY_MS: i64 = 120_000;
+pub(crate) const OPEN_EVERY_MS: i64 = 120_000;
 /// How often a pushed branch without a pull request is looked at again,
 /// and a merged or closed one whose branch moved since.
 const QUIET_EVERY_MS: i64 = 300_000;
@@ -194,6 +194,80 @@ impl Gh {
         crate::pr_details::parse(&out, now_ms()).map_err(GhError::Failed)
     }
 
+    /// The repo at `repo` as GitHub names it, `owner/name`.
+    pub(crate) async fn repo_name(&self, repo: &Path) -> Result<String, GhError> {
+        let args = [
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner",
+            "-q",
+            ".nameWithOwner",
+        ];
+        let out = self.run(Some(repo), &args).await?;
+        Ok(String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// Whether `number` is an issue (not a pull request) in the repo at
+    /// `repo`.
+    pub(crate) async fn is_issue(&self, repo: &Path, number: u64) -> bool {
+        let number = number.to_string();
+        let args = ["issue", "view", number.as_str(), "--json", "number"];
+        self.run(Some(repo), &args).await.is_ok()
+    }
+
+    /// Asks GitHub's GraphQL API `query` with `vars` (each `-F`, so
+    /// numbers stay numbers), from the repo at `repo`.
+    pub(crate) async fn graphql(
+        &self,
+        repo: &Path,
+        query: &str,
+        vars: &[(&str, String)],
+    ) -> Result<serde_json::Value, GhError> {
+        let query = format!("query={query}");
+        let vars: Vec<String> = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let mut args = vec!["api", "graphql", "-f", query.as_str()];
+        for v in &vars {
+            args.extend(["-F", v.as_str()]);
+        }
+        let out = self.run(Some(repo), &args).await?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&out).map_err(|e| GhError::Failed(e.to_string()))?;
+        if let Some(errors) = value.get("errors").and_then(|e| e.as_array())
+            && let Some(first) = errors.first()
+        {
+            let said = first["message"].as_str().unwrap_or("GitHub refused it.");
+            return Err(GhError::Failed(said.to_string()));
+        }
+        Ok(value)
+    }
+
+    /// Asks GitHub's GraphQL API with `body` (`query` and `variables`),
+    /// sent as a file so nested variables keep their shape.
+    pub(crate) async fn graphql_body(
+        &self,
+        repo: &Path,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, GhError> {
+        let file = std::env::temp_dir().join(format!("crew-gh-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&file, body.to_string()).map_err(|e| GhError::Failed(e.to_string()))?;
+        let path = file.to_string_lossy().to_string();
+        let out = self
+            .run(Some(repo), &["api", "graphql", "--input", path.as_str()])
+            .await;
+        let _ = std::fs::remove_file(&file);
+        let out = out?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&out).map_err(|e| GhError::Failed(e.to_string()))?;
+        if let Some(errors) = value.get("errors").and_then(|e| e.as_array())
+            && let Some(first) = errors.first()
+        {
+            let said = first["message"].as_str().unwrap_or("GitHub refused it.");
+            return Err(GhError::Failed(said.to_string()));
+        }
+        Ok(value)
+    }
+
     /// The login of who is signed in.
     pub(crate) async fn viewer(&self) -> Result<String, GhError> {
         let out = self.run(None, &["api", "user", "--jq", ".login"]).await?;
@@ -309,6 +383,8 @@ pub(crate) struct Prs {
     asked: Mutex<HashMap<(ThreadId, String), i64>>,
     /// Who is signed in to `gh`, once asked.
     viewer: OnceLock<String>,
+    /// Review threads whose review is being sent now.
+    pub(crate) sending: Mutex<std::collections::HashSet<ThreadId>>,
 }
 
 impl Default for Prs {
@@ -320,6 +396,7 @@ impl Default for Prs {
             full: AtomicBool::new(false),
             asked: Mutex::new(HashMap::new()),
             viewer: OnceLock::new(),
+            sending: Mutex::default(),
         }
     }
 }
@@ -429,7 +506,7 @@ impl Service {
     }
 
     /// Looks at `gh` again and tells clients if that changed.
-    async fn refresh_gh_status(&self) -> GhStatus {
+    pub(crate) async fn refresh_gh_status(&self) -> GhStatus {
         let status = self.gh().status().await;
         let changed = {
             let mut known = self
@@ -561,6 +638,7 @@ impl Service {
             );
             self.save_pr(&pr, target.known.as_ref());
         }
+        self.check_reviews(all).await;
         self.clean_up_merged(&watched).await;
     }
 
@@ -577,8 +655,40 @@ impl Service {
         json(details)
     }
 
+    /// The comment threads on the lines of the thread's pull request in
+    /// `repo`, page by page.
+    pub(crate) async fn pr_threads(&self, thread: ThreadId, repo: String) -> Reply {
+        let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        let (owner, name) = crate::pr_threads::owner_name(&pr.url)
+            .ok_or_else(|| format!("Can't tell which repo #{} is in.", pr.number))?;
+        let mut threads = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut vars = vec![
+                ("owner", owner.clone()),
+                ("name", name.clone()),
+                ("number", pr.number.to_string()),
+            ];
+            if let Some(after) = &after {
+                vars.push(("after", after.clone()));
+            }
+            let page = self
+                .gh()
+                .graphql(&src, crate::pr_threads::THREADS, &vars)
+                .await
+                .map_err(|e| e.to_string())?;
+            let (mut got, next) = crate::pr_threads::parse_page(&page);
+            threads.append(&mut got);
+            match next {
+                Some(cursor) => after = Some(cursor),
+                None => break,
+            }
+        }
+        json(threads)
+    }
+
     /// Who is signed in to `gh`, asked once. Empty when it can't tell.
-    async fn gh_viewer(&self) -> String {
+    pub(crate) async fn gh_viewer(&self) -> String {
         if let Some(known) = self.pr_state().viewer.get() {
             return known.clone();
         }
@@ -590,15 +700,39 @@ impl Service {
 
     /// The thread's pull request in `repo` and the project's checkout
     /// of that repo, with `gh` ready to be used.
-    async fn pr_for_gh(&self, thread: ThreadId, repo: &str) -> Result<(ThreadPr, PathBuf), String> {
+    pub(crate) async fn pr_for_gh(
+        &self,
+        thread: ThreadId,
+        repo: &str,
+    ) -> Result<(ThreadPr, PathBuf), String> {
         let (pr, root) = {
             let db = self.db();
-            let pr = db
+            let own = db
                 .store
                 .thread_prs()
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .find(|pr| pr.thread == thread && pr.repo == repo)
+                .find(|pr| pr.thread == thread && pr.repo == repo);
+            // Else the one the thread reviews.
+            let reviewed = || -> Option<ThreadPr> {
+                let r = db.store.thread_review(thread).ok()??;
+                (r.repo == repo).then_some(ThreadPr {
+                    thread,
+                    repo: r.repo,
+                    branch: r.head_ref,
+                    number: r.number,
+                    url: r.url,
+                    state: r.state,
+                    base: r.base,
+                    title: r.title,
+                    head_sha: r.head_sha,
+                    seen_open: true,
+                    cleanup: None,
+                    checked_at: r.checked_at,
+                })
+            };
+            let pr = own
+                .or_else(reviewed)
                 .ok_or("This thread has no pull request.")?;
             let project = db
                 .store
@@ -620,6 +754,17 @@ impl Service {
     /// `repo` on GitHub.
     pub(crate) async fn pr_act(&self, thread: ThreadId, repo: String, action: PrAction) -> Reply {
         let (pr, src) = self.pr_for_gh(thread, &repo).await?;
+        // Someone else's pull request: its branch and its draft state
+        // are theirs.
+        let reviewed = matches!(self.db().store.thread_review(thread), Ok(Some(_)));
+        if reviewed
+            && matches!(
+                action,
+                PrAction::UpdateBranch { .. } | PrAction::Ready | PrAction::Draft
+            )
+        {
+            return Err(format!("That's for the author of #{} to do.", pr.number));
+        }
         let number = pr.number.to_string();
         let n = number.as_str();
         let mut calls: Vec<Vec<String>> = Vec::new();
@@ -695,6 +840,8 @@ impl Service {
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        // The thread says what was done on GitHub, so it is plain it went.
+        self.note(thread, &action_note(&action, pr.number));
         // A merge shows, and is cleaned up after, without waiting for
         // the next look.
         if matches!(
@@ -1161,6 +1308,41 @@ impl Service {
             }
         }
         Ok(targets)
+    }
+}
+
+/// What a thread is told once `action` was done to pull request
+/// `number` on GitHub.
+fn action_note(action: &PrAction, number: u64) -> String {
+    let method = |m: &MergeMethod| match m {
+        MergeMethod::Squash => "squash",
+        MergeMethod::Merge => "merge commit",
+        MergeMethod::Rebase => "rebase",
+    };
+    match action {
+        PrAction::Merge {
+            method: m,
+            auto: true,
+            ..
+        } => format!(
+            "You set #{number} to merge on GitHub once it's ready ({}).",
+            method(m)
+        ),
+        PrAction::Merge { method: m, .. } => {
+            format!("You merged #{number} on GitHub ({}).", method(m))
+        }
+        PrAction::UpdateBranch { .. } => format!("You updated #{number}'s branch on GitHub."),
+        PrAction::Ready => format!("You marked #{number} ready for review on GitHub."),
+        PrAction::Draft => format!("You turned #{number} back into a draft on GitHub."),
+        PrAction::Review { verdict, .. } => match verdict {
+            ReviewVerdict::Approve => format!("You approved #{number} on GitHub."),
+            ReviewVerdict::RequestChanges => {
+                format!("You requested changes on #{number} on GitHub.")
+            }
+            ReviewVerdict::Comment => format!("You commented on #{number} on GitHub."),
+        },
+        PrAction::Comment { .. } => format!("You commented on #{number} on GitHub."),
+        PrAction::RerunFailed => format!("You ran #{number}'s failed checks again."),
     }
 }
 

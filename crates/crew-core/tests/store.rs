@@ -421,7 +421,7 @@ fn migrates_v1_db_to_latest_keeping_rows() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -798,7 +798,7 @@ fn migrates_v2_db_to_v3_keeping_agents() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let broken: Vec<String> = migrated
         .prepare("PRAGMA foreign_key_check")
         .unwrap()
@@ -852,7 +852,7 @@ fn migrates_v3_db_to_v4_runs_were_claude_runs() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -885,7 +885,7 @@ fn migrates_v4_db_to_v5_with_runs_by_session() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     assert!(index_names(&migrated).contains(&"runs_by_session".to_string()));
     // Session lookups use it.
     let mut stmt = migrated
@@ -958,7 +958,7 @@ fn migrates_v5_db_to_v6_dropping_the_old_run_limit() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -997,7 +997,7 @@ fn migrates_v6_db_to_v7_keeping_data_and_adding_settings() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1307,7 +1307,7 @@ fn migrates_v7_db_to_v8_keeping_threads_and_channels() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1457,7 +1457,7 @@ fn migrates_v8_db_to_v9_keeping_runs() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1725,7 +1725,7 @@ fn migrates_v9_db_to_v10_as_a_repo_with_its_own_copies() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1800,7 +1800,7 @@ fn migrates_v10_db_to_v11_with_no_pins() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1859,7 +1859,7 @@ fn migrates_v11_db_to_v12_with_runs_of_no_skill() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1913,7 +1913,7 @@ fn migrates_v12_db_to_v13_with_runs_asked_by_no_message() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1979,7 +1979,7 @@ fn migrates_v13_db_to_v14_with_titles_from_the_first_line() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -2394,7 +2394,7 @@ fn v14_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2442,7 +2442,7 @@ fn v15_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2539,7 +2539,7 @@ fn v16_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2566,7 +2566,7 @@ fn v17_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 18);
+    assert_eq!(version, 20);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2649,4 +2649,148 @@ fn auto_cleanup_defaults_on_and_saves() {
     assert!(store.auto_cleanup().unwrap());
     store.set_auto_cleanup(false).unwrap();
     assert!(!store.auto_cleanup().unwrap());
+}
+
+const SCHEMA_V18: &str = include_str!("../src/store/schema_v18.sql");
+
+#[test]
+fn v18_database_migrates_to_v19() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crew.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA_V18).unwrap();
+        conn.pragma_update(None, "user_version", 18).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.thread_reviews().unwrap(), vec![]);
+    drop(store);
+    let migrated = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = migrated
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 20);
+    let fresh_path = dir.path().join("fresh.db");
+    drop(Store::open(&fresh_path).unwrap());
+    let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
+    assert_eq!(index_names(&migrated), index_names(&fresh));
+    assert_eq!(table_shapes(&migrated), table_shapes(&fresh));
+}
+
+fn review(thread: crew_core::ids::ThreadId) -> crew_core::store::ThreadReview {
+    crew_core::store::ThreadReview {
+        thread,
+        repo: String::new(),
+        number: 1766,
+        url: "https://github.com/a/b/pull/1766".into(),
+        title: "Fix flaky sync".into(),
+        author: "nick".into(),
+        base: "main".into(),
+        head_ref: "nick/fix-sync".into(),
+        head_sha: "4f2c9a1".into(),
+        latest_sha: None,
+        new_commits: 0,
+        state: crew_core::store::PrState::Open,
+        path: "/work/.crew/worktrees/demo/review-1766".into(),
+        checked_out: true,
+        checked_at: 10,
+    }
+}
+
+#[test]
+fn a_thread_review_round_trips() {
+    let (store, t) = pr_setup();
+    assert_eq!(store.thread_review(t).unwrap(), None);
+    let mut r = review(t);
+    store.upsert_thread_review(&r).unwrap();
+    assert_eq!(store.thread_review(t).unwrap(), Some(r.clone()));
+    assert_eq!(store.thread_reviews().unwrap(), vec![r.clone()]);
+    r.head_sha = "9b1e0c2".into();
+    r.latest_sha = Some("aaa".into());
+    r.checked_out = false;
+    r.state = crew_core::store::PrState::Merged;
+    store.upsert_thread_review(&r).unwrap();
+    assert_eq!(store.thread_review(t).unwrap(), Some(r));
+    assert_eq!(store.thread_reviews().unwrap().len(), 1);
+}
+
+#[test]
+fn a_review_thread_runs_in_its_checkout() {
+    let (store, t) = pr_setup();
+    assert_eq!(store.thread_cwd(t).unwrap(), Path::new("/work/demo"));
+    store.upsert_thread_review(&review(t)).unwrap();
+    assert_eq!(
+        store.thread_cwd(t).unwrap(),
+        Path::new("/work/.crew/worktrees/demo/review-1766")
+    );
+}
+
+const SCHEMA_V19: &str = include_str!("../src/store/schema_v19.sql");
+
+#[test]
+fn v19_database_migrates_to_v20() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crew.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA_V19).unwrap();
+        conn.pragma_update(None, "user_version", 19).unwrap();
+    }
+    drop(Store::open(&path).unwrap());
+    let migrated = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = migrated
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 20);
+    let fresh_path = dir.path().join("fresh.db");
+    drop(Store::open(&fresh_path).unwrap());
+    let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
+    assert_eq!(index_names(&migrated), index_names(&fresh));
+    assert_eq!(table_shapes(&migrated), table_shapes(&fresh));
+}
+
+#[test]
+fn review_drafts_round_trip() {
+    use crew_core::store::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
+    let store = Store::open_in_memory().unwrap();
+    let (thread, _) = setup_run(&store);
+    let draft = ReviewDraft {
+        id: crew_core::ids::DraftId::new(),
+        thread,
+        repo: String::new(),
+        path: "src/a.rs".into(),
+        line: 12,
+        side: Side::Left,
+        reply_to: Some("T1".into()),
+        body: "Why this?".into(),
+        agent: Some("Sentinel".into()),
+        approved: true,
+        changed_by_agent: true,
+        head_sha: "abc".into(),
+        outdated: false,
+        created_at: 1,
+        updated_at: 2,
+    };
+    store.upsert_draft(&draft).unwrap();
+    assert_eq!(store.drafts(thread).unwrap(), vec![draft.clone()]);
+    assert_eq!(store.draft(draft.id).unwrap(), Some(draft.clone()));
+    let verdict = ReviewVerdictDraft {
+        thread,
+        verdict: ReviewVerdict::RequestChanges,
+        summary: "Two things".into(),
+        approved: false,
+        auto_send: true,
+        updated_at: 3,
+    };
+    store.set_verdict_draft(&verdict).unwrap();
+    assert_eq!(store.verdict_draft(thread).unwrap(), Some(verdict.clone()));
+    assert_eq!(store.all_drafts().unwrap(), vec![draft.clone()]);
+    assert_eq!(store.all_verdict_drafts().unwrap(), vec![verdict]);
+    assert!(!store.ai_approval().unwrap(), "off unless turned on");
+    store.set_ai_approval(true).unwrap();
+    assert!(store.ai_approval().unwrap());
+    store.delete_draft(draft.id).unwrap();
+    assert_eq!(store.drafts(thread).unwrap(), vec![]);
+    store.clear_review_drafts(thread).unwrap();
+    assert_eq!(store.verdict_draft(thread).unwrap(), None);
 }

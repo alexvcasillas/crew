@@ -5,10 +5,12 @@ use crew_core::agent::Runtime;
 use crew_core::ids::ProjectId;
 use crew_core::mention::parse_mentions;
 use crew_core::slug::slugify;
-use crew_proto::{ModelInfo, SkillInfo, SkillRef};
+use crew_proto::{ModelInfo, PrLookup, SkillInfo, SkillRef};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InlineToken, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    InlineToken, Input, InputEvent, InputState, Textarea, TextareaState,
+};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -164,7 +166,38 @@ pub enum ComposerEvent {
     Cancel,
     /// The mention menu's "Add one in Settings." was clicked.
     OpenAgentSettings,
+    /// The pull request field holds this: look it up.
+    LookUpPr(String),
+    /// Start a review of the pull request `pr`, with `message` as your
+    /// first message.
+    StartReview {
+        pr: String,
+        message: String,
+    },
 }
+
+/// What a new thread is: a task, or a review of a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThreadKind {
+    #[default]
+    Task,
+    Review,
+}
+
+/// What is known of the pull request the field names.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Lookup {
+    #[default]
+    Empty,
+    /// Asked about what the field held.
+    Looking(String),
+    Found(Box<PrLookup>),
+    /// Why it can't be reviewed.
+    Refused(String),
+}
+
+/// How long the pull request field waits after a key before asking.
+const LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// An open mention menu.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,6 +264,18 @@ pub struct Composer {
     /// mention menu knows if it fits above.
     pub(super) top: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     _input_events: Subscription,
+    /// A task, or a review of a pull request.
+    kind: ThreadKind,
+    /// The pull request a review is of: a link or `#number`.
+    pr_field: Entity<InputState>,
+    _pr_events: Subscription,
+    lookup: Lookup,
+    /// Waits a moment after the last key, then asks.
+    lookup_wait: Option<Task<()>>,
+    /// The agent a review's first message names.
+    review_agent: Option<String>,
+    /// Start was asked for while the lookup ran: it starts once found.
+    start_when_found: bool,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -251,7 +296,20 @@ impl Composer {
             } => this.enter(window, cx),
             _ => {}
         });
+        let pr_field = cx.new(|cx| InputState::new(window, cx).placeholder("Link or #number"));
+        let pr_events = cx.subscribe(&pr_field, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.pr_changed(cx),
+            InputEvent::PressEnter { .. } => this.start_review(cx),
+            _ => {}
+        });
         Self {
+            kind: ThreadKind::Task,
+            pr_field,
+            _pr_events: pr_events,
+            lookup: Lookup::Empty,
+            lookup_wait: None,
+            review_agent: None,
+            start_when_found: false,
             input,
             agents: Vec::new(),
             project: String::new(),
@@ -602,6 +660,9 @@ impl Composer {
         if self.busy {
             return;
         }
+        if self.reviewing() {
+            return self.start_review(cx);
+        }
         let outgoing = match self.runs_with(cx) {
             None if text.is_empty() => return,
             None => Outgoing {
@@ -792,8 +853,223 @@ impl Composer {
         cx.notify();
     }
 
+    /// Whether this is a new thread set to review a pull request.
+    fn reviewing(&self) -> bool {
+        self.kind == ThreadKind::Review && self.mode != ComposerMode::Reply
+    }
+
+    /// Switches a new thread between a task and a review. A review's
+    /// message starts out naming the agent who reviews.
+    pub fn set_kind(&mut self, kind: ThreadKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == kind {
+            return;
+        }
+        self.kind = kind;
+        if kind == ThreadKind::Review && self.text(cx).trim().is_empty() {
+            let text = match &self.review_agent {
+                Some(agent) => format!("@{agent} review this PR"),
+                None => String::new(),
+            };
+            self.set_text(&text, window, cx);
+            let field = self.pr_field.clone();
+            field.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The agent a review's first message names.
+    pub fn set_review_agent(&mut self, agent: Option<String>) {
+        self.review_agent = agent;
+    }
+
+    /// The pull request field changed: ask about it once typing stops.
+    fn pr_changed(&mut self, cx: &mut Context<Self>) {
+        let named = self.pr_field.read(cx).value().trim().to_string();
+        self.start_when_found = false;
+        if named.is_empty() {
+            self.lookup = Lookup::Empty;
+            self.lookup_wait = None;
+        } else {
+            self.lookup = Lookup::Looking(named.clone());
+            self.lookup_wait = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOOKUP_DELAY).await;
+                this.update(cx, |_, cx| cx.emit(ComposerEvent::LookUpPr(named)))
+                    .ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    /// What crewd said of `named`, unless the field holds something else
+    /// by now.
+    pub fn set_lookup(
+        &mut self,
+        named: &str,
+        found: Result<PrLookup, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pr_field.read(cx).value().trim() != named {
+            return;
+        }
+        self.lookup = match found {
+            Ok(found) => Lookup::Found(Box::new(found)),
+            Err(why) => Lookup::Refused(why),
+        };
+        if std::mem::take(&mut self.start_when_found) {
+            self.start_review(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether Start would start now.
+    pub fn can_start(&self, cx: &App) -> bool {
+        if self.busy {
+            return false;
+        }
+        if self.reviewing() {
+            return matches!(self.lookup, Lookup::Found(_));
+        }
+        !self.text(cx).trim().is_empty() || self.skill.is_some()
+    }
+
+    fn start_review(&mut self, cx: &mut Context<Self>) {
+        if !self.reviewing() || self.busy {
+            return;
+        }
+        // Still looking it up: it starts as soon as it is found.
+        if matches!(self.lookup, Lookup::Looking(_)) {
+            self.start_when_found = true;
+            cx.notify();
+            return;
+        }
+        if !self.can_start(cx) {
+            return;
+        }
+        let pr = self.pr_field.read(cx).value().trim().to_string();
+        let message = self.text(cx).trim().to_string();
+        cx.emit(ComposerEvent::StartReview { pr, message });
+    }
+
+    /// Back to a task, the pull request field emptied. The message is
+    /// left as it is.
+    pub fn forget_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind == ThreadKind::Task && self.lookup == Lookup::Empty {
+            return;
+        }
+        self.kind = ThreadKind::Task;
+        self.lookup = Lookup::Empty;
+        self.lookup_wait = None;
+        self.pr_field
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Empties the review part, back to a task, once a review started.
+    pub fn reset_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind = ThreadKind::Task;
+        self.lookup = Lookup::Empty;
+        self.lookup_wait = None;
+        self.start_when_found = false;
+        self.pr_field
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.set_text("", window, cx);
+        cx.notify();
+    }
+
+    /// "Task | Review PR".
+    fn render_kind_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let kinds: Vec<AnyElement> = [
+            (ThreadKind::Task, "task", "Task"),
+            (ThreadKind::Review, "review", "Review PR"),
+        ]
+        .into_iter()
+        .map(|(kind, key, label)| {
+            super::settings::segment(format!("new-thread-kind-{key}"), label, self.kind == kind)
+                .flex_none()
+                .h(scale::row(22.))
+                .text_size(scale::text(12.))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_kind(kind, window, cx)))
+                .test_support()
+                .into_any_element()
+        })
+        .collect();
+        super::settings::segmented(kinds).into_any_element()
+    }
+
+    /// The pull request field and what is known of what it names.
+    fn render_review_field(&self) -> AnyElement {
+        let (text, token) = match &self.lookup {
+            Lookup::Empty => (None, "text-tertiary"),
+            Lookup::Looking(named) => (Some(format!("Looking up {named}…")), "text-tertiary"),
+            Lookup::Found(pr) => (Some(lookup_line(pr)), "text-secondary"),
+            Lookup::Refused(why) if why.starts_with("GitLab") => (Some(why.clone()), "warning"),
+            Lookup::Refused(why) => (Some(why.clone()), "danger"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(scale::row(6.))
+            .px(ui_px(12.))
+            .pt(scale::row(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(scale::text(12.))
+                            .text_color(color("text-secondary"))
+                            .child("Pull request"),
+                    )
+                    .child(
+                        div()
+                            .id("review-pr-field")
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Input::new(&self.pr_field)
+                                    .aria_label("Pull request")
+                                    .h(scale::row(28.))
+                                    .text_size(scale::text(13.)),
+                            )
+                            .test_support(),
+                    ),
+            )
+            .children(text.map(|text| {
+                let looking = matches!(self.lookup, Lookup::Looking(_));
+                div()
+                    .id("review-pr-card")
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .px(ui_px(10.))
+                    .py(scale::row(6.))
+                    .rounded(ui_px(6.))
+                    .border_1()
+                    .border_color(color("border-100"))
+                    .text_size(scale::text(12.))
+                    .text_color(color(token))
+                    .aria_label(text.clone())
+                    .when(looking, |card| {
+                        card.child(super::common::spinner(
+                            "review-pr-spinner",
+                            12.,
+                            "text-tertiary",
+                        ))
+                    })
+                    .child(div().min_w_0().child(text))
+                    .test_support()
+            }))
+            .into_any_element()
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.mode == ComposerMode::NewThread {
+            self.kind = ThreadKind::Task;
+            self.lookup = Lookup::Empty;
+            self.lookup_wait = None;
             cx.emit(ComposerEvent::Cancel);
         } else {
             cx.propagate();
@@ -887,6 +1163,15 @@ impl Render for Composer {
             (None, _) => COMPOSER_CONTEXT,
         };
         let new_thread = self.mode == ComposerMode::NewThread;
+        let empty = self.mode == ComposerMode::Empty;
+        let review_field = self.reviewing().then(|| self.render_review_field());
+        let empty_switch = empty.then(|| {
+            div()
+                .flex()
+                .px(ui_px(12.))
+                .pt(scale::row(10.))
+                .child(self.render_kind_switch(cx))
+        });
         // A skill adds its chip, the note when the mention is on the
         // other runtime, and the "Runs with" row: in place of a reply's
         // footer, above a new thread's.
@@ -945,6 +1230,8 @@ impl Render for Composer {
                 .size_full()
             })
             .when(new_thread, |c| c.child(self.render_with(cx)))
+            .children(empty_switch)
+            .children(review_field)
             .child(
                 div()
                     .id("composer-input")
@@ -1055,8 +1342,8 @@ impl Composer {
             )
     }
 
-    /// "New thread · With" and the agents the text mentions.
-    fn render_with(&self, cx: &App) -> impl IntoElement {
+    /// "Task | Review PR · With" and the agents the text mentions.
+    fn render_with(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let text = self.text(cx);
         let agents = mentioned(&self.agents, &text);
         let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
@@ -1077,7 +1364,7 @@ impl Composer {
             .pt(scale::row(10.))
             .min_h(scale::row(36.))
             .aria_label(label)
-            .child(quiet("New thread"))
+            .child(self.render_kind_switch(cx))
             .child(div().text_color(color("border-200")).child("·"))
             .child(quiet("With"))
             .children(agents.into_iter().map(|agent| {
@@ -1116,7 +1403,12 @@ impl Composer {
     }
 
     /// The branch line, Cancel and Start thread.
-    fn render_new_thread_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_new_thread_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.reviewing() {
+            return self
+                .render_review_footer("new-thread-start", cx)
+                .into_any_element();
+        }
         let branch = branch_preview(&self.text(cx));
         let line = format!(
             "Starts in a new worktree on branch {branch} off {}",
@@ -1175,10 +1467,81 @@ impl Composer {
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
             )
+            .into_any_element()
     }
 
     /// Where the first thread starts, and Start thread.
-    fn render_empty_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A review's footer: what starting does, Cancel, and Start review
+    /// as `id`.
+    fn render_review_footer(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let what = match &self.lookup {
+            Lookup::Found(pr) => format!("#{}", pr.number),
+            _ => "the pull request".to_string(),
+        };
+        let line = format!(
+            "Checks out {what} read-only in a new worktree. Nothing is posted to GitHub without you."
+        );
+        let can = self.can_start(cx);
+        // Waiting for the lookup to start, or starting: it says so.
+        let starting = self.busy || self.start_when_found;
+        div()
+            .flex()
+            .items_center()
+            .gap(ui_px(4.))
+            .px(ui_px(8.))
+            .pt(scale::row(6.))
+            .pb(scale::row(8.))
+            .border_t_1()
+            .border_color(color("border-100"))
+            .child(self.render_at_slash(cx))
+            .child(
+                div()
+                    .id("new-review-line")
+                    .flex_1()
+                    .min_w_0()
+                    .ml(ui_px(6.))
+                    .truncate()
+                    .text_size(scale::text(12.))
+                    .text_color(color("text-tertiary"))
+                    .aria_label(line.clone())
+                    .child(line)
+                    .test_support(),
+            )
+            .when(self.mode == ComposerMode::NewThread, |row| {
+                row.child(
+                    Button::new("new-thread-cancel")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .child(keys("esc"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_review(window, cx);
+                            cx.emit(ComposerEvent::Cancel);
+                        })),
+                )
+            })
+            .child(
+                Button::new(id)
+                    .primary()
+                    .small()
+                    .label(if starting {
+                        "Starting review…"
+                    } else {
+                        "Start review"
+                    })
+                    .loading(starting)
+                    .when(!starting, |b| b.child(keys("↵")))
+                    .disabled(!can && !starting)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_review(cx))),
+            )
+    }
+
+    fn render_empty_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.reviewing() {
+            return self
+                .render_review_footer("empty-start", cx)
+                .into_any_element();
+        }
         let line = format!("Starts in a new worktree off {}", self.base);
         div()
             .flex()
@@ -1220,6 +1583,7 @@ impl Composer {
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
             )
+            .into_any_element()
     }
 }
 
@@ -1230,6 +1594,32 @@ fn keys(text: &'static str) -> impl IntoElement {
         .text_size(scale::mono(11.))
         .opacity(0.6)
         .child(text)
+}
+
+/// A found pull request in a line: `#7 Fix the login · by nick · open ·
+/// nick/fix-sync → main · 1 file +3 −1 · checks 3 passed`.
+pub fn lookup_line(pr: &PrLookup) -> String {
+    let state = if pr.draft { "draft" } else { pr.state.as_str() };
+    let files = if pr.changed_files == 1 {
+        "file"
+    } else {
+        "files"
+    };
+    let mut line = format!(
+        "#{} {} · by {} · {state} · {} → {} · {} {files} +{} −{}",
+        pr.number,
+        pr.title,
+        pr.author,
+        pr.head_ref,
+        pr.base,
+        pr.changed_files,
+        pr.additions,
+        pr.deletions
+    );
+    if !pr.checks.is_empty() {
+        line.push_str(&format!(" · checks {}", pr.checks));
+    }
+    line
 }
 
 #[cfg(test)]
