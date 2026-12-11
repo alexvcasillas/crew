@@ -514,6 +514,18 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
     assert!(has(cx, window, "agent-page"), "back on the profile");
     click(cx, window, "agent-limits-change");
     assert!(editing(cx));
+
+    go(cx, window, &ws, Place::Thread(w.thread));
+    go(cx, window, &ws, Place::Agent(forge));
+    wait_until(cx, "the profile", |cx| has(cx, window, "agent-page"));
+    click(cx, window, "title-agent");
+    assert!(ws.read_with(cx, |ws, _| ws.page_agent() == Some(forge)));
+    click(cx, window, "title-agents");
+    assert!(ws.read_with(cx, |ws, _| {
+        ws.settings
+            .as_ref()
+            .is_some_and(|s| s.page == super::settings::Page::Agents)
+    }));
 }
 
 #[gpui_kit::test]

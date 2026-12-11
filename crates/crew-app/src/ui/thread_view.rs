@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{
-    clock, elapsed, generating_title, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
+    clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
     runtime_badge_for, runtime_chip, thread_title_text, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
@@ -210,25 +210,24 @@ impl Workspace {
                                         .child(tag),
                                 ),
                                 None => row.child(
-                                    div()
-                                        .id("thread-channel")
-                                        .min_w_0()
-                                        .truncate()
+                                    link("thread-channel")
                                         .pt(label_drop)
                                         .text_size(scale::text(12.))
                                         .line_height(header_line)
                                         .text_color(color("text-tertiary"))
-                                        .cursor_pointer()
                                         .hover(|s| {
                                             s.text_color(color("text-secondary")).underline()
                                         })
-                                        .role(Role::Link)
-                                        .aria_label(format!("Thread in #{channel_name}"))
-                                        .child(format!("Thread in #{channel_name}"))
+                                        .accessibility_label(format!("Thread in #{channel_name}"))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(format!("Thread in #{channel_name}")),
+                                        )
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_place(Place::Channel(channel_id), window, cx);
-                                        }))
-                                        .test_support(),
+                                        })),
                                 ),
                             }),
                     )

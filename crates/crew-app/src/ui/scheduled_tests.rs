@@ -364,6 +364,11 @@ fn page_lists_jobs_with_repeats_last_and_next(cx: &mut TestAppContext) {
     );
     assert!(summary_line(4, prs.next_due, now).starts_with("4 jobs on · next run "));
     assert_eq!(label(cx, window, "title-scheduled".into()), "Scheduled");
+    click(cx, window, "title-scheduled");
+    assert!(
+        has(cx, window, "scheduled"),
+        "the crumb keeps you on Scheduled"
+    );
     assert!(has(cx, window, "scheduled-new"), "New job");
 
     let p = prs.id;

@@ -249,6 +249,56 @@ fn the_breadcrumb_and_thread_header_lead_back(cx: &mut TestAppContext) {
     });
 }
 
+fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .is_some_and(|e| format!("{e:?}").contains("focused: Some(true)"))
+    })
+    .unwrap()
+}
+
+fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    for _ in 0..100 {
+        if focused(cx, window, id) {
+            return;
+        }
+        press(cx, window, "tab");
+    }
+    panic!("Tab never reaches {id}");
+}
+
+#[gpui_kit::test]
+fn the_ways_back_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    let in_channel = |cx: &mut TestAppContext| {
+        has(cx, window, "channel-view") && ws.read_with(cx, |ws, _| ws.open_thread_id().is_none())
+    };
+
+    for (id, key) in [
+        ("title-channel", "enter"),
+        ("thread-channel", "space"),
+        ("thread-back", "enter"),
+    ] {
+        reopen(cx, window, &ws, w.thread);
+        tab_to(cx, window, id);
+        press(cx, window, key);
+        wait_until(cx, &format!("the channel, from {id}"), in_channel);
+    }
+
+    reopen(cx, window, &ws, w.thread);
+    tab_to(cx, window, "title-project");
+    press(cx, window, "space");
+    wait_until(cx, "the project page", |cx| {
+        ws.read_with(cx, |ws, _| ws.page_project() == Some(w.project))
+    });
+}
+
 #[gpui_kit::test]
 fn posting_a_mention_runs_the_agent_and_shows_its_reply(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();

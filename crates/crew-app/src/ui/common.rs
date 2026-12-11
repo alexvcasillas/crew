@@ -11,6 +11,30 @@ use crate::model::ThreadStatus;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
+/// How far a link's focus ring reaches past it. A clipping parent leaves this much room.
+pub const RING: f32 = 2.;
+
+/// Text that opens something. Tab reaches it; Enter and Space press it.
+/// The caller sets its hover, which can only be set once.
+pub fn link(id: impl Into<ElementId>) -> base::Button {
+    base::Button::new(id)
+        .role(Role::Link)
+        .justify_start()
+        .min_w_0()
+        .line_height(scale::relative_line())
+        .rounded(ui_px(3.))
+        .cursor_pointer()
+        .focus_visible(|s| {
+            s.shadow(vec![BoxShadow {
+                color: color("accent-blue"),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: ui_px(RING),
+                inset: false,
+            }])
+        })
+}
+
 /// Unix ms, like crewd's timestamps.
 pub fn now_ms() -> i64 {
     SystemTime::now()

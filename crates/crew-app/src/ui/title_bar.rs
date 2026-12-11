@@ -5,7 +5,7 @@ use gpui_kit::*;
 
 use std::path::{Path, PathBuf};
 
-use super::common::{chip, dot};
+use super::common::{RING, chip, dot, link};
 use super::settings::Page;
 use super::workspace::{Place, Workspace};
 use crate::app;
@@ -86,6 +86,8 @@ impl Workspace {
                             .gap(ui_px(8.))
                             .min_w_0()
                             .overflow_hidden()
+                            .py(ui_px(RING))
+                            .pr(ui_px(RING))
                             .children(self.render_breadcrumb(cx)),
                     ),
             )
@@ -178,24 +180,25 @@ impl Workspace {
                 .child("/")
                 .into_any_element()
         };
+        let named = |id: &'static str, text: String| {
+            link(id)
+                .font_weight(weight(FontWeight::MEDIUM))
+                .hover(|s| s.underline())
+                .accessibility_label(text.clone())
+                .child(div().min_w_0().truncate().child(text))
+        };
         let crumb = |id: &'static str, text: String, place: Place, cx: &mut Context<Self>| {
-            link(div().id(id).min_w_0().truncate())
-                .aria_label(text.clone())
-                .child(text)
+            named(id, text)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.open_place(place, window, cx)),
                 )
-                .test_support()
                 .into_any_element()
         };
         if self.scheduled.is_some() {
             return vec![
                 slash(),
-                link(div().id("title-scheduled").min_w_0().truncate())
-                    .aria_label("Scheduled")
-                    .child("Scheduled")
+                named("title-scheduled", "Scheduled".into())
                     .on_click(cx.listener(|this, _, window, cx| this.show_scheduled(window, cx)))
-                    .test_support()
                     .into_any_element(),
             ];
         }
@@ -213,13 +216,10 @@ impl Workspace {
         if let Some(agent) = self.page_agent().filter(|a| state.agent(*a).is_some()) {
             return vec![
                 slash(),
-                link(div().id("title-agents").min_w_0().truncate())
-                    .aria_label("Agents")
-                    .child("Agents")
+                named("title-agents", "Agents".into())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(Page::Agents, window, cx);
                     }))
-                    .test_support()
                     .into_any_element(),
                 slash(),
                 crumb(
@@ -256,13 +256,14 @@ impl Workspace {
                 cx,
             ),
             slash(),
-            link(div().id("title-channel"))
-                .flex()
-                .min_w_0()
+            link("title-channel")
+                .hover(|s| s.underline())
+                .items_stretch()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .gap(ui_px(2.))
-                .aria_label(format!("#{}", channel.name))
+                .font_weight(weight(FontWeight::MEDIUM))
+                .accessibility_label(format!("#{}", channel.name))
                 .child(
                     div()
                         .font_family(code_family())
@@ -274,7 +275,6 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_place(Place::Channel(channel_id), window, cx);
                 }))
-                .test_support()
                 .into_any_element(),
             // When even the cut path doesn't fit, its start is clipped.
             chip(div().flex_none().child(path))
@@ -291,14 +291,6 @@ impl Workspace {
                 .into_any_element(),
         ]
     }
-}
-
-fn link(crumb: Stateful<Div>) -> Stateful<Div> {
-    crumb
-        .font_weight(weight(FontWeight::MEDIUM))
-        .cursor_pointer()
-        .hover(|s| s.underline())
-        .role(Role::Link)
 }
 
 /// Keeps whole trailing folders where it can: `…/demo/repo`.
