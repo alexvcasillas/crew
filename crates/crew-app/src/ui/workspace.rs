@@ -138,6 +138,8 @@ pub struct Workspace {
     requests: HashMap<u64, Task<()>>,
     /// Threads whose Clean up is on its way to crewd.
     pub(super) cleaning: HashSet<ThreadId>,
+    /// AI control tried to let AI approve, and was refused.
+    pub(super) ai_approval_refused: bool,
     /// The socket the window is seen and driven through, while AI
     /// control is on.
     #[cfg(any(feature = "ui-control", test))]
@@ -388,6 +390,7 @@ impl Workspace {
             ticker: None,
             requests: HashMap::new(),
             cleaning: HashSet::new(),
+            ai_approval_refused: false,
             pr_acting: HashSet::new(),
             #[cfg(any(feature = "ui-control", test))]
             ui_control: None,

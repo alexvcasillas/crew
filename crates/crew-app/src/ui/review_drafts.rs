@@ -29,6 +29,9 @@ thread_local! {
 /// What the window says when AI control tries to approve.
 const ONLY_YOU_APPROVE: &str = "Only you can approve, in Crew.";
 
+/// What Settings says when AI control tries to let AI approve.
+const ONLY_YOU_LET_AI: &str = "Only you can let AI approve, in Crew.";
+
 /// What the Reviews switch says.
 pub(super) const AI_APPROVAL: &str = "Let AI approve review drafts";
 
@@ -665,6 +668,13 @@ impl Workspace {
                             .aria_label(AI_APPROVAL)
                             .aria_description(if on { "on" } else { "off" })
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                // Letting AI approve is never AI control's call.
+                                if !on && DRIVEN.with(Cell::get) {
+                                    this.ai_approval_refused = true;
+                                    cx.notify();
+                                    return;
+                                }
+                                this.ai_approval_refused = false;
                                 let answer =
                                     this.client.request(Request::SetAiApproval { on: !on });
                                 cx.spawn(async move |_, _| {
@@ -677,6 +687,17 @@ impl Workspace {
                             .test_support(),
                     ),
                 )
+                .when(self.ai_approval_refused, |col| {
+                    col.child(
+                        div()
+                            .id("settings-ai-approval-refused")
+                            .text_size(scale::text(12.))
+                            .text_color(color("danger"))
+                            .aria_label(ONLY_YOU_LET_AI)
+                            .child(ONLY_YOU_LET_AI)
+                            .test_support(),
+                    )
+                })
                 .when(on, |col| {
                     let text =
                         "Reviews can now reach GitHub in your name without you seeing them first.";

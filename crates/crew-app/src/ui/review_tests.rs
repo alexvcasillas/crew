@@ -757,6 +757,21 @@ fn the_ai_approval_switch(cx: &mut TestAppContext) {
         Some("off")
     );
     assert!(!has(cx, window, "settings-ai-approval-warning"));
+    // AI control can't turn it on for itself.
+    super::review_drafts::DRIVEN.with(|d| d.set(true));
+    click(cx, window, "settings-ai-approval");
+    super::review_drafts::DRIVEN.with(|d| d.set(false));
+    for _ in 0..20 {
+        cx.run_until_parked();
+    }
+    assert!(
+        !ws.read_with(cx, |ws, _| ws.state().ai_approval),
+        "AI control turned it on"
+    );
+    assert_eq!(
+        label_of(cx, window, "settings-ai-approval-refused").as_deref(),
+        Some("Only you can let AI approve, in Crew.")
+    );
     click(cx, window, "settings-ai-approval");
     wait_until(cx, "on", |cx| {
         ws.read_with(cx, |ws, _| ws.state().ai_approval)
