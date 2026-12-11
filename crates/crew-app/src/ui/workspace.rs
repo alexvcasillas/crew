@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use gpui_kit::*;
 
 use super::approval_card::BriefEditor;
 use super::channel_view::ChannelView;
-use super::common::runtime_chip;
+use super::common::{RollMemory, now_ms, rolling_text, runtime_chip};
 use super::composer::{Composer, ComposerEvent, ComposerMode};
 use super::diff_view::{Review, SavedMessage};
 use super::first_launch::FirstLaunch;
@@ -99,6 +100,7 @@ pub struct Workspace {
     pub(super) setting_pending: Option<(String, Option<String>)>,
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
     ticker: Option<Task<()>>,
+    rolled: RefCell<RollMemory>,
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
     pub(super) ai_approval_refused: bool,
@@ -190,6 +192,12 @@ pub(super) enum Place {
 pub(super) type EditorSelect = SelectState<Vec<SharedString>>;
 
 impl Workspace {
+    pub(super) fn rolling(&self, id: impl Into<SharedString>, cur: &str) -> Stateful<Div> {
+        let id = id.into();
+        let prev = self.rolled.borrow_mut().from(&id, cur, now_ms());
+        rolling_text(id, &prev, cur)
+    }
+
     pub fn new(conn: ConnectionConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_global_in::<Appearance>(window, |this, window, cx| {
             this.remeasure_lists();
@@ -289,6 +297,7 @@ impl Workspace {
             setting_pending: hooks.setting,
             job_form_pending: hooks.job_form,
             ticker: None,
+            rolled: RefCell::default(),
             requests: HashMap::new(),
             cleaning: HashSet::new(),
             ai_approval_refused: false,
@@ -800,12 +809,6 @@ impl Workspace {
             }
         });
 
-        let running_ticks = self.running.is_some()
-            && self
-                .state
-                .running()
-                .iter()
-                .any(|r| r.status == RunStatus::Working);
         // An agent writing in the open thread's folder from another thread
         // shows its time in the Working copy.
         let folder_ticks = self.nav.thread.is_some_and(|t| {
@@ -815,17 +818,9 @@ impl Workspace {
                     .thread_project(t)
                     .is_some_and(|p| !super::folder::writers(&self.state, p).is_empty())
         });
-        // The threads sidebar shows how long each working thread works.
-        let threads_ticks = super::sidebar::threads::sidebar_mode(cx)
-            == crate::prefs::SidebarMode::Threads
-            && !self.state.working_runs().is_empty();
-        if working.is_empty()
-            && !running_ticks
-            && !folder_ticks
-            && !threads_ticks
-            && !self.channel_ticks()
-            && !self.scheduled_ticks()
-        {
+        // Both sidebars show how long runs have worked.
+        let sidebar_ticks = !self.state.working_runs().is_empty();
+        if working.is_empty() && !folder_ticks && !sidebar_ticks && !self.scheduled_ticks() {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {

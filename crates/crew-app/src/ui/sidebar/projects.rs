@@ -9,7 +9,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::common::{now_ms, provider_icon, with_font_probe};
+use super::super::common::{now_ms, provider_icon, spinner, with_font_probe};
 use super::super::palette::highlighted;
 use super::super::workspace::{Place, Workspace};
 use super::sidebar_row;
@@ -368,16 +368,24 @@ impl Workspace {
                             .aria_label(live)
                             .when(card.needs_you > 0, |el| {
                                 el.child(live_count(
-                                    super::threads::ALERT_SVG,
+                                    Icon::default()
+                                        .data(super::threads::ALERT_SVG)
+                                        .size(ui_px(11.))
+                                        .into_any_element(),
                                     "warning",
-                                    card.needs_you,
+                                    card.needs_you.to_string().into_any_element(),
                                 ))
                             })
                             .when(card.working > 0, |el| {
+                                let n = card.working.to_string();
                                 el.child(live_count(
-                                    super::threads::ARC_SVG,
+                                    spinner(format!("project-spinner-{id}"), 11., "accent-blue")
+                                        .into_any_element(),
                                     "accent-blue",
-                                    card.working,
+                                    self.rolling(format!("project-working-count-{id}"), &n)
+                                        .aria_label(n)
+                                        .test_support()
+                                        .into_any_element(),
                                 ))
                             })
                             .test_support()
@@ -457,14 +465,17 @@ impl Workspace {
                     .children(card.branch.clone().map(|b| {
                         div()
                             .id(SharedString::from(format!("project-branch-{id}")))
-                            .flex_none()
+                            .min_w_0()
+                            .truncate()
                             .font_family(code_family())
                             .text_size(scale::mono(11.))
                             .aria_label(b.clone())
                             .child(b)
                             .test_support()
                     }))
-                    .when(card.branch.is_some(), |l| l.child("·"))
+                    .when(card.branch.is_some(), |l| {
+                        l.child(div().flex_none().child("·"))
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("project-counts-{id}")))
@@ -698,14 +709,14 @@ pub(crate) fn card_counts(channels: usize, threads: usize, terminals: usize) -> 
     text
 }
 
-fn live_count(svg: &'static [u8], token: &str, n: usize) -> impl IntoElement {
+fn live_count(mark: AnyElement, token: &str, n: AnyElement) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .gap(ui_px(3.))
         .text_color(color(token))
-        .child(Icon::default().data(svg).size(ui_px(11.)))
-        .child(n.to_string())
+        .child(mark)
+        .child(n)
 }
 
 #[cfg(test)]
