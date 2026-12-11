@@ -195,6 +195,15 @@ fn centre(el: &ElementSnapshot) -> Point<Pixels> {
 }
 
 /// Does `cmd` in the app's first window.
+/// Marks what the window does as a person's again, when dropped.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        crate::ui::review_drafts::DRIVEN.with(|d| d.set(false));
+    }
+}
+
 fn handle(cmd: &Value, cx: &mut App) -> Result<Value, String> {
     let window = cx
         .windows()
@@ -204,6 +213,9 @@ fn handle(cmd: &Value, cx: &mut App) -> Result<Value, String> {
     let cmd = cmd.clone();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
+        // What follows is AI control's, not a person's.
+        crate::ui::review_drafts::DRIVEN.with(|d| d.set(true));
+        let _person_again = Restore;
         let done = match cmd["do"].as_str().unwrap_or("") {
             "snapshot" => {
                 let contains = cmd["contains"].as_str().map(str::to_lowercase);

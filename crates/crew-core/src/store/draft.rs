@@ -62,7 +62,7 @@ pub struct ReviewDraft {
 }
 
 /// A review's verdict and summary, and whether it goes by itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewVerdictDraft {
     pub thread: ThreadId,
     pub verdict: ReviewVerdict,

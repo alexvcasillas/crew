@@ -228,6 +228,18 @@ pub fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Ele
     cx.run_until_parked();
 }
 
+/// Moves the pointer over an element, as a hand would before clicking
+/// what only shows on hover.
+pub fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 /// Clicks each element in turn, redrawing between clicks but taking in
 /// nothing from crewd, as a quick hand would before any answer is back.
 pub fn click_quickly(cx: &mut TestAppContext, window: AnyWindowHandle, ids: &[ElementId]) {

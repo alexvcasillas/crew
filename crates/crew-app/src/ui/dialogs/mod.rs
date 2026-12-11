@@ -110,6 +110,16 @@ pub(super) enum DialogKind {
         /// You opened it: GitHub takes a comment only.
         own: bool,
     },
+    /// Sending your review of someone else's pull request.
+    SendReview {
+        thread: ThreadId,
+        number: u64,
+        /// The approved drafts that go.
+        approved: usize,
+        /// The drafts that stay in Crew.
+        left: usize,
+        verdict: crew_proto::ReviewVerdict,
+    },
     /// Cleaning up would lose work: what, to confirm.
     CleanUp {
         thread: ThreadId,
@@ -127,6 +137,40 @@ pub(super) enum DialogKind {
 }
 
 impl Workspace {
+    /// Asks before sending `thread`'s approved review to GitHub.
+    pub(super) fn open_send_review(
+        &mut self,
+        thread: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state();
+        let Some(number) = state.thread_review(thread).map(|r| r.number) else {
+            return;
+        };
+        let drafts = state.drafts(thread);
+        let approved = drafts
+            .iter()
+            .filter(|d| d.approved && !d.changed_by_agent)
+            .count();
+        let left = drafts.len() - approved;
+        let verdict = state
+            .verdict_draft(thread)
+            .map(|v| v.verdict)
+            .unwrap_or_default();
+        self.show_dialog(
+            DialogKind::SendReview {
+                thread,
+                number,
+                approved,
+                left,
+                verdict,
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Shows `kind`, in place of any dialog open.
     fn show_dialog(&mut self, kind: DialogKind, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = Some(OpenDialog {
@@ -192,6 +236,35 @@ impl Workspace {
             DialogKind::RenameProject { name, .. } => self.rename_project_body(name),
             DialogKind::RemoveProject { project } => self.remove_project_body(*project),
             DialogKind::CleanUp { blocked, .. } => clean_up::body(blocked),
+            DialogKind::SendReview {
+                number,
+                approved,
+                left,
+                verdict,
+                ..
+            } => {
+                let says = match verdict {
+                    crew_proto::ReviewVerdict::Approve => "approves",
+                    crew_proto::ReviewVerdict::RequestChanges => "requests changes",
+                    crew_proto::ReviewVerdict::Comment => "comments",
+                };
+                let comments = match approved {
+                    1 => "1 comment".to_string(),
+                    n => format!("{n} comments"),
+                };
+                let mut text = format!(
+                    "It goes to GitHub in your name as one review that {says}, with {comments}."
+                );
+                if *left > 0 {
+                    text.push_str(&format!(" {left} not approved stay in Crew."));
+                }
+                heading(
+                    "send-review-dialog",
+                    format!("Send your review of #{number}?"),
+                    Some(text.clone().into_any_element()),
+                    format!("Send your review of #{number}? {text}"),
+                )
+            }
             DialogKind::MergePr {
                 number,
                 method,
@@ -224,6 +297,7 @@ impl Workspace {
             DialogKind::RenameProject { .. } => ("Rename".to_string(), false),
             DialogKind::RemoveProject { .. } => ("Remove".to_string(), true),
             DialogKind::CleanUp { .. } => ("Remove anyway".to_string(), true),
+            DialogKind::SendReview { .. } => ("Send review".to_string(), false),
             DialogKind::MergePr { method, auto, .. } => {
                 (pr_actions::merge_label(*method, *auto).to_string(), false)
             }
@@ -240,6 +314,7 @@ impl Workspace {
             _ if !busy => confirm,
             DialogKind::OpenPr { .. } => "Opening PR…".to_string(),
             DialogKind::CleanUp { .. } => "Removing…".to_string(),
+            DialogKind::SendReview { .. } => "Sending…".to_string(),
             DialogKind::MergePr { auto: false, .. } => "Merging…".to_string(),
             DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
             DialogKind::AddProject(_) => "Adding…".to_string(),
@@ -421,6 +496,7 @@ impl Workspace {
                 thread: *thread,
                 force: true,
             }),
+            DialogKind::SendReview { thread, .. } => Ok(Request::SendReview { thread: *thread }),
             DialogKind::MergePr {
                 thread,
                 repo,

@@ -7,7 +7,7 @@ use crew_proto::Request;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::pr_tests::{Setup, git, setup};
-use super::test_ui::{click, description_of, has, label_of, wait_until};
+use super::test_ui::{click, description_of, has, hover, label_of, type_text, wait_until};
 use super::thread_tests::open_thread;
 use super::workspace::Workspace;
 
@@ -526,5 +526,242 @@ fn the_pr_tab_lists_files_and_threads(cx: &mut TestAppContext) {
     click(cx, window, ("pr-file", 0usize));
     wait_until(cx, "the diff", |cx| {
         has(cx, window, ("review-file", 0usize))
+    });
+}
+
+/// Opens the review of pull request 7 in its thread, with `sync.txt`
+/// changed, and waits for the diff.
+fn reviewing_7(
+    cx: &mut TestAppContext,
+    threads: bool,
+) -> (Setup, AnyWindowHandle, Entity<Workspace>, ThreadId) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    nick_pr(&s, 7, "sync.txt");
+    if threads {
+        nick_threads(&s);
+    }
+    let thread = start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-changes");
+    wait_until(cx, "the files", |cx| {
+        has(cx, window, ("change-file", 0usize))
+    });
+    click(cx, window, "changes-review");
+    wait_until(cx, "the diff", |cx| {
+        has(cx, window, ("review-file", 0usize))
+    });
+    (s, window, ws, thread)
+}
+
+/// The row of the diff line whose new number is `line`.
+fn line_row(cx: &mut TestAppContext, ws: &Entity<Workspace>, line: u32) -> usize {
+    ws.read_with(cx, |ws, _| ws.review_line_row(line))
+        .expect("the line is drawn")
+}
+
+/// Drafts `text` on new line `line` through the "+" and the editor.
+fn draft_on(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    line: u32,
+    text: &str,
+) {
+    let row = line_row(cx, ws, line);
+    hover(cx, window, ("diff-row", row));
+    click(cx, window, ("review-line-add", row));
+    wait_until(cx, "the editor", |cx| has(cx, window, "draft-editor"));
+    type_text(cx, window, text);
+    click(cx, window, "draft-editor-save");
+}
+
+fn drafts(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    thread: ThreadId,
+) -> Vec<crew_core::store::ReviewDraft> {
+    ws.read_with(cx, |ws, _| ws.state().drafts(thread).to_vec())
+}
+
+#[gpui_kit::test]
+fn a_comment_is_drafted_on_a_line(cx: &mut TestAppContext) {
+    let (_s, window, ws, thread) = reviewing_7(cx, false);
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
+    let all = drafts(cx, &ws, thread);
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        (all[0].path.as_str(), all[0].line, all[0].body.as_str()),
+        ("sync.txt", 1, "Why this?")
+    );
+    assert_eq!(
+        label_of(cx, window, ("draft", 0usize)).as_deref(),
+        Some("You · sync.txt:1 · draft")
+    );
+    let pinned = ws.read_with(cx, |ws, _| ws.pinned_comments());
+    assert!(
+        pinned
+            .iter()
+            .any(|p| p.1 == Some(1) && p.2 == "You · sync.txt:1 · draft"),
+        "{pinned:?}"
+    );
+    assert!(!has(cx, window, "draft-editor"), "the editor closes");
+}
+
+#[gpui_kit::test]
+fn drafts_are_approved_edited_and_dropped(cx: &mut TestAppContext) {
+    let (_s, window, ws, thread) = reviewing_7(cx, false);
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
+    click(cx, window, ("draft-approve", 0usize));
+    wait_until(cx, "approved", |cx| drafts(cx, &ws, thread)[0].approved);
+    assert_eq!(
+        label_of(cx, window, "review-send").as_deref(),
+        Some("Send review · 1 approved")
+    );
+    // Editing takes the approval back.
+    click(cx, window, ("draft-edit", 0usize));
+    wait_until(cx, "the editor", |cx| has(cx, window, "draft-editor"));
+    type_text(cx, window, " Really?");
+    click(cx, window, "draft-editor-save");
+    wait_until(cx, "edited", |cx| {
+        drafts(cx, &ws, thread)[0].body == "Why this? Really?"
+    });
+    assert!(!drafts(cx, &ws, thread)[0].approved);
+    click(cx, window, ("draft-drop", 0usize));
+    wait_until(cx, "dropped", |cx| drafts(cx, &ws, thread).is_empty());
+    assert!(!has(cx, window, ("draft", 0usize)));
+}
+
+#[gpui_kit::test]
+fn a_reply_is_drafted_on_a_github_thread(cx: &mut TestAppContext) {
+    let (_s, window, ws, thread) = reviewing_7(cx, true);
+    wait_until(cx, "nick's thread", |cx| {
+        has(cx, window, ("pr-thread", 0usize))
+    });
+    click(cx, window, ("pr-thread-reply", 0usize));
+    wait_until(cx, "the editor", |cx| has(cx, window, "draft-editor"));
+    type_text(cx, window, "Yes, it was.");
+    click(cx, window, "draft-editor-save");
+    wait_until(cx, "the reply", |cx| drafts(cx, &ws, thread).len() == 1);
+    assert_eq!(drafts(cx, &ws, thread)[0].reply_to.as_deref(), Some("T1"));
+    wait_until(cx, "its card", |cx| has(cx, window, ("draft", 0usize)));
+    assert_eq!(
+        label_of(cx, window, ("draft", 0usize)).as_deref(),
+        Some("You · reply to nick · draft")
+    );
+}
+
+#[gpui_kit::test]
+fn send_review_sends_what_was_approved(cx: &mut TestAppContext) {
+    let (s, window, ws, thread) = reviewing_7(cx, false);
+    click(cx, window, "review-send");
+    assert!(
+        !has(cx, window, "send-review-dialog"),
+        "nothing approved yet"
+    );
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
+    click(cx, window, ("draft-approve", 0usize));
+    wait_until(cx, "approved", |cx| drafts(cx, &ws, thread)[0].approved);
+    click(cx, window, "review-send");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "send-review-dialog"));
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "sent", |cx| drafts(cx, &ws, thread).is_empty());
+    let calls = std::fs::read_to_string(s.tmp.path().join("state/calls")).unwrap_or_default();
+    assert!(calls.contains("addPullRequestReview"), "{calls}");
+    assert!(calls.contains("Why this?"), "{calls}");
+    assert!(calls.contains("submitPullRequestReview"), "{calls}");
+}
+
+#[gpui_kit::test]
+fn your_own_pr_offers_a_comment_only(cx: &mut TestAppContext) {
+    let s = setup();
+    std::fs::write(s.tmp.path().join("state/viewer"), "nick").unwrap();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    nick_pr(&s, 7, "sync.txt");
+    start_review(cx, window, &ws, &s, 7);
+    click(cx, window, "inspector-tab-changes");
+    wait_until(cx, "the files", |cx| {
+        has(cx, window, ("change-file", 0usize))
+    });
+    click(cx, window, "changes-review");
+    wait_until(cx, "the verdict", |cx| {
+        has(cx, window, ("review-verdict", 0usize))
+    });
+    wait_until(cx, "known to be yours", |cx| {
+        has(cx, window, "review-own-pr")
+    });
+    assert!(!has(cx, window, ("review-verdict", 1usize)));
+    assert!(!has(cx, window, ("review-verdict", 2usize)));
+}
+
+#[gpui_kit::test]
+fn an_agents_draft_shows_on_its_line(cx: &mut TestAppContext) {
+    let (s, window, ws, thread) = reviewing_7(cx, false);
+    let agent = "Sentinel";
+    let _: crew_core::ids::AgentId = s.w.ask(Request::CreateAgent {
+        spec: super::thread_tests::agent(agent, "reviews"),
+    });
+    let _: crew_core::ids::MessageId = s.w.ask(Request::PostMessage {
+        thread,
+        body: format!("@{} review this", agent),
+        skill: None,
+        model_override: None,
+    });
+    let mut run = None;
+    wait_until(cx, "a run", |cx| {
+        run = ws.read_with(cx, |ws, _| {
+            ws.state().thread_runs(thread).first().map(|r| r.id)
+        });
+        run.is_some()
+    });
+    let run = run.unwrap();
+    let _: serde_json::Value = s.w.ask(Request::ReviewTool {
+        run,
+        tool: "draft_comment".into(),
+        args: serde_json::json!({"path": "sync.txt", "line": 1, "body": "Flaky?"}),
+    });
+    wait_until(cx, "its card", |cx| has(cx, window, ("draft", 0usize)));
+    let label = label_of(cx, window, ("draft", 0usize)).unwrap();
+    assert!(label.ends_with(" · sync.txt:1 · draft"), "{label}");
+    assert!(!label.starts_with("You"), "{label}");
+}
+
+#[gpui_kit::test]
+fn the_ai_approval_switch(cx: &mut TestAppContext) {
+    let (_s, window, ws, thread) = reviewing_7(cx, false);
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
+    // Through AI control's window tools, approving is refused.
+    super::review_drafts::DRIVEN.with(|d| d.set(true));
+    click(cx, window, ("draft-approve", 0usize));
+    super::review_drafts::DRIVEN.with(|d| d.set(false));
+    wait_until(cx, "refused", |cx| {
+        label_of(cx, window, "review-draft-error").as_deref()
+            == Some("Only you can approve, in Crew.")
+    });
+    assert!(!drafts(cx, &ws, thread)[0].approved);
+    // The setting lets it.
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_settings(super::settings::Page::General, window, cx)
+        });
+    })
+    .unwrap();
+    wait_until(cx, "the switch", |cx| {
+        has(cx, window, "settings-ai-approval")
+    });
+    assert_eq!(
+        description_of(cx, window, "settings-ai-approval").as_deref(),
+        Some("off")
+    );
+    assert!(!has(cx, window, "settings-ai-approval-warning"));
+    click(cx, window, "settings-ai-approval");
+    wait_until(cx, "on", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().ai_approval)
+    });
+    wait_until(cx, "the warning", |cx| {
+        has(cx, window, "settings-ai-approval-warning")
     });
 }

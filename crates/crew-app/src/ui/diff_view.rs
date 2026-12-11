@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crew_core::ids::{AgentId, ThreadId};
-use crew_core::store::{Author, PrState, ThreadPr, ThreadWorktree};
+use crew_core::store::{Author, PrState, ReviewDraft, ThreadPr, ThreadWorktree};
 use crew_proto::{GhStatus, OutsideFile, Request, ThreadChanges};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -69,7 +69,7 @@ pub const LARGE_FILE_LINES: usize = 2000;
 const SUBJECT_MAX: usize = 72;
 /// The most body lines a drafted commit message keeps.
 const BODY_MAX_LINES: usize = 20;
-const GUTTER: f32 = 44.;
+pub(super) const GUTTER: f32 = 44.;
 const LINE_HEIGHT: f32 = 20.;
 const NOTHING_TO_REVIEW: &str = "No changes to review.";
 const OUTSIDE_TITLE: &str = "Comments outside the diff";
@@ -118,6 +118,20 @@ enum Row {
     Comment(usize),
     /// A comment thread on GitHub, by its index in the review's threads.
     Thread(usize),
+    /// A draft of your review, by its index in the review's drafts.
+    Draft(usize),
+    /// The editor of a new or changed draft.
+    Editor,
+}
+
+/// Where the draft editor is open: under a line of the new code, or
+/// under a GitHub thread to reply; and the draft it changes, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DraftSpot {
+    pub(super) path: String,
+    pub(super) line: u32,
+    pub(super) reply_to: Option<String>,
+    pub(super) editing: Option<crew_core::ids::DraftId>,
 }
 
 /// The open review of a thread's changes.
@@ -128,7 +142,7 @@ pub(super) struct Review {
     /// Parsed from the last diff read. The one source of file counts.
     files: Vec<FileDiff>,
     /// Lines side by side, as chosen with Unified / Split.
-    split: bool,
+    pub(super) split: bool,
     rows: Vec<Row>,
     /// Each file's header row.
     file_rows: Vec<usize>,
@@ -138,7 +152,17 @@ pub(super) struct Review {
     /// Findings from the reviewers' latest replies.
     comments: Vec<Comment>,
     /// GitHub's comment threads, for a review thread's pull request.
-    threads: Vec<crew_proto::PrThread>,
+    pub(super) threads: Vec<crew_proto::PrThread>,
+    /// Your review's drafts, as crewd last said.
+    pub(super) drafts: Vec<ReviewDraft>,
+    /// Where the draft editor is open.
+    pub(super) spot: Option<DraftSpot>,
+    /// The draft editor's text.
+    pub(super) draft_input: Entity<TextareaState>,
+    /// The review's summary.
+    pub(super) summary: Entity<TextareaState>,
+    /// Why the last change to a draft was refused.
+    pub(super) draft_error: Option<String>,
     /// The latest reviewer and how many comments its reply left.
     left: Option<(String, usize)>,
     message: Entity<TextareaState>,
@@ -245,7 +269,7 @@ fn diff_rows(
     split: bool,
     hidden: &HashSet<usize>,
 ) -> (Vec<Row>, Vec<usize>) {
-    diff_rows_with(files, shown, comments, &[], split, hidden)
+    diff_rows_with(files, shown, comments, Extras::default(), split, hidden)
 }
 
 /// Where GitHub's threads go: as comments on the new code's lines. A
@@ -270,25 +294,119 @@ fn thread_spots(threads: &[crew_proto::PrThread]) -> Vec<Comment> {
         .collect()
 }
 
-/// [`diff_rows`] with GitHub's comment threads too.
+/// What a review thread adds to the diff: GitHub's threads, your
+/// drafts and the open editor.
+#[derive(Default, Clone, Copy)]
+struct Extras<'a> {
+    threads: &'a [crew_proto::PrThread],
+    drafts: &'a [ReviewDraft],
+    editor: Option<&'a DraftSpot>,
+}
+
+/// [`diff_rows`] with GitHub's comment threads, drafts and the editor.
 fn diff_rows_with(
     files: &[FileDiff],
     shown: &HashSet<String>,
     comments: &[Comment],
-    threads: &[crew_proto::PrThread],
+    extras: Extras,
     split: bool,
     hidden: &HashSet<usize>,
 ) -> (Vec<Row>, Vec<usize>) {
+    let Extras {
+        threads,
+        drafts,
+        editor,
+    } = extras;
     // A file the filter leaves out has no rows: its start is where it
     // would be.
     let drawn = |f: usize| !hidden.contains(&f) && lines_drawn(&files[f], shown);
     let placement = place(files, drawn, comments);
     let on_github = place(files, drawn, &thread_spots(threads));
+    // A draft being edited shows as the editor, in its place.
+    let editing = editor.and_then(|e| e.editing);
+    let line_drafts: Vec<usize> = (0..drafts.len())
+        .filter(|&d| drafts[d].reply_to.is_none() && Some(drafts[d].id) != editing)
+        .collect();
+    let spot = |path: &str, line: u32| Comment {
+        agent: String::new(),
+        path: path.to_string(),
+        line,
+        body: String::new(),
+    };
+    let on_drafts = place(
+        files,
+        drawn,
+        &line_drafts
+            .iter()
+            .map(|&d| {
+                let draft = &drafts[d];
+                let line = if draft.side == crew_proto::Side::Right {
+                    draft.line
+                } else {
+                    0
+                };
+                spot(&draft.path, line)
+            })
+            .collect::<Vec<_>>(),
+    );
+    let new_comment = editor.filter(|e| e.reply_to.is_none());
+    let on_editor = place(
+        files,
+        drawn,
+        &new_comment
+            .map(|e| vec![spot(&e.path, e.line)])
+            .unwrap_or_default(),
+    );
+    // A reply goes after its thread, wherever that is.
+    let thread_of = |id: &str| threads.iter().position(|t| t.id == id);
+    let lost_reply = |d: usize| {
+        drafts[d]
+            .reply_to
+            .as_deref()
+            .is_some_and(|id| thread_of(id).is_none())
+            && Some(drafts[d].id) != editing
+    };
+    let after_thread = |rows: &mut Vec<Row>, t: usize| {
+        rows.push(Row::Thread(t));
+        let id = threads[t].id.as_str();
+        rows.extend(
+            (0..drafts.len())
+                .filter(|&d| {
+                    drafts[d].reply_to.as_deref() == Some(id) && Some(drafts[d].id) != editing
+                })
+                .map(Row::Draft),
+        );
+        if editor.is_some_and(|e| e.reply_to.as_deref() == Some(id)) {
+            rows.push(Row::Editor);
+        }
+    };
+    let editor_lost = editor.is_some_and(|e| match &e.reply_to {
+        Some(id) => thread_of(id).is_none(),
+        None => !on_editor.outside.is_empty(),
+    });
     let mut rows = Vec::new();
-    if !placement.outside.is_empty() || !on_github.outside.is_empty() {
+    let lost: Vec<usize> = (0..drafts.len()).filter(|&d| lost_reply(d)).collect();
+    if !placement.outside.is_empty()
+        || !on_github.outside.is_empty()
+        || !on_drafts.outside.is_empty()
+        || !lost.is_empty()
+        || editor_lost
+    {
         rows.push(Row::OutsideTitle);
         rows.extend(placement.outside.iter().map(|&c| Row::Comment(c)));
-        rows.extend(on_github.outside.iter().map(|&t| Row::Thread(t)));
+        for &t in &on_github.outside {
+            after_thread(&mut rows, t);
+        }
+        rows.extend(
+            on_drafts
+                .outside
+                .iter()
+                .map(|&i| Row::Draft(line_drafts[i])),
+        );
+        rows.extend(lost.iter().map(|&d| Row::Draft(d)));
+        if editor_lost {
+            rows.push(Row::Editor);
+        }
     }
     let mut starts = Vec::new();
     for (f, file) in files.iter().enumerate() {
@@ -306,10 +424,18 @@ fn diff_rows_with(
                 rows.push(Row::Hunk(f, h));
                 let under = |rows: &mut Vec<Row>, l: usize| {
                     if let Some(under) = on_github.under.get(&(f, h, l)) {
-                        rows.extend(under.iter().map(|&t| Row::Thread(t)));
+                        for &t in under {
+                            after_thread(rows, t);
+                        }
                     }
                     if let Some(under) = placement.under.get(&(f, h, l)) {
                         rows.extend(under.iter().map(|&c| Row::Comment(c)));
+                    }
+                    if let Some(under) = on_drafts.under.get(&(f, h, l)) {
+                        rows.extend(under.iter().map(|&i| Row::Draft(line_drafts[i])));
+                    }
+                    if on_editor.under.contains_key(&(f, h, l)) {
+                        rows.push(Row::Editor);
                     }
                 };
                 if split {
@@ -365,12 +491,18 @@ impl Anchor {
 /// it, as the cards are not part of the diff.
 fn anchor_at(rows: &[Row], files: &[FileDiff], ix: usize) -> Option<Anchor> {
     let mut ix = ix.min(rows.len().checked_sub(1)?);
-    while matches!(rows[ix], Row::Comment(_) | Row::Thread(_)) && ix > 0 {
+    while matches!(
+        rows[ix],
+        Row::Comment(_) | Row::Thread(_) | Row::Draft(_) | Row::Editor
+    ) && ix > 0
+    {
         ix -= 1;
     }
     let path = |f: usize| files.get(f).map(|f| f.path.clone());
     match rows[ix] {
-        Row::OutsideTitle | Row::Comment(_) | Row::Thread(_) => Some(Anchor::Outside),
+        Row::OutsideTitle | Row::Comment(_) | Row::Thread(_) | Row::Draft(_) | Row::Editor => {
+            Some(Anchor::Outside)
+        }
         Row::File(f) => path(f).map(Anchor::File),
         Row::Hunk(f, h) => path(f).map(|p| Anchor::Hunk(p, h)),
         Row::Line(f, h, l) => path(f).map(|p| Anchor::Line(p, h, l)),
@@ -479,6 +611,20 @@ impl Workspace {
             outside_git: Vec::new(),
             messages: Vec::new(),
         });
+        let summary = self
+            .state()
+            .verdict_draft(thread)
+            .map(|v| v.summary.clone())
+            .unwrap_or_default();
+        // Whether it is your own pull request is in its details.
+        if let Some(pr) = self.state().thread_review(thread).cloned()
+            && !self
+                .inspector
+                .pr_details
+                .contains_key(&(thread, pr.repo.clone()))
+        {
+            self.load_pr_details(thread, pr.repo, cx);
+        }
         self.review = Some(Review {
             thread,
             loaded: false,
@@ -495,6 +641,20 @@ impl Workspace {
                 .get(&thread)
                 .map(|(_, t)| t.clone())
                 .unwrap_or_default(),
+            drafts: self.state().drafts(thread).to_vec(),
+            spot: None,
+            draft_input: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(3)
+                    .placeholder("Leave a comment")
+            }),
+            summary: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(4)
+                    .placeholder("What you think of it as a whole")
+                    .default_value(summary)
+            }),
+            draft_error: None,
             left: None,
             message,
             draft,
@@ -651,6 +811,14 @@ impl Workspace {
         let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
             return;
         };
+        let drafts = self.state().drafts(thread).to_vec();
+        if let Some(review) = self.review.as_mut()
+            && review.drafts != drafts
+        {
+            review.drafts = drafts;
+            rebuild_rows(review);
+            cx.notify();
+        }
         let state = self.state();
         let key = (
             state.events(thread).len(),
@@ -717,6 +885,37 @@ impl Workspace {
         }
     }
 
+    /// Draws the review's rows again, after the drafts or editor moved.
+    pub(super) fn rebuild_review_rows(&mut self, cx: &mut Context<Self>) {
+        if let Some(review) = self.review.as_mut() {
+            rebuild_rows(review);
+        }
+        cx.notify();
+    }
+
+    /// Scrolls the review to draft `d`'s card.
+    pub(super) fn reveal_draft(&mut self, d: usize, cx: &mut Context<Self>) {
+        if let Some(review) = &self.review
+            && let Some(ix) = review.rows.iter().position(|r| *r == Row::Draft(d))
+        {
+            review.list.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: ui_px(0.),
+            });
+            cx.notify();
+        }
+    }
+
+    /// The row of the diff line whose new number is `line`.
+    #[cfg(test)]
+    pub(super) fn review_line_row(&self, line: u32) -> Option<usize> {
+        let review = self.review.as_ref()?;
+        review.rows.iter().position(|row| match *row {
+            Row::Line(f, h, l) => review.files[f].hunks[h].lines[l].new == Some(line),
+            _ => false,
+        })
+    }
+
     /// Each comment pinned under a line: the file, the line's new
     /// number and the card's header.
     #[cfg(test)]
@@ -748,6 +947,14 @@ impl Workspace {
                         pinned.push((path, line, thread_header(&review.threads[t])));
                     }
                 }
+                Row::Draft(d) => {
+                    if let Some((path, line)) = under.clone() {
+                        let header =
+                            super::review_drafts::draft_header(&review.drafts[d], &review.threads);
+                        pinned.push((path, line, header));
+                    }
+                }
+                Row::Editor => {}
                 _ => under = None,
             }
         }
@@ -1505,8 +1712,19 @@ impl Workspace {
                         .text_color(color("text-gutter"))
                         .children(n.map(|n| n.to_string()))
                 };
+                // In a review thread, a line of the new code takes a comment.
+                let commentable = self
+                    .state()
+                    .thread_review(review.thread)
+                    .is_some()
+                    .then_some(line.new)
+                    .flatten()
+                    .filter(|_| line.kind != LineKind::NoNewline);
+                let path = review.files[f].path.clone();
                 div()
                     .id(("diff-row", ix))
+                    .group("diff-line")
+                    .relative()
                     .w_full()
                     .flex()
                     .h(scale::mono_line(LINE_HEIGHT))
@@ -1519,6 +1737,31 @@ impl Workspace {
                     .aria_label(label)
                     .child(gutter(line.old))
                     .child(gutter(line.new))
+                    .when_some(commentable, |row, new| {
+                        row.child(
+                            div()
+                                .id(("review-line-add", ix))
+                                .absolute()
+                                .left(scale::mono(GUTTER * 2. - 10.))
+                                .size(scale::mono(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(ui_px(4.))
+                                .bg(color("accent-purple"))
+                                .text_color(color("on-primary"))
+                                .cursor_pointer()
+                                .opacity(0.)
+                                .group_hover("diff-line", |s| s.opacity(1.))
+                                .aria_label(format!("Comment on line {new}"))
+                                .child("+")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.start_draft(path.clone(), new, window, cx);
+                                }))
+                                .test_support(),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -1589,6 +1832,8 @@ impl Workspace {
                 .child(OUTSIDE_TITLE)
                 .test_support()
                 .into_any_element(),
+            Row::Draft(d) => self.render_draft_row(ix, d, cx),
+            Row::Editor => self.render_draft_editor(ix, cx),
             Row::Thread(t) => {
                 let thread = &review.threads[t];
                 let header = thread_header(thread);
@@ -1603,6 +1848,11 @@ impl Workspace {
                     .map(|c| (c.author.clone(), c.body.clone()))
                     .collect();
                 let quiet = thread.outdated || thread.resolved;
+                let can_reply = !thread.id.is_empty()
+                    && review
+                        .spot
+                        .as_ref()
+                        .is_none_or(|s| s.reply_to.as_deref() != Some(thread.id.as_str()));
                 div()
                     .id(("diff-row", ix))
                     .w_full()
@@ -1657,6 +1907,19 @@ impl Workspace {
                                     .child(render_doc(&doc, &[], &format!("pr-thread-{t}-r{r}")))
                                     .test_support()
                             }))
+                            .when(can_reply, |card| {
+                                card.child(
+                                    div().mt(scale::row(4.)).child(
+                                        Button::new(("pr-thread-reply", t))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Reply")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.start_reply(t, window, cx);
+                                            })),
+                                    ),
+                                )
+                            })
                             .test_support(),
                     )
                     .test_support()
@@ -2419,18 +2682,9 @@ impl Workspace {
         if review.folder.is_some() {
             return self.render_folder_next(cx);
         }
-        if let Some(pr) = self.state().thread_review(review.thread) {
+        if self.state().thread_review(review.thread).is_some() {
             // Someone else's code: nothing to commit, discard or open.
-            let text = format!("Reviewing #{} · read-only", pr.number);
-            return div()
-                .id("review-reviewing")
-                .p(ui_px(16.))
-                .text_size(scale::text(12.))
-                .text_color(color("text-secondary"))
-                .aria_label(text.clone())
-                .child(text)
-                .test_support()
-                .into_any_element();
+            return self.render_your_review(review.thread, cx);
         }
         let state = self.state();
         let thread = state.thread(review.thread);
@@ -2704,7 +2958,7 @@ fn row_file(row: Row) -> Option<usize> {
         | Row::Pair(f, _, _, _)
         | Row::Note(f)
         | Row::Folded(f) => Some(f),
-        Row::OutsideTitle | Row::Comment(_) | Row::Thread(_) => None,
+        Row::OutsideTitle | Row::Comment(_) | Row::Thread(_) | Row::Draft(_) | Row::Editor => None,
     }
 }
 
@@ -2899,7 +3153,7 @@ fn keep_scroll(review: &Review) -> Kept {
     let top = review.list.logical_scroll_top();
     let on_card = matches!(
         review.rows.get(top.item_ix),
-        Some(Row::Comment(_) | Row::Thread(_))
+        Some(Row::Comment(_) | Row::Thread(_) | Row::Draft(_) | Row::Editor)
     );
     Kept {
         anchor: anchor_at(&review.rows, &review.files, top.item_ix),
@@ -2924,7 +3178,11 @@ fn rebuild_rows_from(review: &mut Review, kept: Kept) {
         &review.files,
         &review.shown,
         &review.comments,
-        &review.threads,
+        Extras {
+            threads: &review.threads,
+            drafts: &review.drafts,
+            editor: review.spot.as_ref(),
+        },
         review.split,
         &review.hidden,
     );

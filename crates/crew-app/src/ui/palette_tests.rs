@@ -456,9 +456,11 @@ fn a_long_section_shows_five_then_all(cx: &mut TestAppContext) {
         .filter(|(_, sub)| sub == "demo")
         .count();
     assert_eq!(channels, 6);
+    // The channels show whole, with no Show all of their own.
     assert!(
         !rows(cx, window)
             .iter()
+            .take(channels + 1)
             .any(|(l, _)| l.starts_with("Show all"))
     );
 
@@ -790,10 +792,10 @@ fn typing_lists_commands_then_settings(cx: &mut TestAppContext) {
 
     // Places come first.
     press(cx, window, "cmd-a backspace");
-    search(cx, window, "gen", "Settings · 8");
+    search(cx, window, "gen", "Settings · 9");
     assert_eq!(
         section_titles(cx, window),
-        ["Channels · 1", "Settings · 8", "Actions"]
+        ["Channels · 1", "Settings · 9", "Actions"]
     );
     assert_eq!(
         rows(cx, window)[..2],
