@@ -9,12 +9,18 @@ struct World {
     _d: Daemon,
     c: Client,
     scripts: TempDir,
+    root: PathBuf,
     thread: ThreadId,
-    wt: ThreadWorktree,
+    wt: Option<ThreadWorktree>,
 }
 
 impl World {
     async fn start() -> World {
+        Self::start_with(None, |_| {}).await
+    }
+
+    /// `before` sees the repo before the thread's run.
+    async fn start_with(mode: Option<WorkMode>, before: impl FnOnce(&Path)) -> World {
         let scripts = tempfile::tempdir().unwrap();
         let gh = fake_gh(scripts.path());
         let tmp = tempfile::tempdir().unwrap();
@@ -35,22 +41,37 @@ impl World {
         for subject in ["feat(app): show the review", "fix(core): keep the branch"] {
             git(&root, &["commit", "-q", "--allow-empty", "-m", subject]);
         }
-        let (_, channel) = add_project(&mut c, &root, None).await;
+        before(&root);
+        let (_, channel) = add_project(&mut c, &root, mode).await;
         let thread = new_thread(&mut c, channel, "Fix the login").await;
         set_edits(scripts.path(), &[("fix.txt", "fixed")]);
         post(&mut c, thread, "@Forge the login drops the email").await;
         until_run(&mut c, thread, RunStatus::Done).await;
-        let wt = stored_thread(&mut c, channel, thread)
-            .await
-            .worktree
-            .expect("the run made a worktree");
+        let wt = stored_thread(&mut c, channel, thread).await.worktree;
         World {
             _d: d,
             c,
             scripts,
+            root,
             thread,
             wt,
         }
+    }
+
+    fn wt(&self) -> &ThreadWorktree {
+        self.wt.as_ref().expect("the run made a worktree")
+    }
+
+    async fn first_lines(&mut self) {
+        self.c
+            .call(Request::SetTitleSettings {
+                titles: TitleSettings {
+                    mode: TitleMode::FirstLine,
+                    model: TitleModel::Haiku,
+                },
+            })
+            .await
+            .unwrap();
     }
 
     fn answer(&self, text: &str) {
@@ -157,9 +178,9 @@ async fn without_a_model_nothing_is_suggested() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pr_follows_the_repos_merged_titles_and_its_commits() {
     let mut w = World::start().await;
-    git(&w.wt.path, &["add", "-A"]);
+    git(&w.wt().path, &["add", "-A"]);
     git(
-        &w.wt.path,
+        &w.wt().path,
         &["commit", "-q", "-m", "fix(app): keep the email"],
     );
     std::fs::write(
@@ -196,7 +217,7 @@ async fn a_pr_opens_with_the_description_you_give() {
         &["init", "-q", "--bare", "-b", "main", "origin.git"],
     );
     git(
-        &w.wt.path,
+        &w.wt().path,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
     let prs: Vec<ThreadPr> =
@@ -216,20 +237,20 @@ async fn a_pr_opens_with_the_description_you_give() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pr_on_a_rebased_branch_reads_only_its_own_commits() {
     let mut w = World::start().await;
-    git(&w.wt.path, &["add", "-A"]);
+    git(&w.wt().path, &["add", "-A"]);
     git(
-        &w.wt.path,
+        &w.wt().path,
         &["commit", "-q", "-m", "fix(app): keep the email"],
     );
     let root = git(
-        &w.wt.path,
+        &w.wt().path,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     );
     let root = Path::new(&root).parent().unwrap().to_path_buf();
     std::fs::write(root.join("main.txt"), "main\n").unwrap();
     git(&root, &["add", "main.txt"]);
     git(&root, &["commit", "-q", "-m", "chore: trim comments (#31)"]);
-    git(&w.wt.path, &["rebase", "-q", "main"]);
+    git(&w.wt().path, &["rebase", "-q", "main"]);
     std::fs::write(
         w.scripts.path().join("state/demo__.json"),
         r#"[{"title":"feat(app): threads get titles (#30)"}]"#,
@@ -241,4 +262,56 @@ async fn a_pr_on_a_rebased_branch_reads_only_its_own_commits() {
     assert!(prompt.contains("fix(app): keep the email"), "{prompt}");
     assert!(!prompt.contains("trim comments"), "{prompt}");
     assert!(!prompt.contains("main.txt"), "{prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_place_the_prompt_has_only_the_threads_own_changes() {
+    let mut w = World::start_with(Some(WorkMode::InPlace), |root| {
+        std::fs::write(root.join("a.txt"), "someone else's edit\n").unwrap();
+        std::fs::write(root.join("stray.txt"), "not the thread's\n").unwrap();
+    })
+    .await;
+    w.answer("fix(app): keep the email");
+    let got: Vec<SuggestedMessage> =
+        w.c.ok(Request::SuggestCommitMessage { thread: w.thread })
+            .await;
+    assert_eq!(got.len(), 1);
+    let prompt = w.prompt();
+    assert!(prompt.contains("fix.txt"), "{prompt}");
+    for other in ["a.txt", "someone else's edit", "stray.txt"] {
+        assert!(!prompt.contains(other), "{other:?} is in {prompt}");
+    }
+    assert!(w.root.join("stray.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_line_titles_mean_no_model_runs() {
+    let mut w = World::start().await;
+    w.answer("feat: never asked");
+    w.first_lines().await;
+    let got: Vec<SuggestedMessage> =
+        w.c.ok(Request::SuggestCommitMessage { thread: w.thread })
+            .await;
+    assert_eq!(got, vec![]);
+    let pr: Option<SuggestedPr> = w.c.ok(Request::SuggestPr { thread: w.thread }).await;
+    assert_eq!(pr, None);
+    assert_eq!(w.prompt(), "", "no cheap-model run started");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_description_is_neither_wrapped_nor_cut() {
+    let mut w = World::start().await;
+    let long =
+        "This line of the description runs well past seventy-two characters, as GitHub wraps it.";
+    let many: Vec<String> = (1..=30).map(|i| format!("- step {i}")).collect();
+    let body = format!("{long}\n\n{}", many.join("\n"));
+    w.answer(&format!("fix(app): keep the email\n\n{body}"));
+    let pr: Option<SuggestedPr> = w.c.ok(Request::SuggestPr { thread: w.thread }).await;
+    assert_eq!(
+        pr,
+        Some(SuggestedPr {
+            title: "fix(app): keep the email".into(),
+            body,
+        })
+    );
 }

@@ -2,7 +2,7 @@
 
 use gpui_kit::TestAppContext;
 
-use super::pr_tests::{SUGGESTED, SUGGESTED_PR, setup, setup_suggesting};
+use super::pr_tests::{SUGGESTED, SUGGESTED_PR, retype, setup, setup_suggesting};
 use super::test_ui::{click, has, label_of, shows, type_text, wait_until};
 use super::thread_tests::open_thread;
 
@@ -83,4 +83,50 @@ fn the_open_pr_dialog_shows_the_suggestion(cx: &mut TestAppContext) {
     let created = std::fs::read_to_string(s.tmp.path().join("state/created")).unwrap();
     assert!(created.contains(&format!("title={title}\n")), "{created}");
     assert!(created.contains(&format!("body={body}\n")), "{created}");
+}
+
+#[gpui_kit::test]
+fn what_you_type_in_the_pr_dialog_is_never_replaced(cx: &mut TestAppContext) {
+    let s = setup_suggesting();
+    let (hold, go) = (s.tmp.path().join("pr-hold"), s.tmp.path().join("pr-go"));
+    let (title, body) = SUGGESTED_PR.split_once("\n\n").unwrap();
+    std::fs::write(&hold, "").unwrap();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    s.work(cx, &ws);
+    s.review(cx, window, &ws);
+    wait_until(cx, "Open PR", |cx| has(cx, window, "review-open-pr"));
+    let open = |cx: &mut TestAppContext| {
+        click(cx, window, "review-open-pr");
+        wait_until(cx, "the dialog", |cx| has(cx, window, "open-pr-dialog"));
+    };
+
+    // Your description stays; the title you left takes the suggestion.
+    open(cx);
+    click(cx, window, "open-pr-body");
+    type_text(cx, window, "My words");
+    std::fs::write(&go, "").unwrap();
+    wait_until(cx, "the suggested title", |cx| {
+        label_of(cx, window, "open-pr-title").as_deref() == Some(title)
+    });
+    assert_eq!(
+        label_of(cx, window, "open-pr-body").as_deref(),
+        Some("My words")
+    );
+    click(cx, window, "dialog-cancel");
+    wait_until(cx, "the dialog to close", |cx| {
+        !has(cx, window, "open-pr-dialog")
+    });
+
+    // Your title stays; the empty description takes the suggestion.
+    std::fs::remove_file(&go).unwrap();
+    open(cx);
+    retype(cx, window, "open-pr-title", "Mine");
+    std::fs::write(&go, "").unwrap();
+    wait_until(cx, "the suggested description", |cx| {
+        label_of(cx, window, "open-pr-body").as_deref() == Some(body)
+    });
+    assert_eq!(
+        label_of(cx, window, "open-pr-title").as_deref(),
+        Some("Mine")
+    );
 }

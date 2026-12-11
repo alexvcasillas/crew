@@ -77,6 +77,11 @@ static SETTINGS: &[SettingEntry] = &[
             "codex",
             "cheapest",
             "comparison",
+            "commit",
+            "message",
+            "pr",
+            "pull request",
+            "description",
         ],
         &[
             "Generated",

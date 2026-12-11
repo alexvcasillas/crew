@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crew_core::ids::ThreadId;
-use crew_core::store::{Author, TitleModel};
+use crew_core::store::{Author, TitleMode, TitleModel};
 use crew_core::worktree;
-use crew_proto::{GhStatus, SuggestedMessage, SuggestedPr, ThreadChanges};
+use crew_proto::{GhStatus, RepoChanges, SuggestedMessage, SuggestedPr, ThreadChanges};
 
 use crate::folders::{Work, copied_in, prefix};
 use crate::service::{Reply, Service, blocking, json, log};
@@ -55,10 +55,27 @@ impl Service {
                 Work::None => continue,
             };
             let dir = repo_dir(top, &repo.repo);
-            let subjects = blocking(move || worktree::recent_subjects(&dir, RECENT))
-                .await
-                .unwrap_or_default();
-            let prompt = commit_prompt(&title, &request, &subjects, &repo.diff.patch);
+            let in_place = matches!(work, Work::InPlace);
+            let own = own_files(repo);
+            let shown = prefix(&repo.repo);
+            let (subjects, patch) = blocking(move || {
+                let subjects = worktree::recent_subjects(&dir, RECENT).unwrap_or_default();
+                // In place the repo holds others' changes too: only the thread's own go.
+                let patch = match in_place {
+                    true => worktree::diff_scoped(&dir, "HEAD", &[], Some(&own), &shown)?.patch,
+                    false => String::new(),
+                };
+                Ok::<_, worktree::WorktreeError>((subjects, patch))
+            })
+            .await?;
+            let patch = match in_place {
+                true => patch,
+                false => repo.diff.patch.clone(),
+            };
+            if patch.is_empty() {
+                continue;
+            }
+            let prompt = commit_prompt(&title, &request, &subjects, &patch);
             let answer = titles::ask(self.bins(), model, &prompt, TIMEOUT, "commit message").await;
             if let Some(text) = answer.as_deref().and_then(message) {
                 out.push(SuggestedMessage {
@@ -136,23 +153,16 @@ impl Service {
         };
         let prompt = pr_prompt(&title, &request, &merged, &recent, &commits, &patch);
         let answer = titles::ask(self.bins(), model, &prompt, TIMEOUT, "pull request").await;
-        let suggested = answer.as_deref().and_then(message).map(|text| {
-            let (title, body) = text.split_once("\n\n").unwrap_or((&text, ""));
-            SuggestedPr {
-                title: title.to_string(),
-                body: body.to_string(),
-            }
-        });
-        json(suggested)
+        json(answer.as_deref().and_then(pull_request))
     }
 
-    /// `None` when tests turn these runs off; else the model picked for titles, even if titles are first lines.
+    /// The model picked for titles; `None` when titles are first lines, or tests turn these runs off.
     fn suggest_model(&self) -> Option<TitleModel> {
         if self.bins().no_title_runs {
             return None;
         }
         match self.db().store.title_settings() {
-            Ok(titles) => Some(titles.model),
+            Ok(titles) => (titles.mode == TitleMode::Generated).then_some(titles.model),
             Err(e) => {
                 log(format!("couldn't read the title settings: {e}"));
                 None
@@ -176,6 +186,16 @@ impl Service {
     }
 }
 
+/// The repo's changed files the thread made, untracked ones included only if it created them.
+fn own_files(repo: &RepoChanges) -> Vec<String> {
+    repo.diff
+        .files
+        .iter()
+        .map(|f| f.path.clone())
+        .filter(|p| !repo.outside_thread.contains(p))
+        .collect()
+}
+
 fn repo_dir(top: PathBuf, repo: &str) -> PathBuf {
     match repo {
         "" => top,
@@ -188,7 +208,7 @@ fn commit_prompt(title: &str, request: &str, subjects: &[String], patch: &str) -
         "{COMMIT_PROMPT}\n\nThread title: {title}\n\nFirst request:\n{}\n\n\
          Recent commit subjects:\n{}\n\nDiff:\n{}",
         cut(request.trim(), REQUEST_MAX),
-        listed(subjects),
+        listed(subjects, RECENT),
         trimmed_diff(patch),
     )
 }
@@ -202,23 +222,28 @@ fn pr_prompt(
     patch: &str,
 ) -> String {
     let style = match merged.is_empty() {
-        false => format!("Recent pull request titles:\n{}", listed(merged)),
-        true => format!("Recent commit subjects:\n{}", listed(recent)),
+        false => format!("Recent pull request titles:\n{}", listed(merged, RECENT)),
+        true => format!("Recent commit subjects:\n{}", listed(recent, RECENT)),
     };
     format!(
         "{PR_PROMPT}\n\nThread title: {title}\n\nFirst request:\n{}\n\n{style}\n\n\
          Commits on the branch:\n{}\n\nDiff:\n{}",
         cut(request.trim(), REQUEST_MAX),
-        listed(commits),
+        listed(commits, RECENT),
         trimmed_diff(patch),
     )
 }
 
-fn listed(lines: &[String]) -> String {
-    match lines.is_empty() {
-        true => "(none)".to_string(),
-        false => lines.join("\n"),
+/// At most `max` lines, then how many were left out.
+fn listed(lines: &[String], max: usize) -> String {
+    if lines.is_empty() {
+        return "(none)".to_string();
     }
+    let mut out = lines[..lines.len().min(max)].join("\n");
+    if lines.len() > max {
+        out.push_str(&format!("\n[{} more]", lines.len() - max));
+    }
+    out
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -247,11 +272,7 @@ fn trimmed_diff(patch: &str) -> String {
 /// A model's answer as a commit message: the subject at most [`SUBJECT_MAX`] characters, cut between words;
 /// a plain-text body, its lines wrapped at [`BODY_WIDTH`]. `None` if there is no subject.
 pub(crate) fn message(raw: &str) -> Option<String> {
-    let lines: Vec<String> = raw
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("```"))
-        .map(plain)
-        .collect();
+    let lines = plain_lines(raw);
     let mut lines = lines.iter().skip_while(|l| l.is_empty());
     let subject = subject(lines.next()?)?;
     let mut body: Vec<String> = Vec::new();
@@ -272,6 +293,34 @@ pub(crate) fn message(raw: &str) -> Option<String> {
         true => subject,
         false => format!("{subject}\n\n{}", body.join("\n")),
     })
+}
+
+/// A model's answer as a pull request: the title as a commit subject; the description in plain text,
+/// neither wrapped nor cut, as GitHub wraps it.
+pub(crate) fn pull_request(raw: &str) -> Option<SuggestedPr> {
+    let lines = plain_lines(raw);
+    let mut lines = lines.iter().skip_while(|l| l.is_empty());
+    let title = subject(lines.next()?)?;
+    let mut body: Vec<&str> = Vec::new();
+    for line in lines.skip_while(|l| l.is_empty()) {
+        if !(line.is_empty() && body.last().is_some_and(|l| l.is_empty())) {
+            body.push(line);
+        }
+    }
+    while body.last().is_some_and(|l| l.is_empty()) {
+        body.pop();
+    }
+    Some(SuggestedPr {
+        title,
+        body: body.join("\n"),
+    })
+}
+
+fn plain_lines(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter(|l| !l.trim_start().starts_with("```"))
+        .map(plain)
+        .collect()
 }
 
 /// A line without Markdown: no heading marks, bold, backticks or quote marks; `*` and `+` lists become `-`.
@@ -375,6 +424,14 @@ mod tests {
         let none = pr_prompt("t", "r", &[], &["fix: b".into()], &[], "");
         assert!(none.contains("Recent commit subjects:\nfix: b"));
         assert!(none.contains("Commits on the branch:\n(none)"));
+    }
+
+    #[test]
+    fn a_long_list_of_commits_is_capped() {
+        let commits: Vec<String> = (1..=30).map(|i| format!("fix: step {i}")).collect();
+        let prompt = pr_prompt("t", "r", &[], &[], &commits, "");
+        assert!(prompt.contains("fix: step 20\n[10 more]\n"), "{prompt}");
+        assert!(!prompt.contains("fix: step 21"));
     }
 
     #[test]

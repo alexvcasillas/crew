@@ -51,8 +51,8 @@ pub(super) fn setup_with(gh: bool) -> Setup {
     setup_full(gh, false)
 }
 
-/// The commit message, title and description a cheap-model run answers. Its commit message waits for a `go`
-/// file in [`Setup::tmp`] while a `hold` file is there.
+/// The commit message, title and description a cheap-model run answers. In [`Setup::tmp`], the commit message
+/// waits for `go` while `hold` is there; the PR for `pr-go` while `pr-hold` is.
 pub(super) const SUGGESTED: &str = "feat(app): keep the email on login\n\nThe form dropped it.";
 pub(super) const SUGGESTED_PR: &str =
     "fix(app): keep the email on login\n\nThe form dropped it on submit.";
@@ -86,7 +86,9 @@ fn setup_full(gh: bool, suggest: bool) -> Setup {
              *'Write a git commit message'*)\n\
                if [ -f '{d}/hold' ]; then while [ ! -f '{d}/go' ]; do sleep 0.02; done; fi\n\
                printf '%s\\n' '{}'; exit 0;;\n\
-             *'Write the title and description of a pull request'*) printf '%s\\n' '{}'; exit 0;;\n\
+             *'Write the title and description of a pull request'*)\n\
+               if [ -f '{d}/pr-hold' ]; then while [ ! -f '{d}/pr-go' ]; do sleep 0.02; done; fi\n\
+               printf '%s\\n' '{}'; exit 0;;\n\
              *'Write a short title'*) exit 1;;\n\
              esac\n",
             answer(SUGGESTED),
