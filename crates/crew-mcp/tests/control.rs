@@ -677,3 +677,25 @@ async fn a_review_is_drafted_and_sending_asks_first() {
     assert!(is_error, "{text}");
     assert!(got(&mut rx).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_by_itself_asks_first() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, Value::Null);
+    let mut mcp = Mcp::start(&home);
+    let thread = ThreadId::new();
+    let on =
+        json!({"request": {"type": "set_auto_send", "thread": thread.to_string(), "on": true}});
+    let (text, _) = mcp.call("request", on.clone()).await;
+    assert!(text.contains("Nothing was done"), "{text}");
+    assert!(got(&mut rx).is_empty());
+    let mut confirmed = on;
+    confirmed["confirm"] = json!(word(&text));
+    mcp.call("request", confirmed).await;
+    assert_eq!(got(&mut rx), [Request::SetAutoSend { thread, on: true }]);
+    // Turning it off needs no word.
+    let off =
+        json!({"request": {"type": "set_auto_send", "thread": thread.to_string(), "on": false}});
+    mcp.call("request", off).await;
+    assert_eq!(got(&mut rx), [Request::SetAutoSend { thread, on: false }]);
+}

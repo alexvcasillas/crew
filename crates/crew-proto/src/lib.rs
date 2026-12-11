@@ -253,6 +253,10 @@ pub enum Request {
     ApproveDraft {
         draft: DraftId,
         approved: bool,
+        /// When the draft you approve last changed, as you saw it: a draft
+        /// changed since is refused.
+        #[serde(default)]
+        seen: Option<i64>,
     },
     /// Sets what the review says of the pull request as a whole. Takes
     /// back its approval when it changes.

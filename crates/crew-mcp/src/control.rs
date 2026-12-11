@@ -281,6 +281,10 @@ fn risk(req: &Request) -> Option<String> {
         Request::SendReview { .. } => {
             "send the approved review to GitHub in the person's name".into()
         }
+        Request::SetAutoSend { on: true, .. } => {
+            "send the review to GitHub by itself, in the person's name, once everything is approved"
+                .into()
+        }
         _ => return None,
     })
 }

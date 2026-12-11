@@ -59,8 +59,16 @@ impl Service {
                     .map_err(|e| e.to_string())?;
                 self.drafts_changed(d.thread)
             }
-            Request::ApproveDraft { draft, approved } => {
+            Request::ApproveDraft {
+                draft,
+                approved,
+                seen,
+            } => {
                 let mut d = self.draft_of(draft)?;
+                // What you approve is what you read.
+                if approved && seen.is_some_and(|seen| seen != d.updated_at) {
+                    return Err("That draft changed since you read it. Read it again.".into());
+                }
                 d.approved = approved;
                 d.changed_by_agent = false;
                 d.updated_at = now_ms();
@@ -283,6 +291,7 @@ impl Service {
                     Request::ApproveDraft {
                         draft: id,
                         approved: true,
+                        seen: None,
                     },
                     Some(agent),
                 )
@@ -311,6 +320,7 @@ impl Service {
         if body.is_empty() {
             return Err("Write the comment first.".into());
         }
+        let path = in_repo(&repo, &path).to_string();
         // A reply goes to its thread on GitHub, wherever that is now.
         if reply_to.is_none() {
             let changes = self.review_diff(thread, &review).await?;
@@ -354,13 +364,19 @@ impl Service {
         if body.is_empty() {
             return Err("Write the comment first.".into());
         }
-        if body == d.body {
+        // Saving a draft from an older commit again, even unchanged, puts
+        // it on the commit the review is at now.
+        let head = self.review_of(d.thread)?.head_sha;
+        let moved = d.head_sha != head;
+        if body == d.body && !moved {
             return Ok(serde_json::Value::Null);
         }
         // An agent changing what you approved says so.
         d.changed_by_agent = agent.is_some() && (d.approved || d.changed_by_agent);
         d.approved = false;
         d.body = body.to_string();
+        d.head_sha = head;
+        d.outdated = false;
         d.updated_at = now_ms();
         self.save_draft(&d)
     }
@@ -464,6 +480,21 @@ impl Service {
             return Err("Nothing approved to send.".into());
         }
         let n = review.number;
+        // A line number means something only on the commit it was read on.
+        let old = go
+            .iter()
+            .filter(|d| d.reply_to.is_none() && d.head_sha != review.head_sha)
+            .count();
+        if old > 0 {
+            let drafts = if old == 1 {
+                "1 draft was".to_string()
+            } else {
+                format!("{old} drafts were")
+            };
+            return Err(format!(
+                "{drafts} written on an older commit of #{n}. Read it again and save it, or drop it."
+            ));
+        }
         let (pr, src) = self.pr_for_gh(thread, &review.repo).await?;
         let (owner, name) = crate::pr_threads::owner_name(&pr.url)
             .ok_or_else(|| format!("Can't tell which repo #{n} is in."))?;
@@ -581,9 +612,15 @@ impl Service {
         {
             let db = self.db();
             for d in &go {
-                db.store.delete_draft(d.id).map_err(|e| e.to_string())?;
+                // A draft changed while it was sent stays, as its new text.
+                let now_saved = db.store.draft(d.id).map_err(|e| e.to_string())?;
+                if now_saved.is_some_and(|n| n.updated_at == d.updated_at) {
+                    db.store.delete_draft(d.id).map_err(|e| e.to_string())?;
+                }
             }
-            if v.approved || says {
+            let verdict_now = db.store.verdict_draft(thread).map_err(|e| e.to_string())?;
+            let unchanged = verdict_now.is_none_or(|now| now.updated_at == v.updated_at);
+            if (v.approved || says) && unchanged {
                 let left = ReviewVerdictDraft {
                     verdict: ReviewVerdict::Comment,
                     summary: String::new(),
@@ -637,14 +674,29 @@ const DELETE: &str = "mutation deletePullRequestReview($input: DeletePullRequest
 /// The lines of `path` a comment may be put on in `patch`: what was added
 /// on the new side, what was removed on the old side, and the unchanged
 /// lines shown around them on both.
+/// `path` inside the repo `repo` of a folder review: the app names files
+/// as the folder shows them, `<repo>/<path>`, GitHub and agents as the
+/// repo does.
+fn in_repo<'a>(repo: &str, path: &'a str) -> &'a str {
+    if repo.is_empty() {
+        return path;
+    }
+    path.strip_prefix(repo)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
 pub(crate) fn lines_in_patch(patch: &str, path: &str) -> HashSet<(Side, u32)> {
     let mut lines = HashSet::new();
     let header = format!("diff --git a/{path} b/{path}");
     let mut inside = false;
+    // `---` and `+++` are the file's names only before its first hunk.
+    let mut in_hunk = false;
     let (mut old, mut new) = (0u32, 0u32);
     for l in patch.lines() {
         if l.starts_with("diff --git ") {
             inside = l == header;
+            in_hunk = false;
             continue;
         }
         if !inside {
@@ -659,9 +711,10 @@ pub(crate) fn lines_in_patch(patch: &str, path: &str) -> HashSet<(Side, u32)> {
             };
             old = start(parts.next());
             new = start(parts.next());
+            in_hunk = true;
             continue;
         }
-        if l.starts_with("+++") || l.starts_with("---") || l.starts_with('\\') {
+        if !in_hunk || l.starts_with('\\') {
             continue;
         }
         match l.chars().next() {
@@ -702,5 +755,31 @@ mod tests {
             lines_in_patch(patch, "y.rs"),
             HashSet::from([(Side::Right, 1)])
         );
+    }
+
+    #[test]
+    fn a_folders_path_is_read_inside_its_repo() {
+        assert_eq!(in_repo("api", "api/src/x.rs"), "src/x.rs");
+        assert_eq!(in_repo("api", "src/x.rs"), "src/x.rs");
+        assert_eq!(in_repo("", "src/x.rs"), "src/x.rs");
+        assert_eq!(in_repo("api", "apis/x.rs"), "apis/x.rs");
+    }
+
+    #[test]
+    fn a_line_that_looks_like_a_header_is_still_a_line() {
+        // A removed SQL comment and an added `++i` inside a hunk.
+        let patch = "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n--- old note\n+++i;\n a\n b\n";
+        let q = lines_in_patch(patch, "q.sql");
+        assert!(q.contains(&(Side::Left, 1)), "the removed `-- old note`");
+        assert!(q.contains(&(Side::Right, 1)), "the added `++i;`");
+        assert!(
+            q.contains(&(Side::Right, 2)) && q.contains(&(Side::Left, 2)),
+            "{q:?}"
+        );
+        assert!(
+            q.contains(&(Side::Right, 3)) && q.contains(&(Side::Left, 3)),
+            "{q:?}"
+        );
+        assert!(!q.contains(&(Side::Right, 4)), "{q:?}");
     }
 }

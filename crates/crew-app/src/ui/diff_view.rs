@@ -155,12 +155,17 @@ pub(super) struct Review {
     pub(super) threads: Vec<crew_proto::PrThread>,
     /// Your review's drafts, as crewd last said.
     pub(super) drafts: Vec<ReviewDraft>,
+    /// What the diff puts before the reviewed repo's paths: `<repo>/` in
+    /// a folder of repos, else nothing.
+    pub(super) prefix: String,
     /// Where the draft editor is open.
     pub(super) spot: Option<DraftSpot>,
     /// The draft editor's text.
     pub(super) draft_input: Entity<TextareaState>,
     /// The review's summary.
     pub(super) summary: Entity<TextareaState>,
+    /// The summary crewd held when the box last took it.
+    pub(super) summary_synced: String,
     /// Why the last change to a draft was refused.
     pub(super) draft_error: Option<String>,
     /// The latest reviewer and how many comments its reply left.
@@ -275,7 +280,7 @@ fn diff_rows(
 /// Where GitHub's threads go: as comments on the new code's lines. A
 /// thread on a removed line, or one GitHub calls outdated, goes above
 /// the files.
-fn thread_spots(threads: &[crew_proto::PrThread]) -> Vec<Comment> {
+fn thread_spots(threads: &[crew_proto::PrThread], prefix: &str) -> Vec<Comment> {
     threads
         .iter()
         .map(|t| Comment {
@@ -284,7 +289,7 @@ fn thread_spots(threads: &[crew_proto::PrThread]) -> Vec<Comment> {
                 .first()
                 .map(|c| c.author.clone())
                 .unwrap_or_default(),
-            path: t.path.clone(),
+            path: format!("{prefix}{}", t.path),
             line: match (t.line, t.side, t.outdated) {
                 (Some(line), crew_proto::Side::Right, false) => line,
                 _ => 0,
@@ -301,6 +306,8 @@ struct Extras<'a> {
     threads: &'a [crew_proto::PrThread],
     drafts: &'a [ReviewDraft],
     editor: Option<&'a DraftSpot>,
+    /// What a folder's diff puts before the repo's paths, `<repo>/`.
+    prefix: &'a str,
 }
 
 /// [`diff_rows`] with GitHub's comment threads, drafts and the editor.
@@ -316,12 +323,13 @@ fn diff_rows_with(
         threads,
         drafts,
         editor,
+        prefix,
     } = extras;
     // A file the filter leaves out has no rows: its start is where it
     // would be.
     let drawn = |f: usize| !hidden.contains(&f) && lines_drawn(&files[f], shown);
     let placement = place(files, drawn, comments);
-    let on_github = place(files, drawn, &thread_spots(threads));
+    let on_github = place(files, drawn, &thread_spots(threads, prefix));
     // A draft being edited shows as the editor, in its place.
     let editing = editor.and_then(|e| e.editing);
     let line_drafts: Vec<usize> = (0..drafts.len())
@@ -345,7 +353,7 @@ fn diff_rows_with(
                 } else {
                     0
                 };
-                spot(&draft.path, line)
+                spot(&format!("{prefix}{}", draft.path), line)
             })
             .collect::<Vec<_>>(),
     );
@@ -642,6 +650,13 @@ impl Workspace {
                 .map(|(_, t)| t.clone())
                 .unwrap_or_default(),
             drafts: self.state().drafts(thread).to_vec(),
+            prefix: self
+                .state()
+                .thread_review(thread)
+                .map(|r| r.repo.as_str())
+                .filter(|repo| !repo.is_empty())
+                .map(|repo| format!("{repo}/"))
+                .unwrap_or_default(),
             spot: None,
             draft_input: cx.new(|cx| {
                 TextareaState::new(window, cx)
@@ -652,8 +667,9 @@ impl Workspace {
                 TextareaState::new(window, cx)
                     .rows(4)
                     .placeholder("What you think of it as a whole")
-                    .default_value(summary)
+                    .default_value(summary.clone())
             }),
+            summary_synced: summary,
             draft_error: None,
             left: None,
             message,
@@ -3182,6 +3198,7 @@ fn rebuild_rows_from(review: &mut Review, kept: Kept) {
             threads: &review.threads,
             drafts: &review.drafts,
             editor: review.spot.as_ref(),
+            prefix: &review.prefix,
         },
         review.split,
         &review.hidden,
@@ -3337,7 +3354,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        Anchor, LARGE_FILE_LINES, Row, anchor_at, diff_rows, draft_commit_message, find_anchor,
+        Anchor, Extras, LARGE_FILE_LINES, Row, anchor_at, diff_rows, diff_rows_with,
+        draft_commit_message, find_anchor,
     };
     use crate::comments::Comment;
     use crate::diff_parse::parse;
@@ -3356,6 +3374,60 @@ mod tests {
         assert_eq!(drafted.lines().count(), 2 + 20);
         assert!(drafted.ends_with("line 19"));
         assert_eq!(draft_commit_message(""), "");
+    }
+
+    #[test]
+    fn a_folders_threads_and_drafts_land_on_their_repos_file() {
+        // The folder shows `api/sync.txt`; GitHub and drafts say `sync.txt`.
+        let files = parse(
+            "diff --git a/api/sync.txt b/api/sync.txt\n--- a/api/sync.txt\n+++ b/api/sync.txt\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        let thread = crew_proto::PrThread {
+            id: "T1".into(),
+            path: "sync.txt".into(),
+            line: Some(1),
+            comments: vec![crew_proto::PrComment {
+                author: "ana".into(),
+                body: "Hm?".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let draft = crew_core::store::ReviewDraft {
+            id: crew_core::ids::DraftId::new(),
+            thread: crew_core::ids::ThreadId::new(),
+            repo: "api".into(),
+            path: "sync.txt".into(),
+            line: 1,
+            side: crew_proto::Side::Right,
+            reply_to: None,
+            body: "Why?".into(),
+            agent: None,
+            approved: false,
+            changed_by_agent: false,
+            head_sha: String::new(),
+            outdated: false,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let threads = [thread];
+        let drafts = [draft];
+        let (rows, _) = diff_rows_with(
+            &files,
+            &HashSet::new(),
+            &[],
+            Extras {
+                threads: &threads,
+                drafts: &drafts,
+                editor: None,
+                prefix: "api/",
+            },
+            false,
+            &HashSet::new(),
+        );
+        assert!(!rows.contains(&Row::OutsideTitle), "{rows:?}");
+        let added = rows.iter().position(|r| *r == Row::Line(0, 0, 1)).unwrap();
+        assert_eq!(rows[added + 1..], [Row::Thread(0), Row::Draft(0)]);
     }
 
     #[test]

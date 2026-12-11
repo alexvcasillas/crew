@@ -64,6 +64,7 @@ async fn drafts_are_added_edited_and_dropped() {
     w.c.call(Request::ApproveDraft {
         draft: id,
         approved: true,
+        seen: None,
     })
     .await
     .unwrap();
@@ -170,6 +171,7 @@ async fn approving_is_yours_unless_ai_may() {
     let approve = Request::ApproveDraft {
         draft: id,
         approved: true,
+        seen: None,
     };
     assert_eq!(
         ai.call(approve.clone()).await.unwrap_err(),
@@ -217,6 +219,7 @@ async fn approved(w: &mut Rv, thread: ThreadId, body: &str) -> DraftId {
     w.c.call(Request::ApproveDraft {
         draft: id,
         approved: true,
+        seen: None,
     })
     .await
     .unwrap();
@@ -277,6 +280,7 @@ async fn a_review_is_sent_whole() {
     w.c.call(Request::ApproveDraft {
         draft: reply,
         approved: true,
+        seen: None,
     })
     .await
     .unwrap();
@@ -403,6 +407,7 @@ async fn auto_send_goes_once_everything_is_approved() {
     w.c.call(Request::ApproveDraft {
         draft: id,
         approved: true,
+        seen: None,
     })
     .await
     .unwrap();
@@ -484,6 +489,7 @@ async fn an_agent_drafts_through_its_run() {
     w.c.call(Request::ApproveDraft {
         draft: d.id,
         approved: true,
+        seen: None,
     })
     .await
     .unwrap();
@@ -547,4 +553,96 @@ async fn a_review_run_is_told_what_it_reviews() {
     );
     assert!(log.contains("handoff,approve,review"), "{log}");
     assert!(log.contains("mcp__crew_run__draft_comment"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_from_an_older_commit_isnt_sent_after_update() {
+    let (mut w, thread) = reviewing().await;
+    approved(&mut w, thread, "Why this?").await;
+    // Nick pushes again, and you update.
+    w.open_pr(1766, "more.txt");
+    w.c.call(Request::UpdateReview { thread }).await.unwrap();
+    let all = pulls(&w.d).await.drafts;
+    assert!(all[0].outdated, "{all:?}");
+    assert_eq!(
+        w.c.call(Request::SendReview { thread }).await.unwrap_err(),
+        "1 draft was written on an older commit of #1766. Read it again and save it, or drop it."
+    );
+    assert!(!ops(&w).iter().any(|o| o.starts_with("add")));
+    // Saving it again puts it on the new commit, and it waits for approval.
+    w.c.call(Request::EditDraft {
+        draft: all[0].id,
+        body: "Why this, still?".into(),
+    })
+    .await
+    .unwrap();
+    let all = pulls(&w.d).await.drafts;
+    assert!(!all[0].outdated && !all[0].approved, "{all:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_diff_stays_on_the_commit_under_review() {
+    let (mut w, thread) = reviewing().await;
+    // Nick pushes again; crewd notices, and you haven't updated.
+    w.open_pr(1766, "more.txt");
+    w.check().await;
+    let changes: crew_proto::ThreadChanges = w.c.ok(Request::ThreadDiff { thread }).await;
+    let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["sync.txt"], "what is checked out, not the newest");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approving_names_the_version_you_saw() {
+    let (mut w, thread) = reviewing().await;
+    let id: DraftId =
+        serde_json::from_value(w.c.call(add(thread, 1, "Why?")).await.unwrap()).unwrap();
+    let seen = drafts(&mut w, thread).await[0].updated_at;
+    // Changed after you looked.
+    std::thread::sleep(Duration::from_millis(5));
+    w.c.call(Request::EditDraft {
+        draft: id,
+        body: "Why, really?".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        w.c.call(Request::ApproveDraft {
+            draft: id,
+            approved: true,
+            seen: Some(seen),
+        })
+        .await
+        .unwrap_err(),
+        "That draft changed since you read it. Read it again."
+    );
+    assert!(!drafts(&mut w, thread).await[0].approved);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_during_a_send_is_kept() {
+    let (mut w, thread) = reviewing().await;
+    let id = approved(&mut w, thread, "Why this?").await;
+    // GitHub is slow to answer.
+    std::fs::write(w.state().join("delay"), "1").unwrap();
+    let mut other = w.d.client().await;
+    let sending = tokio::spawn(async move { other.call(Request::SendReview { thread }).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    w.c.call(Request::EditDraft {
+        draft: id,
+        body: "Why this? Said better.".into(),
+    })
+    .await
+    .unwrap();
+    sending.await.unwrap().unwrap();
+    let left = w.d.client().await;
+    drop(left);
+    let all: Vec<ReviewDraft> = pulls(&w.d)
+        .await
+        .drafts
+        .into_iter()
+        .filter(|d| d.thread == thread)
+        .collect();
+    assert_eq!(all.len(), 1, "the newer text stays: {all:?}");
+    assert_eq!(all[0].body, "Why this? Said better.");
+    assert!(!all[0].approved);
 }

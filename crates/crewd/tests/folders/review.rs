@@ -387,7 +387,7 @@ async fn a_refused_start_leaves_no_thread() {
 }
 
 impl Rv {
-    async fn check(&mut self) {
+    pub(super) async fn check(&mut self) {
         self.c.call(Request::CheckPrs).await.unwrap();
     }
 

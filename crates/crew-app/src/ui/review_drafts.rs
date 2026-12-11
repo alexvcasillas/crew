@@ -68,6 +68,43 @@ pub(super) fn draft_header(draft: &ReviewDraft, threads: &[crew_proto::PrThread]
 }
 
 impl Workspace {
+    /// The summary box's text.
+    #[cfg(test)]
+    pub(super) fn review_summary_text(&self, cx: &App) -> String {
+        self.review
+            .as_ref()
+            .map(|r| r.summary.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Shows the summary crewd holds when it changed there, as when an
+    /// agent wrote one or a send cleared it. What you typed and haven't
+    /// saved stays.
+    pub(super) fn sync_review_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
+            return;
+        };
+        let saved = self
+            .state()
+            .verdict_draft(thread)
+            .map(|v| v.summary.clone())
+            .unwrap_or_default();
+        let Some(review) = self.review.as_mut() else {
+            return;
+        };
+        if review.summary_synced == saved {
+            return;
+        }
+        let typed = review.summary.read(cx).value().trim().to_string();
+        let untouched = typed == review.summary_synced.trim() || typed == saved.trim();
+        review.summary_synced = saved.clone();
+        if untouched {
+            review
+                .summary
+                .update(cx, |input, cx| input.set_value(saved, window, cx));
+        }
+    }
+
     /// Opens the editor under new line `line` of `path`.
     pub(super) fn start_draft(
         &mut self,
@@ -109,12 +146,17 @@ impl Workspace {
 
     /// Opens the editor in place of draft `d`, with its text.
     fn edit_draft(&mut self, d: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = self.review.as_ref().and_then(|r| r.drafts.get(d)).cloned() else {
+        let Some(review) = self.review.as_ref() else {
             return;
         };
+        let Some(draft) = review.drafts.get(d).cloned() else {
+            return;
+        };
+        // Where the folder's diff shows it.
+        let path = format!("{}{}", review.prefix, draft.path);
         self.open_draft_editor(
             DraftSpot {
-                path: draft.path.clone(),
+                path,
                 line: draft.line,
                 reply_to: draft.reply_to.clone(),
                 editing: Some(draft.id),
@@ -200,15 +242,14 @@ impl Workspace {
         self.send_draft_request(req, cx);
     }
 
-    /// Approves draft `d`, or takes that back. AI control's clicks may
-    /// not, unless you let AI approve.
-    fn approve_draft(&mut self, d: usize, cx: &mut Context<Self>) {
-        let Some(draft) = self.review.as_ref().and_then(|r| r.drafts.get(d)) else {
-            return;
-        };
+    /// Approves the draft as shown, `seen` being when it last changed, or
+    /// takes that back. AI control's clicks may not, unless you let AI
+    /// approve.
+    fn approve_draft(&mut self, id: DraftId, approve: bool, seen: i64, cx: &mut Context<Self>) {
         let req = Request::ApproveDraft {
-            draft: draft.id,
-            approved: !draft.approved || draft.changed_by_agent,
+            draft: id,
+            approved: approve,
+            seen: Some(seen),
         };
         if self.refuse_ai_approval(cx) {
             return;
@@ -347,6 +388,7 @@ impl Workspace {
         let doc = crate::markdown::parse(&draft.body);
         let gutters = if review.split { 1. } else { 2. };
         let id = draft.id;
+        let seen = draft.updated_at;
         let approved = draft.approved && !draft.changed_by_agent;
         let border = if draft.changed_by_agent {
             "warning"
@@ -400,7 +442,7 @@ impl Workspace {
                                     .xsmall()
                                     .label(if approved { "Approved" } else { "Approve" })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.approve_draft(d, cx);
+                                        this.approve_draft(id, !approved, seen, cx);
                                     })),
                             )
                             .child(

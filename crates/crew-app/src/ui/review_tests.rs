@@ -780,3 +780,52 @@ fn the_ai_approval_switch(cx: &mut TestAppContext) {
         has(cx, window, "settings-ai-approval-warning")
     });
 }
+
+#[gpui_kit::test]
+fn the_summary_box_follows_what_crewd_holds(cx: &mut TestAppContext) {
+    let (s, window, ws, thread) = reviewing_7(cx, false);
+    let summary = |cx: &mut TestAppContext| ws.read_with(cx, |ws, cx| ws.review_summary_text(cx));
+    assert_eq!(summary(cx), "");
+    // Set elsewhere, as an agent's set_review does.
+    let _: serde_json::Value = s.w.ask(Request::SetReviewVerdict {
+        thread,
+        verdict: crew_proto::ReviewVerdict::Comment,
+        summary: "Looks close.".into(),
+    });
+    wait_until(cx, "the agent's summary", |cx| {
+        summary(cx) == "Looks close."
+    });
+    // Cleared once sent: approve it with a draft, then send.
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
+    click(cx, window, ("draft-approve", 0usize));
+    click(cx, window, "review-summary-approve");
+    wait_until(cx, "approved", |cx| {
+        label_of(cx, window, "review-send").as_deref() == Some("Send review · 2 approved")
+    });
+    click(cx, window, "review-send");
+    wait_until(cx, "the dialog", |cx| has(cx, window, "send-review-dialog"));
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "sent and cleared", |cx| summary(cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn approve_takes_the_text_you_saw(cx: &mut TestAppContext) {
+    let (s, window, ws, thread) = reviewing_7(cx, false);
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
+    let id = drafts(cx, &ws, thread)[0].id;
+    // Changed in crewd after the window last drew it, before your click.
+    let _: serde_json::Value = s.w.ask(Request::EditDraft {
+        draft: id,
+        body: "Something else entirely.".into(),
+    });
+    click(cx, window, ("draft-approve", 0usize));
+    wait_until(cx, "the new text", |cx| {
+        drafts(cx, &ws, thread)[0].body == "Something else entirely."
+    });
+    assert!(
+        !drafts(cx, &ws, thread)[0].approved,
+        "approved text you never saw"
+    );
+}

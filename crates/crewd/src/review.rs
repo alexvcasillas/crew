@@ -400,6 +400,22 @@ impl Service {
         let review = done?;
         let short = review.head_sha.get(..7).unwrap_or(&review.head_sha);
         self.note(thread, &format!("Updated to {short}."));
+        // Line comments read on the older commit may point elsewhere now.
+        let marked = {
+            let db = self.db();
+            let mut marked = false;
+            for mut d in db.store.drafts(thread).map_err(|e| e.to_string())? {
+                if d.reply_to.is_none() && d.head_sha != review.head_sha && !d.outdated {
+                    d.outdated = true;
+                    db.store.upsert_draft(&d).map_err(|e| e.to_string())?;
+                    marked = true;
+                }
+            }
+            marked
+        };
+        if marked {
+            self.drafts_changed(thread)?;
+        }
         Ok(serde_json::Value::Null)
     }
 
@@ -631,6 +647,8 @@ impl Service {
         let dir = src(&project, &review.repo);
         let name = repo_of_url(&review.url);
         let (number, base, repo) = (review.number, review.base.clone(), review.repo.clone());
+        // The commit under review, not whatever GitHub has newest.
+        let head = review.head_sha.clone();
         let prefix = if review.repo.is_empty() {
             String::new()
         } else {
@@ -640,11 +658,11 @@ impl Service {
             let from = worktree::remote_named(&dir, &name);
             let base_ref = format!("{from}/{base}");
             // Crew's ref of the pull request goes with the checkout.
-            let diff = match worktree::pull_diff(&dir, &base_ref, number, &prefix) {
+            let diff = match worktree::pull_diff(&dir, &base_ref, &head, &prefix) {
                 Ok(diff) => diff,
                 Err(_) => {
                     worktree::fetch_pull_with_base(&dir, &from, number, &base)?;
-                    worktree::pull_diff(&dir, &base_ref, number, &prefix)?
+                    worktree::pull_diff(&dir, &base_ref, &head, &prefix)?
                 }
             };
             let mut out = ThreadChanges {
