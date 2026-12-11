@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::common::{chip, dot};
 use super::settings::Page;
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::app;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
@@ -169,38 +169,65 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn render_breadcrumb(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.state();
-        let slash = || div().flex_none().text_color(rgb(SLASH)).child("/");
-        let crumb = |id: &'static str, text: String| {
+        let slash = || {
             div()
-                .id(id)
-                .min_w_0()
-                .truncate()
-                .font_weight(weight(FontWeight::MEDIUM))
+                .flex_none()
+                .text_color(rgb(SLASH))
+                .child("/")
+                .into_any_element()
+        };
+        let crumb = |id: &'static str, text: String, place: Place, cx: &mut Context<Self>| {
+            link(div().id(id).min_w_0().truncate())
                 .aria_label(text.clone())
                 .child(text)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_place(place, window, cx)),
+                )
                 .test_support()
                 .into_any_element()
         };
         if self.scheduled.is_some() {
             return vec![
-                slash().into_any_element(),
-                crumb("title-scheduled", "Scheduled".into()),
+                slash(),
+                link(div().id("title-scheduled").min_w_0().truncate())
+                    .aria_label("Scheduled")
+                    .child("Scheduled")
+                    .on_click(cx.listener(|this, _, window, cx| this.show_scheduled(window, cx)))
+                    .test_support()
+                    .into_any_element(),
             ];
         }
         if let Some(project) = self.page_project().and_then(|p| state.project(p)) {
             return vec![
-                slash().into_any_element(),
-                crumb("title-project", project.name.clone()),
+                slash(),
+                crumb(
+                    "title-project",
+                    project.name.clone(),
+                    Place::Project(project.id),
+                    cx,
+                ),
             ];
         }
         if let Some(agent) = self.page_agent().filter(|a| state.agent(*a).is_some()) {
             return vec![
-                slash().into_any_element(),
-                crumb("title-agents", "Agents".into()),
-                slash().into_any_element(),
-                crumb("title-agent", super::project_view::agent_name(self, agent)),
+                slash(),
+                link(div().id("title-agents").min_w_0().truncate())
+                    .aria_label("Agents")
+                    .child("Agents")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Page::Agents, window, cx);
+                    }))
+                    .test_support()
+                    .into_any_element(),
+                slash(),
+                crumb(
+                    "title-agent",
+                    super::project_view::agent_name(self, agent),
+                    Place::Agent(agent),
+                    cx,
+                ),
             ];
         }
         let Some(channel) = self.nav.channel.and_then(|c| state.channel(c)) else {
@@ -219,18 +246,22 @@ impl Workspace {
                 .sum()
         };
         let path = cut_start(&full, f32::from(ui_px(PATH_MAX_WIDTH - CHIP_INSET)), width);
+        let channel_id = channel.id;
         vec![
-            slash().into_any_element(),
-            crumb("title-project", project.name.clone()),
-            slash().into_any_element(),
-            div()
-                .id("title-channel")
+            slash(),
+            crumb(
+                "title-project",
+                project.name.clone(),
+                Place::Project(project.id),
+                cx,
+            ),
+            slash(),
+            link(div().id("title-channel"))
                 .flex()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .gap(ui_px(2.))
-                .font_weight(weight(FontWeight::MEDIUM))
                 .aria_label(format!("#{}", channel.name))
                 .child(
                     div()
@@ -240,6 +271,9 @@ impl Workspace {
                         .child("#"),
                 )
                 .child(channel.name.clone())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_place(Place::Channel(channel_id), window, cx);
+                }))
                 .test_support()
                 .into_any_element(),
             // When even the cut path doesn't fit, its start is clipped.
@@ -257,6 +291,14 @@ impl Workspace {
                 .into_any_element(),
         ]
     }
+}
+
+fn link(crumb: Stateful<Div>) -> Stateful<Div> {
+    crumb
+        .font_weight(weight(FontWeight::MEDIUM))
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .role(Role::Link)
 }
 
 /// Keeps whole trailing folders where it can: `…/demo/repo`.

@@ -21,7 +21,7 @@ use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, w
 use super::markdown_view::{DocKey, render_doc};
 use super::run_card::{decided_asks, summarize, summarize_asked};
 use super::thread_settings::policy_name;
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::markdown::mention_spans;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
@@ -38,6 +38,7 @@ impl Workspace {
         };
         let channel = state.channel(t.channel);
         let channel_name = channel.map(|c| c.name.clone()).unwrap_or_default();
+        let channel_id = t.channel;
         let generating = t.title_source == TitleSource::Generating;
         let policy = state
             .thread_handoff(thread)
@@ -199,13 +200,24 @@ impl Workspace {
                                 ),
                                 None => row.child(
                                     div()
+                                        .id("thread-channel")
                                         .min_w_0()
                                         .truncate()
                                         .pt(label_drop)
                                         .text_size(scale::text(12.))
                                         .line_height(header_line)
                                         .text_color(color("text-tertiary"))
-                                        .child(format!("Thread in #{channel_name}")),
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.text_color(color("text-secondary")).underline()
+                                        })
+                                        .role(Role::Link)
+                                        .aria_label(format!("Thread in #{channel_name}"))
+                                        .child(format!("Thread in #{channel_name}"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_place(Place::Channel(channel_id), window, cx);
+                                        }))
+                                        .test_support(),
                                 ),
                             }),
                     )
