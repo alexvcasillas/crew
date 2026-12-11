@@ -741,6 +741,22 @@ pub fn push_upstream(dir: &Path, branch: &str) -> Result<()> {
     remote(dir, ["push", "-q", "-u", "origin", branch]).map(drop)
 }
 
+/// Where `HEAD` leaves branch `base`: its merge base with `origin/<base>` after fetching it, else with the
+/// local `base`, else `fallback`. The commits since are the branch's own, however it was rebased.
+pub fn fork_point(dir: &Path, base: &str, fallback: &str) -> String {
+    if base.is_empty() {
+        return fallback.to_string();
+    }
+    let _ = remote(dir, ["fetch", "-q", "origin", base]);
+    [
+        format!("refs/remotes/origin/{base}"),
+        format!("refs/heads/{base}"),
+    ]
+    .iter()
+    .find_map(|r| git(dir, ["merge-base", r.as_str(), "HEAD"]).ok())
+    .map_or_else(|| fallback.to_string(), |sha| sha.trim().to_string())
+}
+
 /// Fetches from `origin`.
 pub fn fetch(dir: &Path) -> Result<()> {
     remote(dir, ["fetch", "-q", "origin"]).map(drop)

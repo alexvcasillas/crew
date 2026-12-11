@@ -914,10 +914,10 @@ impl Service {
             self.commit_claimed(thread, project, work, named, title.to_string())
                 .await?;
             let subjects = {
-                let (dir, branch) = (dir.clone(), branch.clone());
+                let (dir, branch, onto) = (dir.clone(), branch.clone(), base.to_string());
                 blocking(move || {
                     worktree::push_upstream(&dir, &branch)?;
-                    worktree::commit_subjects(&dir, &from)
+                    worktree::commit_subjects(&dir, &worktree::fork_point(&dir, &onto, &from))
                 })
                 .await?
             };

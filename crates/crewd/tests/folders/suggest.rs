@@ -212,3 +212,33 @@ async fn a_pr_opens_with_the_description_you_give() {
     let created = std::fs::read_to_string(w.scripts.path().join("state/created")).unwrap();
     assert!(created.contains("body=The form dropped it.\n"), "{created}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_on_a_rebased_branch_reads_only_its_own_commits() {
+    let mut w = World::start().await;
+    git(&w.wt.path, &["add", "-A"]);
+    git(
+        &w.wt.path,
+        &["commit", "-q", "-m", "fix(app): keep the email"],
+    );
+    let root = git(
+        &w.wt.path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let root = Path::new(&root).parent().unwrap().to_path_buf();
+    std::fs::write(root.join("main.txt"), "main\n").unwrap();
+    git(&root, &["add", "main.txt"]);
+    git(&root, &["commit", "-q", "-m", "chore: trim comments (#31)"]);
+    git(&w.wt.path, &["rebase", "-q", "main"]);
+    std::fs::write(
+        w.scripts.path().join("state/demo__.json"),
+        r#"[{"title":"feat(app): threads get titles (#30)"}]"#,
+    )
+    .unwrap();
+    w.answer("fix(app): keep the email on login");
+    let _: Option<SuggestedPr> = w.c.ok(Request::SuggestPr { thread: w.thread }).await;
+    let prompt = w.prompt();
+    assert!(prompt.contains("fix(app): keep the email"), "{prompt}");
+    assert!(!prompt.contains("trim comments"), "{prompt}");
+    assert!(!prompt.contains("main.txt"), "{prompt}");
+}

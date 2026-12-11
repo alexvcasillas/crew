@@ -98,7 +98,9 @@ impl Service {
             }
             let copied = copied_in(&project.copy_files, &repo);
             let shown = prefix(&repo);
+            let onto = project.main_branch.clone();
             let (subjects, diff) = blocking(move || {
+                let base = worktree::fork_point(&dir, &onto, &base);
                 Ok::<_, worktree::WorktreeError>((
                     worktree::commit_subjects(&dir, &base)?,
                     worktree::diff_scoped(&dir, &base, &copied, None, &shown)?,

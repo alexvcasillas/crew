@@ -388,6 +388,31 @@ async fn open_pr_commits_pushes_and_opens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rebased_branch_lists_only_its_own_commits() {
+    let mut w = World::start().await;
+    std::fs::write(w.root.join("main.txt"), "main\n").unwrap();
+    git(&w.root, &["add", "main.txt"]);
+    git(
+        &w.root,
+        &["commit", "-q", "-m", "chore: trim comments (#31)"],
+    );
+    git(&w.root, &["push", "-q", "origin", "main"]);
+    git(&w.wt.path, &["rebase", "-q", "main"]);
+    let _: Vec<ThreadPr> =
+        w.c.ok(Request::OpenPr {
+            thread: w.thread,
+            title: "Fix login".into(),
+            base: "main".into(),
+            repos: None,
+            body: None,
+        })
+        .await;
+    let created = created(&w);
+    assert!(created.contains("body=- fix login\n"), "{created}");
+    assert!(!created.contains("trim comments"), "{created}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn open_pr_is_refused_while_a_run_is_live() {
     let mut w = World::start().await;
     w.check().await;
