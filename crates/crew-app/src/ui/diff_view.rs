@@ -1909,7 +1909,7 @@ impl Workspace {
                             }))
                             .when(can_reply, |card| {
                                 card.child(
-                                    div().mt(scale::row(4.)).child(
+                                    div().mt(scale::row(4.)).flex().child(
                                         Button::new(("pr-thread-reply", t))
                                             .ghost()
                                             .xsmall()
