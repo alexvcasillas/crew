@@ -1,4 +1,5 @@
 mod approvals;
+mod background;
 mod codex_asks;
 pub mod codex_runner;
 mod folders;

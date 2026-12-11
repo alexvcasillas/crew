@@ -86,9 +86,13 @@ impl Workspace {
             if let Some(approval) = message.approval.and_then(|a| state.approval(a)) {
                 // An answered permission ask tags its run's step instead,
                 // and an ask or stopped call no longer needed shows nowhere.
-                let answered = match approval.kind {
+                // One that could only be dismissed says it ended with its run.
+                let answered = match &approval.kind {
                     ApprovalKind::Permission { .. } => approval.status != ApprovalStatus::Pending,
-                    ApprovalKind::Blocked { .. } => approval.status == ApprovalStatus::Cancelled,
+                    ApprovalKind::Blocked { tool, input, .. } => {
+                        approval.status == ApprovalStatus::Cancelled
+                            && crew_core::claude::retry_rule(tool, input).is_some()
+                    }
                     ApprovalKind::Handoff { .. } => false,
                 };
                 if !answered && !under_run(approval) && carded.insert(approval.id) {

@@ -325,7 +325,15 @@ fn a_call_no_rule_matches_exactly_can_only_be_dismissed(cx: &mut TestAppContext)
         .replace(COMMAND, "git log --format=%h,%s");
     let stream = tmp.path().join("stream.jsonl");
     std::fs::write(&stream, lines).unwrap();
-    let claude = fake_claude(tmp.path(), &format!("cat '{}'", stream.display()));
+    // Held open: an ask of an ended run is no longer yours.
+    let claude = fake_claude(
+        tmp.path(),
+        &format!(
+            "sed '$d' '{stream}'\nwhile [ ! -e '{go}' ]; do sleep 0.02; done\ntail -n 1 '{stream}'",
+            stream = stream.display(),
+            go = tmp.path().join("go").display()
+        ),
+    );
     let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let (w, _) = auto_world(home.path(), &tmp.path().join("repo"));
     let (window, ws) = open_thread(cx, home.path(), &w);
@@ -351,6 +359,46 @@ fn a_call_no_rule_matches_exactly_can_only_be_dismissed(cx: &mut TestAppContext)
     wait_until(cx, "dismissed", |cx| {
         status_of(cx, &ws, id) == ApprovalStatus::Declined
     });
+    std::fs::write(tmp.path().join("go"), "").unwrap();
+}
+
+#[gpui_kit::test]
+fn a_call_no_rule_matches_exactly_is_no_longer_yours_once_its_run_ends(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let lines = std::fs::read_to_string(fixture("auto_blocked_result.jsonl"))
+        .unwrap()
+        .replace(COMMAND, "git log --format=%h,%s");
+    let stream = tmp.path().join("stream.jsonl");
+    std::fs::write(&stream, lines).unwrap();
+    let claude = fake_claude(tmp.path(), &format!("cat '{}'", stream.display()));
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let (w, forge) = auto_world(home.path(), &tmp.path().join("repo"));
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge show the log");
+    run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    let mut found = None;
+    wait_until(cx, "the stopped call", |cx| {
+        found = ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_approvals(w.thread)
+                .into_iter()
+                .find(|a| matches!(a.kind, ApprovalKind::Blocked { .. }))
+                .map(|a| a.id)
+        });
+        found.is_some()
+    });
+    let id = found.unwrap();
+    wait_until(cx, "the call to end with its run", |cx| {
+        status_of(cx, &ws, id) == ApprovalStatus::Cancelled
+    });
+    wait_until(cx, "a decided line", |cx| {
+        label_of(cx, window, format!("approval-{id}"))
+            .is_some_and(|l| l.starts_with("Bash no longer needed"))
+    });
+    assert!(!has(cx, window, format!("approval-decline-{id}")));
+    assert!(!has(cx, window, "status-needs"), "nothing needs you");
 }
 
 #[gpui_kit::test]
