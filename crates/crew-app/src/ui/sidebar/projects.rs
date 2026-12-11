@@ -465,14 +465,17 @@ impl Workspace {
                     .children(card.branch.clone().map(|b| {
                         div()
                             .id(SharedString::from(format!("project-branch-{id}")))
-                            .flex_none()
+                            .min_w_0()
+                            .truncate()
                             .font_family(code_family())
                             .text_size(scale::mono(11.))
                             .aria_label(b.clone())
                             .child(b)
                             .test_support()
                     }))
-                    .when(card.branch.is_some(), |l| l.child("·"))
+                    .when(card.branch.is_some(), |l| {
+                        l.child(div().flex_none().child("·"))
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("project-counts-{id}")))

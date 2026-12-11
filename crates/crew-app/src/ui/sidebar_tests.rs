@@ -818,3 +818,59 @@ fn a_working_card_spins_and_its_popover_ticks(cx: &mut TestAppContext) {
     let status = label_of(cx, window, "project-popover-status").unwrap();
     assert!(status.contains(" · 1m "), "a minute later: {status}");
 }
+
+#[gpui_kit::test]
+fn a_long_branch_keeps_the_runtime_mark_inside_the_card(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = crate::test_support::fake_claude(tmp.path(), "exit 0");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let root = tmp.path().join("oss");
+    std::fs::create_dir_all(&root).unwrap();
+    let p: ProjectId = w.ask(Request::CreateProject {
+        name: "oss".into(),
+        root: root.to_string_lossy().into_owned(),
+        main_branch: "fix/ci-publish-workflow-formatting-and-a-much-longer-tail".into(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    });
+    let channel = add_channel(&w, p, "general");
+    let thread: crew_core::ids::ThreadId = w.ask(Request::CreateThread {
+        channel,
+        title: "a thread".into(),
+        first_line: false,
+    });
+    let _: crew_core::ids::MessageId = w.ask(Request::PostMessage {
+        thread,
+        body: "@Forge say hi".into(),
+        skill: None,
+        model_override: None,
+    });
+    let (window, _ws) = open(cx, home.path());
+    let mark = || {
+        move |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .within(project_row(p))
+                    .try_find("provider-claude")
+                    .map(|e| e.bounds())
+            })
+            .unwrap()
+        }
+    };
+    wait_until(cx, "the runtime mark", |cx| mark()(cx).is_some());
+    let card = bounds_of(cx, window, project_row(p)).unwrap();
+    let icon = mark()(cx).unwrap();
+    assert!(
+        icon.right() <= card.right() && icon.left() >= card.left(),
+        "the mark {icon:?} sits inside the card {card:?}"
+    );
+    let branch = bounds_of(cx, window, format!("project-branch-{p}")).unwrap();
+    assert!(
+        branch.right() <= icon.left(),
+        "the branch is cut before the mark"
+    );
+}
