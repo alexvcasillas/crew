@@ -154,6 +154,7 @@ pub struct Inputs<'a> {
     pub commands: &'a [CommandEntry],
     pub card: bool,
     pub pending_request: bool,
+    pub open_thread: bool,
     pub value: &'a dyn Fn(&SettingEntry, Option<Item>) -> Option<String>,
 }
 
@@ -553,6 +554,7 @@ fn local_commands(i: &Inputs, query: &str) -> Vec<Row> {
             Needs::Card => i.card,
             Needs::PendingRequest => i.pending_request,
             Needs::ActiveRun => live,
+            Needs::OpenThread => i.open_thread,
         })
         .filter_map(|(n, c)| {
             let sub = if c.action.partial_eq(&ShowScheduled) {

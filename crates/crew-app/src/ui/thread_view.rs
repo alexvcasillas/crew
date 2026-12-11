@@ -154,6 +154,17 @@ impl Workspace {
                     .border_b_1()
                     .border_color(color("border-100"))
                     .child(
+                        Button::new("thread-back")
+                            .ghost()
+                            .small()
+                            .label("‹")
+                            .accessibility_label(format!("Back to #{channel_name}"))
+                            .tooltip(format!("Back to #{channel_name}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_place(Place::Channel(channel_id), window, cx);
+                            })),
+                    )
+                    .child(
                         // Title and channel share one line, as on the board.
                         // A long title is cut with an ellipsis first; the
                         // channel label is cut only when big text leaves no

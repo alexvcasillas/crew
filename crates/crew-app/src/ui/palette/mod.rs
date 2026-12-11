@@ -286,6 +286,7 @@ impl Palette {
             commands: &self.commands,
             card: ws.card_for_shortcuts().is_some(),
             pending_request: thread.is_some_and(|t| !state.pending_approvals(t).is_empty()),
+            open_thread: thread.is_some(),
             value: &value,
         })
     }

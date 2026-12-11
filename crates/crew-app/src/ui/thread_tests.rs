@@ -187,12 +187,11 @@ pub(super) fn live_run(cx: &mut TestAppContext, ws: &Entity<Workspace>, thread: 
     run.unwrap()
 }
 
-fn leave_by(
+fn reopen(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     ws: &Entity<Workspace>,
     thread: ThreadId,
-    id: &'static str,
 ) {
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
@@ -201,6 +200,16 @@ fn leave_by(
     })
     .unwrap();
     wait_until(cx, "the thread", |cx| has(cx, window, "thread-view"));
+}
+
+fn leave_by(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    thread: ThreadId,
+    id: &'static str,
+) {
+    reopen(cx, window, ws, thread);
     click(cx, window, id);
 }
 
@@ -220,6 +229,18 @@ fn the_breadcrumb_and_thread_header_lead_back(cx: &mut TestAppContext) {
 
     leave_by(cx, window, &ws, w.thread, "thread-channel");
     wait_until(cx, "the channel, from the thread header", in_channel);
+
+    reopen(cx, window, &ws, w.thread);
+    assert_eq!(
+        label_of(cx, window, "thread-back").as_deref(),
+        Some("Back to #general")
+    );
+    click(cx, window, "thread-back");
+    wait_until(cx, "the channel, from the back button", in_channel);
+
+    leave_by(cx, window, &ws, w.thread, "composer-input");
+    press(cx, window, "cmd-[");
+    wait_until(cx, "the channel, from ⌘[", in_channel);
 
     leave_by(cx, window, &ws, w.thread, "title-project");
     wait_until(cx, "the project page", |cx| {
