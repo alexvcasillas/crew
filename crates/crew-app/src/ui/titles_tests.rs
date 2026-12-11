@@ -5,7 +5,7 @@ use crew_proto::{Request, TitleMode, TitleModel, TitleSettings, TitleSource};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::Page;
-use super::settings::general::{CODEX_FALLBACK, cost_hint};
+use super::settings::general::{CODEX_FALLBACK, TITLES_NOTE, cost_hint};
 use super::test_ui::{click, description_of, has, label_of, shows, wait_until};
 use super::thread_tests::{open_thread, world};
 use super::workspace::Workspace;
@@ -76,6 +76,9 @@ fn the_general_page_sets_how_new_threads_get_titles(cx: &mut TestAppContext) {
     open_page(cx, window, &ws, Page::General);
 
     assert!(shows(cx, window, "Thread titles"));
+    assert!(shows(cx, window, TITLES_NOTE));
+    assert!(TITLES_NOTE.contains("commit messages") && TITLES_NOTE.contains("PR"));
+    assert!(cost_hint(TitleModel::Haiku).contains("commit messages"));
     assert_eq!(
         label_of(cx, window, "general-titles-generated").as_deref(),
         Some("Generated (selected)")

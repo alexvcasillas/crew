@@ -459,6 +459,10 @@ impl Service {
             .map_err(|_| "Terminal sessions stopped.".to_string())
     }
 
+    pub(crate) fn bins(&self) -> &CliBins {
+        &self.0.bins
+    }
+
     pub(crate) fn worktrees(&self) -> &Path {
         &self.0.worktrees
     }
@@ -488,7 +492,10 @@ impl Service {
                 title,
                 base,
                 repos,
-            } => self.open_pr(thread, title, base, repos).await,
+                body,
+            } => self.open_pr(thread, title, base, repos, body).await,
+            Request::SuggestCommitMessage { thread } => self.suggest_commit(thread).await,
+            Request::SuggestPr { thread } => self.suggest_pr(thread).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
             Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
             Request::PrThreads { thread, repo } => self.pr_threads(thread, repo).await,
@@ -735,7 +742,9 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
-            Request::OpenPr { .. } => unreachable!("handled in `handle`"),
+            Request::OpenPr { .. }
+            | Request::SuggestCommitMessage { .. }
+            | Request::SuggestPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
             Request::PrDetails { .. } | Request::PrThreads { .. } => {
                 unreachable!("handled in `handle`")

@@ -86,6 +86,8 @@ mod sidebar_tests;
 #[cfg(test)]
 mod skills_tests;
 #[cfg(test)]
+mod suggest_tests;
+#[cfg(test)]
 mod terminal_tab_tests;
 #[cfg(test)]
 mod terminal_tests;

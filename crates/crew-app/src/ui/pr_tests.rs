@@ -48,6 +48,20 @@ pub(super) fn setup() -> Setup {
 }
 
 pub(super) fn setup_with(gh: bool) -> Setup {
+    setup_full(gh, false)
+}
+
+/// The commit message, title and description a cheap-model run answers. In [`Setup::tmp`], the commit message
+/// waits for `go` while `hold` is there; the PR for `pr-go` while `pr-hold` is.
+pub(super) const SUGGESTED: &str = "feat(app): keep the email on login\n\nThe form dropped it.";
+pub(super) const SUGGESTED_PR: &str =
+    "fix(app): keep the email on login\n\nThe form dropped it on submit.";
+
+pub(super) fn setup_suggesting() -> Setup {
+    setup_full(true, true)
+}
+
+fn setup_full(gh: bool, suggest: bool) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("demo");
     repo_with_readme(&root);
@@ -61,10 +75,30 @@ pub(super) fn setup_with(gh: bool) -> Setup {
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
     git(&root, &["push", "-q", "-u", "origin", "main"]);
+    let answer = |text: &str| {
+        serde_json::json!({"type": "result", "is_error": false, "result": text}).to_string()
+    };
+    let d = tmp.path().display();
+    let cheap = match suggest {
+        false => String::new(),
+        true => format!(
+            "case \"$*\" in\n\
+             *'Write a git commit message'*)\n\
+               if [ -f '{d}/hold' ]; then while [ ! -f '{d}/go' ]; do sleep 0.02; done; fi\n\
+               printf '%s\\n' '{}'; exit 0;;\n\
+             *'Write the title and description of a pull request'*)\n\
+               if [ -f '{d}/pr-hold' ]; then while [ ! -f '{d}/pr-go' ]; do sleep 0.02; done; fi\n\
+               printf '%s\\n' '{}'; exit 0;;\n\
+             *'Write a short title'*) exit 1;;\n\
+             esac\n",
+            answer(SUGGESTED),
+            answer(SUGGESTED_PR),
+        ),
+    };
     let claude = fake_claude(
         tmp.path(),
         &format!(
-            "printf 'hello\\nthere\\n' > README.md\ncat '{}'",
+            "{cheap}printf 'hello\\nthere\\n' > README.md\ncat '{}'",
             fixture("edit_and_test.jsonl").display()
         ),
     );
@@ -74,7 +108,15 @@ pub(super) fn setup_with(gh: bool) -> Setup {
         PathBuf::from("/nonexistent/gh")
     };
     let home = short_home();
-    let daemon = Daemon::start_with_gh(home.path().to_path_buf(), claude, gh);
+    let daemon = Daemon::start_with_options(
+        home.path().to_path_buf(),
+        crewd::ServeOptions {
+            no_title_runs: !suggest,
+            claude_bin: Some(claude),
+            gh_bin: Some(gh),
+            ..Default::default()
+        },
+    );
     let w = world(home.path(), &root, &[]);
     let forge: AgentId = ask(
         &w.client,

@@ -31,10 +31,12 @@ use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
 
 mod filter;
 mod folder_review;
+mod suggest;
 
 use filter::{FileFilter, common_exts};
 
 use folder_review::{FolderReview, RepoGroup, group_files, in_repo};
+pub(super) use suggest::CommitSuggestions;
 
 actions!(
     review,
@@ -53,8 +55,6 @@ const MESSAGE_CONTEXT: &str = "ReviewMessage";
 const FILTER_CONTEXT: &str = "ReviewFilter";
 const TYPE_CHIPS: usize = 4;
 pub const LARGE_FILE_LINES: usize = 2000;
-const SUBJECT_MAX: usize = 72;
-const BODY_MAX_LINES: usize = 20;
 pub(super) const GUTTER: f32 = 44.;
 const LINE_HEIGHT: f32 = 20.;
 const NOTHING_TO_REVIEW: &str = "No changes to review.";
@@ -165,31 +165,6 @@ impl Review {
 
     pub(super) fn remeasure(&self) {
         self.list.remeasure();
-    }
-}
-
-pub fn draft_commit_message(reply: &str) -> String {
-    let mut lines = reply.lines().skip_while(|l| l.trim().is_empty());
-    let subject: String = lines
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(SUBJECT_MAX)
-        .collect();
-    let mut body: Vec<&str> = lines
-        .skip_while(|l| l.trim().is_empty())
-        .take(BODY_MAX_LINES)
-        .map(str::trim_end)
-        .collect();
-    while body.last().is_some_and(|l| l.is_empty()) {
-        body.pop();
-    }
-    let subject = subject.trim_end();
-    if body.is_empty() {
-        subject.to_string()
-    } else {
-        format!("{subject}\n\n{}", body.join("\n"))
     }
 }
 
@@ -504,7 +479,8 @@ impl Workspace {
         if self.nav.thread != Some(thread) {
             self.open_thread(thread, window, cx);
         }
-        let draft = self.current_draft(thread);
+        let draft = self.suggestion(thread, "");
+        let placeholder = self.message_placeholder(thread);
         let text = match self.commit_messages.remove(&thread) {
             Some(saved) if saved.text != saved.draft && !saved.text.is_empty() => saved.text,
             _ => draft.clone(),
@@ -513,7 +489,7 @@ impl Workspace {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(6)
-                .placeholder("Say what changed and why.")
+                .placeholder(placeholder)
                 .default_value(text)
         });
         let events = cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
@@ -671,7 +647,7 @@ impl Workspace {
                 (review.thread, message.repo.clone()),
                 SavedMessage {
                     text: message.input.read(cx).value().to_string(),
-                    draft: review.draft.clone(),
+                    draft: message.draft.clone(),
                 },
             );
         }
@@ -683,50 +659,6 @@ impl Workspace {
             },
         );
         true
-    }
-
-    fn current_draft(&self, thread: ThreadId) -> String {
-        let state = self.state();
-        let run = state.editing_run(thread).map(|r| r.id);
-        let replies = || {
-            state
-                .messages(thread)
-                .iter()
-                .rev()
-                .filter(|m| matches!(m.author, Author::Agent(_)))
-        };
-        run.and_then(|run| replies().find(|m| m.run == Some(run)))
-            .or_else(|| replies().next())
-            .map(|m| draft_commit_message(&m.body))
-            .unwrap_or_default()
-    }
-
-    pub(super) fn sync_review_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
-            return;
-        };
-        let draft = self.current_draft(thread);
-        let Some(review) = &mut self.review else {
-            return;
-        };
-        if draft == review.draft {
-            return;
-        }
-        let inputs = std::iter::once(review.message.clone()).chain(
-            review
-                .folder
-                .iter()
-                .flat_map(|f| f.messages.iter().map(|m| m.input.clone())),
-        );
-        for input in inputs {
-            let text = input.read(cx).value().to_string();
-            if text.is_empty() || text == review.draft {
-                let new = draft.clone();
-                input.update(cx, |input, cx| input.set_value(new, window, cx));
-            }
-        }
-        review.draft = draft;
-        cx.notify();
     }
 
     pub(super) fn sync_review_comments(&mut self, cx: &mut Context<Self>) {
@@ -1007,6 +939,9 @@ impl Workspace {
                                     offset_in_item: ui_px(0.),
                                 });
                             }
+                        }
+                        if this.review.as_ref().is_some_and(|r| r.thread == thread) {
+                            this.ask_commit_suggestions(thread, &changes, cx);
                         }
                         this.inspector.diff = Some(changes);
                         this.inspector.diff_thread = Some(thread);
@@ -2574,12 +2509,7 @@ impl Workspace {
         let agent = self.review_agent(review.thread);
         let n = review.files.len();
         let can_commit = self.review_can_commit(cx);
-        let drafted = !review.draft.is_empty()
-            && review.message.read(cx).value().as_ref() == review.draft.as_str();
-        let caption = match &agent {
-            Some(agent) if drafted => format!("Commit message · drafted by {agent}"),
-            _ => "Commit message".to_string(),
-        };
+        let caption = suggest::caption(&review.message, &review.draft, cx);
         let field = |label: &'static str, id: &'static str, value: String| {
             div()
                 .flex()
@@ -3190,27 +3120,10 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        Anchor, Extras, LARGE_FILE_LINES, Row, anchor_at, diff_rows, diff_rows_with,
-        draft_commit_message, find_anchor,
+        Anchor, Extras, LARGE_FILE_LINES, Row, anchor_at, diff_rows, diff_rows_with, find_anchor,
     };
     use crate::comments::Comment;
     use crate::diff_parse::parse;
-
-    #[test]
-    fn a_reply_drafts_the_commit_message() {
-        assert_eq!(draft_commit_message("Fixed."), "Fixed.");
-        assert_eq!(
-            draft_commit_message("\n  Fix the login  \n\n\nIt trims the email.\n\n"),
-            "Fix the login\n\nIt trims the email."
-        );
-        let long = "x".repeat(100);
-        assert_eq!(draft_commit_message(&long).chars().count(), 72);
-        let many: String = (0..30).map(|i| format!("line {i}\n")).collect();
-        let drafted = draft_commit_message(&format!("Subject\n{many}"));
-        assert_eq!(drafted.lines().count(), 2 + 20);
-        assert!(drafted.ends_with("line 19"));
-        assert_eq!(draft_commit_message(""), "");
-    }
 
     #[test]
     fn a_folders_threads_and_drafts_land_on_their_repos_file() {

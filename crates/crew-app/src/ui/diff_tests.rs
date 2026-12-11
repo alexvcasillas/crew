@@ -171,7 +171,8 @@ fn diff_shows_files_and_lines_from_the_worktree(cx: &mut TestAppContext) {
 
     assert_eq!(
         ws.read_with(cx, |ws, cx| ws.review_message(cx)).as_deref(),
-        Some("Fixed.")
+        Some(""),
+        "never Forge's reply"
     );
     assert_eq!(
         label_of(cx, window, "review-commit").as_deref(),
@@ -225,6 +226,8 @@ fn commit_empties_the_diff(cx: &mut TestAppContext) {
         ws.read_with(cx, |ws, _| ws.viewed_files(s.w.thread)),
         ["new.txt"]
     );
+    click(cx, window, "review-message");
+    type_text(cx, window, "Fixed.");
     click(cx, window, "review-commit");
     wait_to_show(cx, window, "No changes to review.");
     assert!(
@@ -333,7 +336,7 @@ fn open_review_now(
 }
 
 #[gpui_kit::test]
-fn the_review_follows_the_run_and_drafts_from_its_reply(cx: &mut TestAppContext) {
+fn the_review_follows_the_run_and_never_drafts_from_its_reply(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let go = tmp.path().join("go");
     let s = setup(&format!(
@@ -356,10 +359,11 @@ fn the_review_follows_the_run_and_drafts_from_its_reply(cx: &mut TestAppContext)
     std::fs::write(&go, "").unwrap();
     run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
     wait_to_show(cx, window, "· 1 + later");
-    wait_until(cx, "the drafted message", |cx| {
-        ws.read_with(cx, |ws, cx| ws.review_message(cx)).as_deref() == Some("Fixed.")
-    });
-    assert!(shows(cx, window, "Commit message · drafted by Forge"));
+    assert_eq!(
+        ws.read_with(cx, |ws, cx| ws.review_message(cx)).as_deref(),
+        Some("")
+    );
+    assert!(!shows(cx, window, "Fixed."));
 }
 
 #[gpui_kit::test]
@@ -370,14 +374,8 @@ fn esc_in_the_message_keeps_the_review_and_the_text(cx: &mut TestAppContext) {
     run_of(cx, &ws, s.w.thread, s.forge, RunStatus::Done);
     wait_for_changes(cx, &ws, 1);
     review_from_inspector(cx, window);
-    assert_eq!(
-        ws.read_with(cx, |ws, cx| ws.review_message(cx)).as_deref(),
-        Some("Fixed."),
-        "drafted from Forge's reply"
-    );
-
     click(cx, window, "review-message");
-    type_text(cx, window, " Trims the email.");
+    type_text(cx, window, "Fixed. Trims the email.");
     press(cx, window, "escape");
     assert!(
         shows(cx, window, "Forge's changes"),
@@ -432,10 +430,9 @@ fn a_read_only_reply_after_the_edits_keeps_the_editor_on_the_review(cx: &mut Tes
     review_from_inspector(cx, window);
     assert_eq!(
         ws.read_with(cx, |ws, cx| ws.review_message(cx)).as_deref(),
-        Some("Fixed."),
-        "drafted from Forge's reply, not Scout's"
+        Some(""),
+        "never Scout's reply"
     );
-    assert!(shows(cx, window, "Commit message · drafted by Forge"));
     click(cx, window, "review-discard");
     wait_to_show(cx, window, DISCARD_ASK);
     click(cx, window, "discard-cancel");
@@ -1207,9 +1204,12 @@ fn committed_work_still_shows_on_the_card_and_the_tab(cx: &mut TestAppContext) {
     wait_until(cx, "the commit button", |cx| {
         label_of(cx, window, "review-commit").as_deref() == Some("Commit 1 file")
     });
+    click(cx, window, "review-message");
+    type_text(cx, window, "Fixed.");
     click(cx, window, "review-commit");
     wait_to_show(cx, window, "No changes to review.");
-    press(cx, window, "escape");
+    // The first leaves the message.
+    press(cx, window, "escape escape");
 
     wait_until(cx, "the card's counts", |cx| {
         label_of(cx, window, format!("run-counts-{run}")).as_deref()

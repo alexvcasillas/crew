@@ -40,7 +40,7 @@ pub(crate) enum Work {
 }
 
 /// The `repo/` a repo's paths are shown under, empty for the folder itself.
-fn prefix(repo: &str) -> String {
+pub(crate) fn prefix(repo: &str) -> String {
     if repo.is_empty() {
         String::new()
     } else {
@@ -526,7 +526,7 @@ impl Service {
         Ok(out)
     }
 
-    fn work_of(
+    pub(crate) fn work_of(
         &self,
         thread: ThreadId,
         wt: Option<ThreadWorktree>,

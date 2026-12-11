@@ -184,6 +184,26 @@ impl Gh {
         Ok(String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    /// Titles of the repo's last `n` merged pull requests, newest first.
+    pub(crate) async fn merged_titles(
+        &self,
+        repo: &Path,
+        n: usize,
+    ) -> Result<Vec<String>, GhError> {
+        #[derive(Deserialize)]
+        struct Pr {
+            title: String,
+        }
+        let n = n.to_string();
+        let args = [
+            "pr", "list", "--state", "merged", "--limit", &n, "--json", "title",
+        ];
+        let out = self.run(Some(repo), &args).await?;
+        let prs: Vec<Pr> =
+            serde_json::from_slice(&out).map_err(|e| GhError::Failed(e.to_string()))?;
+        Ok(prs.into_iter().map(|pr| pr.title).collect())
+    }
+
     pub(crate) async fn is_issue(&self, repo: &Path, number: u64) -> bool {
         let number = number.to_string();
         let args = ["issue", "view", number.as_str(), "--json", "number"];
@@ -789,8 +809,10 @@ impl Service {
         title: String,
         base: String,
         repos: Option<Vec<String>>,
+        body: Option<String>,
     ) -> Reply {
         let (title, base) = (title.trim().to_string(), base.trim().to_string());
+        let body = body.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
         if title.is_empty() {
             return Err("Write a title.".into());
         }
@@ -806,7 +828,14 @@ impl Service {
         }
         let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
         let result = self
-            .open_pr_claimed(thread, &project, &work, &title, &base, repos)
+            .open_pr_claimed(
+                thread,
+                &project,
+                &work,
+                (&title, body.as_deref()),
+                &base,
+                repos,
+            )
             .await;
         self.after_change(thread, &project, &work);
         self.thread_overview_stale(thread);
@@ -818,7 +847,7 @@ impl Service {
         thread: ThreadId,
         project: &StoredProject,
         work: &Work,
-        title: &str,
+        (title, body): (&str, Option<&str>),
         base: &str,
         repos: Option<Vec<String>>,
     ) -> Result<Vec<ThreadPr>, String> {
@@ -885,15 +914,21 @@ impl Service {
             self.commit_claimed(thread, project, work, named, title.to_string())
                 .await?;
             let subjects = {
-                let (dir, branch) = (dir.clone(), branch.clone());
+                let (dir, branch, onto) = (dir.clone(), branch.clone(), base.to_string());
                 blocking(move || {
                     worktree::push_upstream(&dir, &branch)?;
-                    worktree::commit_subjects(&dir, &from)
+                    worktree::commit_subjects(&dir, &worktree::fork_point(&dir, &onto, &from))
                 })
                 .await?
             };
             self.gh()
-                .create(&src, &branch, title, base, &pr_body(&subjects))
+                .create(
+                    &src,
+                    &branch,
+                    title,
+                    base,
+                    &body.map_or_else(|| pr_body(&subjects), str::to_string),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             let found = self

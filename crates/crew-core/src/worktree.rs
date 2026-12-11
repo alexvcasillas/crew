@@ -741,6 +741,22 @@ pub fn push_upstream(dir: &Path, branch: &str) -> Result<()> {
     remote(dir, ["push", "-q", "-u", "origin", branch]).map(drop)
 }
 
+/// Where `HEAD` leaves branch `base`: its merge base with `origin/<base>` after fetching it, else with the
+/// local `base`, else `fallback`. The commits since are the branch's own, however it was rebased.
+pub fn fork_point(dir: &Path, base: &str, fallback: &str) -> String {
+    if base.is_empty() {
+        return fallback.to_string();
+    }
+    let _ = remote(dir, ["fetch", "-q", "origin", base]);
+    [
+        format!("refs/remotes/origin/{base}"),
+        format!("refs/heads/{base}"),
+    ]
+    .iter()
+    .find_map(|r| git(dir, ["merge-base", r.as_str(), "HEAD"]).ok())
+    .map_or_else(|| fallback.to_string(), |sha| sha.trim().to_string())
+}
+
 /// Fetches from `origin`.
 pub fn fetch(dir: &Path) -> Result<()> {
     remote(dir, ["fetch", "-q", "origin"]).map(drop)
@@ -920,6 +936,20 @@ pub fn commit_subjects(dir: &Path, base: &str) -> Result<Vec<String>> {
     let range = format!("{base}..HEAD");
     let log = git(dir, ["log", "--reverse", "--format=%s", range.as_str()])?;
     Ok(log.lines().map(str::to_string).collect())
+}
+
+/// Subjects of the last `n` commits on `HEAD`, newest first. None in a repo without commits.
+pub fn recent_subjects(dir: &Path, n: usize) -> Result<Vec<String>> {
+    let n = format!("-{n}");
+    match git(dir, ["log", n.as_str(), "--format=%s"]) {
+        Ok(log) => Ok(log.lines().map(str::to_string).collect()),
+        Err(_) if !has_head(dir) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn has_head(dir: &Path) -> bool {
+    git(dir, ["rev-parse", "--verify", "-q", "HEAD"]).is_ok()
 }
 
 /// Deletes `branch`, merged or not, and what is remembered of it on

@@ -16,7 +16,7 @@ use super::approval_card::BriefEditor;
 use super::channel_view::ChannelView;
 use super::common::{RollMemory, now_ms, rolling_text, runtime_chip};
 use super::composer::{Composer, ComposerEvent, ComposerMode};
-use super::diff_view::{Review, SavedMessage};
+use super::diff_view::{CommitSuggestions, Review, SavedMessage};
 use super::first_launch::FirstLaunch;
 use super::inspector::Inspector;
 use super::markdown_view::DocCache;
@@ -130,6 +130,7 @@ pub struct Workspace {
     review_pending: Option<ThreadId>,
     pub(super) commit_messages: HashMap<ThreadId, SavedMessage>,
     pub(super) repo_messages: HashMap<(ThreadId, String), SavedMessage>,
+    pub(super) commit_suggestions: HashMap<ThreadId, CommitSuggestions>,
     /// Numbers the thread diff reads, so only the latest lands.
     pub(super) diff_seq: u64,
     pub(super) running: Option<RunningView>,
@@ -322,6 +323,7 @@ impl Workspace {
             review_pending: hooks.review,
             commit_messages: HashMap::new(),
             repo_messages: HashMap::new(),
+            commit_suggestions: HashMap::new(),
             diff_seq: 0,
             running,
             scheduled: None,
@@ -612,7 +614,6 @@ impl Workspace {
         self.sync_settings(window, cx);
         self.sync(cx);
         self.sync_inspector(window, cx);
-        self.sync_review_draft(window, cx);
         self.sync_review_comments(cx);
         self.sync_review_summary(window, cx);
         self.open_if_known(window, cx);

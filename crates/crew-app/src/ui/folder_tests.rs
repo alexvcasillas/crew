@@ -282,6 +282,8 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
         );
     }
 
+    click(cx, window, ("review-repo-message", 1usize));
+    type_text(cx, window, "Fixed.");
     click(cx, window, ("review-commit-repo", 1usize));
     wait_until(cx, "web's group to go", |cx| {
         !has(cx, window, ("review-repo", 1usize))
@@ -469,7 +471,13 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     ));
     assert_eq!(
         label(cx, ("review-repo-caption", 0)).as_deref(),
-        Some("Commit message · drafted by Forge")
+        Some("Commit message")
+    );
+    assert_eq!(
+        ws.read_with(cx, |ws, cx| ws.review_repo_message(0, cx))
+            .as_deref(),
+        Some(""),
+        "never Forge's reply"
     );
 
     assert_eq!(
@@ -499,10 +507,12 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     assert_eq!(
         ws.read_with(cx, |ws, cx| ws.review_repo_message(1, cx))
             .as_deref(),
-        Some("Fixed.jk")
+        Some("jk")
     );
 
     let api = f.root.join("api");
+    click(cx, window, ("review-repo-message", 0usize));
+    type_text(cx, window, "Fixed.");
     click(cx, window, ("review-commit-repo", 0usize));
     wait_until(cx, "api to be committed", |cx| {
         label_of(cx, window, ("review-repo", 0usize)).as_deref() == Some("web · 2 files")

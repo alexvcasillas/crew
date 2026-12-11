@@ -16,7 +16,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -108,8 +108,12 @@ pub(super) enum DialogKind {
     OpenPr {
         thread: ThreadId,
         title: Entity<InputState>,
+        /// The title it opened with or was last suggested: while it is still that, a suggestion replaces it.
+        seed: String,
+        body: Entity<TextareaState>,
         base: Entity<InputState>,
         repos: Vec<(String, bool)>,
+        suggesting: Option<Task<()>>,
     },
     Job(Box<JobForm>),
 }
@@ -255,8 +259,12 @@ impl Workspace {
                 ..
             } => self.review_pr_body(*number, *verdict, body, *own, this.clone()),
             DialogKind::OpenPr {
-                title, base, repos, ..
-            } => self.open_pr_body(title, base, repos, this.clone(), cx),
+                title,
+                body,
+                base,
+                repos,
+                ..
+            } => self.open_pr_body(title, body, base, repos, this.clone(), cx),
             DialogKind::Job(form) => self.job_form_body(form, this.clone(), cx),
         };
         let (confirm, danger) = match &open.kind {
@@ -493,11 +501,14 @@ impl Workspace {
             DialogKind::OpenPr {
                 thread,
                 title,
+                body,
                 base,
                 repos,
+                ..
             } => open_pr::checked(
                 *thread,
                 &title.read(cx).value(),
+                &body.read(cx).value(),
                 &base.read(cx).value(),
                 repos,
             ),

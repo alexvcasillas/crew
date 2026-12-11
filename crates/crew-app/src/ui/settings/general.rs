@@ -1,4 +1,4 @@
-//! Settings › General: how new threads get their titles, where crewd
+//! Settings › General: how new threads get their titles and commits and PRs their messages, where crewd
 //! keeps its data and the editor Open in editor uses.
 
 use crew_proto::{PrSettings, Request, TitleMode, TitleModel, TitleSettings};
@@ -22,6 +22,9 @@ pub const MODELS: [(TitleModel, &str); 3] = [
     (TitleModel::CodexCheapest, "Codex, cheapest model"),
 ];
 
+pub const TITLES_NOTE: &str = "Generated also suggests commit messages, and PR titles and descriptions. \
+     With First line of the message, you write those.";
+
 pub const CODEX_FALLBACK: &str = "When Claude isn't signed in, Crew uses Codex's cheapest model.";
 
 pub fn cost_hint(model: TitleModel) -> String {
@@ -30,7 +33,9 @@ pub fn cost_hint(model: TitleModel) -> String {
         TitleModel::Sonnet => "Sonnet",
         TitleModel::CodexCheapest => "Codex's cheapest model",
     };
-    format!("Generated titles use a short run on {on}. It counts toward your plan.")
+    format!(
+        "Generated titles, commit messages and PRs use a short run on {on}. It counts toward your plan."
+    )
 }
 
 pub type ModelSelect = SelectState<Vec<SharedString>>;
@@ -334,6 +339,7 @@ impl Workspace {
                     .flex_col()
                     .gap(ui_px(10.))
                     .child(div().flex().child(segmented(modes)))
+                    .child(hint("general-titles-note", TITLES_NOTE.into()))
                     .child(hint("general-titles-cost", cost_hint(titles.model)))
                     .child(
                         div()
@@ -398,7 +404,7 @@ mod tests {
     fn the_cost_hint_names_the_model_picked() {
         assert_eq!(
             cost_hint(TitleModel::Haiku),
-            "Generated titles use a short run on Haiku. It counts toward your plan."
+            "Generated titles, commit messages and PRs use a short run on Haiku. It counts toward your plan."
         );
         assert!(cost_hint(TitleModel::Sonnet).contains("on Sonnet."));
         assert!(cost_hint(TitleModel::CodexCheapest).contains("on Codex's cheapest model."));
