@@ -34,8 +34,8 @@ impl Background {
                     .filter_map(|t| {
                         let id = t.get("task_id")?.as_str()?.to_string();
                         let what = t.get("description").and_then(Value::as_str);
-                        let what = what.filter(|d| !d.trim().is_empty()).unwrap_or(&id);
-                        Some((id.clone(), what.to_string()))
+                        let what = what.map(short).filter(|d| !d.is_empty());
+                        Some((id.clone(), what.unwrap_or(id)))
                     })
                     .collect();
             }
@@ -96,9 +96,37 @@ impl Background {
     }
 }
 
+/// A Bash call without a description is described by its whole command.
+const MAX_DESCRIPTION: usize = 80;
+
+/// The first line of `what`, cut on a word to [`MAX_DESCRIPTION`] chars.
+fn short(what: &str) -> String {
+    let line = what.lines().map(str::trim).find(|l| !l.is_empty());
+    let line = line.unwrap_or_default();
+    if line.chars().count() <= MAX_DESCRIPTION {
+        return line.to_string();
+    }
+    let (end, next) = line.char_indices().nth(MAX_DESCRIPTION).unwrap_or_default();
+    // A space right after the limit keeps the word before it whole.
+    let head = &line[..end + next.len_utf8()];
+    let cut = match head.rfind(' ') {
+        Some(space) if space > 0 => &line[..space],
+        _ => &line[..end],
+    };
+    format!("{}…", cut.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        let what = "é".repeat(100);
+        assert_eq!(short(&what), format!("{}…", "é".repeat(80)));
+        let spaced = format!("{} {}", "日".repeat(80), "本".repeat(5));
+        assert_eq!(short(&spaced), format!("{}…", "日".repeat(80)));
+    }
 
     fn changed(tasks: &[(&str, &str)]) -> String {
         let tasks: Vec<Value> = tasks
@@ -150,6 +178,29 @@ mod tests {
         b.tool_call("toolu_m", "Monitor");
         b.turn_ended();
         assert_eq!(b.note("Sentinel"), None);
+    }
+
+    #[test]
+    fn a_long_command_shows_its_first_line_cut_on_a_word() {
+        let mut b = Background::default();
+        b.line(&changed(&[
+            (
+                "b1",
+                "python3 - <<'EOF'\nimport json\nprint(json.dumps({}))\nEOF",
+            ),
+            (
+                "b2",
+                "until grep -q 'Finished release profile' target/build.log; do sleep 5; done && cargo test --workspace",
+            ),
+            ("b3", "averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongwordthatneverbreaks"),
+        ]));
+        b.turn_ended();
+        assert_eq!(
+            b.note("Forge").as_deref(),
+            Some(
+                "Forge ended with 3 background tasks still running: python3 - <<'EOF', until grep -q 'Finished release profile' target/build.log; do sleep 5; done &&…, averyveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryveryverylongwor…. They stopped with the run."
+            )
+        );
     }
 
     #[test]
