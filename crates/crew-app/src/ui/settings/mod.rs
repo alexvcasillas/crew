@@ -1,6 +1,3 @@
-//! Settings, in place of the body: General, Appearance, Skills, Agents,
-//! Runtimes, Handoffs and limits, Projects and Shortcuts.
-
 pub mod agents;
 pub mod appearance;
 pub mod general;
@@ -41,22 +38,15 @@ actions!(
     ]
 );
 
-/// How long a field jumped to from ⌘K stays tinted, fading at the end.
 pub const JUMP_HIGHLIGHT: Duration = Duration::from_millis(1500);
-/// The last part of [`JUMP_HIGHLIGHT`], when the tint fades out.
 const JUMP_FADE: Duration = Duration::from_millis(500);
-/// How often the fading tint is redrawn.
 const FADE_FRAME: Duration = Duration::from_millis(16);
-/// Space left above a field scrolled to.
 const JUMP_MARGIN: f32 = 24.;
 
 const SETTINGS_CONTEXT: &str = "Settings";
-/// The settings nav column.
 const NAV_WIDTH: f32 = 220.;
-/// The label column of a form row.
 pub(super) const LABEL_WIDTH: f32 = 200.;
 
-/// Esc leaves settings; ↑ ↓ ↵ pick from the font list.
 pub fn bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![KeyBinding::new(
         "escape",
@@ -67,7 +57,6 @@ pub fn bindings() -> Vec<KeyBinding> {
     bindings
 }
 
-/// A settings page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     General,
@@ -91,7 +80,6 @@ const PAGES: [(Page, &str, &str); 8] = [
     (Page::Shortcuts, "settings-nav-shortcuts", "Shortcuts"),
 ];
 
-/// What the settings sidebar calls `page`.
 pub fn page_name(page: Page) -> &'static str {
     PAGES
         .iter()
@@ -99,25 +87,18 @@ pub fn page_name(page: Page) -> &'static str {
         .map_or("", |(_, _, title)| title)
 }
 
-/// What settings shows.
 pub struct SettingsView {
     pub page: Page,
     pub(super) focus: FocusHandle,
     pub agents: AgentsPage,
     pub projects: ProjectsPage,
-    /// The appearance page's controls, made when it first opens.
     pub appearance: Option<AppearancePage>,
-    /// The skills page's controls, made when it first opens.
     pub skills: Option<SkillsPage>,
-    /// The general page's controls, made when it first opens.
     pub general: Option<GeneralPage>,
-    /// The field a jump from ⌘K landed on, and when.
     pub highlight: Option<(&'static str, Instant)>,
-    /// The open page's scrolling column.
     scroll: ScrollHandle,
     /// Set by a jump until its field is scrolled into view.
     scroll_to_highlight: Rc<Cell<bool>>,
-    /// Fades the highlight out, then drops it.
     fade: Option<Task<()>>,
 }
 
@@ -140,7 +121,6 @@ impl SettingsView {
 }
 
 impl SettingsView {
-    /// Stops a jump's highlight at once.
     fn drop_highlight(&mut self) {
         self.highlight = None;
         self.fade = None;
@@ -148,8 +128,6 @@ impl SettingsView {
     }
 }
 
-/// What a page needs to draw a jump from ⌘K: the field to tint and the
-/// column to scroll.
 #[derive(Clone, Default)]
 pub(crate) struct Jump {
     /// The field and its tint's opacity, from 1 down to 0.
@@ -159,14 +137,11 @@ pub(crate) struct Jump {
 }
 
 impl Jump {
-    /// The scroller a page's column tracks.
     pub(super) fn scroll(&self) -> &ScrollHandle {
         &self.scroll
     }
 
-    /// The tint behind the row `id` while a jump has it highlighted. Laid
-    /// out absolutely, as the row's first child, so it paints under the
-    /// row; it also scrolls the row into view once.
+    /// Laid out absolutely as the row's first child so it paints under the row; also scrolls it into view once.
     pub(super) fn mark(&self, id: &str) -> Option<AnyElement> {
         let (_, alpha) = self.target.filter(|(field, _)| *field == id)?;
         let scroll = self.scroll.clone();
@@ -198,7 +173,6 @@ impl Jump {
     }
 }
 
-/// Scrolls `scroll` so a row drawn at `row` shows, with a margin above it.
 fn scroll_into_view(scroll: &ScrollHandle, row: Bounds<Pixels>) {
     let view = scroll.bounds();
     if row.top() >= view.top() && row.bottom() <= view.bottom() {
@@ -210,7 +184,6 @@ fn scroll_into_view(scroll: &ScrollHandle, row: Bounds<Pixels>) {
     scroll.set_offset(point(offset.x, -y.max(px(0.))));
 }
 
-/// The tint's opacity `elapsed` into a jump: full, then fading to none.
 fn jump_alpha(elapsed: Duration) -> f32 {
     let hold = JUMP_HIGHLIGHT - JUMP_FADE;
     let fading = elapsed.saturating_sub(hold).as_secs_f32() / JUMP_FADE.as_secs_f32();
@@ -256,7 +229,6 @@ pub fn pretty_keys(keys: &str) -> String {
 }
 
 impl Workspace {
-    /// Opens settings on `page`, in place of the body.
     pub(super) fn open_settings(
         &mut self,
         page: Page,
@@ -281,10 +253,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the settings page that holds `field` on `item`, the agent or
-    /// project it belongs to, then highlights the field, scrolls to it and
-    /// focuses its text control if it has one. An item that is gone opens
-    /// just the page.
+    /// An item that is gone opens just the page.
     pub(super) fn open_setting(
         &mut self,
         field: &'static str,
@@ -356,8 +325,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Jumps to the field the debug startup hook names, once its agent or
-    /// project is known.
     pub(super) fn jump_if_known(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((field, name)) = &self.setting_pending else {
             return;
@@ -387,7 +354,6 @@ impl Workspace {
         self.open_setting(entry.field, item, window, cx);
     }
 
-    /// What the open settings page needs to draw a jump.
     pub(super) fn jump(&self, cx: &App) -> Jump {
         let Some(view) = &self.settings else {
             return Jump::default();
@@ -402,7 +368,6 @@ impl Workspace {
         }
     }
 
-    /// Goes back to what was open before.
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_agent_save(cx);
         self.flush_project_save(cx);
@@ -431,7 +396,6 @@ impl Workspace {
         }
     }
 
-    /// Fills a page that has nothing picked with its first item.
     pub(super) fn page_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.settings.as_ref().map(|s| s.page) else {
             return;
@@ -446,7 +410,6 @@ impl Workspace {
         }
     }
 
-    /// The title bar's content in settings.
     pub(super) fn render_settings_title(
         &self,
         cx: &mut Context<Self>,
@@ -482,7 +445,6 @@ impl Workspace {
         Some((left, right))
     }
 
-    /// Settings in place of the body row.
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.settings else {
             return div().into_any_element();
@@ -581,8 +543,6 @@ impl Workspace {
     }
 }
 
-/// The Editor select's labels (Finder first) and the one shown for
-/// `chosen`.
 pub(super) fn editor_items(
     chosen: Option<&str>,
     detected: &[String],
@@ -614,7 +574,6 @@ impl Workspace {
         }
     }
 
-    /// Remembers `choice` (an app name or Finder) for next time too.
     pub(super) fn choose_editor(&mut self, choice: String, cx: &mut Context<Self>) {
         if let Err(e) = editor::save_choice(&self.conn.crew_home, &choice) {
             self.last_error = Some(format!("Your editor choice wasn't saved: {e}.").into());
@@ -623,7 +582,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Replaces what was detected and the launcher, as tests do.
     #[cfg(test)]
     pub(super) fn set_editor_env(
         &mut self,
@@ -681,7 +639,6 @@ fn render_shortcuts(jump: &Jump) -> impl IntoElement {
         .child(div().flex().flex_col().max_w(ui_px(560.)).children(rows))
 }
 
-/// A nav row of settings.
 pub(super) fn nav_row(id: &'static str, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -701,14 +658,12 @@ pub(super) fn nav_row(id: &'static str, selected: bool) -> Stateful<Div> {
         .hover(|row| row.bg(color("surface-200")))
 }
 
-/// A page's scrolling column, scrolled to a field jumped to.
 pub(super) fn page_scroll(id: &'static str, jump: &Jump) -> Stateful<Div> {
     page_column(id)
         .overflow_y_scroll()
         .track_scroll(&jump.scroll)
 }
 
-/// A page's column, for a page that scrolls it inside something else.
 pub(super) fn page_column(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
@@ -730,9 +685,7 @@ pub(super) fn page_title(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-/// A form row: the label and its help on the left, the control on the
-/// right. Its `id` starts with `field-`, so the palette can find it, and
-/// it is tinted while `jump` has it highlighted.
+/// Its `id` starts with `field-`, so the palette can find it.
 pub(crate) fn field(
     jump: &Jump,
     id: &'static str,
@@ -778,7 +731,6 @@ pub(crate) fn field(
         .test_support()
 }
 
-/// Read-only text, mono for paths.
 pub(super) fn value_text(id: &'static str, text: String, mono: bool) -> impl IntoElement {
     div()
         .id(id)
@@ -791,7 +743,6 @@ pub(super) fn value_text(id: &'static str, text: String, mono: bool) -> impl Int
         .test_support()
 }
 
-/// A field's control wrapped so tests can find and click it.
 pub(super) fn control(id: impl Into<SharedString>, child: impl IntoElement) -> impl IntoElement {
     div()
         .id(ElementId::Name(id.into()))
@@ -800,7 +751,6 @@ pub(super) fn control(id: impl Into<SharedString>, child: impl IntoElement) -> i
         .test_support()
 }
 
-/// One option of a segmented control.
 pub(super) fn segment(id: impl Into<SharedString>, label: &str, selected: bool) -> Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))
@@ -832,7 +782,6 @@ pub(super) fn segment(id: impl Into<SharedString>, label: &str, selected: bool) 
         .child(label.to_string())
 }
 
-/// The frame of a segmented control.
 pub(super) fn segmented(children: Vec<AnyElement>) -> Div {
     div()
         .flex()
@@ -844,7 +793,6 @@ pub(super) fn segmented(children: Vec<AnyElement>) -> Div {
         .children(children)
 }
 
-/// A red sentence under a form: what is wrong and how to fix it.
 pub(super) fn form_error(id: &'static str, text: String) -> impl IntoElement {
     div()
         .id(id)
@@ -855,7 +803,6 @@ pub(super) fn form_error(id: &'static str, text: String) -> impl IntoElement {
         .test_support()
 }
 
-/// A small help line.
 pub(super) fn help(text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .text_size(scale::text(12.))

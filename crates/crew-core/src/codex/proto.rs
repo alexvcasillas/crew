@@ -1,13 +1,9 @@
-//! Message types for the parts of the `codex app-server` protocol Crew uses.
-//!
-//! Incoming structs default every field, so new or missing fields never break
-//! parsing. Messages Crew does not model, or cannot read, stay as raw JSON.
+//! Incoming structs default every field, so new or missing fields never break parsing; unmodelled messages stay as raw JSON.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-/// Method names.
 pub mod method {
     pub const INITIALIZE: &str = "initialize";
     pub const INITIALIZED: &str = "initialized";
@@ -29,8 +25,6 @@ pub mod method {
     pub const PERMISSIONS_APPROVAL: &str = "item/permissions/requestApproval";
     pub const MCP_ELICITATION: &str = "mcpServer/elicitation/request";
 }
-
-// ---- Client requests ----
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,7 +93,6 @@ pub struct ThreadStartParams {
     pub sandbox: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub developer_instructions: Option<String>,
-    /// Free-form map of config.toml keys, applied to this thread only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
 }
@@ -144,8 +137,10 @@ pub enum UserInput {
         text: String,
         text_elements: Vec<Value>,
     },
-    /// Runs a skill, whose file is at `path`.
-    Skill { name: String, path: String },
+    Skill {
+        name: String,
+        path: String,
+    },
 }
 
 impl UserInput {
@@ -163,8 +158,6 @@ pub struct TurnInterruptParams {
     pub thread_id: String,
     pub turn_id: String,
 }
-
-// ---- Responses ----
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -202,7 +195,6 @@ pub struct ReasoningEffortOption {
     pub description: String,
 }
 
-/// Reply to both `thread/start` and `thread/resume`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ThreadStartResponse {
@@ -216,7 +208,6 @@ pub type ThreadResumeResponse = ThreadStartResponse;
 #[serde(default, rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
-    /// The rollout file Codex keeps for this thread.
     pub path: Option<String>,
     pub cwd: Option<String>,
 }
@@ -254,8 +245,6 @@ pub enum TurnStatus {
 pub struct TurnError {
     pub message: String,
 }
-
-// ---- Thread items ----
 
 /// An item in a turn. Types Crew does not model stay as raw JSON in `Other`.
 #[derive(Debug, Clone, PartialEq)]
@@ -351,10 +340,6 @@ pub enum ItemStatus {
     Unknown,
 }
 
-// ---- Server notifications ----
-
-/// A notification from the server. Anything not modelled, or not readable,
-/// is `Raw` and holds the whole message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerNotification {
     ItemStarted(ItemNotification),
@@ -366,7 +351,6 @@ pub enum ServerNotification {
 }
 
 impl ServerNotification {
-    /// Reads a whole notification message (`{"method", "params", ...}`).
     pub fn parse(msg: Value) -> Self {
         let params = msg.get("params").unwrap_or(&Value::Null);
         let parsed = match msg.get("method").and_then(Value::as_str) {
@@ -385,7 +369,6 @@ impl ServerNotification {
     }
 }
 
-/// Params of `item/started` and `item/completed`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemNotification {
@@ -421,10 +404,6 @@ pub struct TurnCompleted {
     pub turn: Turn,
 }
 
-// ---- Server requests ----
-
-/// A request from the server that needs a reply. Unmodelled or unreadable
-/// requests are `Raw` and hold the params.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerRequest {
     CommandApproval(CommandApprovalParams),
@@ -472,8 +451,6 @@ pub struct FileChangeApprovalParams {
     pub grant_root: Option<String>,
 }
 
-/// The agent asks for more than its sandbox allows, such as network
-/// access or more writable folders, for the turn or the session.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PermissionsApprovalParams {
@@ -501,9 +478,6 @@ pub struct ElicitationParams {
     pub url: Option<String>,
 }
 
-// ---- Replies to server requests ----
-
-/// Reply to a command or file change approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ApprovalResponse {
     pub decision: ApprovalDecision,
@@ -524,7 +498,6 @@ pub enum ApprovalDecision {
     Cancel,
 }
 
-/// Reply to an MCP elicitation.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ElicitationResponse {
     pub action: ElicitationAction,

@@ -1,9 +1,3 @@
-//! The sidebar, in one of two forms you switch between. Projects: a
-//! filter bar, the projects under Pinned, Active and Projects headings,
-//! with their channels and terminal sessions, then the agents.
-//! Threads: every project's threads in one list (see [`threads`]). Rows
-//! sit in virtual lists, so many projects and threads stay smooth.
-
 mod filter;
 mod footer;
 pub(crate) mod project_card;
@@ -35,11 +29,8 @@ pub(crate) use filter::bindings;
 pub(crate) use filter::{Hit, filter_hits};
 use projects::{ProjectInfo, ProjectLook, duplicate_hints, group_projects, sort_projects};
 
-/// The pin before "Pinned", from the board.
 const PIN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6 1.5h4l-.5 4.5 2.5 2.5H4L6.5 6z"/><path d="M8 8.5v6" stroke-linecap="round"/></svg>"#;
 
-/// What a channel row shows on its right: a status, unread messages or
-/// nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelBadge {
     Status(ThreadStatus),
@@ -57,16 +48,13 @@ impl ChannelBadge {
     }
 }
 
-/// A group heading in the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Heading {
     Pinned,
     Active,
-    /// The rest: "Projects". Never folded away.
+    /// Never folded away.
     Others,
-    /// Filter results: "Projects · {n}".
     Projects(usize),
-    /// Filter results: "Channels · {n}".
     Channels(usize),
 }
 
@@ -92,16 +80,11 @@ impl Heading {
     }
 }
 
-/// One row of the sidebar's list.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Row {
     Heading(Heading),
     Project(ProjectLook),
-    /// A channel the filter found, with its result number.
-    ChannelHit {
-        channel: ChannelId,
-        hit: usize,
-    },
+    ChannelHit { channel: ChannelId, hit: usize },
     NoMatches,
 }
 
@@ -116,7 +99,6 @@ struct SidebarKey {
     minute: i64,
 }
 
-/// What grouping needs to know about `project`.
 fn project_info(
     project: &crew_core::store::StoredProject,
     facts: Option<&crate::model::ProjectFacts>,
@@ -135,9 +117,7 @@ fn project_info(
 /// choices, which live in the app prefs.
 pub(super) struct Sidebar {
     pub(super) filter: Entity<InputState>,
-    /// What the filter field holds.
     pub(super) query: String,
-    /// The highlighted filter result.
     pub(super) selected: usize,
     pub(super) menu_open: bool,
     /// Where the press that closed the menu was, so the button under it
@@ -145,39 +125,23 @@ pub(super) struct Sidebar {
     pub(super) menu_closed_at: Option<Point<Pixels>>,
     pub(super) menu_focus: FocusHandle,
     pub(super) prefs: SidebarPrefs,
-    /// Writing the prefs.
     prefs_task: Option<Task<()>>,
     pub(super) list: ListState,
     pub(super) rows: Vec<Row>,
-    /// The filter results, in list order.
     pub(super) hits: Vec<Hit>,
-    /// Hints for projects whose names clash.
     pub(super) hints: HashMap<ProjectId, String>,
-    /// What each project's card shows, built with the rows.
     pub(super) cards: HashMap<ProjectId, project_card::ProjectCard>,
-    /// Each project's badge, as the threads sidebar gives it.
     pub(super) badges: HashMap<ProjectId, threads::Badge>,
-    /// The card whose popover shows, and its row.
     pub(super) hovered_project: Option<(ProjectId, usize)>,
-    /// The pointer is on the project popover.
     pub(super) project_popover_hovered: bool,
-    /// Closes the project popover a moment after the pointer leaves.
     pub(super) project_linger: Option<Task<()>>,
-    /// crewd's light overview of each project hovered, for its popover.
     pub(super) peeks: HashMap<ProjectId, crew_proto::ProjectOverview>,
-    /// Asking crewd for the hovered project's overview.
     pub(super) peek_task: Option<Task<()>>,
-    /// What the rows were last built from.
     built: Option<SidebarKey>,
-    /// The open channel the list last made visible.
     revealed: Option<ChannelId>,
-    /// The list scrolls to the open channel once its rows are built.
     scroll_pending: bool,
-    /// The form shown when last drawn.
     mode: Option<SidebarMode>,
-    /// The pointer is on the switch: its tip shows.
     pub(super) switch_hovered: bool,
-    /// The Threads form.
     pub(crate) threads: threads::ThreadsSidebar,
     /// The time grouping uses in place of now, as tests set it.
     #[cfg(test)]
@@ -223,8 +187,6 @@ impl Sidebar {
 }
 
 impl Workspace {
-    /// Builds the rows of the form shown. Switching forms shows the open
-    /// thread or channel in the new one.
     pub(super) fn refresh_sidebars(&mut self, cx: &mut Context<Self>) {
         let mode = threads::sidebar_mode(cx);
         if self.sidebar.mode.replace(mode) != Some(mode) {
@@ -244,8 +206,6 @@ impl Workspace {
         }
     }
 
-    /// Builds the list's rows from what is known, keeping the scroll
-    /// position when they change.
     pub(super) fn refresh_sidebar(&mut self) {
         let now = self.sidebar_now();
         self.reveal_open_channel();
@@ -306,7 +266,6 @@ impl Workspace {
         }
     }
 
-    /// Scrolls the list so the open channel's project shows.
     fn scroll_to_open_channel(&mut self) {
         let Some(channel) = self.nav.channel else {
             return;
@@ -321,7 +280,6 @@ impl Workspace {
         }
     }
 
-    /// Now, or the time a test set.
     fn sidebar_now(&self) -> i64 {
         #[cfg(test)]
         if let Some(now) = self.sidebar.now {
@@ -331,8 +289,6 @@ impl Workspace {
     }
 
     /// A channel just opened scrolls its project's card into view.
-    /// Shown by Show or not, its project stays listed (see
-    /// [`group_projects`]).
     fn reveal_open_channel(&mut self) {
         if self.nav.channel == self.sidebar.revealed {
             return;
@@ -341,7 +297,6 @@ impl Workspace {
         self.sidebar.scroll_pending = self.nav.channel.is_some();
     }
 
-    /// The rows to show, and the filter results among them.
     fn sidebar_rows(&self, now: i64) -> (Vec<Row>, Vec<Hit>) {
         let state = self.state();
         let facts = state.project_facts();
@@ -413,12 +368,10 @@ impl Workspace {
         (rows, Vec::new())
     }
 
-    /// A project's card, the filter result it is if any.
     fn push_project(&self, rows: &mut Vec<Row>, project: ProjectId, hit: Option<usize>) {
         rows.push(Row::Project(ProjectLook { project, hit }));
     }
 
-    /// The sidebar in the form chosen.
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         match threads::sidebar_mode(cx) {
             SidebarMode::Projects => self.render_projects_sidebar(cx).into_any_element(),
@@ -498,8 +451,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A channel the filter found: `#name`, "in {project}" and its
-    /// status.
     fn render_channel_hit(
         &self,
         channel: ChannelId,
@@ -594,7 +545,6 @@ impl Workspace {
     }
 }
 
-/// "Pinned", "Active", "Projects · 3" or "Channels · 1".
 fn render_heading(heading: Heading) -> impl IntoElement {
     let text = heading.text();
     div()
@@ -624,8 +574,6 @@ fn render_heading(heading: Heading) -> impl IntoElement {
         .test_support()
 }
 
-/// A project's row as the appearance preview draws it: a chevron, open
-/// or closed, and its name.
 pub(super) fn project_row(id: String, name: String, open: bool) -> Stateful<Div> {
     sidebar_row(id)
         .gap(ui_px(8.))
@@ -650,9 +598,7 @@ pub(super) fn project_row(id: String, name: String, open: bool) -> Stateful<Div>
         )
 }
 
-/// A channel's row under its project: `#` and its name, brighter when
-/// `strong` (open, or with unread messages). Tests read the name's text
-/// size under `probe`.
+/// Tests read the name's text size under `probe`.
 pub(super) fn channel_row(
     id: String,
     name: String,
@@ -708,7 +654,7 @@ fn sidebar_row(id: String) -> Stateful<Div> {
         .hover(|row| row.bg(color("surface-200")))
 }
 
-/// A dot for urgent states only: queued runs get none.
+/// Queued runs get none.
 fn status_dot(status: ThreadStatus) -> Option<Div> {
     match status {
         ThreadStatus::Idle | ThreadStatus::Queued => None,
@@ -716,7 +662,6 @@ fn status_dot(status: ThreadStatus) -> Option<Div> {
     }
 }
 
-/// A status dot or an unread count, labelled for tests under `id`.
 fn render_badge(id: String, badge: &ChannelBadge) -> impl IntoElement {
     let el = div()
         .id(SharedString::from(id))

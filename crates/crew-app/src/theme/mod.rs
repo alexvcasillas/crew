@@ -1,6 +1,3 @@
-//! Design tokens from `assets/tokens.json` (dark), and the Kit theme built
-//! from them.
-
 pub mod scale;
 
 use std::collections::HashMap;
@@ -10,11 +7,7 @@ use gpui_kit::{Hsla, Rgba};
 
 const TOKENS_JSON: &str = include_str!("../../assets/tokens.json");
 
-/// The dark color token `name`, with `{alias}` values resolved.
-///
-/// # Panics
-///
-/// Panics if `name` is not a color token in `tokens.json`.
+/// Panics if `name` isn't a color token.
 pub fn color(name: &str) -> Hsla {
     match palette().get(name) {
         Some(&c) => c.into(),
@@ -22,7 +15,6 @@ pub fn color(name: &str) -> Hsla {
     }
 }
 
-/// Token name to resolved dark color, parsed once.
 fn palette() -> &'static HashMap<String, Rgba> {
     static PALETTE: OnceLock<HashMap<String, Rgba>> = OnceLock::new();
     PALETTE.get_or_init(|| {
@@ -56,7 +48,6 @@ fn resolve(raw: &HashMap<&str, &str>, name: &str) -> Rgba {
     panic!("alias cycle at color token `{name}`")
 }
 
-/// Parses `#rrggbb` or `#rrggbbaa`.
 fn parse_hex(value: &str) -> Rgba {
     let hex = value
         .strip_prefix('#')
@@ -75,7 +66,6 @@ fn parse_hex(value: &str) -> Rgba {
     }
 }
 
-/// `#rrggbbaa` for a dark token.
 fn hex(name: &str) -> String {
     let c = palette()[name];
     let byte = |v: f32| (v * 255.).round() as u8;
@@ -88,7 +78,6 @@ fn hex(name: &str) -> String {
     )
 }
 
-/// Kit theme color key to token.
 pub const KIT_COLORS: &[(&str, &str)] = &[
     ("background", "bg-100"),
     ("foreground", "text-primary"),
@@ -143,8 +132,6 @@ pub const KIT_COLORS: &[(&str, &str)] = &[
     ("scrollbar.thumb.hover.background", "text-disabled"),
 ];
 
-/// The Kit theme file: dark mode, the given font families and sizes, and
-/// the tokens on the Kit's colors.
 pub fn theme_config(
     ui_font: &str,
     mono_font: &str,

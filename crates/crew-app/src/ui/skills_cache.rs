@@ -1,6 +1,3 @@
-//! The skills crewd found per project, asked for when a composer's `/`
-//! menu first opens there and again when it opens after a while.
-
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -28,7 +25,6 @@ pub fn fetch_plan(known: Option<(bool, Option<Duration>)>) -> Option<bool> {
     }
 }
 
-/// A project's skills as crewd last listed them.
 #[derive(Default)]
 pub struct ProjectSkills {
     pub list: Vec<SkillInfo>,
@@ -36,7 +32,6 @@ pub struct ProjectSkills {
     pub sizes: HashMap<String, u64>,
     /// Goes up with every new list, so the composer knows to take it.
     pub rev: u64,
-    /// When the list came, if it has.
     pub fetched: Option<Instant>,
     pub loading: bool,
     task: Option<Task<()>>,
@@ -49,8 +44,6 @@ pub struct SkillsCache {
 }
 
 impl SkillsCache {
-    /// The skill a run of `runtime` named `name` ran in `project`, as
-    /// crewd resolves it: the project's own over a global one.
     pub fn find(&self, project: ProjectId, runtime: &Runtime, name: &str) -> Option<&SkillInfo> {
         let list = &self.projects.get(&project)?.list;
         let of = |source: fn(&SkillSource) -> bool| {
@@ -85,14 +78,12 @@ impl SkillsCache {
         }
     }
 
-    /// The size of the skill file at `path`, if known.
     pub fn size(&self, project: ProjectId, path: &str) -> Option<u64> {
         self.projects.get(&project)?.sizes.get(path).copied()
     }
 }
 
 impl Workspace {
-    /// The project of the selected channel.
     pub(super) fn current_project(&self) -> Option<ProjectId> {
         self.nav
             .channel
@@ -100,8 +91,6 @@ impl Workspace {
             .map(|c| c.project)
     }
 
-    /// The `/` menu opened: asks for the project's skills the first time,
-    /// and asks crewd to look again once the list is [`SKILLS_STALE`].
     pub(super) fn skills_wanted(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.current_project() else {
             return;
@@ -116,15 +105,12 @@ impl Workspace {
         }
     }
 
-    /// Asks crewd for `project`'s skills unless asked already.
     pub(super) fn ensure_skills(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         if !self.skills.projects.contains_key(&project) {
             self.fetch_skills(project, false, cx);
         }
     }
 
-    /// Asks crewd for `project`'s skills, off the UI thread, and sizes up
-    /// their files.
     pub(super) fn fetch_skills(&mut self, project: ProjectId, force: bool, cx: &mut Context<Self>) {
         let answer = self.client.request(Request::Skills {
             project,
@@ -184,7 +170,6 @@ impl Workspace {
         entry.task = Some(task);
     }
 
-    /// The runtime a run's agent uses, which the run takes once it starts.
     pub(super) fn run_runtime(&self, run: &crew_core::store::StoredRun) -> Runtime {
         match self.state().agent(run.agent) {
             Some(agent) if run.session_id.is_empty() => agent.spec.runtime.clone(),
@@ -206,8 +191,6 @@ impl Workspace {
         ))
     }
 
-    /// The skill's source as its tag reads, `global` or `project`, if
-    /// known.
     pub(super) fn run_skill_source(&self, run: &crew_core::store::StoredRun) -> Option<String> {
         let name = run.skill.as_deref()?;
         let project = self.state().thread_project(run.thread)?;
@@ -216,8 +199,6 @@ impl Workspace {
             .map(|s| super::slash_menu::source_tag(&s.source))
     }
 
-    /// The rows before what `run` did: the skill it was asked to run and
-    /// the model it used for its message alone.
     pub(super) fn request_rows(&self, run: RunId) -> Vec<ActivityRow> {
         let state = self.state();
         let Some(r) = state.run(run) else {

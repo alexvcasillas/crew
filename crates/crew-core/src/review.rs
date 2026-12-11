@@ -1,7 +1,3 @@
-//! Review findings in an agent's reply: lines of the form
-//! `path:line: comment`, which Crew pins to the diff.
-
-/// One finding: a comment about a line of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     /// Relative to the worktree, without a leading `./`.
@@ -10,17 +6,14 @@ pub struct Finding {
     pub comment: String,
 }
 
-/// The findings in `text`, in order. A line counts when it reads
-/// `path:line: comment`, `path:line - comment` or `path:line` followed by
-/// a dash and the comment, optionally as a list item and with the path in
-/// backticks. An absolute path under `root` is made relative to it.
+/// Accepts `path:line: comment` or `path:line - comment` (any dash), optionally as a list item
+/// and with the path in backticks. An absolute path under `root` is made relative to it.
 pub fn parse_findings(text: &str, root: &str) -> Vec<Finding> {
     text.lines()
         .filter_map(|line| finding(line, root))
         .collect()
 }
 
-/// Dashes that may stand between the line number and the comment.
 const DASHES: [char; 3] = ['-', '\u{2013}', '\u{2014}'];
 
 fn finding(line: &str, root: &str) -> Option<Finding> {
@@ -55,7 +48,6 @@ fn finding(line: &str, root: &str) -> Option<Finding> {
     })
 }
 
-/// `line` without a leading `-`, `*`, `+`, `1.` or `1)` list marker.
 fn strip_list_marker(line: &str) -> &str {
     let rest = if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
         rest
@@ -73,8 +65,7 @@ fn strip_list_marker(line: &str) -> &str {
     }
 }
 
-/// `line` with backticks or bold markers around its start dropped, so
-/// `` `a.rs:3`: x `` and `` `a.rs`:3: x `` both read `a.rs:3: x`.
+/// Drops backticks or bold around the start, so `` `a.rs:3`: x `` and `` `a.rs`:3: x `` both read `a.rs:3: x`.
 fn unwrap_location(line: &str) -> String {
     let mut line = line.to_string();
     'unwrap: loop {
@@ -91,9 +82,7 @@ fn unwrap_location(line: &str) -> String {
     }
 }
 
-/// `path` without `./`, and relative to `root` when it is under it. On
-/// macOS `/tmp` is `/private/tmp`, so `root` matches with or without
-/// `/private`.
+/// On macOS `/tmp` is `/private/tmp`, so `root` matches with or without `/private`.
 fn relative(path: &str, root: &str) -> String {
     let mut path = path;
     while let Some(rest) = path.strip_prefix("./") {
@@ -196,7 +185,6 @@ mod tests {
                 "{text}"
             );
         }
-        // A root given with a trailing slash works the same.
         assert_eq!(
             parse_findings("/work/demo/src/a.rs:7: Trim it.", "/work/demo/"),
             one("src/a.rs", 7, "Trim it.")
@@ -211,7 +199,6 @@ mod tests {
             parse_findings("/tmp/w/src/a.rs:7: Trim it.", "/private/tmp/w"),
             one("src/a.rs", 7, "Trim it.")
         );
-        // Outside the root it stays as written.
         assert_eq!(
             parse_findings("/work/demo-2/a.rs:7: Trim it.", ROOT),
             one("/work/demo-2/a.rs", 7, "Trim it.")

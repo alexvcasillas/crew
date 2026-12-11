@@ -11,7 +11,6 @@ macro_rules! id_type {
         pub struct $name(pub Uuid);
 
         impl $name {
-            /// Creates a new random id.
             pub fn new() -> Self {
                 Self(Uuid::new_v4())
             }

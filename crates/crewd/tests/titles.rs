@@ -1,6 +1,3 @@
-//! Generated thread titles: a short run after a thread's first message
-//! that is never a run of an agent.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -34,15 +31,10 @@ fn executable(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A `claude` driven by files in `dir`:
-/// - `auth status` exits 0, or with `{"loggedIn": false}` and 1 when
-///   `signed-out` exists.
-/// - A title run (it has `--no-session-persistence`) logs its arguments
-///   to `title-args.log`, one per line, waits for `title-go` while
-///   `title-hold` exists, prints `title-reply`, exits with `title-exit`
-///   (0 if missing) and then writes `title-done`.
-/// - Any other run is an agent's: it appends a line to `runs.log` and
-///   answers "done".
+/// A fake `claude` driven by files in `dir`: `signed-out` makes `auth status` fail; a title run
+/// (`--no-session-persistence`) logs its args to `title-args.log`, waits for `title-go` while
+/// `title-hold` exists, prints `title-reply`, exits with `title-exit` and writes `title-done`;
+/// any other run is an agent's and appends to `runs.log`.
 fn claude_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude");
     let d = dir.display();
@@ -73,9 +65,6 @@ fn claude_script(dir: &Path) -> PathBuf {
     path
 }
 
-/// A `codex` that is signed in, lists models from `scenario.json` on its
-/// app-server and, as `codex exec`, logs its arguments to
-/// `codex-args.log` and prints "Codex named it".
 fn codex_script(dir: &Path) -> PathBuf {
     let path = dir.join("codex");
     let d = dir.display();
@@ -185,8 +174,7 @@ impl Client {
         serde_json::from_value(self.call(req).await.unwrap()).unwrap()
     }
 
-    /// The first message, kept or read now, that matches. Messages that
-    /// don't match stay for a later call.
+    /// Messages that don't match stay for a later call.
     async fn until<T>(&mut self, mut pick: impl FnMut(&ServerMsg) -> Option<T>) -> T {
         for i in 0..self.pending.len() {
             if let Some(found) = pick(&self.pending[i]) {
@@ -203,7 +191,6 @@ impl Client {
         }
     }
 
-    /// The next copy of `thread` crewd reports.
     async fn thread_change(&mut self, thread: ThreadId) -> StoredThread {
         self.until(|m| match m {
             ServerMsg::ThreadChanged { thread: t } if t.id == thread => Some(t.clone()),
@@ -231,14 +218,11 @@ fn spec(name: &str, mode: PermissionMode) -> AgentSpec {
 struct World {
     _tmp: TempDir,
     dir: PathBuf,
-    /// Subscribed to everything.
     app: Client,
     thread: ThreadId,
 }
 
 impl World {
-    /// crewd with the fakes, a project with a read-only agent Ada and an
-    /// editing agent Wes, and a thread titled with `FIRST`'s line.
     async fn start() -> World {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
@@ -325,7 +309,6 @@ impl World {
             .unwrap();
     }
 
-    /// Waits for the agent runs to end, `n` of them in all.
     async fn runs_end(&mut self, n: usize) {
         let mut ended = 0;
         while ended < n {
@@ -369,7 +352,6 @@ impl World {
             .collect()
     }
 
-    /// Waits until the fake title run has finished.
     async fn title_done(&self) {
         let done = self.dir.join("title-done");
         timeout(WAIT, async {
@@ -418,7 +400,6 @@ async fn a_generated_title_replaces_the_first_line_and_is_never_a_run() {
         "the prompt holds the message: {args:?}"
     );
 
-    // Only Ada's run is a run: in the list, the history and the usage.
     w.runs_end(1).await;
     let runs: Vec<StoredRun> = w.app.ok(Request::ListRuns { status: None }).await;
     assert_eq!(runs.len(), 1);
@@ -435,7 +416,6 @@ async fn a_generated_title_replaces_the_first_line_and_is_never_a_run() {
     let ran = std::fs::read_to_string(w.dir.join("runs.log")).unwrap();
     assert_eq!(ran.lines().count(), 1);
 
-    // A later message names nothing.
     std::fs::remove_file(w.dir.join("title-args.log")).unwrap();
     w.post("@Ada and on macOS?").await;
     w.runs_end(1).await;
@@ -539,7 +519,6 @@ async fn without_claude_signed_in_codex_names_the_thread_on_its_cheapest_model()
 #[tokio::test]
 async fn the_settings_pick_the_model_or_keep_first_lines() {
     let mut w = World::start().await;
-    // Sonnet.
     let sonnet = TitleSettings {
         mode: TitleMode::Generated,
         model: TitleModel::Sonnet,
@@ -564,7 +543,6 @@ async fn the_settings_pick_the_model_or_keep_first_lines() {
     let model = args.iter().position(|a| a == "--model").unwrap();
     assert_eq!(args[model + 1], "sonnet");
 
-    // First line: no title run at all, and a new client hears it first.
     let first_line = TitleSettings {
         mode: TitleMode::FirstLine,
         model: TitleModel::Haiku,
@@ -594,13 +572,11 @@ async fn the_settings_pick_the_model_or_keep_first_lines() {
 async fn the_branch_keeps_the_first_line_once_a_title_is_generated() {
     let mut w = World::start().await;
     w.reply(r#"{"type":"result","is_error":false,"result":"Flaky runner"}"#);
-    // Ada reads only, so the thread has no worktree yet.
     w.post(FIRST).await;
     w.app.thread_change(w.thread).await;
     assert_eq!(w.app.thread_change(w.thread).await.title, "Flaky runner");
     w.runs_end(1).await;
 
-    // Wes edits: his run makes the worktree now.
     w.post("@Wes fix it").await;
     let branch = w
         .app

@@ -1,7 +1,3 @@
-//! The inspector's PR tab: what GitHub tells about the thread's pull
-//! request, in fixed sections: whether it can merge, its checks, its
-//! reviews, what it changes, its labels, description and comments.
-
 use std::collections::HashMap;
 
 use crew_core::ids::ThreadId;
@@ -21,12 +17,9 @@ use super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// Details older than this are read again when the tab is looked at.
 const STALE_MS: i64 = 60_000;
-/// How many comments the tab shows, the latest ones.
 const COMMENTS: usize = 3;
 
-/// How a verdict reads: good, wait, or no.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Good,
@@ -54,8 +47,6 @@ fn count(checks: &[PrCheck], state: CheckState) -> usize {
     checks.iter().filter(|c| c.state == state).count()
 }
 
-/// Whether the pull request can merge, in a line: `Ready to merge`,
-/// `Can't merge yet · 1 check failing, changes requested`, …
 pub fn verdict(d: &PrDetails) -> (Tone, String) {
     match d.state.as_str() {
         "merged" => return (Tone::Quiet, format!("Merged into {}", d.base)),
@@ -111,7 +102,6 @@ pub fn verdict(d: &PrDetails) -> (Tone, String) {
     (Tone::Good, "Ready to merge".into())
 }
 
-/// `2 passed · 1 failed · 1 running`, leaving out what there is none of.
 pub fn checks_summary(checks: &[PrCheck]) -> String {
     [
         (CheckState::Passed, "passed"),
@@ -143,7 +133,6 @@ fn check_word(state: CheckState) -> (&'static str, Tone) {
     }
 }
 
-/// How long a check took, or has been going at `now`.
 pub fn check_time(check: &PrCheck, now: i64) -> Option<String> {
     let started = check.started_at?;
     match (check.state, check.completed_at) {
@@ -163,7 +152,6 @@ fn review_word(state: ReviewState) -> (&'static str, Tone) {
     }
 }
 
-/// `12 commits · 187 files · +770 −5537`.
 pub fn changes_line(d: &PrDetails) -> String {
     format!(
         "{} · {} · +{} −{}",
@@ -174,7 +162,6 @@ pub fn changes_line(d: &PrDetails) -> String {
     )
 }
 
-/// The first line of `text` with something in it.
 fn first_line(text: &str) -> &str {
     text.lines()
         .map(str::trim)
@@ -182,23 +169,18 @@ fn first_line(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// What is known of one pull request's details.
 #[derive(Default)]
 pub(super) struct Loaded {
     pub(super) details: Option<PrDetails>,
-    /// Why the last read failed.
     pub(super) error: Option<String>,
-    /// A read is on its way.
     pub(super) reading: bool,
-    /// When a read was last asked for, in Unix ms.
+    /// Unix ms.
     asked_at: i64,
     task: Option<Task<()>>,
 }
 
-/// The details read so far, by thread and repo.
 pub(super) type PrDetailsCache = HashMap<(ThreadId, String), Loaded>;
 
-/// A section's quiet heading.
 fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .mt(scale::row(14.))
@@ -209,7 +191,6 @@ fn heading(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A dot in the colour of `tone`.
 fn tone_dot(tone: Tone) -> Div {
     div()
         .flex_none()
@@ -218,7 +199,6 @@ fn tone_dot(tone: Tone) -> Div {
         .bg(color(tone.token()))
 }
 
-/// A line with an id and what it says for a screen reader.
 fn line(id: impl Into<ElementId>, label: String) -> Stateful<Div> {
     div()
         .id(id)
@@ -238,7 +218,6 @@ fn state_of(d: &PrDetails) -> PrState {
     }
 }
 
-/// The colour token of a pull request in `state`.
 pub(super) fn state_token(state: PrState) -> &'static str {
     match state {
         PrState::Open => "success",
@@ -248,7 +227,6 @@ pub(super) fn state_token(state: PrState) -> &'static str {
 }
 
 impl Workspace {
-    /// Reads the pull request of `thread` in `repo` from GitHub.
     pub(super) fn load_pr_details(
         &mut self,
         thread: ThreadId,
@@ -287,9 +265,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Does `action` to the pull request of `thread` in `repo` at once,
-    /// without asking: the button named `what` waits meanwhile, and the
-    /// details are read again after. What GitHub refuses is shown.
     pub(super) fn pr_act(
         &mut self,
         thread: ThreadId,
@@ -320,8 +295,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// While the PR tab shows: reads the details that are missing, old,
-    /// or no longer what crewd knows of the pull request.
     pub(super) fn sync_pr_tab(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         if self.inspector.tab != InspectorTab::Pr {
             return;
@@ -353,8 +326,6 @@ impl Workspace {
         }
     }
 
-    /// Reads GitHub's comment threads on a review thread's pull request,
-    /// once and then again when they are old.
     pub(super) fn sync_pr_threads(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         let Some(repo) = self.state().thread_review(thread).map(|r| r.repo.clone()) else {
             return;
@@ -392,7 +363,6 @@ impl Workspace {
         }));
     }
 
-    /// The colour of the PR tab's dot: the thread's first pull request.
     pub(super) fn pr_tab_dot(&self, thread: ThreadId) -> Option<&'static str> {
         self.state()
             .tab_prs(thread)
@@ -400,8 +370,6 @@ impl Workspace {
             .map(|pr| state_token(pr.state))
     }
 
-    /// The PR tab: each pull request of the thread, or that there is
-    /// none yet.
     pub(super) fn render_pr_tab(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
         let prs = self.state().tab_prs(thread);
         let reviewing = self.render_review_lines(thread, cx);
@@ -427,8 +395,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// For a review thread: where its checkout is, and Update to latest
-    /// while the pull request has commits the checkout hasn't.
     fn render_review_lines(&self, thread: ThreadId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let review = self.state().thread_review(thread)?;
         let short = review
@@ -497,7 +463,6 @@ impl Workspace {
         )
     }
 
-    /// The pull request's files, each opening its diff in the review.
     fn render_pr_files(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
         let files = self.thread_changed(thread).files;
         let mut col = div().flex().flex_col().child(heading(match files.len() {
@@ -539,8 +504,6 @@ impl Workspace {
         col.into_any_element()
     }
 
-    /// GitHub's comment threads on the pull request's lines: who started
-    /// each, where, and the first line of what they said.
     fn render_review_conversation(&self, thread: ThreadId) -> Option<AnyElement> {
         let threads = &self.inspector.pr_threads.get(&thread)?.1;
         if threads.is_empty() {
@@ -619,7 +582,6 @@ impl Workspace {
         Some(col.into_any_element())
     }
 
-    /// Moves a review thread's checkout to its pull request's newest head.
     fn update_review(
         &mut self,
         thread: ThreadId,
@@ -818,7 +780,6 @@ impl Workspace {
             return col.into_any_element();
         };
 
-        // What can be done to it.
         if d.state == "open" {
             let (tone, _) = verdict(d);
             let ready = tone == Tone::Good;
@@ -897,7 +858,6 @@ impl Workspace {
             col = col.child(row);
         }
 
-        // Merge.
         let (tone, says) = verdict(d);
         col = col.child(heading("Merge")).child(
             line(id("pr-verdict"), says.clone())
@@ -933,7 +893,6 @@ impl Workspace {
             );
         }
 
-        // Reviews.
         if !d.reviews.is_empty() || !d.review_requests.is_empty() {
             col = col.child(heading("Reviews"));
             for (ix, review) in d.reviews.iter().enumerate() {
@@ -1001,7 +960,6 @@ impl Workspace {
             }
         }
 
-        // Checks.
         if !d.checks.is_empty() {
             let summary = checks_summary(&d.checks);
             let can_rerun = d.state == "open"
@@ -1107,7 +1065,6 @@ impl Workspace {
             }
         }
 
-        // Changes.
         let changes = changes_line(d);
         col = col.child(heading("Changes")).child(
             line(id("pr-changes"), changes.clone())
@@ -1116,7 +1073,6 @@ impl Workspace {
                 .test_support(),
         );
 
-        // Labels, who it is assigned to, its milestone.
         if !d.labels.is_empty() {
             col = col.child(heading("Labels")).child(
                 div()
@@ -1156,7 +1112,6 @@ impl Workspace {
             );
         }
 
-        // Description.
         if !d.body.trim().is_empty() {
             let names: Vec<String> = Vec::new();
             let doc = crate::markdown::parse(&d.body);
@@ -1170,7 +1125,6 @@ impl Workspace {
             );
         }
 
-        // Comments, the latest ones.
         if !d.comments.is_empty() {
             let n = d.comments.len();
             col = col.child(heading(format!("Comments · {n}")));

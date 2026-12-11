@@ -1,5 +1,3 @@
-//! An async connection to `codex app-server` over newline-delimited JSON.
-
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::process::Stdio;
@@ -17,8 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::proto::{InitializeParams, InitializeResponse, ServerNotification, method};
 
-/// How long to keep reading stdout after the process exited, in case a
-/// leftover child still holds the pipe open.
+/// Keeps reading stdout this long after exit, in case a leftover child holds the pipe open.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(500);
 
 pub type Result<T> = std::result::Result<T, CodexError>;
@@ -39,8 +36,7 @@ pub enum CodexError {
     Json(#[from] serde_json::Error),
 }
 
-/// Id of a request the server sent us. Codex uses numbers, JSON-RPC allows
-/// strings; anything else is kept as is so the reply can echo it.
+/// Codex uses numbers, JSON-RPC allows strings; anything else is kept as is so the reply can echo it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RequestId {
@@ -49,13 +45,10 @@ pub enum RequestId {
     Other(Value),
 }
 
-/// A message the server sent on its own.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
     Notification(ServerNotification),
-    /// Needs an answer through [`CodexConn::reply`] or
-    /// [`CodexConn::reply_error`] with the same id, or Codex waits for ever.
-    /// Read it with [`super::proto::ServerRequest::parse`].
+    /// Needs [`CodexConn::reply`] or [`CodexConn::reply_error`] with the same id, or Codex waits for ever.
     ServerRequest {
         id: RequestId,
         method: String,
@@ -65,13 +58,12 @@ pub enum Incoming {
 
 type Reply = oneshot::Sender<Result<Value>>;
 
-/// Requests waiting for a response. `None` once the connection is gone.
+/// `None` once the connection is gone.
 type Pending = Arc<Mutex<Option<HashMap<i64, Reply>>>>;
 
 type Writer = Pin<Box<dyn AsyncWrite + Send>>;
 
-/// A connection to one app-server. Cheap to clone; the process is killed
-/// when the last clone is dropped.
+/// Cheap to clone; the process is killed when the last clone is dropped.
 #[derive(Clone)]
 pub struct CodexConn {
     inner: Arc<Inner>,
@@ -82,18 +74,14 @@ struct Inner {
     pending: Pending,
     next_id: AtomicI64,
     pid: Option<u32>,
-    /// Dropping this tells the process watcher to kill the process.
     _kill: Option<oneshot::Sender<()>>,
 }
 
 impl CodexConn {
-    /// Longest line read from the server. Longer lines are skipped.
+    /// Longer lines are skipped.
     pub const MAX_LINE: usize = 64 * 1024 * 1024;
 
-    /// Starts the process with piped stdin and stdout. Stderr is left as the
-    /// command has it. Needs a Tokio runtime.
-    ///
-    /// The receiver is unbounded so a slow reader can never hold up
+    /// Needs a Tokio runtime. The receiver is unbounded so a slow reader can never hold up
     /// responses; drain it.
     pub fn spawn(mut cmd: Command) -> Result<(CodexConn, mpsc::UnboundedReceiver<Incoming>)> {
         cmd.stdin(Stdio::piped())
@@ -127,7 +115,6 @@ impl CodexConn {
         ))
     }
 
-    /// A connection over any byte streams, for tests and other transports.
     pub fn from_io(
         reader: impl AsyncRead + Send + 'static,
         writer: impl AsyncWrite + Send + 'static,
@@ -135,7 +122,6 @@ impl CodexConn {
         Self::from_io_with_max_line(reader, writer, Self::MAX_LINE)
     }
 
-    /// [`CodexConn::from_io`] with a different line cap.
     pub fn from_io_with_max_line(
         reader: impl AsyncRead + Send + 'static,
         writer: impl AsyncWrite + Send + 'static,
@@ -168,12 +154,10 @@ impl CodexConn {
         (conn, rx)
     }
 
-    /// Process id when started with [`CodexConn::spawn`].
     pub fn pid(&self) -> Option<u32> {
         self.inner.pid
     }
 
-    /// Sends a request and waits for its result.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -191,7 +175,6 @@ impl CodexConn {
         rx.await.unwrap_or(Err(CodexError::Closed))
     }
 
-    /// [`CodexConn::request`] with typed params and result.
     pub async fn call<P: Serialize, R: DeserializeOwned>(
         &self,
         method: &str,
@@ -201,7 +184,7 @@ impl CodexConn {
         Ok(serde_json::from_value(result)?)
     }
 
-    /// Sends a notification. `None` params leaves the field out.
+    /// `None` params leaves the field out.
     pub async fn notify(&self, method: &str, params: Option<Value>) -> Result<()> {
         let msg = match params {
             Some(params) => json!({ "method": method, "params": params }),
@@ -210,18 +193,15 @@ impl CodexConn {
         self.send(&msg).await
     }
 
-    /// Answers a server request.
     pub async fn reply(&self, id: RequestId, result: Value) -> Result<()> {
         self.send(&json!({ "id": id, "result": result })).await
     }
 
-    /// Answers a server request with an error, for requests Crew does not handle.
     pub async fn reply_error(&self, id: RequestId, code: i64, message: &str) -> Result<()> {
         let error = json!({ "code": code, "message": message });
         self.send(&json!({ "id": id, "error": error })).await
     }
 
-    /// Runs the handshake: `initialize`, then the `initialized` notification.
     pub async fn initialize(&self, params: &InitializeParams) -> Result<InitializeResponse> {
         let resp = self.call(method::INITIALIZE, params).await?;
         self.notify(method::INITIALIZED, None).await?;
@@ -266,8 +246,7 @@ enum Line {
     Eof,
 }
 
-/// Reads raw lines with a length cap. Over-long lines are dropped up to the
-/// next newline. Cancel safe: partial lines live in `self`.
+/// Over-long lines are dropped up to the next newline. Cancel safe: partial lines live in `self`.
 struct LineReader {
     inner: BufReader<Pin<Box<dyn AsyncRead + Send>>>,
     buf: Vec<u8>,

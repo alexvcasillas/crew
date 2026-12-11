@@ -1,6 +1,3 @@
-//! The checks an agent ran: test, lint and build commands found in a
-//! thread's events, with whether each one passed.
-
 use std::collections::HashMap;
 
 use crew_core::event::{Event, ToolKind};
@@ -8,7 +5,6 @@ use crew_core::ids::RunId;
 
 use crate::model::LoggedEvent;
 
-/// How a check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Running,
@@ -16,19 +12,14 @@ pub enum CheckState {
     Failed,
 }
 
-/// One check command and how its latest run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub command: String,
     pub state: CheckState,
-    /// The run that ran it last.
     pub run: RunId,
-    /// The tool call id of that run.
     pub call: String,
 }
 
-/// The shell command inside `sh -c '...'`, `/bin/zsh -lc "..."` and the
-/// like, else `command` itself.
 fn unwrap_shell(command: &str) -> &str {
     let command = command.trim();
     let mut words = command.splitn(3, char::is_whitespace);
@@ -49,7 +40,6 @@ fn unwrap_shell(command: &str) -> &str {
     rest
 }
 
-/// Whether `word` is a `NAME=value` environment assignment.
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
@@ -58,7 +48,6 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// What follows the earliest `&&` or `;` in `text`.
 fn after_first_separator(text: &str) -> Option<&str> {
     let and = text.find("&&").map(|i| (i, 2));
     let semi = text.find(';').map(|i| (i, 1));
@@ -69,8 +58,6 @@ fn after_first_separator(text: &str) -> Option<&str> {
     Some(&text[at + len..])
 }
 
-/// The command that does the work: shell wrappers, `cd <dir> &&` (or
-/// `;`) prefixes and leading `NAME=value` assignments dropped.
 fn core_command(command: &str) -> &str {
     let mut command = unwrap_shell(command);
     loop {
@@ -90,7 +77,6 @@ fn core_command(command: &str) -> &str {
     }
 }
 
-/// Whether `command` runs a test, lint, type check or build.
 pub fn is_check(command: &str) -> bool {
     let command = core_command(command);
     let mut words = command.split_whitespace();
@@ -124,8 +110,7 @@ pub fn is_check(command: &str) -> bool {
     }
 }
 
-/// The checks in `events`, in the order they last ran. A command that ran
-/// again counts once, with its latest state. Only calls of `runs` count. A call with no result whose
+/// In the order they last ran; a rerun counts once. A call with no result whose
 /// run is not in `live` never ended and is ignored.
 pub fn checks(events: &[LoggedEvent], runs: &[RunId], live: &[RunId]) -> Vec<Check> {
     let mut results: HashMap<(RunId, &str), bool> = HashMap::new();
@@ -344,7 +329,6 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].state, CheckState::Passed);
         assert_eq!(got[0].run, a);
-        // While its run is live, the rerun shows as running.
         let got = checks(&events, &[a, b], &[b]);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].state, CheckState::Running);

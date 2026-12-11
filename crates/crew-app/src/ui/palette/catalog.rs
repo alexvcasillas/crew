@@ -1,7 +1,3 @@
-//! What the palette can search besides places: the commands behind the
-//! shortcuts list, and every field of every settings page. Both are plain
-//! data; matching and jumping live with the rows that show them.
-
 use crew_core::agent::PermissionMode;
 use crew_core::ids::{AgentId, ProjectId};
 use crew_core::policy::HandoffPolicy;
@@ -19,31 +15,23 @@ use crate::ui::settings::runtimes::{runtime_name, runtime_state};
 use crate::ui::settings::{Page, pretty_keys};
 use crate::ui::workspace::Workspace;
 
-/// Whose settings a field belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Global,
-    /// One field per agent, so a match names the agent too.
     Agent,
-    /// One field per project.
     Project,
 }
 
-/// One settings field: where it lives and what finds it.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingEntry {
     pub page: Page,
     pub scope: Scope,
-    /// The element id of the field's row, which starts with `field-`.
     pub field: &'static str,
     pub label: &'static str,
-    /// Other words people use for it.
     pub keywords: &'static [&'static str],
-    /// The names of the choices the field offers, as the page shows them.
     pub options: &'static [&'static str],
 }
 
-/// The agent or project an entry of a scoped page is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     Agent(AgentId),
@@ -73,7 +61,6 @@ const SIZES_CODE: [&str; 6] = ["11", "12", "13", "14", "15", "16"];
 const AT_ONCE: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 const BUDGETS: [&str; 5] = ["1", "2", "3", "5", "10"];
 
-/// Every field of every settings page, in the order the pages show them.
 static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
@@ -377,30 +364,21 @@ static SETTINGS: &[SettingEntry] = &[
     ),
 ];
 
-/// Every field of every settings page.
 pub fn settings_entries() -> &'static [SettingEntry] {
     SETTINGS
 }
 
-/// What a command needs before it can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
     Nothing,
-    /// A thread card is selected in the channel shown, as ⌘R and ⌘⌫
-    /// need.
     Card,
-    /// The open thread waits on a request.
     PendingRequest,
-    /// Some run is live.
     ActiveRun,
 }
 
-/// One command: what it is called, its keys and what it runs.
 pub struct CommandEntry {
     pub label: &'static str,
-    /// Grey text after the label, which matches too.
     pub sub: &'static str,
-    /// The keys as the shortcuts page shows them, if it has any.
     pub keys: Option<String>,
     pub action: Box<dyn Action>,
     pub needs: Needs,
@@ -418,7 +396,6 @@ fn needs(action: &dyn Action) -> Needs {
     }
 }
 
-/// What a command's label leaves out.
 fn sub(action: &dyn Action) -> &'static str {
     if action.partial_eq(&ZoomIn) {
         "Zoom in, bigger text"
@@ -429,10 +406,7 @@ fn sub(action: &dyn Action) -> &'static str {
     }
 }
 
-/// The shortcuts list as commands, plus Add project…, New scheduled job…
-/// and Scheduled. An action with two
-/// shortcuts shows once, with the later one, which for Running now is
-/// ⌘⇧R.
+/// An action with two shortcuts shows once, with the later one (⌘⇧R for Running now).
 pub fn commands() -> Vec<CommandEntry> {
     let mut commands: Vec<CommandEntry> = Vec::new();
     for shortcut in app_bindings() {
@@ -485,9 +459,7 @@ pub fn commands() -> Vec<CommandEntry> {
     commands
 }
 
-/// The value `entry` shows now, for fields with a few named choices, a
-/// toggle or a select. `None` for free text and for what the page can't
-/// say yet. `item` is the agent or project of a scoped entry.
+/// `None` for free text and for what the page can't say yet. `item` is the agent or project of a scoped entry.
 pub fn current_value(
     ws: &Workspace,
     entry: &SettingEntry,

@@ -1,7 +1,3 @@
-//! Settings › Handoffs and limits: how many agents run at once, whether
-//! new runs start, and the handoff policy used when nothing narrower sets
-//! one. Each change is sent at once.
-
 use crew_core::policy::HandoffPolicy;
 use crew_proto::{Limits, Request};
 use gpui_kit::component::button::Button;
@@ -14,9 +10,7 @@ use super::{Jump, Page, field, form_error, page_scroll, page_title, segment, seg
 use crate::theme::scale::{self, ui_px};
 use crate::ui::workspace::Workspace;
 
-/// What "Agents at once" offers.
 pub const AGENTS_AT_ONCE: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-/// What "Handoffs per thread" offers.
 pub const BUDGETS: [u32; 5] = [1, 2, 3, 5, 10];
 
 const AT_ONCE_HELP: &str = "More runs at once use more of your plan. Extra runs wait in the queue.";
@@ -25,9 +19,7 @@ const POLICY_HELP: &str = "Used when an agent, channel or thread doesn't set its
 const BUDGET_HELP: &str = "After this many, Crew pauses and asks you.";
 
 impl Workspace {
-    /// Sends the whole set of limits. They show at once and stay until
-    /// crewd reports them; a failure goes back to crewd's and says why,
-    /// on the page if it is open, else as a notification.
+    /// They show at once and stay until crewd reports them; a failure goes back to crewd's and says why.
     pub(crate) fn set_limits(
         &mut self,
         limits: Limits,
@@ -75,9 +67,7 @@ impl Workspace {
                     let (this, n) = (this.clone(), *n);
                     menu.item(
                         PopupMenuItem::new(n.to_string()).on_click(move |_, window, cx| {
-                            // Built on what is known when picked, not
-                            // when the menu was drawn, so a change from
-                            // another app since then stays.
+                            // Built on what is known when picked, so a change from another app since then stays.
                             this.update(cx, |this, cx| {
                                 let limits = *this.state().limits();
                                 this.set_limits(
@@ -109,9 +99,7 @@ impl Workspace {
                     let (this, n) = (this.clone(), *n);
                     menu.item(
                         PopupMenuItem::new(n.to_string()).on_click(move |_, window, cx| {
-                            // Built on what is known when picked, not
-                            // when the menu was drawn, so a change from
-                            // another app since then stays.
+                            // Built on what is known when picked, so a change from another app since then stays.
                             this.update(cx, |this, cx| {
                                 let limits = *this.state().limits();
                                 this.set_limits(
@@ -223,7 +211,6 @@ impl Workspace {
     }
 }
 
-/// A form row, labelled with its label so tests can find it.
 fn limit_row(
     jump: &Jump,
     id: &'static str,
@@ -239,7 +226,6 @@ fn limit_row(
         .test_support()
 }
 
-/// A small outline button showing `n`, for a menu of numbers.
 fn menu_button(id: &'static str, n: u32, enabled: bool) -> Button {
     Button::new(id)
         .outline()
@@ -249,7 +235,6 @@ fn menu_button(id: &'static str, n: u32, enabled: bool) -> Button {
         .disabled(!enabled)
 }
 
-/// A menu button labelled with its value, so tests can read it.
 fn value(id: &'static str, n: u32, button: impl IntoElement) -> impl IntoElement {
     div()
         .id(id)

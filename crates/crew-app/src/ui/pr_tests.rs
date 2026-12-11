@@ -1,7 +1,3 @@
-//! End to end: a thread's pull request on its card, header and popover,
-//! against a real crewd with a fake claude that edits files and a fake
-//! `gh`.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::agent::PermissionMode;
@@ -51,7 +47,6 @@ pub(super) fn setup() -> Setup {
     setup_with(true)
 }
 
-/// [`setup`], with a `gh` that isn't installed unless `gh` is on.
 pub(super) fn setup_with(gh: bool) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("demo");
@@ -135,7 +130,6 @@ impl Setup {
         git(&dir, &["rev-parse", "HEAD"])
     }
 
-    /// What the fake gh answers for `branch` from now on.
     pub(super) fn set_pr(&self, branch: &str, number: u64, state: &str, base: &str, sha: &str) {
         let dir = self.tmp.path().join("state");
         std::fs::create_dir_all(&dir).unwrap();
@@ -146,7 +140,6 @@ impl Setup {
         std::fs::write(dir.join(format!("{key}.json")), json).unwrap();
     }
 
-    /// Opens Review changes from Forge's finished run.
     pub(super) fn review(
         &self,
         cx: &mut TestAppContext,
@@ -161,13 +154,11 @@ impl Setup {
         wait_until(cx, "the review", |cx| shows(cx, window, "Forge's changes"));
     }
 
-    /// Has crewd look at every pull request now.
     pub(super) fn check(&self) {
         let _: serde_json::Value = self.w.ask(Request::CheckPrs);
     }
 }
 
-/// The window loses the user's attention, then gets it back.
 pub(super) fn reactivate(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) {
     // As if the last look was long ago.
     ws.update(cx, |ws, _| ws.forget_pr_check());
@@ -213,7 +204,6 @@ fn a_thread_shows_its_pr(cx: &mut TestAppContext) {
         Some("open")
     );
 
-    // Merged on GitHub: coming back to the window is enough to see it.
     s.set_pr(&branch, 42, "MERGED", "development", &head);
     reactivate(cx, window, &ws);
     wait_until(cx, "the merge", |cx| {
@@ -272,7 +262,6 @@ fn the_popover_names_the_pr(cx: &mut TestAppContext) {
     );
 }
 
-/// Replaces the text of the field `id`.
 pub(super) fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, text: &str) {
     click(cx, window, id.to_string());
     press(cx, window, "cmd-a backspace");
@@ -379,7 +368,6 @@ fn open_pr_42(
     (branch, head, s.worktree(cx, ws))
 }
 
-/// The thread's pull request merged and crewd cleaned up after it.
 fn cleaned_up(cx: &mut TestAppContext) -> (Setup, AnyWindowHandle, Entity<Workspace>) {
     let s = setup();
     let (window, ws) = open_thread(cx, s.home.path(), &s.w);
@@ -455,8 +443,6 @@ fn unsettling_after_a_cleanup_sticks(cx: &mut TestAppContext) {
     assert!(!has(cx, window2, "threads-settled"));
 }
 
-/// Turns the automatic cleanup off from Settings › General, in a window
-/// of its own.
 fn turn_auto_cleanup_off(cx: &mut TestAppContext, s: &Setup) {
     let (window, ws) = open(cx, s.home.path());
     cx.update_window(window, |_, window, cx| {
@@ -533,7 +519,6 @@ fn a_skipped_cleanup_says_why(cx: &mut TestAppContext) {
     assert!(has(cx, window, "thread-clean-up"));
     assert!(dir.exists());
 
-    // The card offers it too, and asks the same.
     let (window2, _ws2) = open(cx, s.home.path());
     open_channel(cx, window2, s.w.channel);
     let card = format!("thread-{}", s.w.thread);
@@ -582,7 +567,6 @@ fn open_pr_says_it_is_working(cx: &mut TestAppContext) {
     });
 }
 
-/// What the fake gh answers to `pr view 42`.
 fn set_view(s: &Setup, checks: &str, reviews: &str) {
     set_view_as(s, "alex", false, "CLEAN", checks, reviews);
 }
@@ -623,13 +607,11 @@ fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
     let (window, ws) = open_thread(cx, s.home.path(), &s.w);
     let label = |cx: &mut TestAppContext, id: &'static str| label_of(cx, window, id);
 
-    // Before there is one, the tab says so.
     click(cx, window, "inspector-tab-pr");
     assert_eq!(label(cx, "pr-none").as_deref(), Some("No pull request yet"));
 
     set_view(&s, &format!("{PASSED},{FAILED}"), ASKED);
     open_pr_42(&s, cx, window, &ws);
-    // The title is known at once; the rest comes from GitHub.
     wait_until(cx, "the details", |cx| has(cx, window, "pr-verdict"));
     assert_eq!(label(cx, "pr-title").as_deref(), Some("Fix the login"));
     assert_eq!(
@@ -671,7 +653,6 @@ fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
     assert!(has(cx, window, "pr-open-github"));
     assert!(!has(cx, window, "pr-error"));
 
-    // Asked again, it shows what changed.
     set_view(&s, PASSED, "");
     click(cx, window, "pr-refresh");
     wait_until(cx, "the new verdict", |cx| {
@@ -686,7 +667,6 @@ fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
     assert_eq!(label(cx, "pr-verdict").as_deref(), Some("Ready to merge"));
 }
 
-/// What the fake gh was asked to do, the look-ups aside.
 fn acted(s: &Setup) -> Vec<String> {
     const DOES: [&str; 6] = [
         "pr merge",
@@ -717,7 +697,6 @@ fn the_pr_tab_merges_and_comments_on_your_own_pr(cx: &mut TestAppContext) {
         assert!(!has(cx, window, absent), "{absent}");
     }
 
-    // Merge asks how first.
     click(cx, window, "pr-merge");
     wait_until(cx, "the dialog", |cx| has(cx, window, "merge-pr-dialog"));
     assert_eq!(
@@ -739,7 +718,6 @@ fn the_pr_tab_merges_and_comments_on_your_own_pr(cx: &mut TestAppContext) {
         ["pr merge 42 --rebase --match-head-commit abc123"]
     );
 
-    // Your own pull request takes a comment only.
     click(cx, window, "pr-review");
     wait_until(cx, "the dialog", |cx| has(cx, window, "review-pr-dialog"));
     assert!(!has(cx, window, "review-verdict-approve"));
@@ -844,7 +822,6 @@ fn ai_control_is_off_until_you_turn_it_on(cx: &mut TestAppContext) {
         description_of(cx, window, "settings-control").as_deref() == Some("on")
     });
     assert!(ws.read_with(cx, |ws, _| ws.state().control()));
-    // Then it says how to connect.
     let command = label_of(cx, window, "settings-control-command").unwrap();
     assert!(
         command.starts_with("claude mcp add crew -- \""),
@@ -858,8 +835,6 @@ fn ai_control_is_off_until_you_turn_it_on(cx: &mut TestAppContext) {
     });
 }
 
-/// Sends `commands` to the window's control socket from another thread,
-/// as an outside tool would, and gives the answers.
 fn drive(
     cx: &mut TestAppContext,
     socket: &Path,
@@ -899,7 +874,6 @@ fn the_window_is_seen_and_driven_through_its_socket(cx: &mut TestAppContext) {
     let _: serde_json::Value = s.w.ask(Request::SetControl { on: true });
     wait_until(cx, "the socket", |_| socket.exists());
 
-    // What is on screen, by id and label.
     let seen = drive(
         cx,
         &socket,
@@ -913,7 +887,6 @@ fn the_window_is_seen_and_driven_through_its_socket(cx: &mut TestAppContext) {
     assert_eq!(settings["label"], "Settings");
     assert!(settings["w"].as_f64().unwrap() > 0.);
 
-    // A click lands where a person's would.
     assert!(!has(cx, window, "settings-nav-general"));
     let done = drive(
         cx,
@@ -923,7 +896,6 @@ fn the_window_is_seen_and_driven_through_its_socket(cx: &mut TestAppContext) {
     assert_eq!(done[0], json!({"ok": null}));
     wait_until(cx, "Settings", |cx| has(cx, window, "settings-nav-general"));
 
-    // So do keys and text: ⌘K, then what is typed.
     let done = drive(
         cx,
         &socket,
@@ -937,7 +909,6 @@ fn the_window_is_seen_and_driven_through_its_socket(cx: &mut TestAppContext) {
     let rows = done[3]["ok"]["elements"].as_array().expect("rows");
     assert!(rows.iter().any(|r| r["label"] == "Reset zoom"), "{rows:?}");
 
-    // What can't be done is said, and nothing breaks.
     let done = drive(
         cx,
         &socket,

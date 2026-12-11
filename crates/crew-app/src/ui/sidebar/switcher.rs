@@ -1,6 +1,3 @@
-//! The threads sidebar's project switcher: All projects, or one project,
-//! whose channels then show as chips above the list.
-
 use crew_core::ids::ProjectId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, IconName};
@@ -31,18 +28,13 @@ actions!(
     ]
 );
 
-/// Where the switcher opens in the sidebar, as the board has it.
 const SWITCHER_TOP: f32 = 82.;
-/// The tallest the switcher's choices get before they scroll: about a
-/// dozen rows, so the menu stays inside the sidebar.
+/// About a dozen rows, so the menu stays inside the sidebar.
 const CHOICES_MAX: f32 = 400.;
 
-/// The switcher's state, kept in memory.
 pub(crate) struct Switcher {
     pub(crate) open: bool,
-    /// The highlighted choice.
     pub(crate) cursor: usize,
-    /// The choices' scroll, kept on the highlighted one.
     scroll: ScrollHandle,
     pub(super) find: Entity<InputState>,
     query: String,
@@ -79,7 +71,6 @@ impl Switcher {
     }
 }
 
-/// A choice of the switcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
     All,
@@ -87,7 +78,6 @@ enum Choice {
     Add,
 }
 
-/// A line of the switcher: a heading or a choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Line {
     Heading(&'static str),
@@ -96,9 +86,7 @@ enum Line {
 }
 
 impl Workspace {
-    /// The switcher's lines: All projects, Pinned, Active, the rest under
-    /// Projects, then Add project. Finding lists every project whose
-    /// name holds the text.
+    /// Finding lists every project whose name holds the text.
     fn switcher_lines(&self) -> Vec<Line> {
         let state = self.state();
         let s = &self.sidebar.threads.switcher;
@@ -166,7 +154,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Opens the switcher on the choice in use, or closes it.
     fn toggle_switcher(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pressed_at = match click {
             ClickEvent::Mouse(m) => Some(m.down.position),
@@ -204,7 +191,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closes the switcher; typing goes back to the search.
+    /// Typing goes back to the search.
     fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.threads.switcher.open = false;
         self.sidebar
@@ -266,8 +253,6 @@ impl Workspace {
         }
     }
 
-    /// The button that opens the switcher: "All projects" or the picked
-    /// project's name.
     pub(super) fn render_switcher_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.sidebar.threads.switcher.open;
         let name = self
@@ -312,7 +297,6 @@ impl Workspace {
             .test_support()
     }
 
-    /// The switcher, open under its button.
     pub(super) fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
         let s = &self.sidebar.threads.switcher;
@@ -490,7 +474,6 @@ impl Workspace {
     }
 }
 
-/// A 32 px choice, highlighted when the keys are on it.
 fn option(choice: Choice, highlighted: bool) -> Stateful<Div> {
     let id = match choice {
         Choice::All => "switcher-all".to_string(),

@@ -1,11 +1,6 @@
-//! A socket through which Crew's window is seen and driven from outside:
-//! what is on screen, by the ids and labels its elements carry, and
-//! clicks, keys and text sent to it. Crew's MCP server talks to it, so
-//! an AI tool can use the app as a person does.
-//!
-//! It listens only while "AI control" is on in Settings, at
-//! `app-ui.sock` in Crew's home. Each line in is one JSON command, each
-//! line out its answer: `{"ok": …}` or `{"error": "…"}`.
+//! Socket through which Crew's window is seen and driven from outside (by crew-mcp). Listens only
+//! while "AI control" is on, at `app-ui.sock` in Crew's home; a JSON command per line in, `{"ok": …}` or
+//! `{"error": "…"}` out.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -19,20 +14,16 @@ use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-/// The socket's name in Crew's home.
 pub const SOCKET: &str = "app-ui.sock";
 
-/// A command and where its answer goes.
 type Ask = (Value, std_mpsc::Sender<Value>);
 
-/// The socket's path: `CREW_UI_SOCK` when set, else in `crew_home`.
 pub fn socket_path(crew_home: &Path) -> PathBuf {
     std::env::var_os("CREW_UI_SOCK")
         .filter(|v| !v.is_empty())
         .map_or_else(|| crew_home.join(SOCKET), PathBuf::from)
 }
 
-/// The listener, which stops and removes its socket when dropped.
 pub struct UiControl {
     path: PathBuf,
     _serving: Task<()>,
@@ -46,7 +37,7 @@ impl Drop for UiControl {
     }
 }
 
-/// Starts listening at `path`. Commands are handled on the UI thread.
+/// Commands are handled on the UI thread.
 pub fn start(path: PathBuf, cx: &mut App) -> std::io::Result<UiControl> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -85,7 +76,6 @@ pub fn start(path: PathBuf, cx: &mut App) -> std::io::Result<UiControl> {
     })
 }
 
-/// Answers one connection's commands, a line each, until it closes.
 fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Ask>) {
     let Ok(mut out) = stream.try_clone() else {
         return;
@@ -112,7 +102,6 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Ask>) {
     }
 }
 
-/// An element's id as text: `name`, `name#3` for a numbered one.
 fn id_text(id: &ElementId) -> Option<String> {
     match id {
         ElementId::Name(name) => Some(name.to_string()),
@@ -122,7 +111,6 @@ fn id_text(id: &ElementId) -> Option<String> {
     }
 }
 
-/// The id [`id_text`] wrote.
 fn id_of(text: &str) -> ElementId {
     match text.rsplit_once('#') {
         Some((name, n)) if !name.is_empty() => match n.parse::<u64>() {
@@ -164,7 +152,6 @@ fn describe(el: &ElementSnapshot) -> Option<Value> {
     Some(out)
 }
 
-/// The one element on screen that `cmd` names by `id` or by `label`.
 fn target(window: &Window, cmd: &Value) -> Result<ElementSnapshot, String> {
     let (what, mut found) = match (cmd["id"].as_str(), cmd["label"].as_str()) {
         (Some(id), _) => (format!("id {id}"), window.find_all(id_of(id))),
@@ -181,8 +168,6 @@ fn target(window: &Window, cmd: &Value) -> Result<ElementSnapshot, String> {
     }
 }
 
-/// Where a screenshot goes when nobody says: a new file among the
-/// system's temporary ones.
 fn shot_path() -> PathBuf {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -194,8 +179,6 @@ fn centre(el: &ElementSnapshot) -> Point<Pixels> {
     el.bounds().center()
 }
 
-/// Does `cmd` in the app's first window.
-/// Marks what the window does as a person's again, when dropped.
 struct Restore;
 
 impl Drop for Restore {

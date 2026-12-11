@@ -1,7 +1,3 @@
-//! End to end: threads and reviews in folder projects (a folder of repos
-//! with a copy per thread, and folders worked on in place), with a real
-//! crewd on a temp home and a fake claude that writes files.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::agent::PermissionMode;
@@ -23,10 +19,6 @@ use crate::test_support::{Daemon, fake_claude, short_home};
 
 const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 
-/// A claude that writes each `path|content` line of `edits` in its
-/// folder with a Write call, then replies "Fixed.". It starts its
-/// session in the folder it runs in. Quill first waits for
-/// the file `go`.
 fn writing_claude(dir: &Path) -> PathBuf {
     let d = dir.display();
     let init = format!(
@@ -63,7 +55,6 @@ printf '%s\n' '{result}'"#
     fake_claude(dir, &run)
 }
 
-/// Sets what the fake claude writes on its next runs.
 fn set_edits(dir: &Path, edits: &[(&str, &str)]) {
     let lines: Vec<String> = edits.iter().map(|(p, c)| format!("{p}|{c}")).collect();
     std::fs::write(dir.join("edits"), lines.join("\n") + "\n").unwrap();
@@ -84,7 +75,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A repo on `main` whose one commit holds `file` saying `text`.
 fn repo(dir: &Path, file: &str, text: &str) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -96,7 +86,6 @@ fn repo(dir: &Path, file: &str, text: &str) {
     git(dir, &["commit", "-q", "-m", "first"]);
 }
 
-/// A writer agent.
 fn writer(w: &World, name: &str) -> AgentId {
     ask(
         &w.client,
@@ -117,13 +106,10 @@ struct Folder {
     w: World,
 }
 
-/// crewd with the writing claude and `root` (made by `make` inside a
-/// temp folder) added as `name`.
 fn folder(name: &str, mode: Option<WorkMode>, make: impl FnOnce(&Path)) -> Folder {
     folder_with(name, mode, make, false)
 }
 
-/// [`folder`], with the fake `gh` when `gh` is on.
 fn folder_with(name: &str, mode: Option<WorkMode>, make: impl FnOnce(&Path), gh: bool) -> Folder {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(name);
@@ -146,8 +132,6 @@ fn folder_with(name: &str, mode: Option<WorkMode>, make: impl FnOnce(&Path), gh:
     }
 }
 
-/// `platform/` with the repos `api`, `web` and `infra`, a README and a
-/// compose file.
 fn platform(root: &Path) {
     repo(&root.join("api"), "a.txt", "one\n");
     repo(&root.join("web"), "b.txt", "bee\n");
@@ -203,10 +187,8 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
     f.w.post("@Forge fix it");
     run_of(cx, &ws, f.w.thread, forge, RunStatus::Done);
 
-    // The header says the thread has a worktree per repo.
     wait_label(cx, window, "thread-mode-chip", "3 worktrees");
 
-    // The Thread tab lists each repo's worktree and what changed there.
     click(cx, window, "inspector-tab-thread");
     wait_label(
         cx,
@@ -224,7 +206,6 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
         "Plain files at the top of platform/ stay out of the thread folder: README.md, docker-compose.yml. Agents can read them from the original folder but not change them.",
     );
 
-    // Discarding from the thread names the thread folder and each repo.
     let thread = f.w.thread;
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_discard_dialog(thread, window, cx));
@@ -238,7 +219,6 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
     );
     click(cx, window, "dialog-cancel");
 
-    // Review groups the files by repo, with a commit per repo.
     click(cx, window, "inspector-tab-changes");
     click(cx, window, "changes-review");
     wait_to_show(cx, window, "Forge's changes");
@@ -273,7 +253,6 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
     );
     assert!(!has(cx, window, "review-mode-chip"), "not in place");
 
-    // The bar over the diff names the file at the top and marks it viewed.
     assert_eq!(
         label_of(cx, window, "review-file-bar").as_deref(),
         Some("api · a.txt")
@@ -288,7 +267,6 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
     click(cx, window, ("review-file", 0usize));
     wait_label(cx, window, "review-file-bar", "api · a.txt");
 
-    // Every file's header row is whole, above its first hunk.
     for file in 0..3usize {
         let row = ws.read_with(cx, |ws, _| ws.review_file_row(file));
         let header = bounds_of(cx, window, ("diff-file", file)).unwrap();
@@ -304,7 +282,6 @@ fn a_folder_of_repos_shows_a_worktree_per_repo_and_commits_one_repo(cx: &mut Tes
         );
     }
 
-    // Committing web leaves api to review.
     click(cx, window, ("review-commit-repo", 1usize));
     wait_until(cx, "web's group to go", |cx| {
         !has(cx, window, ("review-repo", 1usize))
@@ -382,7 +359,6 @@ fn in_place_a_second_writer_waits_its_turn(cx: &mut TestAppContext) {
         "Agents edit your files directly. There's no undo outside git."
     ));
 
-    // Cancel takes Forge out of the queue.
     click(cx, window, ("working-cancel", 0usize));
     run_of(cx, &ws, f.w.thread, forge, RunStatus::Stopped);
     wait_until(cx, "the queue to empty", |cx| {
@@ -393,7 +369,6 @@ fn in_place_a_second_writer_waits_its_turn(cx: &mut TestAppContext) {
         Some("Forge will start when Quill finishes writing.")
     );
 
-    // Quill's thread lists what it changed so far.
     std::fs::write(f.tmp.path().join("go"), "").unwrap();
     run_of(cx, &ws, other, quill, RunStatus::Done);
     go_to(cx, window, &ws, f.w.channel, other);
@@ -407,7 +382,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     let f = folder("platform", Some(WorkMode::InPlace), |root| {
         repo(&root.join("api"), "a.txt", "one\n");
         repo(&root.join("web"), "b.txt", "bee\n");
-        // Yours, changed before the agent ran.
         std::fs::write(root.join("web/user.txt"), "mine\n").unwrap();
     });
     let forge = writer(&f.w, "Forge");
@@ -430,7 +404,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     click(cx, window, "changes-review");
     wait_to_show(cx, window, "Forge's changes");
 
-    // The title says the thread works in place.
     assert_eq!(
         label_of(cx, window, "review-mode-chip").as_deref(),
         Some("in place")
@@ -440,7 +413,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
         Some("fix the login · platform · #general")
     );
 
-    // Files by repo, yours marked, and the file git doesn't have.
     wait_label(cx, window, "review-summary", "5 files in 2 repos · +4 −2");
     let label = |cx: &mut TestAppContext, id: (&'static str, usize)| label_of(cx, window, id);
     assert_eq!(
@@ -465,7 +437,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     );
     assert!(shows(cx, window, "Not in git, can't review or undo."));
 
-    // What next: a commit per repo, of the thread's files only.
     assert_eq!(
         label(cx, ("review-repo-head", 0)).as_deref(),
         Some("api on main · 2 files")
@@ -501,7 +472,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
         Some("Commit message · drafted by Forge")
     );
 
-    // The footer counts viewed files; j and k step through the changes.
     assert_eq!(
         label_of(cx, window, "review-viewed-count").as_deref(),
         Some("Viewed 0 of 4 files")
@@ -532,7 +502,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
         Some("Fixed.jk")
     );
 
-    // Committing api takes only its files, on its own branch.
     let api = f.root.join("api");
     click(cx, window, ("review-commit-repo", 0usize));
     wait_until(cx, "api to be committed", |cx| {
@@ -542,8 +511,6 @@ fn in_place_review_spans_repos_and_files_outside_git(cx: &mut TestAppContext) {
     assert_eq!(git(&api, &["status", "--porcelain"]), "");
     assert_eq!(git(&api, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
 
-    // Discard asks with the repos named, then puts back only the
-    // thread's tracked file.
     click(cx, window, "review-discard");
     let ask_text = "Discard Forge's changes in web? Files this thread changed go back to what git has. Files not in git stay as they are.";
     wait_to_show(cx, window, ask_text);

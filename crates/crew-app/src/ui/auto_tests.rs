@@ -1,6 +1,3 @@
-//! End to end: the Auto option in Settings › Agents, and the card for a
-//! call Claude's safety check stopped, with both of its answers.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::agent::{AgentSpec, PermissionMode};
@@ -24,9 +21,8 @@ const AUTO_LABEL: &str = "Auto: edit files, ask only before risky commands";
 const COMMAND: &str = "rm -rf /work/demo/build";
 const REASON: &str = "Reason: Destructive or unwanted actions";
 
-/// A claude whose first run tries `rm -rf /work/demo/build` and is
-/// stopped by the safety check. Later runs just answer. Each run's
-/// arguments go to `args-<n>`, one per line.
+/// A claude whose first run tries `rm -rf /work/demo/build` and is stopped by the safety check.
+/// Each run's args go to `args-<n>`, one per line.
 fn checked_claude(dir: &Path) -> PathBuf {
     let dir_text = dir.display();
     fake_claude(
@@ -47,7 +43,6 @@ fi"#,
     )
 }
 
-/// How many runs the fake claude has started.
 fn runs_started(dir: &Path) -> usize {
     std::fs::read_to_string(dir.join("n"))
         .ok()
@@ -55,7 +50,6 @@ fn runs_started(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// A thread with Forge, an Auto agent, in a real repository.
 fn auto_world(home: &Path, root: &Path) -> (World, AgentId) {
     git_repo(root);
     let w = world(home, root, &[]);
@@ -72,7 +66,6 @@ fn auto_world(home: &Path, root: &Path) -> (World, AgentId) {
     (w, forge)
 }
 
-/// The pending Blocked approval of the thread, once it came.
 fn blocked_ask(cx: &mut TestAppContext, ws: &Entity<Workspace>, w: &World) -> ApprovalId {
     let mut found = None;
     wait_until(cx, "the blocked call", |cx| {
@@ -92,7 +85,6 @@ fn status_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, id: ApprovalId) ->
     ws.read_with(cx, |ws, _| ws.state().approval(id).unwrap().status)
 }
 
-/// Selects all of the focused field's text and types `text` over it.
 fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, field: &str, text: &str) {
     click(cx, window, field.to_string());
     press(cx, window, "cmd-a backspace");
@@ -101,7 +93,6 @@ fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, field: &str, text: &
     }
 }
 
-/// Opens the permission menu and clicks its `ix`th item.
 fn pick_permission(cx: &mut TestAppContext, window: AnyWindowHandle, ix: usize) {
     click(cx, window, "agent-permission");
     assert!(shows(cx, window, AUTO_LABEL), "the menu");
@@ -256,7 +247,6 @@ fn a_blocked_call_shows_a_card_and_allow_retries_it(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "status-needs"));
 }
 
-/// Waits for a run of `agent` in the thread other than `not`.
 fn wait_for_run(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,

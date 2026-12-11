@@ -1,5 +1,3 @@
-//! Requests that wait for you: handoffs between agents and tool permissions.
-
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -7,10 +5,6 @@ use super::{Result, Store, StoreError, enum_text, now_ms, parse_enum, uuid_col};
 use crate::event::tool_label;
 use crate::ids::{AgentId, ApprovalId, RunId, ThreadId};
 
-/// What is being asked. On the wire:
-/// `{"kind":"handoff","from":..,"to":..,"brief":..,"paused":..}` or
-/// `{"kind":"permission","tool":..,"input":..,"tool_use_id":..}` or
-/// `{"kind":"blocked","tool":..,"input":..,"reason":..}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalKind {
@@ -18,8 +12,7 @@ pub enum ApprovalKind {
         from: AgentId,
         to: AgentId,
         brief: String,
-        /// Asked because the thread's budget was used up. Approving it
-        /// raises the budget by one, so just this handoff runs.
+        /// Approving it raises the budget by one, so just this handoff runs.
         #[serde(default)]
         paused: bool,
     },
@@ -35,7 +28,7 @@ pub enum ApprovalKind {
     Blocked {
         tool: String,
         input: serde_json::Value,
-        /// The safety check's category, as it gave it. Empty if none.
+        /// Empty if none.
         #[serde(default)]
         reason: String,
     },
@@ -51,41 +44,34 @@ impl ApprovalKind {
     }
 }
 
-/// Where an approval stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
     Pending,
     Approved,
     Declined,
-    /// The run that asked ended before anyone decided.
     Cancelled,
 }
 
-/// An approval as saved in the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredApproval {
     pub id: ApprovalId,
     pub thread: ThreadId,
-    /// The run that asked.
     pub run: RunId,
     pub kind: ApprovalKind,
     pub status: ApprovalStatus,
-    /// Unix milliseconds.
+    /// Unix ms.
     pub created_at: i64,
-    /// Unix milliseconds, set once the status leaves `Pending`.
+    /// Unix ms, set once the status leaves `Pending`.
     pub decided_at: Option<i64>,
 }
 
-/// Longest tool input shown in a permission ask.
 const SHORT_INPUT: usize = 80;
 
-/// Said after a command's label when a read-only Codex agent asks to run
-/// it: approved, it runs without the sandbox, in the thread's folder.
+/// For a read-only Codex agent: approved, it runs without the sandbox, in the thread's folder.
 pub const OUTSIDE_SANDBOX: &str = " (runs outside the sandbox, in your folder)";
 
-/// A short, one-line view of a tool's input: its label, command or path
-/// if it has one, else its JSON.
+/// Its label, command or path if it has one, else its JSON.
 pub fn short_input(input: &serde_json::Value) -> String {
     short_by(
         input,
@@ -131,11 +117,8 @@ fn short_by(input: &serde_json::Value, keys: &[&str]) -> String {
     }
 }
 
-/// The thread note for a permission ask of `agent`.
-/// MCP tools read as `server · tool`, see [`tool_label`]. A
-/// Codex `Permissions` ask reads as wanting more access, with its whole
-/// label: crewd builds it short and puts what is granted first, so cutting
-/// it could hide that.
+/// MCP tools read as `server · tool`, see [`tool_label`]. A Codex `Permissions` ask shows its whole
+/// label: crewd puts what is granted first, so cutting it could hide that.
 pub fn permission_text(agent: &str, tool: &str, input: &serde_json::Value) -> String {
     if tool == "Permissions"
         && let Some(label) = input.get("label").and_then(serde_json::Value::as_str)
@@ -156,7 +139,6 @@ pub fn permission_text(agent: &str, tool: &str, input: &serde_json::Value) -> St
     }
 }
 
-/// The thread note for a call the safety check stopped.
 pub fn blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> String {
     let shown = short_ask(tool, input);
     if shown.is_empty() {
@@ -169,12 +151,10 @@ pub fn blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> Strin
     }
 }
 
-/// The thread note for a handoff ask.
 pub fn handoff_ask_text(from: &str, to: &str) -> String {
     format!("{from} wants to bring in {to}.")
 }
 
-/// The thread note for a handoff held back by a used-up budget.
 pub fn paused_text(budget: u32) -> String {
     format!("Paused. This thread used its {budget} handoffs.")
 }
@@ -210,7 +190,6 @@ fn read_approval(r: &Row) -> rusqlite::Result<Result<StoredApproval>> {
 }
 
 impl Store {
-    /// Saves a `Pending` approval asked by run `run`.
     pub fn create_approval(
         &self,
         t: ThreadId,
@@ -246,9 +225,8 @@ impl Store {
         row.ok_or(StoreError::NotFound("approval"))?
     }
 
-    /// Decides a pending approval. `edited_brief` replaces a handoff's brief
-    /// and is ignored for permissions. Fails with `NotFound` if the approval
-    /// does not exist or is no longer pending.
+    /// `edited_brief` replaces a handoff's brief and is ignored for permissions. Fails with `NotFound`
+    /// if the approval does not exist or is no longer pending.
     pub fn decide_approval(
         &self,
         id: ApprovalId,
@@ -281,7 +259,7 @@ impl Store {
         self.approval(id)
     }
 
-    /// Pending approvals, oldest first, for one thread or all of them.
+    /// Oldest first; for one thread or all of them.
     pub fn pending_approvals(&self, thread: Option<ThreadId>) -> Result<Vec<StoredApproval>> {
         let mut stmt = self.conn.prepare(&format!(
             "{APPROVAL_COLUMNS} WHERE status = ?1 AND (?2 IS NULL OR thread_id = ?2)
@@ -297,7 +275,7 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Every approval of a thread, whatever its status, oldest first.
+    /// Oldest first.
     pub fn approvals(&self, thread: ThreadId) -> Result<Vec<StoredApproval>> {
         let mut stmt = self.conn.prepare(&format!(
             "{APPROVAL_COLUMNS} WHERE thread_id = ?1 ORDER BY created_at, rowid"
@@ -306,7 +284,7 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Marks the run's pending approvals `Cancelled`. Returns how many changed.
+    /// Returns how many changed.
     pub fn cancel_approvals_for_run(&self, run: RunId) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE approvals SET status = ?2, decided_at = ?3 WHERE run_id = ?1 AND status = ?4",

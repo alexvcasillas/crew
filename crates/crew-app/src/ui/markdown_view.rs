@@ -1,6 +1,3 @@
-//! Draws a parsed Markdown message: paragraphs, headings, lists, code
-//! blocks, tables and styled text with `@Agent` mentions and links.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -13,24 +10,19 @@ use crate::markdown::{Align, Block, Doc, Text, opens, parse, with_code_gaps, wit
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px};
 
-/// What a cached parse belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DocKey {
     Message(MessageId),
-    /// A run's event, by its number in the run.
     Event(RunId, u64),
-    /// An item of the open terminal session, by its seq.
     Terminal(u64),
 }
 
-/// Parsed messages, kept since messages never change.
 #[derive(Default)]
 pub struct DocCache {
     docs: RefCell<HashMap<DocKey, Rc<Doc>>>,
 }
 
 impl DocCache {
-    /// The parse of `source`, read once per key.
     pub fn get(&self, key: DocKey, source: &str) -> Rc<Doc> {
         self.docs
             .borrow_mut()
@@ -45,7 +37,6 @@ impl DocCache {
     }
 }
 
-/// Draws `doc`. `id` names its elements apart from other docs'.
 pub fn render_doc(doc: &Doc, names: &[String], id: &str) -> Div {
     let mut next = 0;
     blocks(&doc.blocks, names, id, &mut next)
@@ -106,7 +97,6 @@ fn block(block: &Block, names: &[String], id: &str, next: &mut usize) -> AnyElem
     }
 }
 
-/// The box a code block's lines sit in.
 pub fn code_block() -> Div {
     div()
         .flex()
@@ -123,15 +113,12 @@ pub fn code_block() -> Div {
         .text_color(color("text-primary"))
 }
 
-/// One line of a code block, kept on one line.
 pub fn code_line(line: &str) -> Div {
     div()
         .whitespace_nowrap()
         .child(if line.is_empty() { " " } else { line }.to_string())
 }
 
-/// A table in a bordered box as wide as the space it has. Columns share
-/// that width by how long their longest cell is, and cells wrap.
 fn table(
     aligns: &[Align],
     head: &[Text],
@@ -237,9 +224,8 @@ mod table_width_tests {
     }
 }
 
-/// The narrowest each column may get: room for its longest word, so a
-/// narrow table wraps between words instead of inside them. Very long
-/// words (paths, URLs) are capped and may still break.
+/// Room for the longest word so narrow tables wrap between words; very long words
+/// (paths, URLs) are capped and may still break.
 fn column_min_widths(head: &[Text], rows: &[Vec<Text>]) -> Vec<f32> {
     /// Rough width of one character at 13 px, plus the cell's padding.
     const CHAR: f32 = 7.5;
@@ -259,13 +245,10 @@ fn column_min_widths(head: &[Text], rows: &[Vec<Text>]) -> Vec<f32> {
         .collect()
 }
 
-/// Text in its styles: bold, italic, `code` in mono on a background,
-/// mentions and links in blue. Clicking a web link opens it.
 fn rich_text(text: &Text, names: &[String], id: &str, weight: FontWeight) -> Div {
     rich_text_in(text, names, id, weight, "text-primary")
 }
 
-/// [`rich_text`] with plain text in the color `token`.
 fn rich_text_in(text: &Text, names: &[String], id: &str, weight: FontWeight, token: &str) -> Div {
     let plain = token;
     let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
@@ -326,8 +309,6 @@ fn rich_text_in(text: &Text, names: &[String], id: &str, weight: FontWeight, tok
     out
 }
 
-/// Empty elements labelled `bold <text>` for each bold run, so window
-/// tests can see what was drawn bold.
 #[cfg(test)]
 fn bold_markers(text: &str, runs: &[TextRun], id: &str) -> Vec<AnyElement> {
     let mut at = 0;
@@ -348,7 +329,6 @@ fn bold_markers(text: &str, runs: &[TextRun], id: &str) -> Vec<AnyElement> {
     markers
 }
 
-/// The words of `blocks`, for screen readers.
 fn plain_text(blocks: &[Block]) -> String {
     let mut words: Vec<String> = Vec::new();
     for block in blocks {
@@ -367,8 +347,6 @@ fn plain_text(blocks: &[Block]) -> String {
     words.join(" ")
 }
 
-/// How each drawn text was split into runs, so window tests can check
-/// what was drawn in which font.
 #[cfg(test)]
 pub mod drawn {
     use std::cell::RefCell;
@@ -377,8 +355,7 @@ pub mod drawn {
 
     use crate::theme::scale::code_family;
 
-    /// A stretch of drawn text, whether in the code font, and whether on
-    /// the code background.
+    /// A stretch of drawn text: whether in the code font, and whether on the code background.
     pub type Part = (String, bool, bool);
 
     thread_local! {
@@ -406,7 +383,6 @@ pub mod drawn {
         });
     }
 
-    /// The runs `text` was last drawn in, if it was.
     pub fn parts(text: &str) -> Option<Vec<Part>> {
         DRAWN.with(|d| {
             d.borrow()

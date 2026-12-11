@@ -1,14 +1,10 @@
-//! The editor that "Open in editor" uses: which editors are installed,
-//! which one you chose, and the `open` command that launches it.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The label of the folder viewer, always on offer.
 pub const FINDER: &str = "Finder";
 
-/// Editors Crew looks for, in the order it prefers them.
+/// In the order Crew prefers them.
 pub const KNOWN: [&str; 5] = [
     "Visual Studio Code",
     "Cursor",
@@ -17,8 +13,6 @@ pub const KNOWN: [&str; 5] = [
     "Sublime Text",
 ];
 
-/// The known editors found in `/Applications` or `<home>/Applications`.
-/// `exists` answers whether a path is there.
 pub fn detect(home: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Vec<String> {
     KNOWN
         .iter()
@@ -31,14 +25,12 @@ pub fn detect(home: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Vec<String
         .collect()
 }
 
-/// The installed editors on this Mac.
 pub fn detect_installed() -> Vec<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     detect(home.as_deref(), |p| p.exists())
 }
 
-/// The app to open: your `chosen` one if it is still on offer, else the
-/// first detected editor, else Finder. `None` means Finder.
+/// `None` means Finder.
 pub fn resolve(chosen: Option<&str>, detected: &[String]) -> Option<String> {
     match chosen {
         Some(FINDER) => None,
@@ -47,7 +39,6 @@ pub fn resolve(chosen: Option<&str>, detected: &[String]) -> Option<String> {
     }
 }
 
-/// The arguments for `open`: the worktree, plus `file` for an editor.
 /// Finder opens the folder only.
 pub fn open_args(app: Option<&str>, worktree: &Path, file: Option<&Path>) -> Vec<OsString> {
     let mut args = Vec::new();
@@ -65,10 +56,9 @@ pub fn open_args(app: Option<&str>, worktree: &Path, file: Option<&Path>) -> Vec
     args
 }
 
-/// Runs `open` with the arguments. Blocks, so call it off the UI thread.
+/// Blocks, so call it off the UI thread.
 pub type Opener = Arc<dyn Fn(Vec<OsString>) -> Result<(), String> + Send + Sync>;
 
-/// Runs the real `open`.
 pub fn system_opener() -> Opener {
     Arc::new(|args| {
         let status = std::process::Command::new("open")
@@ -83,7 +73,6 @@ pub fn system_opener() -> Opener {
     })
 }
 
-/// What to tell you when the editor didn't open.
 pub fn open_failed(app: Option<&str>) -> String {
     match app {
         Some(app) => format!("{app} didn't open. Check that it is installed."),
@@ -91,14 +80,14 @@ pub fn open_failed(app: Option<&str>) -> String {
     }
 }
 
-/// The editor you chose, if you chose one: an app name or [`FINDER`].
+/// An app name or [`FINDER`].
 pub fn load_choice(crew_home: &Path) -> Option<String> {
     crate::prefs::read(crew_home, "editor")?
         .as_str()
         .map(str::to_string)
 }
 
-/// Remembers your choice, keeping other keys in the file.
+/// Keeps other keys in the file.
 pub fn save_choice(crew_home: &Path, choice: &str) -> std::io::Result<()> {
     crate::prefs::write(crew_home, "editor", choice.into())
 }
@@ -147,7 +136,6 @@ mod tests {
         let found = names(&["Cursor", "Zed"]);
         assert_eq!(resolve(Some("Zed"), &found), Some("Zed".into()));
         assert_eq!(resolve(Some(FINDER), &found), None);
-        // An editor you removed falls back to the default.
         assert_eq!(resolve(Some("Xcode"), &found), Some("Cursor".into()));
     }
 

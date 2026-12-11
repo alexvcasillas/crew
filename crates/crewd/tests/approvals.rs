@@ -54,7 +54,6 @@ printf '{{"type":"result","subtype":"success","is_error":false,"result":"%s","du
     path
 }
 
-/// Waits until at least `n` calls are logged in full.
 async fn until_logged(dir: &Path, n: usize) -> Vec<String> {
     timeout(WAIT, async {
         loop {
@@ -69,8 +68,6 @@ async fn until_logged(dir: &Path, n: usize) -> Vec<String> {
     .expect("calls were not logged")
 }
 
-/// The prompt of each call logged in full, in order. A call still being
-/// logged, as a busy machine may show, is left out.
 fn logged_prompts(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("args.log")).unwrap_or_default();
     let mut calls: Vec<&str> = text.split('\u{1f}').collect();
@@ -126,7 +123,6 @@ impl Daemon {
         self.tmp.path()
     }
 
-    /// Lets waiting runs finish, replying with `reply`.
     fn go(&self, reply: &str) {
         std::fs::write(self.dir().join("reply"), reply).unwrap();
         std::fs::write(self.dir().join("go"), "").unwrap();
@@ -152,7 +148,6 @@ impl Daemon {
 struct Client {
     stream: UnixStream,
     next_id: u64,
-    /// Frames read while waiting for something else.
     pending: Vec<ServerMsg>,
 }
 
@@ -174,7 +169,6 @@ impl Client {
             .expect("connection closed")
     }
 
-    /// Reads until the response to request `id`, keeping other frames.
     async fn response(&mut self, id: u64) -> Result<serde_json::Value, String> {
         if let Some(pos) = self
             .pending
@@ -203,7 +197,6 @@ impl Client {
         serde_json::from_value(self.call(req).await.unwrap()).unwrap()
     }
 
-    /// Reads notifications until `done` returns true, and returns them all.
     async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
         let mut seen = Vec::new();
         loop {
@@ -325,7 +318,6 @@ async fn setup(d: &Daemon, c: &mut Client, forge_minutes: u32) -> Chat {
     }
 }
 
-/// Asks Forge to work and returns its run once it is working.
 async fn start_forge(c: &mut Client, thread: ThreadId) -> RunId {
     start_forge_with(c, thread, "@Forge do it WAIT").await
 }
@@ -377,7 +369,6 @@ fn system_message(seen: &[ServerMsg], body: &str) -> Option<StoredMessage> {
     })
 }
 
-/// Reads notifications until a System message with `body` arrives.
 async fn until_system(c: &mut Client, body: &str) -> Vec<ServerMsg> {
     c.until(|m| system_message(std::slice::from_ref(m), body).is_some())
         .await
@@ -401,7 +392,6 @@ async fn thread_row(c: &mut Client, chat: &Chat) -> StoredThread {
     threads.into_iter().find(|t| t.id == chat.thread).unwrap()
 }
 
-/// Waits for a run of `agent` to reach `status`.
 async fn until_run(c: &mut Client, agent: AgentId, status: RunStatus) -> StoredRun {
     until_run_within(WAIT, c, agent, status).await
 }
@@ -1161,7 +1151,6 @@ async fn dropped_ask_connection_cancels_the_ask() {
     c.call(Request::StopAll).await.unwrap();
 }
 
-/// Where the first frame matching `f` is in `seen`.
 fn position(seen: &[ServerMsg], f: impl Fn(&ServerMsg) -> bool) -> usize {
     seen.iter().position(f).expect("frame not found")
 }
@@ -1259,8 +1248,6 @@ async fn channel_policy_applies_when_thread_and_agent_have_none() {
     c.call(Request::StopAll).await.unwrap();
 }
 
-/// The thread as the next `ThreadChanged` for it says, read from an app
-/// connection that subscribed to everything.
 async fn next_thread_change(app: &mut Client, thread: ThreadId) -> StoredThread {
     let seen = app
         .until(|m| matches!(m, ServerMsg::ThreadChanged { thread: t } if t.id == thread))

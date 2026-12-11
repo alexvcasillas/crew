@@ -1,6 +1,3 @@
-//! End to end: the sidebar's Threads form and the switch between the two
-//! forms, with a real crewd on a temp home and a fake claude.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,9 +23,6 @@ use crate::theme::scale;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// A claude whose prompt ending in `WAIT` waits for the file `go`, and
-/// ending in `EDIT` changes `README.md` and adds `new.txt` where it
-/// runs. Then it replies "ok".
 fn claude(dir: &Path) -> PathBuf {
     let at = dir.display();
     let run = [
@@ -59,8 +53,6 @@ fn post(w: &World, thread: ThreadId, body: &str) {
     });
 }
 
-/// Asks to use Bash in `run`, as crew-mcp would, without waiting for the
-/// answer.
 fn ask_in_background(client: &ClientHandle, run: RunId) {
     let client = client.clone();
     std::thread::spawn(move || {
@@ -77,7 +69,6 @@ fn row(thread: ThreadId) -> String {
     format!("thread-row-{thread}")
 }
 
-/// Waits for `id` to read `want`, letting timers run meanwhile.
 fn wait_label(cx: &mut TestAppContext, window: AnyWindowHandle, id: String, want: &str) {
     let mut last = None;
     wait_until(
@@ -191,7 +182,6 @@ fn the_threads_sidebar_has_the_scheduled_row(cx: &mut TestAppContext) {
         label_of(cx, window, "sidebar-scheduled").as_deref(),
         Some("Scheduled")
     );
-    // Jobs span every project, so the row sits above the project switcher.
     let row = bounds_of(cx, window, "sidebar-scheduled").unwrap();
     let switcher = bounds_of(cx, window, "threads-switcher").unwrap();
     assert!(row.origin.y + row.size.height <= switcher.origin.y);
@@ -215,8 +205,6 @@ fn the_scheduled_row_has_the_same_spacing_in_both_sidebars(cx: &mut TestAppConte
         has(cx, window, format!("project-{}", w.project))
     });
 
-    // Space from the sidebar's top to the row, and from the row to what's
-    // under it: the Active heading here, the project switcher in threads.
     let spacing = |cx: &mut TestAppContext, below: &str| {
         let sidebar = bounds_of(cx, window, "sidebar").unwrap();
         let row = bounds_of(cx, window, "sidebar-scheduled").unwrap();
@@ -243,7 +231,6 @@ fn the_switch_and_appearance_change_the_sidebar_and_keep_it(cx: &mut TestAppCont
         has(cx, window, format!("project-{}", w.project))
     });
 
-    // The switch's tip sits under it, as on the board.
     hover(cx, window, "sidebar-switch".into());
     assert_eq!(
         label_of(cx, window, "sidebar-switch-tip").as_deref(),
@@ -273,7 +260,6 @@ fn the_switch_and_appearance_change_the_sidebar_and_keep_it(cx: &mut TestAppCont
         Appearance::load(home.path()).sidebar_mode == SidebarMode::Threads
     });
 
-    // Settings › Appearance says so, and switches back.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_settings(Page::Appearance, window, cx));
     })
@@ -298,15 +284,11 @@ fn the_switch_and_appearance_change_the_sidebar_and_keep_it(cx: &mut TestAppCont
     .unwrap();
     assert!(has(cx, window, "threads-search"));
 
-    // The switch goes back to projects.
     click(cx, window, "sidebar-switch");
     assert!(has(cx, window, "sidebar-filter"));
     assert_eq!(mode(cx), SidebarMode::Projects);
 }
 
-/// demo with Forge (edits) and Scout (reads), and four threads: one
-/// changed by Forge, one Scout answered, one Scout works on and one
-/// where Scout waits on you.
 struct Busy {
     _tmp: tempfile::TempDir,
     _home: tempfile::TempDir,
@@ -373,8 +355,6 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     wait_label(cx, window, "threads-group-recent".into(), "Recent · 2");
     assert!(!has(cx, window, "threads-settled"));
 
-    // Each row: where it is, its status, its title, then its branch and
-    // changes, or "answer only".
     assert_eq!(
         label_of(cx, window, row(b.needs)).as_deref(),
         Some("bump the deps")
@@ -405,10 +385,8 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     wait_label(cx, window, format!("thread-row-diff-{edited}"), "+3 −1");
     assert!(!has(cx, window, format!("thread-row-answer-{edited}")));
 
-    // The popover sums the thread up and opens it or its changes.
     hover(cx, window, row(edited));
     wait_has(cx, window, "thread-popover".into());
-    // Level with the group heading above the row, as on the board.
     let pop_top = f32::from(bounds_of(cx, window, "thread-popover").unwrap().origin.y);
     let row_top = f32::from(bounds_of(cx, window, row(edited)).unwrap().origin.y);
     assert!(
@@ -450,7 +428,6 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     assert_eq!(ws.read_with(cx, |ws, _| ws.nav.thread), Some(b.needs));
     assert!(is_selected(cx, window, row(b.needs)));
 
-    // A week later the finished threads settle; the live ones stay.
     set_now(cx, &ws, crate::ui::common::now_ms() + 8 * DAY_MS);
     wait_label(cx, window, "threads-settled".into(), "Settled · 2");
     assert!(!has(cx, window, "threads-group-recent"));
@@ -462,7 +439,6 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     click(cx, window, "threads-settled");
     assert!(!has(cx, window, row(edited)));
 
-    // Searching opens Settled; it still closes.
     focus_search(cx, window, &ws);
     type_text(cx, window, "login");
     assert!(has(cx, window, row(edited)));
@@ -476,7 +452,6 @@ fn threads_group_into_needs_you_working_recent_and_settled(cx: &mut TestAppConte
     click(cx, window, "threads-settled");
     assert!(has(cx, window, row(b.answered)));
 
-    // Archived threads leave the list.
     let _: serde_json::Value = b.w.ask(Request::ArchiveThread {
         thread: b.answered,
         archived: true,
@@ -495,7 +470,6 @@ fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
     wait_until(cx, "the menu", |cx| has(cx, window, "popup-menu"));
 }
 
-/// Clicks the `ix`th item of the open menu, separators counted.
 fn menu_click(cx: &mut TestAppContext, window: AnyWindowHandle, ix: usize) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -514,8 +488,6 @@ fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
     let height = |cx: &mut TestAppContext| bounds_of(cx, window, row(t)).unwrap().size.height;
     let before = height(cx);
 
-    // Hovering a finished thread swaps its status for Settle and ⋯,
-    // and the row keeps its size.
     assert!(has(cx, window, format!("thread-row-status-{t}")));
     assert!(!has(cx, window, format!("thread-row-settle-{t}")));
     hover(cx, window, row(t));
@@ -527,19 +499,16 @@ fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("thread-row-more-{t}")));
     assert_eq!(height(cx), before, "hovering moves nothing");
 
-    // Live threads keep their status.
     hover(cx, window, row(b.needs));
     assert!(!has(cx, window, format!("thread-row-settle-{}", b.needs)));
     assert!(has(cx, window, format!("thread-row-status-{}", b.needs)));
 
-    // Settle moves it into Settled, which starts closed.
     hover(cx, window, row(t));
     click(cx, window, format!("thread-row-settle-{t}"));
     wait_label(cx, window, "threads-settled".into(), "Settled · 1");
     assert!(!has(cx, window, row(t)));
     assert_eq!(ws.read_with(cx, |ws, _| ws.nav.thread), None, "not opened");
 
-    // It stays settled after a restart.
     let saved = crate::seen::Seen::load(b._home.path());
     assert!(saved.settled.contains_key(&t));
     let (window2, _ws2) = open(cx, b._home.path());
@@ -549,7 +518,6 @@ fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
     wait_label(cx, window2, "threads-settled".into(), "Settled · 1");
     assert!(!has(cx, window2, row(t)));
 
-    // In Settled, the button brings it back.
     click(cx, window, "threads-settled");
     hover(cx, window, row(t));
     assert_eq!(
@@ -562,19 +530,16 @@ fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
     });
     assert!(has(cx, window, row(t)));
 
-    // Right-click: Open, then Settle.
     right_click(cx, window, row(t));
     menu_click(cx, window, 2);
     wait_label(cx, window, "threads-settled".into(), "Settled · 1");
 
-    // Something new in it brings it back by itself.
     post(&b.w, t, "@Scout explain again");
     wait_until(cx, "the thread back in Recent", |cx| {
         cx.executor().advance_clock(Duration::from_millis(600));
         !has(cx, window, "threads-settled") && has(cx, window, row(t))
     });
 
-    // ⋯ opens the same menu.
     hover(cx, window, row(t));
     click(cx, window, format!("thread-row-more-{t}"));
     assert!(has(cx, window, "popup-menu"));
@@ -606,12 +571,10 @@ fn a_long_project_switcher_scrolls_and_keeps_the_keys_in_view(cx: &mut TestAppCo
     click(cx, window, "threads-switcher");
     assert!(has(cx, window, "threads-switcher-menu"));
 
-    // The menu fits in the sidebar, however many projects there are.
     let sidebar = bounds_of(cx, window, "sidebar").unwrap();
     let menu = bounds_of(cx, window, "threads-switcher-menu").unwrap();
     assert!(menu.origin.y + menu.size.height <= sidebar.origin.y + sidebar.size.height);
 
-    // The keys reach the last choice, and it scrolls into view.
     for _ in 0..40 {
         press(cx, window, "down");
     }
@@ -665,7 +628,6 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(has(cx, window, row(w.thread)));
     assert!(!has(cx, window, "threads-chips"));
 
-    // The count follows Show, as the list does.
     click(cx, window, "sidebar-filter-options");
     click(cx, window, "sidebar-show-pinned");
     press(cx, window, "escape");
@@ -693,7 +655,6 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(is_selected(cx, window, "switcher-all".into()));
     assert!(has(cx, window, format!("switcher-project-{shop}")));
     assert!(has(cx, window, format!("switcher-project-{}", w.project)));
-    // quiet has no threads: it's listed under Projects, nothing folded.
     assert!(!has(cx, window, "switcher-more"));
     assert!(has(cx, window, format!("switcher-project-{quiet}")));
     assert_eq!(
@@ -705,7 +666,6 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(heading.origin.y < quiet_row.origin.y);
     assert!(has(cx, window, "switcher-add"));
 
-    // Finding narrows the projects; the keys pick one.
     type_text(cx, window, "sho");
     assert!(!has(cx, window, format!("switcher-project-{}", w.project)));
     press(cx, window, "down enter");
@@ -722,7 +682,6 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(has(cx, window, row(crash)));
     assert!(!has(cx, window, row(w.thread)), "demo's threads go");
 
-    // Its channels show as chips; one narrows the list to it.
     assert_eq!(
         label_of(cx, window, format!("threads-chip-{general}")).as_deref(),
         Some("#general")
@@ -734,7 +693,6 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     click(cx, window, format!("threads-chip-{bugs}"));
     assert!(has(cx, window, row(cart)));
 
-    // Esc closes the switcher; All projects brings every thread back.
     click(cx, window, "threads-switcher");
     press(cx, window, "escape");
     assert!(!has(cx, window, "threads-switcher-menu"));
@@ -744,7 +702,6 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
     assert!(has(cx, window, row(w.thread)));
     assert!(!has(cx, window, "threads-chips"));
 
-    // Add project… opens Add project.
     click(cx, window, "threads-switcher");
     click(cx, window, "switcher-add");
     assert!(ws.read_with(cx, |ws, _| ws.dialog.is_some()));
@@ -760,8 +717,6 @@ fn keys_move_through_the_threads_and_the_selection_survives_the_switch(cx: &mut 
     let deps = thread(&w, w.channel, "bump the deps");
     let (window, ws) = open_thread(cx, home.path(), &w);
 
-    // The open thread is selected in Threads, and its channel in
-    // Projects after switching back.
     to_threads(cx, window);
     wait_has(cx, window, row(w.thread));
     assert!(is_selected(cx, window, row(w.thread)));
@@ -774,8 +729,6 @@ fn keys_move_through_the_threads_and_the_selection_survives_the_switch(cx: &mut 
     click(cx, window, "sidebar-switch");
     wait_has(cx, window, row(docs));
 
-    // ↓ from the search moves into the list, from the open thread; there
-    // ↑/↓ move and ↵ opens, keeping the keys in the list.
     focus_search(cx, window, &ws);
     let order = ws.read_with(cx, |ws, _| ws.sidebar.threads.order.clone());
     assert_eq!(order.len(), 3);
@@ -795,12 +748,9 @@ fn keys_move_through_the_threads_and_the_selection_survives_the_switch(cx: &mut 
     press(cx, window, "enter");
     assert_eq!(ws.read_with(cx, |ws, _| ws.nav.thread), Some(order[to]));
     assert!(list_focused(cx, window, &ws));
-    // Esc goes back to the search.
     press(cx, window, "escape");
     assert!(search_focused(cx, window, &ws));
 
-    // Typing finds threads by title; the first is highlighted and ↵ in
-    // the search opens it.
     type_text(cx, window, "DEPS");
     assert!(has(cx, window, row(deps)));
     assert!(!has(cx, window, row(docs)));
@@ -813,14 +763,12 @@ fn keys_move_through_the_threads_and_the_selection_survives_the_switch(cx: &mut 
         Some("No threads match.")
     );
 
-    // Esc clears the search, then leaves it.
     press(cx, window, "escape");
     assert!(has(cx, window, row(docs)));
     assert!(search_focused(cx, window, &ws));
     press(cx, window, "escape");
     assert!(!search_focused(cx, window, &ws));
 
-    // The footer opens Running now and settings.
     click(cx, window, "sidebar-footer-running");
     assert!(ws.read_with(cx, |ws, _| ws.running.is_some()));
 }
@@ -860,7 +808,6 @@ fn changes_ask_again_for_their_channels_only_once_they_pause(cx: &mut TestAppCon
     wait_until(cx, "the first summaries", |_| !asked().is_empty());
     assert_eq!(asked(), [None], "everything, once");
 
-    // Each change pushes the wait back.
     let rename = |cx: &mut TestAppContext, title: &str| {
         let _: serde_json::Value = w.ask(Request::RenameThread {
             thread: w.thread,
@@ -888,7 +835,6 @@ fn changes_ask_again_for_their_channels_only_once_they_pause(cx: &mut TestAppCon
         "only the changed channel"
     );
 
-    // Changes that never pause still go out within 2 s.
     for n in 0..6 {
         rename(cx, &format!("again {n}"));
         cx.executor().advance_clock(Duration::from_millis(400));

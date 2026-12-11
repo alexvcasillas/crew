@@ -1,5 +1,3 @@
-//! Settings › Runtimes: the agent CLIs crewd found.
-
 use crew_core::agent::Runtime;
 use crew_proto::{Request, RuntimeInfo};
 use gpui_kit::component::button::Button;
@@ -20,8 +18,6 @@ pub fn runtime_name(runtime: &Runtime) -> &'static str {
     }
 }
 
-/// "Signed in", "Signed out", "Installed" or "Not installed", with its
-/// colour token.
 pub fn runtime_state(info: &RuntimeInfo) -> (&'static str, &'static str) {
     match (info.installed, info.signed_in) {
         (false, _) => ("Not installed", "text-tertiary"),
@@ -32,7 +28,6 @@ pub fn runtime_state(info: &RuntimeInfo) -> (&'static str, &'static str) {
 }
 
 impl Workspace {
-    /// Asks crewd which CLIs it finds now.
     pub(super) fn refresh_runtimes(&mut self, cx: &mut Context<Self>) {
         if self.runtimes_checking {
             return;

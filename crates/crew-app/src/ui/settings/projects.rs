@@ -1,6 +1,3 @@
-//! Settings › Projects: each project's channels and what a new worktree
-//! gets. Projects are added through the Add project dialog.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -23,7 +20,6 @@ use crate::ui::thread_settings::policy_name;
 use crate::ui::title_bar::home_relative;
 use crate::ui::workspace::Workspace;
 
-/// Budget shown when no layer sets one.
 const DEFAULT_BUDGET: u32 = 3;
 
 const CHANNEL_POLICIES: [(HandoffPolicy, &str); 3] = [
@@ -32,16 +28,13 @@ const CHANNEL_POLICIES: [(HandoffPolicy, &str); 3] = [
     (HandoffPolicy::PerAgent, "per-agent"),
 ];
 
-/// Opens a folder picker and resolves to the folder chosen, if any.
 /// Tests replace the native one.
 pub type PickFolder = Rc<dyn Fn(&mut App) -> Task<Option<PathBuf>>>;
 
-/// The system's folder picker, directories only.
 pub fn native_picker() -> PickFolder {
     system_picker(false, "Add project")
 }
 
-/// The system's picker for a setup file or folder.
 pub fn native_file_picker() -> PickFolder {
     system_picker(true, "Add file")
 }
@@ -84,10 +77,8 @@ pub fn channel_name(text: &str, taken: &[&str], project: &str) -> Result<String,
     Ok(name)
 }
 
-/// The general channel every new project starts with.
 pub const FIRST_CHANNEL: &str = "general";
 
-/// Settings › Projects.
 #[derive(Default)]
 pub struct ProjectsPage {
     pub selected: Option<ProjectId>,
@@ -97,7 +88,6 @@ pub struct ProjectsPage {
 /// Saves of project setups, one at a time, so the last edit lands last.
 #[derive(Default)]
 pub struct ProjectSaves {
-    /// A save is in flight.
     busy: bool,
     /// Edits waiting for the save in flight, at most one per project: a
     /// newer edit takes the place of its project's older one.
@@ -109,7 +99,6 @@ pub struct ProjectSaves {
 }
 
 impl ProjectSaves {
-    /// Nothing in flight and nothing waiting.
     pub fn idle(&self) -> bool {
         !self.busy && self.queued.is_empty()
     }
@@ -122,7 +111,6 @@ impl ProjectSaves {
     }
 }
 
-/// What a project's new worktrees get, and the form it came from.
 #[derive(Clone, PartialEq)]
 struct Setup {
     setup_command: Option<String>,
@@ -143,9 +131,7 @@ pub struct ProjectForm {
     pub error: Option<String>,
     pub channel_error: Option<String>,
     pub saving: bool,
-    /// Saved, and nothing changed since.
     pub saved: bool,
-    /// Typing that waits for its pause before it saves.
     debounce: Option<Task<()>>,
     /// The setup last sent, so the same one isn't sent twice.
     sent: Option<Setup>,
@@ -260,8 +246,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Focuses the text control of the open form's `field`: the new
-    /// channel's name, the setup command or the files to copy.
     pub(super) fn focus_project_field(
         &mut self,
         field: &str,
@@ -305,8 +289,6 @@ impl Workspace {
         }
     }
 
-    /// Fills the form of a project that was selected before crewd told
-    /// the app about it.
     pub(crate) fn sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_landed_setups();
         self.forget_landed_specs();
@@ -320,7 +302,6 @@ impl Workspace {
         }
     }
 
-    /// The setup or files changed: saved after a pause in typing.
     fn project_changed(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self.projects_page().and_then(|p| p.form.as_mut()) else {
             return;
@@ -376,8 +357,6 @@ impl Workspace {
         self.send_project_save(save, cx);
     }
 
-    /// Sends `save` now, or after the save in flight, in place of any
-    /// edit already waiting.
     fn send_project_save(&mut self, save: ProjectSave, cx: &mut Context<Self>) {
         self.project_saves
             .latest
@@ -399,7 +378,6 @@ impl Workspace {
         }));
     }
 
-    /// crewd answered `save`. The next edit waiting, if any, goes next.
     fn project_save_answered(
         &mut self,
         save: ProjectSave,
@@ -721,8 +699,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// `#name`, its handoff policy and its budget. Changes are sent at
-    /// once.
     fn render_channel_settings(
         &self,
         channel: &StoredChannel,

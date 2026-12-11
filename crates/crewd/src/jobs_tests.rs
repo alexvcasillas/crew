@@ -69,14 +69,12 @@ fn fake_codex(dir: &Path) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Writes the n-th app-server's scenario.
 fn scenario(dir: &Path, n: u32, steps: Vec<serde_json::Value>) {
     let log = dir.join(format!("messages-{n}.log"));
     let body = serde_json::json!({"log": log, "steps": steps});
     std::fs::write(dir.join(format!("scenario-{n}.json")), body.to_string()).unwrap();
 }
 
-/// What the n-th app-server read.
 fn codex_messages(dir: &Path, n: u32) -> Vec<serde_json::Value> {
     std::fs::read_to_string(dir.join(format!("messages-{n}.log")))
         .unwrap_or_default()
@@ -85,7 +83,6 @@ fn codex_messages(dir: &Path, n: u32) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// A skill listing with one `lint` skill.
 fn lint_listing() -> Vec<serde_json::Value> {
     use serde_json::json;
     vec![
@@ -102,7 +99,6 @@ fn lint_listing() -> Vec<serde_json::Value> {
     ]
 }
 
-/// A Codex run that answers once.
 fn codex_run() -> Vec<serde_json::Value> {
     use serde_json::json;
     const TID: &str = "00000000-0000-7000-8000-000000000001";
@@ -130,7 +126,6 @@ fn codex_run() -> Vec<serde_json::Value> {
     ]
 }
 
-/// The arguments of each call, in order.
 fn logged_calls(dir: &Path) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(dir.join("args.log")).unwrap_or_default();
     text.split_terminator('\u{1f}')
@@ -176,7 +171,6 @@ fn service(dir: &Path, store: Store) -> Service {
     service_wired(dir, store, None)
 }
 
-/// A service whose runs get crew-mcp, if `crew_mcp` names it.
 fn service_wired(dir: &Path, store: Store, crew_mcp: Option<(PathBuf, PathBuf)>) -> Service {
     let svc = Service::new(
         store,
@@ -200,7 +194,6 @@ fn setup_with(open: impl FnOnce(&Path) -> Store) -> Setup {
     setup_full(open, false)
 }
 
-/// A setup whose runs get crew-mcp.
 fn setup_wired() -> Setup {
     setup_full(|_| Store::open_in_memory().unwrap(), true)
 }
@@ -274,14 +267,12 @@ impl Setup {
         self.svc.db().store.job(id).unwrap()
     }
 
-    /// The job's runs, oldest first.
     fn runs(&self, id: JobId) -> Vec<StoredRun> {
         let mut runs = self.svc.db().store.job_runs(id, 100).unwrap();
         runs.reverse();
         runs
     }
 
-    /// A Codex agent and a job of its that runs `/skill`, turned off.
     async fn codex_job(&self, skill: &str) -> JobId {
         let agent = self
             .svc
@@ -319,7 +310,6 @@ impl Setup {
         }
     }
 
-    /// Waits until the run's process is up.
     async fn until_live(&self, run: RunId) {
         let started = Instant::now();
         while !self.svc.live_run_pids().iter().any(|(_, r)| *r == run) {
@@ -328,7 +318,6 @@ impl Setup {
         }
     }
 
-    /// The messages of the job's thread made by `run`.
     fn run_messages(&self, id: JobId, run: RunId) -> Vec<StoredMessage> {
         let thread = self.job(id).thread;
         let messages = self.svc.db().store.messages(thread).unwrap();
@@ -338,7 +327,6 @@ impl Setup {
             .collect()
     }
 
-    /// The agent's reply of `run`.
     fn reply(&self, id: JobId, run: RunId) -> StoredMessage {
         self.run_messages(id, run)
             .into_iter()
@@ -373,13 +361,11 @@ async fn a_due_job_starts_a_fresh_run_in_its_thread() {
     let thread = s.job(id).thread;
     assert_eq!(s.job(id).next_due, due(at(12, 15)));
 
-    // A reply of yours starts a session in the thread.
     s.svc
         .post_message(thread, "@Forge wave hello", None, None)
         .unwrap();
     let mine = s.svc.db().store.runs(Default::default()).unwrap()[0].id;
     s.until_ended(mine).await;
-    // An earlier run of the job found something.
     {
         let db = s.svc.db();
         let old = db.store.create_job_run(thread, s.agent, id, 0).unwrap();
@@ -413,7 +399,6 @@ async fn a_due_job_starts_a_fresh_run_in_its_thread() {
         "no thread context: {prompt}"
     );
     assert!(prompt.ends_with("Otherwise found=false."), "{prompt}");
-    // No message of yours is added for a run.
     let yours = s
         .svc
         .db()
@@ -807,13 +792,11 @@ async fn a_codex_skill_job_whose_skill_is_gone_fails_the_slot() {
         "Couldn't find the skill /gone. Edit the job to pick another."
     );
     assert_eq!(note.run, Some(run));
-    // Only the listing ran, no Codex run.
     assert_eq!(
         std::fs::read_to_string(s.dir.join("count")).unwrap().trim(),
         "1"
     );
 
-    // On schedule, the slot fails the same way and the schedule goes on.
     s.svc
         .handle(Request::SetJobEnabled {
             job: id,
@@ -901,7 +884,6 @@ async fn no_report_is_quiet() {
         "the job page hears the run ended"
     );
 
-    // Reporting nothing found is quiet too.
     let id = s.create(s.new_job("Look again WAIT")).await;
     s.svc.run_job_now(id).await.unwrap();
     let run = s.runs(id)[0].id;
@@ -1124,13 +1106,11 @@ async fn prune_drops_old_quiet_replies() {
     assert_eq!(s.runs(id).len(), 1, "the run stays");
 }
 
-/// A setup whose store is a file, so a second connection can rig it.
 fn setup_on_file() -> Setup {
     setup_with(|dir| Store::open(&dir.join("crew.db")).unwrap())
 }
 
 impl Setup {
-    /// Makes every write to the jobs' column `column` fail.
     fn break_job_column(&self, column: &str) {
         let conn = rusqlite::Connection::open(self.dir.join("crew.db")).unwrap();
         conn.execute_batch(&format!(

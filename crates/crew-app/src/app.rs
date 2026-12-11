@@ -1,5 +1,3 @@
-//! App setup: fonts, theme, the shortcut table, menus and the window.
-
 use std::path::Path;
 
 use gpui_kit::*;
@@ -49,12 +47,10 @@ actions!(
     ]
 );
 
-/// The traffic lights' left inset and their buttons' height.
 const TRAFFIC_LIGHTS_X: f32 = 16.;
 const TRAFFIC_LIGHT_SIZE: f32 = 14.;
 
-/// Where the traffic lights go: centred in the title bar, which grows
-/// with text size and zoom. They themselves don't scale.
+/// Centred in the title bar, which grows with text size and zoom; the lights don't scale.
 pub fn traffic_lights() -> Point<Pixels> {
     let title = crate::ui::title_bar_height();
     point(px(TRAFFIC_LIGHTS_X), (title - px(TRAFFIC_LIGHT_SIZE)) / 2.)
@@ -63,7 +59,6 @@ pub fn traffic_lights() -> Point<Pixels> {
 pub const WINDOW_MIN_WIDTH: f32 = 960.;
 pub const WINDOW_MIN_HEIGHT: f32 = 600.;
 
-/// One shortcut: its binding and what the shortcuts list calls it.
 pub struct Shortcut {
     pub binding: KeyBinding,
     pub label: &'static str,
@@ -76,8 +71,7 @@ fn shortcut<A: Action>(keys: &'static str, action: A, label: &'static str) -> Sh
     }
 }
 
-/// A shortcut that stays out of the way while you type: text fields keep
-/// their own meaning for the keys (⌘⌫ deletes to the start of the line).
+/// Text fields keep their own meaning for these keys (⌘⌫ deletes to line start).
 fn outside_text<A: Action>(keys: &'static str, action: A, label: &'static str) -> Shortcut {
     Shortcut {
         binding: KeyBinding::new(keys, action, Some("!Input")),
@@ -85,7 +79,6 @@ fn outside_text<A: Action>(keys: &'static str, action: A, label: &'static str) -
     }
 }
 
-/// Every shortcut, the one list the keymap and any shortcuts page read.
 pub fn bindings() -> Vec<Shortcut> {
     vec![
         shortcut("cmd-q", Quit, "Quit"),
@@ -123,8 +116,7 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
-/// Fonts, the appearance saved in `crew_home`, theme, key bindings, menus
-/// and Quit. Call after `gpui_kit::init`.
+/// Call after `gpui_kit::init`.
 pub fn init(crew_home: &Path, cx: &mut App) {
     fonts::load(cx);
     scale::load(crew_home.to_path_buf(), cx);

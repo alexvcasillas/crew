@@ -1,5 +1,3 @@
-//! Codex agents run through a scripted stand-in for `codex app-server`.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,7 +17,6 @@ use tokio::time::timeout;
 
 /// Generous, for a loaded CI runner.
 const WAIT: Duration = Duration::from_secs(30);
-/// The Codex thread the fake starts.
 const TID: &str = "00000000-0000-7000-8000-000000000001";
 const SIGNED_OUT: &str = "Forge failed: Codex isn't signed in. Run `codex login`.";
 const NOT_INSTALLED: &str = "Forge failed: Couldn't start `codex`. Is Codex installed?";
@@ -59,7 +56,6 @@ fn scenario(dir: &Path, n: u32, steps: Vec<Value>) {
     std::fs::write(dir.join(format!("scenario-{n}.json")), body.to_string()).unwrap();
 }
 
-/// Like [`scenario`] with extra top-level keys.
 fn scenario_with(dir: &Path, n: u32, steps: Vec<Value>, extra: Value) {
     let log = dir.join(format!("messages-{n}.log"));
     let mut body = json!({"log": log, "steps": steps});
@@ -69,7 +65,6 @@ fn scenario_with(dir: &Path, n: u32, steps: Vec<Value>, extra: Value) {
     std::fs::write(dir.join(format!("scenario-{n}.json")), body.to_string()).unwrap();
 }
 
-/// The client messages the n-th app-server read.
 fn messages(dir: &Path, n: u32) -> Vec<Value> {
     std::fs::read_to_string(dir.join(format!("messages-{n}.log")))
         .unwrap_or_default()
@@ -121,7 +116,6 @@ fn command(id: &str, cmd: &str, status: &str) -> Value {
     json!({"type": "commandExecution", "id": id, "command": cmd, "cwd": "/work/demo", "status": status, "commandActions": [], "aggregatedOutput": if status == "completed" { json!("ok\n") } else { Value::Null }, "exitCode": if status == "completed" { json!(0) } else { Value::Null }})
 }
 
-/// A final answer, then the end of the turn.
 fn finish(text: &str) -> Vec<Value> {
     vec![
         item(
@@ -247,7 +241,6 @@ impl Client {
         }
     }
 
-    /// Reads until `run` ends and returns everything seen.
     async fn until_ended(&mut self, run: RunId) -> Vec<ServerMsg> {
         self.until(|m| {
             matches!(m, ServerMsg::RunStatus { run: r, status, .. }
@@ -256,7 +249,6 @@ impl Client {
         .await
     }
 
-    /// Reads until a pending approval arrives.
     async fn until_asked(&mut self) -> StoredApproval {
         let seen = self
             .until(|m| {
@@ -324,8 +316,6 @@ fn git_repo(dir: &Path) {
     }
 }
 
-/// A project in `root` (a git repo), a channel, Forge and a thread the
-/// client is subscribed to.
 async fn setup(c: &mut Client, root: &Path, mode: PermissionMode) -> ThreadId {
     git_repo(root);
     let project = c
@@ -356,7 +346,6 @@ async fn setup(c: &mut Client, root: &Path, mode: PermissionMode) -> ThreadId {
     thread
 }
 
-/// Posts `body` and returns the run it started.
 async fn ask_forge(c: &mut Client, thread: ThreadId, body: &str) -> RunId {
     c.call(Request::PostMessage {
         thread,
@@ -623,20 +612,17 @@ async fn edit_agents_write_in_the_worktree_and_file_changes_ask() {
     let seen = c.until_ended(run).await;
     assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
 
-    // The worktree is the sandbox's one writable root.
     let msgs = messages(dir, 1);
     let start = &find(&msgs, "thread/start")["params"];
     let cwd = start["cwd"].as_str().unwrap();
     let home = std::fs::canonicalize(&d.home).unwrap();
     assert!(Path::new(cwd).starts_with(home.join("worktrees")), "{cwd}");
     assert_eq!(start["sandbox"], "workspace-write");
-    // Edit files asks before every command that isn't a known safe read.
     assert_eq!(start["approvalPolicy"], "untrusted");
     assert_eq!(
         start["config"]["sandbox_workspace_write"]["writable_roots"],
         json!([cwd])
     );
-    // Per turn too, in the documented object form.
     let turn = &find(&msgs, "turn/start")["params"];
     assert_eq!(
         turn["sandboxPolicy"],
@@ -774,7 +760,6 @@ async fn a_later_run_resumes_the_codex_thread() {
         "{instructions}"
     );
     assert!(instructions.ends_with("\n\nBe brief."), "{instructions}");
-    // Forge missed nothing, so just the new prompt.
     let turn = &find(&msgs, "turn/start")["params"];
     assert_eq!(turn["threadId"], TID);
     assert_eq!(turn["input"][0]["text"], "and two");
@@ -945,7 +930,6 @@ async fn runtimes_list_codex_models_and_sign_in() {
     let ids: Vec<&str> = claude.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["opus", "sonnet", "haiku"]);
 
-    // Signed out, the status command says so by its exit code.
     let out = tempfile::tempdir().unwrap();
     let d = Daemon::start(codex_script(out.path(), 1), None).await;
     let mut c = d.client().await;
@@ -1201,7 +1185,6 @@ async fn access_requests_show_what_is_asked_and_stay_in_the_worktree() {
         texts.contains(&"Declined access outside the worktree.".to_string()),
         "{texts:?}"
     );
-    // The /etc ask never reached you.
     let pending: Vec<StoredApproval> = c
         .ok(Request::ListApprovals {
             thread: Some(thread),
@@ -1233,7 +1216,6 @@ async fn access_through_links_is_refused_and_network_shows_first() {
     };
     let mut steps = start();
     steps.extend([
-        // `escape` links to `/`.
         ask(
             0,
             json!({"fileSystem": {"read": ["escape", "escape/etc"]}}),

@@ -1,6 +1,3 @@
-//! Drives the crew-mcp binary over stdio with raw JSON-RPC lines, against a
-//! small fake crewd on the socket.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -21,7 +18,6 @@ const WAIT: Duration = Duration::from_secs(20);
 type Answer = Arc<dyn Fn(&Request) -> Result<Value, String> + Send + Sync>;
 
 /// Listens on `<home>/crewd.sock` like crewd: Hello first, then requests.
-/// Sends every request after Hello to the returned receiver.
 fn fake_crewd(home: &Path, delay: Duration, answer: Answer) -> mpsc::UnboundedReceiver<Request> {
     let listener = UnixListener::bind(home.join("crewd.sock")).unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -114,7 +110,6 @@ impl Mcp {
         reply
     }
 
-    /// Calls a tool and returns `(text, is_error)`.
     async fn call(&mut self, id: u64, tool: &str, args: Value) -> (String, bool) {
         let reply = self
             .request(id, "tools/call", json!({"name": tool, "arguments": args}))

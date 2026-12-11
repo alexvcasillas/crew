@@ -1,7 +1,3 @@
-//! The dialogs: add project, rename, archive, discard the worktree,
-//! channel settings and the scheduled job form. One is open at a time; what it shows lives in
-//! [`OpenDialog`] so an answer from crewd can land in it.
-
 mod add_project;
 mod archive;
 mod channel_settings;
@@ -37,21 +33,14 @@ pub(crate) use job::JobForm;
 pub(crate) use job::{ROW_PAD, TITLE_GAP, TITLE_LINE, next_times};
 pub(crate) use project::REMOVE_BODY;
 
-/// The dialogs' width.
 const WIDTH: f32 = 420.;
-/// Space at the dialogs' sides, as the board has it.
 const PADDING_X: f32 = 20.;
-/// Space above and below the footer's buttons.
 const FOOTER_Y: f32 = 12.;
 
-/// The dialog on screen.
 pub(super) struct OpenDialog {
     pub(super) kind: DialogKind,
-    /// What crewd or the check said was wrong, shown in the dialog.
     pub(super) error: Option<String>,
-    /// Waiting for crewd's answer.
     pub(super) busy: bool,
-    /// The request on its way, or the diff being read.
     task: Option<Task<()>>,
 }
 
@@ -66,7 +55,6 @@ pub(super) enum DialogKind {
     },
     Discard {
         thread: ThreadId,
-        /// The uncommitted changes, once read.
         diff: Option<Diff>,
         delete_branch: bool,
     },
@@ -87,7 +75,6 @@ pub(super) enum DialogKind {
     RemoveProject {
         project: ProjectId,
     },
-    /// How to merge a pull request.
     MergePr {
         thread: ThreadId,
         repo: String,
@@ -95,12 +82,9 @@ pub(super) enum DialogKind {
         /// The commit that was looked at.
         head: String,
         method: crew_proto::MergeMethod,
-        /// Leave it to GitHub to merge once it can.
         auto: bool,
-        /// It can merge now.
         ready: bool,
     },
-    /// What to say about a pull request.
     ReviewPr {
         thread: ThreadId,
         repo: String,
@@ -110,17 +94,13 @@ pub(super) enum DialogKind {
         /// You opened it: GitHub takes a comment only.
         own: bool,
     },
-    /// Sending your review of someone else's pull request.
     SendReview {
         thread: ThreadId,
         number: u64,
-        /// The approved drafts that go.
         approved: usize,
-        /// The drafts that stay in Crew.
         left: usize,
         verdict: crew_proto::ReviewVerdict,
     },
-    /// Cleaning up would lose work: what, to confirm.
     CleanUp {
         thread: ThreadId,
         blocked: String,
@@ -128,16 +108,13 @@ pub(super) enum DialogKind {
     OpenPr {
         thread: ThreadId,
         title: Entity<InputState>,
-        /// The branch to merge into.
         base: Entity<InputState>,
-        /// A folder's repos, and whether each gets a pull request.
         repos: Vec<(String, bool)>,
     },
     Job(Box<JobForm>),
 }
 
 impl Workspace {
-    /// Asks before sending `thread`'s approved review to GitHub.
     pub(super) fn open_send_review(
         &mut self,
         thread: ThreadId,
@@ -171,7 +148,6 @@ impl Workspace {
         );
     }
 
-    /// Shows `kind`, in place of any dialog open.
     fn show_dialog(&mut self, kind: DialogKind, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = Some(OpenDialog {
             kind,
@@ -211,7 +187,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The open dialog, drawn from what [`OpenDialog`] holds now.
     fn build_dialog(&self, dialog: Dialog, this: WeakEntity<Self>, cx: &App) -> Dialog {
         let Some(open) = &self.dialog else {
             return dialog;
@@ -309,7 +284,6 @@ impl Workspace {
             DialogKind::Job(_) => ("Create job".to_string(), false),
         };
         let busy = open.busy;
-        // Sent and not answered yet: the button says what is going on.
         let confirm = match &open.kind {
             _ if !busy => confirm,
             DialogKind::OpenPr { .. } => "Opening PR…".to_string(),
@@ -320,7 +294,6 @@ impl Workspace {
             DialogKind::AddProject(_) => "Adding…".to_string(),
             _ => confirm,
         };
-        // The job form: whether it can be sent, and whether it is new.
         let job = self.job_form_ready(cx);
         let off = busy
             || (matches!(open.kind, DialogKind::AddProject(_)) && !self.add_project_ready())
@@ -348,14 +321,12 @@ impl Workspace {
                     .test_support(),
             )
             .footer(
-                // Full width with a line above it, as the board has it.
                 DialogFooter::new()
                     .mx(ui_px(-PADDING_X))
                     .px(ui_px(PADDING_X))
                     .pt(ui_px(FOOTER_Y))
                     .border_t_1()
                     .border_color(color("border-100"))
-                    // A new job can be tried first, on the left.
                     .when_some(job.filter(|(_, new)| *new), |footer, (ready, _)| {
                         footer
                             .child(
@@ -399,7 +370,6 @@ impl Workspace {
             )
     }
 
-    /// Does what the open dialog asks for.
     pub(super) fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.dialog else {
             return;
@@ -559,7 +529,6 @@ impl Workspace {
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut result = answer.await;
-            // A new channel: its description, then it opens.
             let mut made = None;
             let mut described = Ok(serde_json::Value::Null);
             if let (Ok(value), Some((name, description))) = (&result, new_channel) {
@@ -616,8 +585,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Puts the cursor in the dialog's first field, to fix what was
-    /// wrong or start typing.
     fn focus_dialog_field(&self, window: &mut Window, cx: &mut Context<Self>) {
         let field = match self.dialog.as_ref().map(|d| &d.kind) {
             Some(DialogKind::Rename { title, .. }) => title.clone(),
@@ -640,9 +607,7 @@ impl Workspace {
         field.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// The card the shortcuts act on: the selected one, else the one
-    /// under the pointer, while the channel's cards are shown and no
-    /// dialog is open.
+    /// The selected card, else the one under the pointer; none while a dialog is open or cards are hidden.
     fn shortcut_card(&self, window: &mut Window, cx: &mut App) -> Option<ThreadId> {
         if window.has_active_dialog(cx) {
             return None;
@@ -650,8 +615,7 @@ impl Workspace {
         self.card_for_shortcuts()
     }
 
-    /// [`Self::shortcut_card`], dialogs aside: what ⌘R and ⌘⌫ from the
-    /// palette will act on once it closes.
+    /// [`Self::shortcut_card`], dialogs aside: what ⌘R and ⌘⌫ from the palette act on once it closes.
     pub(super) fn card_for_shortcuts(&self) -> Option<ThreadId> {
         self.shown_channel()?;
         if self.composer_mode() != super::composer::ComposerMode::Reply {
@@ -664,15 +628,12 @@ impl Workspace {
             .find(|t| view.card_in_view(*t))
     }
 
-    /// ⌘R: renames the selected card's thread.
     pub(super) fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(thread) = self.shortcut_card(window, cx) {
             self.open_rename_dialog(thread, window, cx);
         }
     }
 
-    /// ⌘⌫: archives the selected card's thread, or brings back an
-    /// archived one.
     pub(super) fn archive_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.shortcut_card(window, cx) else {
             return;
@@ -689,9 +650,7 @@ impl Workspace {
     }
 }
 
-/// The name a channel is saved with: the one it has when you left it
-/// as it is, even one from before the rules, as crewd allows, else a
-/// new name by the rules.
+/// The name as typed if unchanged from the stored one (even a pre-rules name, as crewd allows), else checked by the rules.
 fn checked_channel_name(typed: &str, stored: Option<&str>) -> Result<String, String> {
     let trimmed = typed.trim();
     let bare = trimmed.strip_prefix('#').unwrap_or(trimmed);
@@ -701,7 +660,6 @@ fn checked_channel_name(typed: &str, stored: Option<&str>) -> Result<String, Str
     }
 }
 
-/// A field's label above it.
 fn field_label(text: &'static str) -> Div {
     div()
         .text_size(scale::text(12.))
@@ -710,7 +668,6 @@ fn field_label(text: &'static str) -> Div {
         .child(text)
 }
 
-/// Small grey text under a field.
 fn hint() -> Div {
     div()
         .text_size(scale::text(12.))
@@ -718,7 +675,6 @@ fn hint() -> Div {
         .text_color(color("text-tertiary"))
 }
 
-/// The dialog's question and what it means.
 fn heading(id: &'static str, title: String, body: Option<AnyElement>, label: String) -> AnyElement {
     div()
         .id(id)

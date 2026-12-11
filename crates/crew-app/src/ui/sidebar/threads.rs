@@ -1,7 +1,3 @@
-//! The sidebar's Threads form: every project's threads in one list,
-//! grouped Needs you, Working and Recent, with the quiet ones under
-//! Settled. Rows sit in a virtual list, so many threads stay smooth.
-
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -31,63 +27,44 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 actions!(
     threads_sidebar,
     [
-        /// The next thread in the list.
         ThreadsDown,
-        /// The thread above.
         ThreadsUp,
-        /// Opens the highlighted thread.
         ThreadsOpen,
-        /// Empties the search.
         ThreadsClear,
-        /// Leaves the list for the search.
         ThreadsBack,
     ]
 );
 
-/// How long typing must pause before crewd searches messages.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
-/// Most threads a message search brings.
 const SEARCH_LIMIT: u32 = 200;
 
-/// Needs you: a circle with a bang.
 pub(super) const ALERT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.5"/></svg>"#;
-/// Working: an open ring.
 pub(super) const ARC_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 2a6 6 0 1 1-6 6"/></svg>"#;
-/// Done: a check.
 const DONE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>"#;
-/// Stopped: a square.
 const STOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>"#;
-/// Failed: a cross.
 const FAILED_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>"#;
-/// Show projects: a tree.
 const TREE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5h5M4.5 2.5v11M4.5 8h9M4.5 13.5h9"/></svg>"#;
 
-/// What a thread is grouped by.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ThreadInfo {
     pub(crate) id: ThreadId,
     pub(crate) status: ThreadStatus,
     /// When something last happened in it, in Unix ms.
     pub(crate) activity: i64,
-    /// You settled it and nothing happened in it since.
     pub(crate) settled: bool,
 }
 
-/// The list's groups, newest activity first in each.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ThreadGroups {
     pub(crate) needs_you: Vec<ThreadId>,
-    /// Working, or waiting for a slot.
     pub(crate) working: Vec<ThreadId>,
     /// Neither, with activity in the last 7 days.
     pub(crate) recent: Vec<ThreadId>,
     /// Neither, and quiet for longer or settled by you.
     pub(crate) settled: Vec<ThreadId>,
-    /// The ones in `settled` you settled, which you can unsettle.
     pub(crate) by_you: Vec<ThreadId>,
 }
 
-/// Puts each thread in Needs you, Working, Recent or Settled.
 pub(crate) fn group_threads(mut threads: Vec<ThreadInfo>, now: i64) -> ThreadGroups {
     threads.sort_by(|a, b| b.activity.cmp(&a.activity).then(a.id.0.cmp(&b.id.0)));
     let mut groups = ThreadGroups::default();
@@ -108,18 +85,15 @@ pub(crate) fn group_threads(mut threads: Vec<ThreadInfo>, now: i64) -> ThreadGro
     groups
 }
 
-/// A project's badge: its letters and its tint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub(crate) letters: String,
     pub(crate) tint: usize,
 }
 
-/// Each project's two-letter badge: the first letters of its first two
-/// words, else its first two letters, else its first and last, else its
-/// first and another, so no two badges are the same while that can be.
-/// Names of more than one word go first. `projects` come in the order
-/// they were added, which hands out the tints in turn.
+/// First letters of the first two words, else the first two letters, else first and last, else first
+/// and another, so no two badges match while that can be. Multi-word names go first. `projects` are in
+/// the order added, which hands out the tints in turn.
 pub(crate) fn badges(projects: &[(ProjectId, &str)]) -> HashMap<ProjectId, Badge> {
     let tints: HashMap<ProjectId, usize> = projects
         .iter()
@@ -179,8 +153,6 @@ fn badge_candidates(name: &str) -> Vec<String> {
     out
 }
 
-/// The tints badges take in turn, in the order projects were added:
-/// blue, green, purple, cyan, then neutral.
 const TINTS: usize = 5;
 
 /// The colours of badge tint `tint`: a 15% wash and the text on it.
@@ -205,7 +177,6 @@ pub(crate) fn span(ms: i64) -> String {
     }
 }
 
-/// What an ask wants, after the agent's name: "wants to run a command".
 pub(crate) fn wants(
     kind: &ApprovalKind,
     name_of: impl Fn(crew_core::ids::AgentId) -> String,
@@ -227,7 +198,6 @@ pub(super) fn plural(n: impl Into<u64>, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A group heading of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
     NeedsYou,
@@ -253,16 +223,11 @@ impl Group {
     }
 }
 
-/// One row of the threads list.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum TRow {
     Heading(Group, usize),
     Thread(ThreadId),
-    /// "Settled · {n}", open or closed.
-    Settled {
-        count: usize,
-        open: bool,
-    },
+    Settled { count: usize, open: bool },
     Empty,
 }
 
@@ -278,21 +243,17 @@ struct ThreadsKey {
     show: crate::prefs::ShowProjects,
     settled_open: bool,
     settled_found_open: bool,
-    /// Which threads you settled, as [`settled_mark`] sums them up.
     settled: i64,
     open: Option<ThreadId>,
     minute: i64,
 }
 
-/// The threads sidebar's own state, kept in memory.
 pub(crate) struct ThreadsSidebar {
     pub(crate) search: Entity<InputState>,
     pub(super) query: String,
-    /// The highlighted thread, an index into `order`.
     pub(crate) cursor: Option<usize>,
     pub(super) list: ListState,
     pub(super) rows: Vec<TRow>,
-    /// The thread rows, in list order.
     pub(crate) order: Vec<ThreadId>,
     built: Option<ThreadsKey>,
     pub(super) facts: HashMap<ThreadId, ThreadFacts>,
@@ -301,28 +262,19 @@ pub(crate) struct ThreadsSidebar {
     /// Settled is open among search results: it starts open for each
     /// new search, and can be closed.
     settled_found_open: bool,
-    /// The project the switcher picked, if one.
     pub(crate) project: Option<ProjectId>,
-    /// The channel chip picked, if one.
     pub(crate) channel: Option<ChannelId>,
     pub(super) switcher: super::switcher::Switcher,
-    /// What crewd last said about each thread.
     pub(super) summaries: super::summaries::Summaries,
-    /// Threads whose messages hold the query, as crewd last said.
     remote: Option<(String, HashSet<ThreadId>)>,
     remote_gen: u64,
     search_task: Option<Task<()>>,
-    /// The groups the list was last built from.
     pub(super) groups: ThreadGroups,
-    /// The thread whose ⋯ menu is open.
     pub(super) menu_open: Option<ThreadId>,
-    /// The thread whose popover shows, and its row.
     pub(crate) hovered: Option<(ThreadId, usize)>,
     pub(super) popover_hovered: bool,
-    /// The list's own focus, for its keys.
     pub(crate) list_focus: FocusHandle,
     pub(super) linger: Option<Task<()>>,
-    /// The open thread the list last made visible.
     revealed: Option<ThreadId>,
     /// The time grouping uses in place of now, as tests set it.
     #[cfg(test)]
@@ -379,13 +331,11 @@ impl ThreadsSidebar {
 /// changes or you switch.
 struct ShownMode {
     mode: SidebarMode,
-    /// The saved mode when it was shown.
     over: SidebarMode,
 }
 
 impl Global for ShownMode {}
 
-/// The mode the sidebar is in.
 pub(crate) fn sidebar_mode(cx: &App) -> SidebarMode {
     let saved = scale::appearance(cx).sidebar_mode;
     match cx.try_global::<ShownMode>() {
@@ -395,7 +345,6 @@ pub(crate) fn sidebar_mode(cx: &App) -> SidebarMode {
 }
 
 impl Workspace {
-    /// Switches the sidebar to the other form, and saves that.
     pub(super) fn switch_sidebar(&mut self, cx: &mut Context<Self>) {
         let want = match sidebar_mode(cx) {
             SidebarMode::Projects => SidebarMode::Threads,
@@ -412,8 +361,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The threads sidebar, narrowed to `project`'s threads in all its
-    /// channels. The mode isn't saved: it is a look, not a choice.
+    /// The mode isn't saved: it is a look, not a choice.
     pub(crate) fn show_project_threads(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let t = &mut self.sidebar.threads;
         t.project = Some(project);
@@ -442,8 +390,6 @@ impl Workspace {
         now_ms()
     }
 
-    /// The search field changed: the list shows what it finds, and crewd
-    /// looks in the threads' messages once typing pauses.
     pub(super) fn thread_search_changed(
         &mut self,
         input: &Entity<InputState>,
@@ -504,8 +450,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Builds the threads list's rows from what is known, keeping the
-    /// scroll position when they change.
     pub(super) fn refresh_threads_sidebar(&mut self) {
         let now = self.threads_now();
         let open = self.nav.thread;
@@ -535,7 +479,6 @@ impl Workspace {
             .collect();
         let badges = badges(&names);
         let groups = self.thread_groups(&facts, &key.query, now);
-        // The open thread shows: Settled opens if it is there.
         let reveal = open.filter(|o| self.sidebar.threads.revealed != Some(*o));
         if let Some(o) = reveal {
             self.sidebar.threads.revealed = Some(o);
@@ -584,7 +527,6 @@ impl Workspace {
         t.facts = facts;
         t.badges = badges;
         t.groups = groups;
-        // Typing highlights the first thread found.
         t.cursor = match t.cursor {
             Some(c) if c < order.len() => Some(c),
             _ if searching && !order.is_empty() => Some(0),
@@ -612,8 +554,7 @@ impl Workspace {
         }
     }
 
-    /// The projects whose threads list, as Show has it; the open
-    /// thread's project always does.
+    /// The open thread's project is always shown.
     pub(super) fn shown_projects(&self, now: i64) -> HashSet<ProjectId> {
         let state = self.state();
         let open_project = self.nav.thread.and_then(|o| state.thread_project(o));
@@ -638,8 +579,6 @@ impl Workspace {
             .collect()
     }
 
-    /// The threads to list, grouped: not archived, in the projects shown
-    /// and the picked project and channel, matching the search.
     fn thread_groups(
         &self,
         facts: &HashMap<ThreadId, ThreadFacts>,
@@ -702,8 +641,6 @@ impl Workspace {
         group_threads(items, now)
     }
 
-    /// The thread's card status: its ask, its runs, else how its latest
-    /// run ended, from what is known here or crewd's summary.
     pub(super) fn thread_card_status(&self, thread: ThreadId) -> CardStatus {
         let t = &self.sidebar.threads;
         let facts = t.facts.get(&thread);
@@ -723,7 +660,6 @@ impl Workspace {
         )
     }
 
-    /// ↓ or ↑ in the search: the next or previous thread.
     fn move_thread_cursor(&mut self, by: isize, cx: &mut Context<Self>) {
         let t = &mut self.sidebar.threads;
         let count = t.order.len();
@@ -748,7 +684,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// ↓ or ↑ in the search: the list takes the keys from there.
     fn move_into_list(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.move_thread_cursor(by, cx);
         if self.sidebar.threads.cursor.is_some() {
@@ -756,8 +691,7 @@ impl Workspace {
         }
     }
 
-    /// ↵ in the search or the list: opens the highlighted thread. The
-    /// keys stay where they were, so you can go on.
+    /// The keys stay where they were, so you can go on.
     fn open_thread_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let t = &self.sidebar.threads;
         let Some(thread) = t.cursor.and_then(|c| t.order.get(c)).copied() else {
@@ -775,7 +709,6 @@ impl Workspace {
         }
     }
 
-    /// Esc in the list: back to the search.
     fn back_to_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar.threads.cursor = None;
         self.sidebar
@@ -785,7 +718,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Esc in the search: empties it, or leaves it when it is empty.
     fn clear_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.threads.query.is_empty() {
             self.sidebar.threads.cursor = None;
@@ -805,8 +737,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The threads sidebar: its bar, the project switcher and chips, the
-    /// list and the footer.
     pub(super) fn render_threads_sidebar(
         &self,
         cx: &mut Context<Self>,
@@ -890,8 +820,6 @@ impl Workspace {
             .test_support()
     }
 
-    /// The search field, Filter options, Add project, New thread and the
-    /// switch back to projects.
     fn render_threads_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.sidebar.threads.query.is_empty();
         let menu_open = self.sidebar.menu_open;
@@ -1040,8 +968,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A thread: its project and channel and status, its title, then its
-    /// branch and changes, or "answer only", and who ran it.
     fn render_thread_row(&self, thread: ThreadId, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
         let t = &self.sidebar.threads;
@@ -1100,7 +1026,6 @@ impl Workspace {
             .py(scale::row(8.))
             .rounded(ui_px(6.))
             .cursor_pointer()
-            // The open thread is filled; the keys' row is outlined.
             .border_1()
             .border_color(if cursor {
                 color("accent-blue")
@@ -1220,8 +1145,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Settles `thread` or brings it back. A settled thread sits in
-    /// Settled until something new happens in it.
     pub(in crate::ui) fn settle_thread(
         &mut self,
         thread: ThreadId,
@@ -1241,9 +1164,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Settle (or Unsettle) and ⋯, in place of a finished thread's
-    /// status while its row is hovered. They take the status's height, so
-    /// the row keeps its size.
+    /// They take the status's height, so the row keeps its size.
     fn render_row_actions(&self, thread: ThreadId, cx: &mut Context<Self>) -> AnyElement {
         let t = &self.sidebar.threads;
         let by_you = t.groups.by_you.contains(&thread);
@@ -1304,7 +1225,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// What the row's menus offer for `thread`.
     fn row_menu(&self, thread: ThreadId, settle: Option<bool>) -> MenuFor {
         let worktree = self
             .state()
@@ -1321,8 +1241,6 @@ impl Workspace {
         }
     }
 
-    /// The row's status on the right: an icon and its word, or a
-    /// working run's time.
     fn render_row_status(&self, thread: ThreadId, status: CardStatus) -> impl IntoElement {
         let id = SharedString::from(format!("thread-row-status-{thread}"));
         let (svg, token, size): (&'static [u8], &str, f32) = match status {
@@ -1375,7 +1293,6 @@ impl Workspace {
             .aria_label(status.word())
             .when_some(time, |el, time| el.aria_description(time))
             .child(if status == CardStatus::Working {
-                // It turns, like every other working mark.
                 let id = ElementId::Name(format!("thread-row-spinner-{thread}").into());
                 spinner(id, size, token).into_any_element()
             } else {
@@ -1389,7 +1306,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Picks a channel chip, or drops it when it is the one picked.
     pub(super) fn pick_chip(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         let t = &mut self.sidebar.threads;
         t.channel = if t.channel == Some(channel) {
@@ -1402,7 +1318,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The picked project's channels as chips above the list.
     fn render_channel_chips(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let project = self.sidebar.threads.project?;
         let picked = self.sidebar.threads.channel;
@@ -1423,7 +1338,6 @@ impl Workspace {
                     .font_family(code_family())
                     .text_size(scale::mono(11.))
                     .line_height(scale::line(16.))
-                    // The board's chip; the picked one reads brighter.
                     .bg(color(if on { "border-200" } else { "surface-300" }))
                     .text_color(color(if on { "text-primary" } else { "text-secondary" }))
                     .hover(|c| c.text_color(color("text-primary")))
@@ -1450,8 +1364,7 @@ impl Workspace {
     }
 }
 
-/// A project's two-letter badge in its tint, 16 px at the default text
-/// size and growing with it.
+/// 16 px at the default text size, growing with it.
 pub(super) fn project_badge(badge: &Badge) -> Div {
     let (bg, fg) = badge_tint(badge.tint);
     div()
@@ -1501,7 +1414,6 @@ fn diff_counts(id: String, added: u32, removed: u32) -> impl IntoElement {
         .test_support()
 }
 
-/// "Needs you · 1", with its dot, or "Recent · 4".
 fn render_group(group: Group, n: usize) -> impl IntoElement {
     let text = format!("{} · {n}", group.word());
     let dot = match group {
@@ -1525,7 +1437,6 @@ fn render_group(group: Group, n: usize) -> impl IntoElement {
         .test_support()
 }
 
-/// "Settled · {n}", which opens and closes the quiet threads.
 fn render_settled(count: usize, open: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
     let text = format!("Settled · {count}");
     div()
@@ -1641,7 +1552,6 @@ mod tests {
             [of(0), of(1), of(2), of(3), of(4), of(5)],
             ["CW", "CR", "SA", "AP", "WE", "X"]
         );
-        // Tints go in turn, in the order the projects were added.
         let tints: Vec<usize> = ids.iter().map(|id| got[id].tint).collect();
         assert_eq!(tints, [0, 1, 2, 3, 4, 0]);
     }

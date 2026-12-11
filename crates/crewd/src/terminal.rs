@@ -1,19 +1,14 @@
-//! Terminal sessions: Claude Code sessions people run in their own
-//! terminals, read from the claude home and shown under their project.
-//!
-//! Read-only. Crew never writes under the claude home, resumes these
+//! Claude Code sessions people run in their own terminals, read from the claude home
+//! and shown under their project. Read-only: Crew never writes there, resumes these
 //! sessions or sends them input.
 //!
-//! A watcher task scans the session files under `<claude home>/projects`.
-//! It is woken by file events, with a poll as backup, and reads the
-//! `<claude home>/sessions` registry for whether a session works now. It
-//! never holds the service locks while it reads files.
+//! A watcher task scans the session files under `<claude home>/projects`, woken by file
+//! events with a poll as backup, and reads the `<claude home>/sessions` registry for
+//! whether a session works now. It never holds the service locks while it reads files.
 //!
-//! A scan reads at most [`MAX_READ`] bytes over all files, and leaves the
-//! rest for the next one. Unless someone subscribes, a session costs only
-//! a read of its first [`HEAD_BYTES`], for its cwd and title. The last
-//! lines are read when someone subscribes, and new lines are read only
-//! while someone does.
+//! A scan reads at most [`MAX_READ`] bytes over all files. Unless someone subscribes, a
+//! session costs only a read of its first [`HEAD_BYTES`]; the last lines are read when
+//! someone subscribes, and new lines only while someone does.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, Metadata};
@@ -36,13 +31,9 @@ use crate::service::{Backlog, Service, log};
 pub const TAIL_LINES: usize = 2000;
 /// Most bytes one scan reads over all files, and most read at once.
 pub const MAX_READ: u64 = 8 * 1024 * 1024;
-/// Most bytes read from the start of a file for its cwd and title.
 pub const HEAD_BYTES: u64 = 64 * 1024;
-/// Sessions not written to for this long are not listed.
 const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
-/// Most bytes read of one registry entry.
 const REGISTRY_ENTRY_BYTES: u64 = 64 * 1024;
-/// Bytes read at a time when looking back for line starts.
 const CHUNK: usize = 64 * 1024;
 /// Poll interval when file events work, and how often the registry is read.
 const SLOW_POLL: Duration = Duration::from_secs(5);
@@ -50,10 +41,8 @@ const SLOW_POLL: Duration = Duration::from_secs(5);
 const FAST_POLL: Duration = Duration::from_secs(1);
 /// Without a registry, a session written to this recently is live.
 const RECENT: Duration = Duration::from_secs(120);
-/// How long file events settle before a scan.
 const SETTLE: Duration = Duration::from_millis(50);
 
-/// What the watcher shares with the service.
 #[derive(Default)]
 pub(crate) struct TerminalState {
     sessions: HashMap<String, Entry>,
@@ -61,9 +50,7 @@ pub(crate) struct TerminalState {
 
 struct Entry {
     info: TerminalSession,
-    /// Seq of the next item kept.
     next_seq: u64,
-    /// The last items with their seqs, kept while someone subscribes.
     buffer: Option<VecDeque<(u64, TranscriptItem)>>,
     subscribers: usize,
 }
@@ -82,11 +69,8 @@ impl Entry {
     }
 }
 
-/// Requests to the watcher task.
 pub(crate) enum Cmd {
-    /// Projects changed: match sessions again.
     Rescan,
-    /// Someone subscribes to a session: read its backlog if needed.
     Load {
         session: String,
         reply: oneshot::Sender<Result<(), String>>,
@@ -94,7 +78,6 @@ pub(crate) enum Cmd {
 }
 
 impl TerminalState {
-    /// Every session, most recently active first.
     pub(crate) fn sessions(&self) -> Vec<TerminalSession> {
         let mut all: Vec<TerminalSession> =
             self.sessions.values().map(|e| e.info.clone()).collect();
@@ -106,7 +89,6 @@ impl TerminalState {
         all
     }
 
-    /// The buffered items of a session as messages.
     pub(crate) fn backlog(&self, session: &str) -> Vec<ServerMsg> {
         let Some(buffer) = self.sessions.get(session).and_then(|e| e.buffer.as_ref()) else {
             return vec![];
@@ -121,7 +103,6 @@ impl TerminalState {
             .collect()
     }
 
-    /// Forgets the sessions of a removed project. Returns their ids.
     pub(crate) fn remove_project(&mut self, project: ProjectId) -> Vec<String> {
         let gone: Vec<String> = self
             .sessions
@@ -144,7 +125,6 @@ impl TerminalState {
         }
     }
 
-    /// Sessions whose new lines are read.
     fn buffered(&self) -> HashSet<String> {
         self.sessions
             .iter()
@@ -155,8 +135,6 @@ impl TerminalState {
 }
 
 impl Service {
-    /// Starts the watcher on `claude_home`. It ends when `stop` fires or
-    /// its sender is dropped.
     pub fn watch_terminal(
         &self,
         claude_home: PathBuf,
@@ -181,7 +159,6 @@ impl Service {
             .map_err(|_| "Terminal sessions stopped.".to_string())?
     }
 
-    /// The buffered items of a session and the serial they cover.
     pub fn terminal_backlog(&self, session: &str) -> Backlog {
         let db = self.db();
         let msgs = self.terminal().backlog(session);
@@ -191,17 +168,14 @@ impl Service {
         }
     }
 
-    /// One subscriber less. The backlog goes once nobody subscribes.
     pub fn unsubscribe_terminal(&self, session: &str) {
         self.terminal().unsubscribe(session);
     }
 
-    /// Tells the watcher the projects changed.
     pub(crate) fn rescan_terminal(&self) {
         let _ = self.send_terminal_cmd(Cmd::Rescan);
     }
 
-    /// Records what a scan found and tells clients.
     fn apply(&self, updates: Vec<Update>, removed: Vec<String>) {
         if updates.is_empty() && removed.is_empty() {
             return;
@@ -227,7 +201,6 @@ impl Service {
             if let Some(items) = u.reset
                 && entry.buffer.is_some()
             {
-                // Subscribers ask again for the new backlog.
                 entry.fill(items);
                 self.publish_global(
                     &mut db,
@@ -265,10 +238,8 @@ impl Service {
     }
 }
 
-/// What a scan found about one session.
 struct Update {
     info: TerminalSession,
-    /// New items, for subscribers.
     items: Vec<TranscriptItem>,
     /// The file was cut short or replaced: its new backlog.
     reset: Option<Vec<TranscriptItem>>,
@@ -342,7 +313,6 @@ async fn watch(
             Ok((s, more)) => {
                 scanner = Some(s);
                 if more {
-                    // Over this scan's read budget: go on soon.
                     ticks.reset_after(Duration::from_millis(10));
                 } else if watching {
                     // File events can come late or not at all, so the
@@ -361,7 +331,6 @@ async fn watch(
     drop(watcher);
 }
 
-/// Where a session file stands.
 enum Kind {
     /// No line with a cwd yet.
     Unknown,
@@ -374,34 +343,28 @@ enum Kind {
 struct FileState {
     session: String,
     kind: Kind,
-    /// File length when the head was last read.
     head_len: u64,
     /// Identity and read position since the last backlog read.
     ino: u64,
     /// Next byte to read. Always at a line start, or inside an over-long
     /// line being skipped.
     offset: u64,
-    /// Inside a line too long to read: drop bytes up to its end.
     skipping: bool,
     title: Option<String>,
     started_at: Option<i64>,
     mtime: SystemTime,
-    /// Clients were told about it.
     announced: bool,
     /// Queued prompts, so each shows once.
     prompts: transcript::Prompts,
 }
 
-/// One registry entry of a running Claude Code.
 struct Running {
     pid: i32,
     status: Option<String>,
 }
 
-/// What one scan may still read.
 struct Budget {
     left: u64,
-    /// Bytes read so far.
     read: u64,
 }
 
@@ -419,11 +382,9 @@ pub(crate) struct Scanner {
     /// By session id. `None` if there is no registry folder.
     registry: Option<HashMap<String, Running>>,
     registry_read: Option<Instant>,
-    /// Bytes read by scans so far.
     pub(crate) bytes_read: u64,
 }
 
-/// A project root as given and as resolved.
 struct Root {
     id: ProjectId,
     paths: Vec<PathBuf>,
@@ -470,7 +431,6 @@ impl Scanner {
             .collect()
     }
 
-    /// Reads what changed, within the read budget, and tells clients.
     /// Returns whether something was left for the next scan.
     pub(crate) fn scan(&mut self, svc: &Service) -> bool {
         if self
@@ -516,7 +476,6 @@ impl Scanner {
             }
         }
         self.bytes_read += budget.read;
-        // Deleted, aged out or no longer in a project folder.
         let mut removed = Vec::new();
         self.files.retain(|path, f| {
             let keep = present.contains(path);
@@ -529,15 +488,12 @@ impl Scanner {
         more
     }
 
-    /// Whether a watched session's file was replaced or cut short since
-    /// it was last read.
     fn rotated(&self, path: &Path, meta: &Metadata, buffered: &HashSet<String>) -> bool {
         self.files.get(path).is_some_and(|f| {
             buffered.contains(&f.session) && (meta.ino() != f.ino || meta.len() < f.offset)
         })
     }
 
-    /// Session files in folders that may belong to a project.
     fn session_files(&self, roots: &[Root]) -> Vec<PathBuf> {
         if roots.is_empty() {
             return vec![];
@@ -587,7 +543,6 @@ impl Scanner {
             let Some(session) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
                 return Ok((None, false));
             };
-            // The same session in two folders: keep the first.
             if self.files.values().any(|f| f.session == session) {
                 return Ok((None, false));
             }
@@ -612,7 +567,6 @@ impl Scanner {
         let file = self.files.get_mut(path).expect("just added");
         file.mtime = mtime;
 
-        // The head, for the cwd and title, until it has them or is full.
         let want_head = match file.kind {
             Kind::Unknown => true,
             Kind::Known { .. } => file.title.is_none() && file.head_len < HEAD_BYTES,
@@ -633,7 +587,6 @@ impl Scanner {
                 file.kind = Kind::Skip;
             }
             if matches!(file.kind, Kind::Unknown) && len >= HEAD_BYTES {
-                // A full head without a cwd: not a session we can place.
                 file.kind = Kind::Skip;
             }
             file.started_at.get_or_insert(millis(mtime));
@@ -707,8 +660,6 @@ impl Scanner {
         ))
     }
 
-    /// Reads the backlog of a session for its first subscriber, or counts
-    /// one more subscriber.
     fn load(&mut self, svc: &Service, session: &str) -> Result<(), String> {
         let missing = || format!("There is no terminal session {session}.");
         {
@@ -747,7 +698,6 @@ impl Scanner {
         Ok(())
     }
 
-    /// Reads `<claude home>/sessions/*.json`, one entry per running CLI.
     fn read_registry(&mut self) {
         self.registry_read = Some(Instant::now());
         let Ok(entries) = std::fs::read_dir(self.claude_home.join("sessions")) else {
@@ -806,8 +756,6 @@ impl Scanner {
     }
 }
 
-/// Reads the first `size` bytes of the file for the session's cwd,
-/// entrypoint, start time and title.
 fn read_head(path: &Path, file: &mut FileState, len: u64, size: u64) -> io::Result<()> {
     file.head_len = len;
     let mut f = File::open(path)?;
@@ -843,7 +791,6 @@ fn read_head(path: &Path, file: &mut FileState, len: u64, size: u64) -> io::Resu
     Ok(())
 }
 
-/// Parses complete lines, notes a title, and returns their items.
 fn take_lines(file: &mut FileState, bytes: &[u8]) -> Vec<TranscriptItem> {
     let mut items = Vec::new();
     for line in bytes.split(|b| *b == b'\n') {
@@ -866,14 +813,10 @@ fn first_title(items: &[TranscriptItem]) -> Option<String> {
     })
 }
 
-/// How a read splits into whole lines.
 #[derive(Debug, PartialEq)]
 struct Split {
-    /// The whole lines, within the read.
     lines: Range<usize>,
-    /// Bytes done with: skipped, or in whole lines.
     used: usize,
-    /// Whether the read ends inside a line being skipped.
     skipping: bool,
 }
 
@@ -916,13 +859,10 @@ fn complete_lines(bytes: &[u8], skipping: bool, max_line: u64) -> Split {
     }
 }
 
-/// The last lines of a file.
 #[derive(Debug)]
 pub(crate) struct Tail {
-    /// The whole lines that end at `end`.
     pub(crate) bytes: Vec<u8>,
     pub(crate) end: u64,
-    /// Bytes read to find them.
     pub(crate) scanned: u64,
     /// No line ends within reach: the file ends in an over-long line.
     pub(crate) over_long: bool,
@@ -938,7 +878,6 @@ pub(crate) fn tail_range(
     max_bytes: u64,
 ) -> io::Result<Tail> {
     let floor = len.saturating_sub(max_bytes);
-    // Chunks from the end backwards.
     let mut chunks: Vec<Vec<u8>> = Vec::new();
     let mut pos = len;
     let mut end = None;
@@ -1028,7 +967,6 @@ fn project_of(roots: &[Root], worktrees: &Path, cwd: &Path) -> Option<ProjectId>
         .map(|(_, id)| id)
 }
 
-/// The folder Claude Code keeps a cwd's sessions in.
 fn folder_name(path: &Path) -> String {
     path.to_string_lossy()
         .chars()
@@ -1036,7 +974,6 @@ fn folder_name(path: &Path) -> String {
         .collect()
 }
 
-/// The path with links resolved, or as it is if it is gone.
 fn real_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -1070,7 +1007,6 @@ mod tests {
         (tmp, f)
     }
 
-    /// Where the tail starts and ends.
     fn range(t: &Tail) -> (u64, u64) {
         (t.end - t.bytes.len() as u64, t.end)
     }
@@ -1085,9 +1021,7 @@ mod tests {
             range(&tail_range(&mut f, len, 10, MAX_READ).unwrap()),
             (0, 9)
         );
-        // Up to a given end.
         assert_eq!(range(&tail_range(&mut f, 5, 10, MAX_READ).unwrap()), (0, 5));
-        // Nothing whole yet.
         let t = tail_range(&mut f, 1, 10, MAX_READ).unwrap();
         assert!(t.bytes.is_empty() && !t.over_long);
     }
@@ -1171,7 +1105,6 @@ mod tests {
                 skipping: false
             }
         );
-        // Still inside the skipped line.
         assert_eq!(
             complete_lines(b"0123", true, 10),
             Split {
@@ -1285,7 +1218,6 @@ mod tests {
                 .iter()
                 .all(|s| s.title.starts_with("ask ") && !s.live)
         );
-        // Nothing changed: nothing read.
         let before = scanner.bytes_read;
         assert!(!scanner.scan(&svc));
         assert_eq!(scanner.bytes_read, before);

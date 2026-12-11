@@ -1,5 +1,3 @@
-//! Archive: the thread moves to Archived. Its worktree stays.
-
 use crew_core::ids::ThreadId;
 use crew_proto::WorktreeState;
 use gpui_kit::*;
@@ -9,17 +7,14 @@ use super::{DialogKind, heading};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px};
 
-/// What archiving `title` in `#channel` does.
 pub fn archive_body(title: &str, channel: &str) -> String {
     format!("“{title}” moves to Archived in #{channel}. You can bring it back any time.")
 }
 
-/// Said when the thread is a scheduled job's.
 pub fn job_note(job: &str) -> String {
     format!("Its scheduled job, {job}, will be deleted too.")
 }
 
-/// Said when the worktree has `files` uncommitted files.
 pub fn uncommitted_note(files: u32) -> String {
     let files = if files == 1 {
         "1 uncommitted file".to_string()
@@ -32,7 +27,6 @@ pub fn uncommitted_note(files: u32) -> String {
 }
 
 impl Workspace {
-    /// Asks before archiving `thread`.
     pub(crate) fn open_archive_dialog(
         &mut self,
         thread: ThreadId,
@@ -76,7 +70,6 @@ impl Workspace {
     }
 }
 
-/// A note under the heading, in a hairline box.
 fn note_box(id: &'static str, note: String) -> impl IntoElement {
     div()
         .id(id)

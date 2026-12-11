@@ -1,8 +1,3 @@
-//! The project overview: its folder, how its channels did this week, its
-//! recent threads, the agents that ran there, terminal sessions, setup
-//! files and removing it. Also what the overview and the agent profile
-//! share: the open page, asking crewd for it, and their pieces.
-
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,66 +20,43 @@ use super::workspace::{Place, Workspace};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// How long a page waits after a change before asking crewd again.
 /// At most one answer per this while agents work.
 const REFETCH_AFTER: Duration = Duration::from_secs(3);
-/// How long after launch every project's overview is fetched.
 const PRELOAD_AFTER: Duration = Duration::from_secs(2);
-/// How long the overview keeps the folder's git state and setup files
-/// before a refresh looks at the folder again.
 const FOLDER_FRESH: Duration = Duration::from_secs(60);
-/// Below this width of the main area the side column goes under the
-/// main one.
 const TWO_COLUMNS_FROM: f32 = 880.;
-/// The overview's side column.
 const SIDE_WIDTH: f32 = 360.;
-/// The danger box's and Remove's outline, as the board has it.
 const DANGER_BORDER: u32 = 0x3f1c1e;
-/// The setup files help, as the board has it.
 pub const SETUP_HELP: &str =
     "Copied into every new worktree. Git ignores them, so agents would not see them otherwise.";
 
-/// The branch mark of the overview's git line.
 const BRANCH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4"/></svg>"#;
-/// The terminal mark of a terminal session row.
 const TERMINAL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5"/></svg>"#;
 
-/// Which page shows in the main area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PageKind {
     Project(ProjectId),
     Agent(AgentId),
 }
 
-/// The project overview or agent profile on screen, and what crewd said
-/// about it.
 pub(super) struct OpenPage {
     pub(super) kind: PageKind,
     pub(super) overview: Option<ProjectOverview>,
     pub(super) profile: Option<AgentProfile>,
-    /// Why the last answer failed, shown until one loads.
     pub(super) error: Option<String>,
     failures: u32,
     pub(super) fetch: Option<Task<()>>,
-    /// Asks again a little after a change, or after a failure.
     refetch: Option<Task<()>>,
-    /// Something it shows changed since the last answer.
     dirty: bool,
     pub(super) scroll: ScrollHandle,
     /// Scroll to the setup files once they are drawn.
     pub(super) to_setup: Rc<Cell<bool>>,
-    /// The agent's threads are all listed.
     pub(super) all_threads: bool,
-    /// When the overview last looked at the folder. `None` until a full
-    /// answer lands, so its git line waits as a skeleton.
+    /// `None` until a full answer lands, so its git line waits as a skeleton.
     folder_seen: Option<std::time::Instant>,
-    /// The overview's folder and git state are real: from a full answer,
-    /// or the last one kept from before.
+    /// Real: from a full answer, or the last one kept from before.
     rooted: bool,
-    /// The next answer looks at the folder whatever its age.
     folder_stale: bool,
-    /// The project's worktree folders and their branches, for the
-    /// terminal sessions, as of `branches_at`.
     pub(super) branches: std::collections::HashMap<PathBuf, String>,
     branches_at: Option<u64>,
 }
@@ -112,10 +84,8 @@ impl OpenPage {
     }
 }
 
-/// How a page button looks, as the board's `.btn` variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Look {
-    /// The view's one filled button.
     Primary,
     Outline,
     Danger,
@@ -125,7 +95,6 @@ pub(super) enum Look {
     SmallGhost,
 }
 
-/// A button of a page header or section.
 pub(super) fn page_button(id: impl Into<ElementId>, label: String, look: Look) -> Stateful<Div> {
     let small = matches!(look, Look::Small | Look::SmallGhost);
     let ghost = look == Look::SmallGhost;
@@ -171,7 +140,6 @@ pub(super) fn page_button(id: impl Into<ElementId>, label: String, look: Look) -
         .child(label)
 }
 
-/// A status pill reading `word`, coloured as `status`.
 pub(super) fn status_pill(
     id: impl Into<ElementId>,
     status: CardStatus,
@@ -197,8 +165,6 @@ pub(super) fn status_pill(
         .child(word.to_string())
 }
 
-/// A bordered section with a 40 px header: its title and what goes on
-/// the right.
 pub(super) fn section(
     id: impl Into<ElementId>,
     title: &'static str,
@@ -236,8 +202,6 @@ pub(super) fn section(
         )
 }
 
-/// A section in the place of one still loading: its title, and `rows`
-/// grey bars `row_h` tall, under a bar header with `header`.
 fn skeleton_section(
     id: &'static str,
     title: &'static str,
@@ -279,7 +243,6 @@ fn skeleton_section(
     .into_any_element()
 }
 
-/// A section header's caption on the right.
 pub(super) fn caption(id: impl Into<ElementId>, text: String) -> AnyElement {
     div()
         .id(id)
@@ -292,7 +255,6 @@ pub(super) fn caption(id: impl Into<ElementId>, text: String) -> AnyElement {
         .into_any_element()
 }
 
-/// A section header's link on the right.
 pub(super) fn link(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
@@ -305,7 +267,6 @@ pub(super) fn link(id: impl Into<ElementId>, text: &'static str) -> Stateful<Div
         .child(text)
 }
 
-/// An agent's name, with "(removed)" once it was deleted.
 pub(super) fn agent_name(ws: &Workspace, agent: AgentId) -> String {
     match ws.state().agent(agent) {
         Some(a) if a.deleted_at.is_some() => format!("{} (removed)", a.spec.name),
@@ -314,7 +275,6 @@ pub(super) fn agent_name(ws: &Workspace, agent: AgentId) -> String {
     }
 }
 
-/// The model's short name a chip shows: `opus`, `luna`.
 pub(super) fn model_short(spec: &AgentSpec) -> String {
     match spec.runtime {
         Runtime::ClaudeCode => short_model(&spec.model).to_string(),
@@ -322,7 +282,6 @@ pub(super) fn model_short(spec: &AgentSpec) -> String {
     }
 }
 
-/// A runtime chip with its provider's mark and `text`.
 pub(super) fn runtime_chip_with(runtime: &Runtime, text: String) -> Div {
     chip(
         div()
@@ -380,12 +339,10 @@ pub fn agent_time(ms: i64) -> String {
     }
 }
 
-/// `1 worktree`, `6 worktrees`.
 fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Where agents write in a project that isn't one repo.
 fn mode_words(mode: WorkMode) -> &'static str {
     match mode {
         WorkMode::OwnCopy => "Own copy per thread",
@@ -393,8 +350,6 @@ fn mode_words(mode: WorkMode) -> &'static str {
     }
 }
 
-/// The git line of a repo project: `main · clean`, `main · 3 uncommitted`,
-/// `detached · clean`.
 pub fn git_line(branch: Option<&str>, uncommitted: u32) -> String {
     let branch = branch.unwrap_or("detached");
     if uncommitted == 0 {
@@ -404,7 +359,6 @@ pub fn git_line(branch: Option<&str>, uncommitted: u32) -> String {
     }
 }
 
-/// The status a thread's pill shows.
 pub(super) fn thread_pill(state: ThreadState) -> CardStatus {
     match state {
         ThreadState::Idle => CardStatus::Idle,
@@ -418,7 +372,6 @@ pub(super) fn thread_pill(state: ThreadState) -> CardStatus {
 }
 
 impl Workspace {
-    /// The project whose overview is open, if one is.
     pub(super) fn page_project(&self) -> Option<ProjectId> {
         match self.page.as_ref()?.kind {
             PageKind::Project(p) => Some(p),
@@ -426,7 +379,6 @@ impl Workspace {
         }
     }
 
-    /// The agent whose profile is open, if one is.
     pub(super) fn page_agent(&self) -> Option<AgentId> {
         match self.page.as_ref()?.kind {
             PageKind::Agent(a) => Some(a),
@@ -434,15 +386,12 @@ impl Workspace {
         }
     }
 
-    /// Opens `kind`'s page in the main area, in place of a thread,
-    /// channel or terminal session.
     pub(super) fn open_page(
         &mut self,
         kind: PageKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The same page again keeps what it shows while it asks again.
         let kept = self.page.take().filter(|p| p.kind == kind).map(|mut p| {
             p.dirty = true;
             p
@@ -464,8 +413,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens the project's overview.
-    /// With `setup`, it scrolls to the setup files.
     pub(super) fn open_project_page(
         &mut self,
         project: ProjectId,
@@ -489,7 +436,6 @@ impl Workspace {
         }
     }
 
-    /// Notes changes crewd reported, so the open page is asked for again.
     pub(super) fn page_touched(
         &mut self,
         threads: &[ThreadId],
@@ -519,8 +465,6 @@ impl Workspace {
         }
     }
 
-    /// Fetches every project's overview, one after another and
-    /// [`PRELOAD_AFTER`] launch, so opening one shows it at once.
     pub(super) fn preload_overviews(&mut self, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             // Launch has its own work to do first.
@@ -543,15 +487,12 @@ impl Workspace {
         })
     }
 
-    /// Fetches `project`'s overview ahead of a click, as when its row is
-    /// hovered, unless it is kept or already coming.
     pub(super) fn preload_overview(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         if let Some(answer) = self.preload(project, cx) {
             cx.background_executor().spawn(answer).detach();
         }
     }
 
-    /// The fetch of `project`'s full overview into the kept ones, or
     /// `None` when there is nothing to fetch.
     fn preload(&mut self, project: ProjectId, cx: &mut Context<Self>) -> Option<Task<()>> {
         if self.overviews.contains_key(&project) || !self.preloading.insert(project) {
@@ -579,8 +520,6 @@ impl Workspace {
         }))
     }
 
-    /// Asks crewd for the open page when it opens, and again
-    /// [`REFETCH_AFTER`] a change.
     pub(super) fn sync_page(&mut self, cx: &mut Context<Self>) {
         self.sync_branches();
         // Under settings, Running now or a review it waits to be seen.
@@ -617,8 +556,6 @@ impl Workspace {
         }
     }
 
-    /// The open project's worktree folders and their branches, worked out
-    /// again only when what crewd said changed.
     fn sync_branches(&mut self) {
         let revision = self.state().revision();
         let Some(PageKind::Project(project)) = self.page.as_ref().map(|p| p.kind) else {
@@ -641,24 +578,20 @@ impl Workspace {
         }
     }
 
-    /// Looks at the project's folder again on the next answer: its setup
-    /// files or git state changed.
     pub(super) fn folder_changed(&mut self) {
         if let Some(page) = &mut self.page {
             page.folder_stale = true;
         }
     }
 
-    /// Asks crewd for the open page now.
     pub(super) fn fetch_page(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.page else {
             return;
         };
         page.dirty = false;
         let kind = page.kind;
-        // A first look skips the folder's git state and setup files, so
-        // something shows soon; a full answer follows. After that they are
-        // looked at again only when old, or known to have changed.
+        // A first look skips the folder's git state and setup files so something shows soon; a full
+        // answer follows. After that they are looked at again only when old, or known to have changed.
         let light = if page.overview.is_none() {
             page.error.is_none()
         } else {
@@ -687,7 +620,6 @@ impl Workspace {
                                     o.root = old.root;
                                     o.setup_files = old.setup_files;
                                 }
-                                // The first look: the folder still to come.
                                 (true, None) => {}
                                 (false, _) => {
                                     page.folder_seen = Some(std::time::Instant::now());
@@ -705,14 +637,12 @@ impl Workspace {
                     Ok(()) => {
                         page.error = None;
                         page.failures = 0;
-                        // Kept once the folder was looked at, for next time.
                         if let (PageKind::Project(project), Some(o), Some(_)) =
                             (kind, &page.overview, page.folder_seen)
                         {
                             this.overviews.insert(project, o.clone());
                         }
                     }
-                    // What loaded last stays; ask again, backing off.
                     Err(e) => {
                         page.failures += 1;
                         let wait = retry_after(page.failures);
@@ -739,12 +669,10 @@ impl Workspace {
         }));
     }
 
-    /// The main area's width as last drawn.
     pub(super) fn main_width(&self) -> Pixels {
         self.window_width - self.sidebar_width()
     }
 
-    /// The overview of `project`.
     pub(super) fn render_project_page(
         &self,
         project: ProjectId,
@@ -754,8 +682,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let two = self.main_width() >= scale::chrome(TWO_COLUMNS_FROM);
-        // Until the first answer, grey bars in the same places, so nothing
-        // jumps when it lands.
+        // Grey bars until the first answer, so nothing jumps when it lands.
         let loading = page.overview.is_none() && page.error.is_none();
         let body = (page.overview.is_some() || loading).then(|| {
             let (main_parts, agents, setup): (Vec<AnyElement>, AnyElement, AnyElement) =
@@ -892,10 +819,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The name, the folder and its git state, Reveal in Finder and New
-    /// channel.
-    /// `overview` is `None` until its folder was looked at; with `waiting`,
-    /// its git line is a grey bar meanwhile.
+    /// `overview` is `None` until its folder was looked at; with `waiting`, its git line is a grey bar meanwhile.
     fn render_project_header(
         &self,
         project: ProjectId,
@@ -1073,7 +997,6 @@ impl Workspace {
             )
     }
 
-    /// Channel | Threads | Active | Needs you | Agent time | Files changed.
     fn render_channels_table(
         &self,
         overview: &ProjectOverview,
@@ -1210,7 +1133,6 @@ impl Workspace {
         .test_support()
     }
 
-    /// The latest threads, each with its status, channel, agents and when.
     fn render_recent_threads(
         &self,
         project: ProjectId,
@@ -1301,7 +1223,6 @@ impl Workspace {
         .test_support()
     }
 
-    /// Agents with runs here: monogram, name, model and runs this week.
     fn render_agents_used(
         &self,
         overview: &ProjectOverview,
@@ -1366,8 +1287,7 @@ impl Workspace {
         .test_support()
     }
 
-    /// The project's terminal sessions, live ones first, each with
-    /// Focus. `None` when it has none.
+    /// `None` when it has none.
     fn render_in_terminal(&self, project: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state();
         let mut sessions: Vec<_> = state.terminal_sessions(project);
@@ -1383,7 +1303,6 @@ impl Workspace {
             .map(|s| {
                 let id = s.id.clone();
                 let cwd = PathBuf::from(&s.cwd);
-                // A thread's worktree reads as its branch.
                 let place = branches
                     .get(&cwd)
                     .cloned()
@@ -1466,8 +1385,6 @@ impl Workspace {
         )
     }
 
-    /// The files copied into new worktrees, with Add and a remove button
-    /// per row.
     fn render_setup_files(
         &self,
         project: ProjectId,
@@ -1476,7 +1393,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let scroll = self.page.as_ref().map(|p| p.scroll.clone());
-        // Scrolls the page so the section's top shows, once drawn.
         let marker = canvas(
             move |bounds, window, _| {
                 let Some(scroll) = scroll.filter(|_| to_setup.take()) else {
@@ -1586,8 +1502,6 @@ impl Workspace {
         .test_support()
     }
 
-    /// Picks a file or folder inside the project folder and adds it to
-    /// the setup files.
     fn add_setup_file(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder_task.is_some() {
             return;
@@ -1654,8 +1568,6 @@ impl Workspace {
         self.set_setup_files(project, files, window, cx);
     }
 
-    /// Saves the project's setup files, keeping its setup command, then
-    /// asks for the overview again.
     fn set_setup_files(
         &mut self,
         project: ProjectId,
@@ -1685,7 +1597,6 @@ impl Workspace {
     }
 }
 
-/// The names of a thread's agents, deleted ones marked.
 fn agents_text(ws: &Workspace, agents: &[AgentId]) -> String {
     let names: Vec<String> = agents.iter().map(|a| agent_name(ws, *a)).collect();
     names_line(&names)
@@ -1700,7 +1611,6 @@ pub fn names_line(names: &[String]) -> String {
     }
 }
 
-/// "Remove project", what it does, and Remove.
 fn render_danger(project: ProjectId, cx: &mut Context<Workspace>) -> impl IntoElement {
     div()
         .id("overview-danger")

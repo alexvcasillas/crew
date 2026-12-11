@@ -1,6 +1,3 @@
-//! Handoffs between agents and permission asks, and the approvals they
-//! wait on.
-//!
 //! Same lock order as the rest of the service: `state` before `db`.
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
@@ -18,25 +15,18 @@ use tokio::sync::oneshot;
 
 use crate::service::{Db, Service, State};
 
-/// What an agent is told when its run ends before anyone decides.
 const RUN_STOPPED: &str = "The run was stopped.";
-/// A stopped call is no longer needed after a day: this many minutes.
+/// A day, in minutes.
 const BLOCKED_TTL_MINUTES: u32 = 24 * 60;
-/// What an agent is told when you decline its permission ask.
 const DECLINED: &str = "The user declined this.";
 
-/// What a run asked and how it will hear the answer.
 pub(crate) struct PermissionWait {
     /// The approval made for the ask, or `None` if the run was stopping
     /// and the answer is already in `answer`.
     pub(crate) approval: Option<ApprovalId>,
-    /// Gets the answer once someone decides. Dropped if crewd goes away
-    /// first.
     pub(crate) answer: oneshot::Receiver<PermissionAnswer>,
 }
 
-/// Marks permission asks left pending by an earlier crewd as cancelled.
-/// Nothing waits for them any more.
 pub(crate) fn cancel_stale_permissions(store: &Store) -> Result<(), StoreError> {
     for approval in store.pending_approvals(None)? {
         if matches!(approval.kind, ApprovalKind::Permission { .. }) {
@@ -58,8 +48,6 @@ fn spec_of(agents: &[(AgentId, AgentSpec)], id: AgentId) -> Result<&AgentSpec, S
         .ok_or(StoreError::NotFound("agent"))
 }
 
-/// One handoff request: in `thread`, the agent of run `run` (`from`)
-/// brings in `to` with `brief`.
 struct HandoffReq {
     thread: ThreadId,
     run: RunId,
@@ -68,7 +56,6 @@ struct HandoffReq {
     brief: String,
 }
 
-/// Whether `run` is live and nobody asked it to stop.
 fn running(state: &State, run: RunId) -> bool {
     state
         .live
@@ -77,8 +64,7 @@ fn running(state: &State, run: RunId) -> bool {
 }
 
 impl Service {
-    /// Saves a permission ask of a live run and tells the thread. A run
-    /// that is stopping, or of a job that denies asks, is denied at once.
+    /// A run that is stopping, or of a job that denies asks, is denied at once.
     pub(crate) fn ask_permission(
         &self,
         run: RunId,
@@ -100,7 +86,6 @@ impl Service {
         }
         let mut db = self.db();
         let stored = db.store.run(run).map_err(store_err)?;
-        // Nobody is there to answer: a job that denies asks says so at once.
         if crate::jobs::denies_asks(&db, &stored) {
             let _ = tx.send(PermissionAnswer {
                 allow: false,
@@ -136,8 +121,7 @@ impl Service {
         })
     }
 
-    /// Cancels a permission ask nobody waits for any more: crew-mcp went
-    /// away, or Claude gave up on the call. Does nothing once it is decided.
+    /// For an ask nobody waits for any more (crew-mcp went away, or Claude gave up). Does nothing once decided.
     pub(crate) fn abandon_permission(&self, id: ApprovalId) {
         let mut state = self.state();
         let mut db = self.db();
@@ -173,9 +157,8 @@ impl Service {
         }
     }
 
-    /// Puts a call the auto mode safety check stopped to you, if the run's
-    /// agent is a Claude agent in `Auto` mode. Nothing waits on it: the run
-    /// already went on. A call you answered yourself is left out.
+    /// Only if the run's agent is a Claude agent in `Auto` mode. Nothing waits on it: the run already
+    /// went on. A call you answered yourself is left out.
     pub(crate) fn note_blocked(
         &self,
         run: RunId,
@@ -215,9 +198,7 @@ impl Service {
         }
     }
 
-    /// Queues a run of the agent of `approval`'s run that may make the
-    /// stopped call once. It waits behind whatever runs in the thread, the
-    /// stopped run included. Returns the queued run.
+    /// It waits behind whatever runs in the thread, the stopped run included.
     fn queue_retry(
         &self,
         state: &mut State,
@@ -241,8 +222,6 @@ impl Service {
         Ok(run)
     }
 
-    /// The handoff tool: the agent of live run `run` brings in `agent`.
-    /// Returns the text for the agent.
     pub(crate) fn handoff(&self, run: RunId, agent: &str, brief: String) -> Result<String, String> {
         let text = {
             let mut state = self.state();
@@ -276,9 +255,8 @@ impl Service {
         Ok(text)
     }
 
-    /// Hands off from the reply of a run that ended `Done`: each agent it
-    /// mentions, minus those the run already handed off to with the tool,
-    /// gets the reply as its brief.
+    /// Each agent the reply mentions, minus those the run already handed off to with the tool, gets
+    /// the reply as its brief.
     pub(crate) fn reply_handoffs(
         &self,
         state: &mut State,
@@ -311,8 +289,6 @@ impl Service {
         Ok(())
     }
 
-    /// Applies the thread's handoff policy to one request and returns the
-    /// text for the requesting agent.
     fn request_handoff(
         &self,
         state: &mut State,
@@ -367,8 +343,7 @@ impl Service {
         Ok(id)
     }
 
-    /// Queues the saved run `run` of `to` with `brief` as its prompt. It
-    /// waits behind whatever runs in the thread now.
+    /// It waits behind whatever runs in the thread now.
     fn queue_handoff(
         &self,
         state: &mut State,
@@ -387,7 +362,6 @@ impl Service {
         });
     }
 
-    /// Approves or declines a pending approval.
     pub(crate) fn decide(
         &self,
         id: ApprovalId,
@@ -527,7 +501,6 @@ impl Service {
         db.store.create_handoff_run(thread, to, approval.run)
     }
 
-    /// Lets `n` more handoffs run in the thread on their own.
     pub(crate) fn allow_more_handoffs(&self, thread: ThreadId, n: u32) -> Result<(), StoreError> {
         let mut db = self.db();
         let row = db.store.thread(thread)?;
@@ -539,9 +512,7 @@ impl Service {
         Ok(())
     }
 
-    /// Cancels the run's pending permission asks and tells each waiting
-    /// agent the run was stopped. Handoff asks stay: they are about work
-    /// after the run.
+    /// Handoff asks stay: they are about work after the run.
     pub(crate) fn cancel_permissions(&self, state: &mut State, db: &mut Db, run: RunId) {
         let pending = match db.store.pending_approvals(None) {
             Ok(pending) => pending,
@@ -580,9 +551,8 @@ impl Service {
         self.minute().saturating_mul(BLOCKED_TTL_MINUTES)
     }
 
-    /// Cancels the thread's pending stopped calls of `agent` that a later
-    /// run of it, `ended`, has now outlived. That run went on from where
-    /// the stopped one left off, so the call is no longer needed.
+    /// A later run of `agent`, `ended`, went on from where the stopped one left off, so the call is
+    /// no longer needed.
     pub(crate) fn expire_blocked_after(
         &self,
         db: &mut Db,
@@ -609,7 +579,6 @@ impl Service {
         }
     }
 
-    /// Cancels pending stopped calls older than [`Service::blocked_ttl`].
     pub(crate) fn expire_old_blocked(&self) {
         let mut db = self.db();
         let ttl = i64::try_from(self.blocked_ttl().as_millis()).unwrap_or(i64::MAX);
@@ -653,7 +622,6 @@ impl Service {
     }
 }
 
-/// The answer to a permission ask whose run ended first.
 pub(crate) fn stopped_answer() -> PermissionAnswer {
     PermissionAnswer {
         allow: false,
@@ -661,7 +629,6 @@ pub(crate) fn stopped_answer() -> PermissionAnswer {
     }
 }
 
-/// The policy layers for a handoff in `thread` asked by `agent`, if any.
 fn policy_inputs(
     db: &Db,
     thread: &StoredThread,

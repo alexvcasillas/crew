@@ -1,6 +1,3 @@
-//! End to end: the live avatar ring, provider marks on runtime chips and
-//! where approval cards sit in a thread.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::agent::{AgentSpec, Runtime};
@@ -20,7 +17,6 @@ use super::thread_tests::{World, agent, live_run, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
-/// A claude that starts on a step, then works until it is stopped.
 fn busy_claude(dir: &Path) -> PathBuf {
     fake_claude(
         dir,
@@ -31,7 +27,6 @@ fn busy_claude(dir: &Path) -> PathBuf {
     )
 }
 
-/// Whether `inner` is drawn inside the element `scope`.
 fn has_within(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -348,7 +343,6 @@ fn a_long_tool_name_wraps_inside_its_card(cx: &mut TestAppContext) {
     });
 }
 
-/// A tool name too long for the inspector, even read as server and tool.
 const LONG_MCP_TOOL: &str = "mcp__plugin_x_a-server-with-a-very-long-name-for-tests__navigate_to_the_page_and_wait_until_the_network_is_idle";
 
 #[gpui_kit::test]
@@ -398,7 +392,6 @@ fn a_long_activity_title_stays_inside_its_row(cx: &mut TestAppContext) {
     });
 }
 
-/// A claude that makes six Bash calls, then works until it is stopped.
 fn six_calls_claude(dir: &Path) -> PathBuf {
     let mut script = String::from(
         "printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"/work/demo\",\"session_id\":\"s\",\"model\":\"m\",\"tools\":[]}'\n",

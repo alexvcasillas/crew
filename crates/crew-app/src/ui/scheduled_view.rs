@@ -1,8 +1,3 @@
-//! Scheduled: every job, in place of the body beside the sidebar. Jobs
-//! that are on come first, then a Paused section. Each row shows what
-//! the job does, its agent, how it repeats, its last runs as a strip and
-//! when it runs next; hovered, it offers Run now and a menu.
-
 use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{JobId, ThreadId};
 use crew_core::schedule::describe;
@@ -23,21 +18,15 @@ use crate::model::State;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The board's clock, before "Scheduled" and on ⌘K's row.
 pub const CLOCK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>"#;
-/// The same clock drawn thin, large on the empty page.
 const CLOCK_THIN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>"#;
 
-/// Widths on the right of a job's row: next run, actions and the switch.
 const NEXT_COL: f32 = 112.;
-/// A hovered row's lead button and menu, at the text size since the
-/// buttons grow with it. Kept empty otherwise, so hovering moves nothing.
+/// Kept empty unless hovered, so hovering moves nothing.
 const ACTIONS_COL: f32 = 104.;
 const SWITCH_COL: f32 = 36.;
 const COL_GAP: f32 = 16.;
-/// Runs the strip shows.
 const STRIP_RUNS: usize = 20;
-/// How many days back a run's day reads as a weekday.
 const WEEKDAY_DAYS: i64 = 6;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -46,7 +35,6 @@ const EMPTY_TITLE: &str = "No scheduled jobs yet";
 const EMPTY_TEXT: &str = "An agent can check something on a schedule and tell you when it changes.";
 const AWAKE_NOTE: &str = "Jobs run while your Mac is awake.";
 
-/// What a suggestion on the empty page fills the new job form with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobPrefill {
     PageCheck,
@@ -54,7 +42,6 @@ pub enum JobPrefill {
     WeeklySummary,
 }
 
-/// The empty page's suggestions, in the board's order.
 const SUGGESTIONS: [(&str, &str, JobPrefill); 3] = [
     ("page", "Check a page every hour", JobPrefill::PageCheck),
     ("prs", "Review my PRs each morning", JobPrefill::PrMorning),
@@ -65,25 +52,18 @@ const SUGGESTIONS: [(&str, &str, JobPrefill); 3] = [
     ),
 ];
 
-/// What the Scheduled page shows.
 pub(super) struct ScheduledView {
-    /// The row under the pointer, which shows its actions.
     hovered: Option<JobId>,
-    /// The row whose menu is open, which keeps its actions.
     menu_open: Option<JobId>,
 }
 
-/// What the Last runs column shows.
 enum Last {
     /// The strip, then the last run: "2 new PRs · 14:30".
     Strip {
         text: String,
-        /// The text is green: the run found something.
         found: bool,
         time: Option<String>,
     },
-    /// A state worth more than the strip: running, waiting, failed,
-    /// missed while asleep, or paused by crewd.
     State {
         tick: Option<Tick>,
         spinning: bool,
@@ -94,7 +74,6 @@ enum Last {
     },
 }
 
-/// The button a hovered row leads with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowAction {
     RunNow,
@@ -103,7 +82,6 @@ enum RowAction {
     Edit,
 }
 
-/// One job's row, worked out from the state.
 struct JobRow {
     id: JobId,
     thread: ThreadId,
@@ -173,7 +151,6 @@ fn skipped_line(n: u32) -> String {
     format!("{n} {runs} skipped")
 }
 
-/// The Mac's time zone, such as `Europe/Madrid`, if it can tell.
 fn time_zone() -> Option<String> {
     let link = std::fs::read_link("/etc/localtime").ok()?;
     let path = link.to_string_lossy();
@@ -181,7 +158,6 @@ fn time_zone() -> Option<String> {
     Some(zone.to_string())
 }
 
-/// The note under the table.
 fn awake_note() -> String {
     match time_zone() {
         Some(zone) => format!("{AWAKE_NOTE} Times are in {zone}."),
@@ -190,7 +166,6 @@ fn awake_note() -> String {
 }
 
 impl Workspace {
-    /// Shows Scheduled in place of the body, beside the sidebar.
     pub(super) fn show_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_pages(cx);
         self.leave_for_terminal(cx);
@@ -212,8 +187,6 @@ impl Workspace {
         self.nav.thread_viewed.get(&thread).copied().unwrap_or(0)
     }
 
-    /// The Scheduled row's counts: jobs that found something you haven't
-    /// read, and jobs waiting on you.
     pub(super) fn scheduled_counts(&self) -> (usize, usize) {
         self.state()
             .scheduled_counts(|thread| self.thread_seen(thread))
@@ -297,7 +270,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Works out what `job`'s row shows at `now`.
     fn job_row(&self, job: &StoredJob, now: i64) -> JobRow {
         let state = self.state();
         let runs = state.job_runs(job.id);
@@ -353,7 +325,6 @@ impl Workspace {
         }
     }
 
-    /// The Last runs column and the button a hovered row leads with.
     fn last_runs(
         &self,
         job: &StoredJob,
@@ -430,9 +401,8 @@ impl Workspace {
                 (last, RowAction::RunNow)
             }
             _ => {
-                // Worded and coloured as the job panel words its runs:
-                // the tick is green for any found run, the text only for
-                // one that said it found something.
+                // Worded and coloured as the job panel words its runs: the tick is green
+                // for any found run, the text only for one that said it found something.
                 let found = State::job_run_found(job, run);
                 let (words, green) = ended_words(job, run);
                 let (text, green) = match &run.summary {
@@ -501,7 +471,6 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Scheduled, with the sidebar, in place of the body row.
     pub(super) fn render_scheduled(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
@@ -559,7 +528,6 @@ impl Workspace {
     }
 }
 
-/// "Scheduled", the jobs on and the next run, and New job.
 fn render_page_header(summary: Option<String>, cx: &mut Context<Workspace>) -> impl IntoElement {
     div()
         .flex()
@@ -601,7 +569,6 @@ fn render_page_header(summary: Option<String>, cx: &mut Context<Workspace>) -> i
         )
 }
 
-/// The jobs on, then the paused ones under their own header.
 fn render_table(on: Vec<AnyElement>, paused: Vec<AnyElement>) -> impl IntoElement {
     let paused_count = paused.len();
     div()
@@ -610,8 +577,7 @@ fn render_table(on: Vec<AnyElement>, paused: Vec<AnyElement>) -> impl IntoElemen
         .rounded(ui_px(8.))
         .overflow_hidden()
         .child(
-            // Each row has a line above it; the first one's hides under
-            // the border.
+            // Each row has a line above it; the first one's hides under the border.
             div()
                 .mt(ui_px(-1.))
                 .children(on)
@@ -638,14 +604,12 @@ fn render_table(on: Vec<AnyElement>, paused: Vec<AnyElement>) -> impl IntoElemen
         )
 }
 
-/// 12 px grey text, the board's `.sub`.
 fn sub() -> Div {
     div()
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
 }
 
-/// `text` with its backticked parts in mono, on one line.
 fn with_code(text: &str) -> Vec<AnyElement> {
     text.split('`')
         .enumerate()
@@ -663,10 +627,7 @@ fn with_code(text: &str) -> Vec<AnyElement> {
         .collect()
 }
 
-/// A job on three lines: its name, what it asks, then its agent, when it
-/// repeats and its last runs. Next, the actions and the switch sit on the
-/// right; the actions' place is kept empty unless `hovered`, so nothing
-/// moves.
+/// The actions' place is kept empty unless `hovered`, so nothing moves.
 fn render_job(row: JobRow, hovered: bool, cx: &mut Context<Workspace>) -> impl IntoElement {
     let id = row.id;
     let thread = row.thread;
@@ -793,7 +754,6 @@ fn render_job_name(row: &JobRow) -> impl IntoElement {
         )
 }
 
-/// The board's `.cnt`: a small round count, here in `bg` and `token`.
 pub(super) fn count_pill(text: impl Into<SharedString>, bg: &str, token: &str) -> Div {
     div()
         .flex_none()
@@ -847,7 +807,6 @@ fn render_repeats(row: &JobRow) -> impl IntoElement {
         .test_support()
 }
 
-/// The run strip and what the last run found, or what a job is doing.
 fn render_last(row: &JobRow) -> impl IntoElement {
     let id = row.id;
     let line = div()
@@ -923,7 +882,6 @@ fn render_last(row: &JobRow) -> impl IntoElement {
                     })
                     .children(tick.map(tick_mark))
                     .map(|line| match text.split_once(" · ").filter(|_| *spinning) {
-                        // The running time reads in mono, as on the board.
                         Some((word, time)) => line.child(format!("{word} · ")).child(
                             div()
                                 .font_family(code_family())
@@ -949,7 +907,6 @@ fn render_last(row: &JobRow) -> impl IntoElement {
     }
 }
 
-/// "Next" over the day and time, or a dash for a paused job.
 fn render_next(row: &JobRow) -> impl IntoElement {
     let column = div()
         .id(SharedString::from(format!("job-next-{}", row.id)))
@@ -976,7 +933,6 @@ fn render_next(row: &JobRow) -> impl IntoElement {
     .test_support()
 }
 
-/// The hovered row's lead button and its menu, beside Next.
 fn render_row_actions(row: &JobRow, cx: &mut Context<Workspace>) -> impl IntoElement {
     let id = row.id;
     let thread = row.thread;
@@ -1028,7 +984,6 @@ fn render_row_actions(row: &JobRow, cx: &mut Context<Workspace>) -> impl IntoEle
         )
 }
 
-/// Edit, Duplicate, Pause and Delete.
 fn job_menu(menu: PopupMenu, this: WeakEntity<Workspace>, job: JobId, enabled: bool) -> PopupMenu {
     let act = |f: fn(&mut Workspace, JobId, &mut Window, &mut Context<Workspace>)| {
         let this = this.clone();
@@ -1069,7 +1024,6 @@ fn job_menu(menu: PopupMenu, this: WeakEntity<Workspace>, job: JobId, enabled: b
     )
 }
 
-/// The strip's colours, and the note about sleep and time zone.
 fn render_legend() -> impl IntoElement {
     let item = |tick: Tick, text: &'static str| {
         div()
@@ -1105,7 +1059,6 @@ fn render_legend() -> impl IntoElement {
         )
 }
 
-/// No jobs yet: what a job does, three suggestions and New job.
 fn render_empty(cx: &mut Context<Workspace>) -> impl IntoElement {
     div()
         .id("scheduled-empty")

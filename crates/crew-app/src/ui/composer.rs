@@ -1,6 +1,3 @@
-//! Where you write in a thread, or the first message of a new one. Typing
-//! `@` opens the mention menu, `/` the skills menu.
-
 use crew_core::agent::Runtime;
 use crew_core::ids::ProjectId;
 use crew_core::mention::parse_mentions;
@@ -41,28 +38,20 @@ actions!(
     ]
 );
 
-/// While the menu is open, these keys drive it instead of the text.
 const MENU_CONTEXT: &str = "Mentioning";
 const COMPOSER_CONTEXT: &str = "Composer";
-/// The new thread composer, where esc cancels.
 const NEW_THREAD_CONTEXT: &str = "NewThread";
-/// A paperclip outline, drawn for Crew.
 const PAPERCLIP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8v8.5a4 4 0 0 1-8 0V6.5a2.5 2.5 0 0 1 5 0V16a1 1 0 0 1-2 0V8"/></svg>"#;
-/// Width of the @ and attach buttons, so they match.
 const FOOTER_BUTTON: f32 = 28.;
 const REPLY_PLACEHOLDER: &str = "Reply in thread";
 const FIRST_PLACEHOLDER: &str = "Describe the task. The first line becomes the title.";
 const EMPTY_PLACEHOLDER: &str = "Start a thread. Type @ to bring in an agent, / for a skill.";
 
-/// What the composer is for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ComposerMode {
-    /// Replying in the open thread.
     #[default]
     Reply,
-    /// The first message of a new thread, at the top of the channel.
     NewThread,
-    /// The first thread of a channel that has none.
     Empty,
 }
 
@@ -76,20 +65,17 @@ impl ComposerMode {
     }
 }
 
-/// The branch a new thread whose first message is `text` would get, by
-/// the rules crewd names it with: `crew/fix-the-login`.
+/// The branch crewd would name a new thread whose first message is `text`: `crew/fix-the-login`.
 pub fn branch_preview(text: &str) -> String {
     format!("crew/{}", slugify(&thread_title(text), &|_| false))
 }
 
-/// The byte ranges of the chips in the text.
 fn token_ranges(
     tokens: &[gpui_kit::component::input::InlineTokenSpan],
 ) -> Vec<std::ops::Range<usize>> {
     tokens.iter().map(|t| t.range()).collect()
 }
 
-/// `text` without the chips at `ranges`, and the space after each.
 pub fn body_of(text: &str, ranges: &[std::ops::Range<usize>]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -104,7 +90,6 @@ pub fn body_of(text: &str, ranges: &[std::ops::Range<usize>]) -> String {
     out
 }
 
-/// The agents `text` mentions, in the order first mentioned.
 pub fn mentioned<'a>(agents: &'a [MentionAgent], text: &str) -> Vec<&'a MentionAgent> {
     let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
     let (known, _) = parse_mentions(text, &names);
@@ -119,7 +104,6 @@ pub fn model_short(chip: &str) -> &str {
     chip.split_once(" · ").map_or(chip, |(_, model)| model)
 }
 
-/// Bindings for the mention menu. They beat the text field's own.
 pub fn bindings() -> Vec<KeyBinding> {
     let menu = Some("Mentioning > Input");
     vec![
@@ -132,21 +116,16 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// A message to send.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
     pub text: String,
-    /// The skill it runs, and with which agent.
     pub skill: Option<SkillRef>,
-    /// The model the skill runs on for this message alone.
     pub model_override: Option<String>,
-    /// The skill's key, for the menu's Recent section.
     pub skill_key: Option<String>,
     /// The skill and choices as picked, to put back if the send fails.
     pub picked: Option<Box<Picked>>,
 }
 
-/// A skill picked in the composer, with who and what runs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picked {
     pub skill: SkillEntry,
@@ -155,16 +134,11 @@ pub struct Picked {
     pub model_choice: Option<String>,
 }
 
-/// What you asked the composer to send.
 pub enum ComposerEvent {
     Send(Outgoing),
-    /// The `/` menu opened: the project's skills are wanted.
     SkillsWanted,
-    /// The `/` menu's "Manage skills" was clicked.
     ManageSkills,
-    /// Cancel or esc in the new thread composer.
     Cancel,
-    /// The mention menu's "Add one in Settings." was clicked.
     OpenAgentSettings,
     /// The pull request field holds this: look it up.
     LookUpPr(String),
@@ -208,7 +182,6 @@ struct Mention {
     selected: usize,
 }
 
-/// An open `/` menu.
 #[derive(Debug, Clone, PartialEq)]
 struct Slash {
     /// Byte offset of the `/`.
@@ -219,46 +192,32 @@ struct Slash {
 
 pub struct Composer {
     input: Entity<TextareaState>,
-    /// Agents you can mention.
     pub(super) agents: Vec<MentionAgent>,
-    /// The project's name, for the menu's caption.
     pub(super) project: String,
-    /// Shown in the footer, such as who is working.
     hint: Option<String>,
     mode: ComposerMode,
-    /// The project's main branch, which a new worktree starts from.
     base: String,
     mention: Option<Mention>,
-    /// The `@` whose menu you closed: it stays closed until you type
-    /// another.
+    /// The `@` whose menu you closed; it stays closed until you type another.
     dismissed: Option<usize>,
     busy: bool,
-    /// An open `/` menu.
     slash: Option<Slash>,
-    /// The `/` whose menu you closed.
     slash_dismissed: Option<usize>,
     pub(super) slash_scroll: ScrollHandle,
-    /// The project's skills, as the menu lists them.
     pub(super) skills: Vec<SkillEntry>,
     /// The project and version of the list `skills` came from. `None`
     /// until crewd answered.
     skills_from: Option<(ProjectId, u64)>,
-    /// Keys of the skills you used lately, newest first.
+    /// Newest first.
     pub(super) recent_skills: Vec<String>,
-    /// The skill this message runs.
     skill: Option<SkillEntry>,
-    /// The runtime picked with the switch, for a skill both have.
     runtime_choice: Option<Runtime>,
-    /// The agent picked to run the skill, by name.
     picked_agent: Option<String>,
-    /// The model picked for this message.
     pub(super) model_choice: Option<String>,
     pub(super) runs_menu: Option<RunsMenu>,
-    /// Each runtime's models.
     pub(super) models: Vec<(Runtime, Vec<ModelInfo>)>,
-    /// The agent a reply goes to.
     reply_to: Option<String>,
-    /// The skill whose chip was just deleted, for undo to bring back.
+    /// For undo to bring back.
     dropped: Option<Picked>,
     /// Where the composer's top was last drawn, in window px, so the
     /// mention menu knows if it fits above.
@@ -338,7 +297,6 @@ impl Composer {
         }
     }
 
-    /// What you wrote, without the skill's chip.
     pub fn text(&self, cx: &App) -> String {
         let input = self.input.read(cx);
         body_of(&input.value(), &token_ranges(input.tokens()))
@@ -365,12 +323,10 @@ impl Composer {
         self.slash.is_some() && self.skills_from.is_some()
     }
 
-    /// The skill this message runs, by name.
     pub fn skill(&self) -> Option<&str> {
         self.skill.as_ref().map(|s| s.name.as_str())
     }
 
-    /// The skill picked, with who and what runs it, to keep with a draft.
     pub fn picked(&self) -> Option<Picked> {
         self.skill.as_ref().map(|skill| Picked {
             skill: skill.clone(),
@@ -380,13 +336,11 @@ impl Composer {
         })
     }
 
-    /// The project and version of the skills list the menu has.
     pub fn skills_from(&self) -> Option<(ProjectId, u64)> {
         self.skills_from
     }
 
-    /// The project's skills, version `rev`, from crewd's list; `None`
-    /// while unknown.
+    /// The project's skills, version `rev`; `None` while unknown.
     pub fn set_skills(
         &mut self,
         from: Option<(ProjectId, u64)>,
@@ -407,8 +361,6 @@ impl Composer {
         cx.notify();
     }
 
-    /// The skills you used lately, newest first, and each runtime's
-    /// models.
     pub fn set_skill_context(
         &mut self,
         recent: Vec<String>,
@@ -424,7 +376,6 @@ impl Composer {
         }
     }
 
-    /// Who runs the skill picked, if one is.
     fn runs_with(&self, cx: &App) -> Option<(&SkillEntry, RunsWith<'_>)> {
         let skill = self.skill.as_ref()?;
         let text = self.text(cx);
@@ -439,7 +390,6 @@ impl Composer {
         Some((skill, runs))
     }
 
-    /// Who you can mention, in which project, and the footer hint.
     pub fn set_context(
         &mut self,
         agents: Vec<MentionAgent>,
@@ -459,7 +409,6 @@ impl Composer {
         self.mode
     }
 
-    /// Switches between replying and writing a new thread's first message.
     pub fn set_mode(&mut self, mode: ComposerMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
@@ -470,7 +419,6 @@ impl Composer {
         }
     }
 
-    /// The branch a new worktree starts from.
     pub fn set_base(&mut self, base: String, cx: &mut Context<Self>) {
         if self.base != base {
             self.base = base;
@@ -478,7 +426,6 @@ impl Composer {
         }
     }
 
-    /// Adds `@name ` at the end of the text and puts the cursor after it.
     pub fn add_mention(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Typed at the end, so the skill's chip stays.
         self.input.update(cx, |input, cx| {
@@ -499,7 +446,6 @@ impl Composer {
         self.focus(window, cx);
     }
 
-    /// Whether the text field has focus.
     pub fn focused(&self, window: &Window, cx: &App) -> bool {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
@@ -508,8 +454,7 @@ impl Composer {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// Replaces the text, cursor at its end, as when you come back to a
-    /// draft. A skill picked is dropped.
+    /// A skill picked is dropped.
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| {
             input.set_value(text.to_string(), window, cx);
@@ -653,8 +598,7 @@ impl Composer {
         }
     }
 
-    /// Sends what you wrote and empties the field. With a skill, only
-    /// once an agent on its runtime can run it.
+    /// Sends what you wrote and empties the field. With a skill, only once an agent on its runtime can run it.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx).trim().to_string();
         if self.busy {
@@ -715,8 +659,6 @@ impl Composer {
             .unwrap_or_default()
     }
 
-    /// Takes the skill at `entry` for this message, dropping the `/` being
-    /// typed.
     pub(super) fn pick_skill(&mut self, entry: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(slash) = self.slash.take() else {
             return;
@@ -732,8 +674,7 @@ impl Composer {
         cx.notify();
     }
 
-    /// Puts `skill`'s chip in place of `range`, then a space, the cursor
-    /// after it. Whether it went in.
+    /// Returns whether it went in.
     fn insert_chip(
         &mut self,
         skill: &SkillEntry,
@@ -763,8 +704,7 @@ impl Composer {
         })
     }
 
-    /// Puts back a skill picked for a message that failed to send, its
-    /// chip at the start of the text.
+    /// Puts back a skill picked for a message that failed to send.
     pub fn restore_pick(&mut self, picked: Picked, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_skill();
         if !self.insert_chip(&picked.skill, 0..0, window, cx) {
@@ -814,7 +754,6 @@ impl Composer {
         }
     }
 
-    /// Keeps the highlighted skill in view.
     fn scroll_to_selected(&self) {
         let Some(slash) = &self.slash else {
             return;
@@ -834,7 +773,6 @@ impl Composer {
         }
     }
 
-    /// Replaces the `@` being typed with `@name `.
     pub(super) fn insert_mention(
         &mut self,
         name: &str,
@@ -1108,7 +1046,6 @@ impl Composer {
         cx.notify();
     }
 
-    /// Types `@` where the cursor is, opening the menu.
     fn start_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| {
             let text = input.value();
@@ -1123,8 +1060,7 @@ impl Composer {
         self.text_changed(cx);
     }
 
-    /// Types `/` where the cursor is, opening the skills menu. With a
-    /// skill already picked, it only puts the cursor in the text.
+    /// With a skill already picked, it only puts the cursor in the text.
     fn start_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.skill.is_some() {
             self.focus(window, cx);
@@ -1244,7 +1180,6 @@ impl Render for Composer {
                             .text_size(scale::text(15.)),
                     })
                     .child({
-                        // The skill sits inline, as a chip, before the text.
                         let runtime = chip_runtime.unwrap_or(Runtime::ClaudeCode);
                         Textarea::new(&self.input)
                             .appearance(false)
@@ -1269,7 +1204,6 @@ impl Render for Composer {
 }
 
 impl Composer {
-    /// The @ button.
     fn render_at(&self, cx: &mut Context<Self>) -> impl IntoElement {
         Button::new("composer-at")
             .ghost()
@@ -1282,7 +1216,6 @@ impl Composer {
             }))
     }
 
-    /// The @ and / buttons.
     fn render_at_slash(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.slash_menu_shown();
         div().flex().flex_none().child(self.render_at(cx)).child(
@@ -1310,8 +1243,7 @@ impl Composer {
             .pb(scale::row(8.))
             .child(self.render_at_slash(cx))
             .child(
-                // Same size and colour as @. Not disabled, which would
-                // fade it; it only says what is coming.
+                // Not disabled, which would fade it; it only says what is coming.
                 Button::new("composer-attach")
                     .ghost()
                     .small()
@@ -1587,7 +1519,6 @@ impl Composer {
     }
 }
 
-/// A shortcut after a button's label.
 fn keys(text: &'static str) -> impl IntoElement {
     div()
         .font_family(code_family())

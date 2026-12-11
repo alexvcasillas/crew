@@ -1,12 +1,8 @@
-//! A pull request's comment threads on GitHub, read with GraphQL.
-
 use crew_proto::{PrComment, PrThread, Side};
 use serde_json::Value;
 
-/// One page of review threads, a hundred at a time.
 pub(crate) const THREADS: &str = "query reviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line originalLine diffSide comments(first: 100) { nodes { id author { login } body createdAt url } } } } } } }";
 
-/// `owner` and `name` out of a pull request's address on GitHub.
 pub(crate) fn owner_name(url: &str) -> Option<(String, String)> {
     let rest = url.split("github.com/").nth(1)?;
     let mut parts = rest.split('/');
@@ -14,8 +10,6 @@ pub(crate) fn owner_name(url: &str) -> Option<(String, String)> {
     (!owner.is_empty() && !name.is_empty()).then(|| (owner.to_string(), name.to_string()))
 }
 
-/// The threads of one page, and the cursor of the next page if there is
-/// one.
 pub(crate) fn parse_page(page: &Value) -> (Vec<PrThread>, Option<String>) {
     let threads = &page["data"]["repository"]["pullRequest"]["reviewThreads"];
     let nodes = threads["nodes"].as_array().cloned().unwrap_or_default();

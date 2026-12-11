@@ -1,7 +1,3 @@
-//! End to end: the sidebar's Projects form (groups, pins, the filter and
-//! its menu, single-channel rows, duplicate names, the project menu and
-//! its dialogs), with a real crewd on a temp home.
-
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -41,7 +37,6 @@ fn add_channel(w: &World, project: ProjectId, name: &str) -> ChannelId {
     })
 }
 
-/// A thread in `channel`, which makes its project active.
 fn add_thread(w: &World, channel: ChannelId) {
     let _: crew_core::ids::ThreadId = w.ask(Request::CreateThread {
         channel,
@@ -81,7 +76,7 @@ fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, id: String) {
     wait_until(cx, "the menu", |cx| has(cx, window, "popup-menu"));
 }
 
-/// Clicks the `ix`th item of the open menu, separators counted.
+/// Separators count.
 fn menu_click(cx: &mut TestAppContext, window: AnyWindowHandle, ix: usize) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -142,7 +137,6 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
     assert!(rest < top(cx, window, project_row(api)));
     assert!(top(cx, window, project_row(w.project)) < rest);
 
-    // Pin to top: the project moves into Pinned, above Active.
     right_click(cx, window, project_row(api));
     assert!(shows_within(cx, window, "popup-menu", "Pin to top"));
     menu_click(cx, window, 1);
@@ -172,7 +166,6 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
     assert!(has(cx, window, project_row(w.project)));
     assert!(has(cx, window, project_row(api)), "pinned stays");
 
-    // Unpin with nothing active: both projects under Projects.
     right_click(cx, window, project_row(api));
     assert!(shows_within(cx, window, "popup-menu", "Unpin"));
     menu_click(cx, window, 1);
@@ -184,7 +177,6 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
     assert!(has(cx, window, project_row(w.project)));
     assert!(!has(cx, window, "sidebar-other"));
 
-    // Opening a channel shows it under its project, already in view.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_place(super::workspace::Place::Channel(api_general), window, cx)
@@ -195,7 +187,6 @@ fn projects_group_into_pinned_active_and_projects(cx: &mut TestAppContext) {
     wait_has(cx, window, project_row(api));
     assert!(is_selected(cx, window, project_row(api)));
 
-    // Pinned only still lists the open channel's project.
     click(cx, window, "sidebar-filter-options");
     click(cx, window, "sidebar-show-pinned");
     press(cx, window, "escape");
@@ -229,14 +220,12 @@ fn a_project_is_a_card_that_opens_its_overview(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("project-ago-{p}")));
     assert!(!has(cx, window, format!("channel-{}", w.channel)));
     assert!(!has(cx, window, format!("project-chevron-{p}")));
-    // New thread with nothing open starts one in the first channel.
     click(cx, window, "sidebar-new-thread");
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.nav.channel, Some(w.channel));
         assert!(ws.nav.drafting);
     });
 
-    // A second channel shows in its counts, not as a row.
     let bugs = add_channel(&w, p, "bugs");
     wait_until(cx, "two channels", |cx| {
         label_of(cx, window, format!("project-counts-{p}")).as_deref()
@@ -257,7 +246,6 @@ fn a_project_is_a_card_that_opens_its_overview(cx: &mut TestAppContext) {
         is_selected(cx, window, project_row(p)),
         "its channel is open"
     );
-    // It stays selected while a thread in it is open.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_place(super::workspace::Place::Thread(w.thread), window, cx)
@@ -348,14 +336,12 @@ fn the_filter_finds_projects_and_channels_and_keys_move_through_them(cx: &mut Te
     assert!(!is_selected(cx, window, project_row(supa)));
     press(cx, window, "up");
     assert!(is_selected(cx, window, project_row(supa)));
-    // ↵ on a project opens its overview, as a click on its row.
     press(cx, window, "enter");
     wait_has(cx, window, format!("overview-channel-{supa_general}"));
     assert_eq!(shown_channel(cx, &ws), None, "a project opens its overview");
     press(cx, window, "down enter");
     wait_until(cx, "#support", |cx| shown_channel(cx, &ws) == Some(support));
 
-    // esc empties the filter: the groups come back.
     press(cx, window, "escape");
     wait_has(cx, window, "sidebar-group-active".into());
     assert!(!has(cx, window, "sidebar-group-projects"));
@@ -379,7 +365,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     add_thread(&w, alpha_general);
     let (window, _ws) = open(cx, home.path());
     wait_has(cx, window, project_row(alpha));
-    // Recent activity first: alpha is newer.
     assert!(top(cx, window, project_row(alpha)) < top(cx, window, project_row(w.project)));
 
     click(cx, window, "sidebar-filter-options");
@@ -416,7 +401,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     assert!(!has(cx, window, project_row(w.project)));
     assert!(!has(cx, window, "sidebar-group-active"));
 
-    // esc closes the menu.
     press(cx, window, "escape");
     assert!(!has(cx, window, "sidebar-filter-menu"));
 
@@ -427,7 +411,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     wait_until(cx, "the prefs to be saved", |_| {
         SidebarPrefs::load(home.path()) == want
     });
-    // A new window starts with them.
     let (window2, ws2) = open(cx, home.path());
     wait_until(cx, "the second window", |cx| {
         ws2.read_with(cx, |ws, _| ws.state().project(alpha).is_some())
@@ -435,7 +418,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     assert_eq!(ws2.read_with(cx, |ws, _| ws.sidebar.prefs), want);
     assert!(!has(cx, window2, project_row(alpha)));
 
-    // Clicking outside closes it; the button opens and closes it.
     click(cx, window, "sidebar-filter-options");
     assert!(has(cx, window, "sidebar-filter-menu"));
     click(cx, window, "sidebar-filter-options");
@@ -443,7 +425,6 @@ fn the_filter_menu_choices_apply_and_are_kept(cx: &mut TestAppContext) {
     click(cx, window, "sidebar-filter-options");
     click(cx, window, "status-bar");
     assert!(!has(cx, window, "sidebar-filter-menu"));
-    // Window shortcuts still answer: ⌘K opens the palette.
     press(cx, window, "cmd-k");
     wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
 }
@@ -474,7 +455,6 @@ fn clashing_project_names_get_a_path_hint(cx: &mut TestAppContext) {
     assert!(!has(cx, window, format!("project-hint-{other}")));
 }
 
-/// Swaps the `open` launcher for one that records its arguments.
 fn record_opens(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Arc<Mutex<Vec<Vec<OsString>>>> {
     let opened = Arc::new(Mutex::new(Vec::new()));
     let seen = opened.clone();
@@ -533,13 +513,11 @@ fn the_project_menu_reveals_opens_copies_renames_and_removes(cx: &mut TestAppCon
         Some(root.to_string_lossy().into_owned())
     );
 
-    // Project overview.
     right_click(cx, window, project_row(w.project));
     menu_click(cx, window, 0);
     wait_until(cx, "the overview", |cx| has(cx, window, "overview-page"));
     assert_eq!(ws.read_with(cx, |ws, _| ws.page_project()), Some(w.project));
 
-    // New thread in #general.
     right_click(cx, window, project_row(w.project));
     menu_click(cx, window, 2);
     ws.read_with(cx, |ws, _| {
@@ -547,7 +525,6 @@ fn the_project_menu_reveals_opens_copies_renames_and_removes(cx: &mut TestAppCon
         assert!(ws.nav.drafting);
     });
 
-    // Setup files: the overview, at its setup files.
     right_click(cx, window, project_row(w.project));
     menu_click(cx, window, 8);
     wait_until(cx, "the setup files", |cx| {
@@ -555,7 +532,6 @@ fn the_project_menu_reveals_opens_copies_renames_and_removes(cx: &mut TestAppCon
     });
     assert!(ws.read_with(cx, |ws, _| ws.settings.is_none()));
 
-    // Rename.
     right_click(cx, window, project_row(w.project));
     menu_click(cx, window, 10);
     wait_until(cx, "the rename dialog", |cx| {
@@ -573,7 +549,6 @@ fn the_project_menu_reveals_opens_copies_renames_and_removes(cx: &mut TestAppCon
     });
     assert!(ws.read_with(cx, |ws, _| ws.dialog.is_none()));
 
-    // Remove asks first, then the project leaves.
     right_click(cx, window, project_row(w.project));
     menu_click(cx, window, 11);
     wait_until(cx, "the remove dialog", |cx| {
@@ -762,7 +737,6 @@ fn a_stale_peek_does_not_show_for_another_project(cx: &mut TestAppContext) {
     let other = add_project(&w, "other", &tmp.path().join("other"));
     let (window, ws) = open(cx, home.path());
     wait_has(cx, window, project_row(other));
-    // Both before any answer is taken in.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.hover(project_row(w.project), cx);

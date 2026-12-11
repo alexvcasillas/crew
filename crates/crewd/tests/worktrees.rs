@@ -31,8 +31,6 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A fake claude that writes `file.txt` in its working folder, then
-/// replays `edit_and_test.jsonl`.
 fn writing_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude-writes.sh");
     std::fs::write(
@@ -48,7 +46,6 @@ fn writing_script(dir: &Path) -> PathBuf {
     path
 }
 
-/// A fake claude that starts a session, then waits until it is stopped.
 fn session_then_sleep_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude-session-sleeps.sh");
     std::fs::write(
@@ -85,7 +82,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A repo on `main` with one commit holding `a.txt`.
 fn repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -102,7 +98,6 @@ struct Daemon {
     home: PathBuf,
 }
 
-/// `path` written relative to the current folder.
 fn relative_to_cwd(path: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap();
     let mut rel = PathBuf::new();
@@ -117,7 +112,6 @@ impl Daemon {
         Self::start_with(claude_bin, ServeOptions::default(), false).await
     }
 
-    /// Starts crewd with `opts`, given a relative crew home if `relative`.
     async fn start_with(claude_bin: PathBuf, opts: ServeOptions, relative: bool) -> Daemon {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("crew");
@@ -149,7 +143,6 @@ impl Daemon {
         Daemon { tmp, home }
     }
 
-    /// The project root, a git repo next to the crew home.
     fn root(&self) -> PathBuf {
         self.tmp.path().join("root")
     }
@@ -192,7 +185,6 @@ impl Client {
         self.response(id).await
     }
 
-    /// Reads until the response to request `id`, keeping other frames.
     async fn response(&mut self, id: u64) -> Result<serde_json::Value, String> {
         if let Some(pos) = self
             .pending
@@ -232,7 +224,6 @@ impl Client {
             .expect("connection closed")
     }
 
-    /// Reads notifications until `done` returns true, and returns them all.
     async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
         let mut seen = Vec::new();
         loop {
@@ -272,8 +263,6 @@ struct Setup {
     thread: ThreadId,
 }
 
-/// A repo at the daemon's root, a project on it, the Forge (writes) and
-/// Scout (read only) agents, and a subscribed thread titled "Fix login".
 async fn setup(d: &Daemon, c: &mut Client) -> Setup {
     repo(&d.root());
     let project: ProjectId = c
@@ -373,7 +362,6 @@ async fn first_writing_run_creates_worktree() {
         "crew/fix-login"
     );
 
-    // The agent wrote into the worktree, not the project root.
     assert!(wt_path.join("file.txt").is_file());
     assert!(!d.root().join("file.txt").exists());
     assert_eq!(
@@ -386,7 +374,6 @@ async fn first_writing_run_creates_worktree() {
         system_messages(&seen)
     );
 
-    // Setup output comes first in the run's events, in seq order.
     let working = seen
         .iter()
         .position(|m| {
@@ -430,7 +417,6 @@ async fn first_writing_run_creates_worktree() {
             .any(|(_, _, e)| matches!(e, Event::SessionStarted { .. }))
     );
 
-    // The list requests see what was made.
     let projects: Vec<StoredProject> = c.ok(Request::ListProjects).await;
     assert_eq!(projects.len(), 1);
     assert_eq!(
@@ -442,7 +428,6 @@ async fn first_writing_run_creates_worktree() {
     assert_eq!(channels.len(), 1);
     assert_eq!(channels[0].id, s.channel);
 
-    // A second run reuses the worktree without running setup again.
     post(&mut c, s.thread, "@Forge again").await;
     let seen = c.until_status(RunStatus::Done).await;
     assert!(!seen.iter().any(|m| matches!(
@@ -464,7 +449,6 @@ async fn readonly_agent_uses_project_root() {
     assert!(!d.home.join("worktrees").exists());
     assert!(thread_of(&mut c, &s).await.worktree.is_none());
 
-    // Once the thread has a worktree, read only agents run there too.
     std::fs::remove_file(d.root().join("file.txt")).unwrap();
     post(&mut c, s.thread, "@Forge build it").await;
     c.until_status(RunStatus::Done).await;
@@ -509,7 +493,6 @@ async fn setup_failure_fails_run_and_keeps_worktree() {
         "only the last 20 lines: {failure}"
     );
 
-    // The last setup event says how it ended.
     let last_setup = seen
         .iter()
         .filter_map(|m| match m {
@@ -530,7 +513,6 @@ async fn setup_failure_fails_run_and_keeps_worktree() {
         }
     );
 
-    // The worktree stays, not ready, and claude never ran in it.
     let wt_path = d.home.join("worktrees/demo/fix-login");
     assert!(wt_path.is_dir());
     assert!(!wt_path.join("file.txt").exists());
@@ -546,7 +528,6 @@ async fn failed_setup_runs_again_next_time() {
     let s = setup(&d, &mut c).await;
     std::fs::write(d.root().join(".env"), "KEY=1\n").unwrap();
     std::fs::write(d.root().join(".env.dev"), "DEV=1\n").unwrap();
-    // Fails the first time, works after that.
     let marker = scripts.path().join("tried");
     c.call(Request::UpdateProject {
         project: s.project,
@@ -562,7 +543,6 @@ async fn failed_setup_runs_again_next_time() {
     post(&mut c, s.thread, "@Forge fix it").await;
     c.until_status(RunStatus::Failed).await;
     let wt_path = d.home.join("worktrees/demo/fix-login");
-    // The retry copies what is missing and keeps what is there.
     std::fs::remove_file(wt_path.join(".env")).unwrap();
     std::fs::write(wt_path.join(".env.dev"), "EDITED=1\n").unwrap();
 
@@ -573,7 +553,6 @@ async fn failed_setup_runs_again_next_time() {
         m,
         ServerMsg::Event { event: Event::ToolResult { output, .. }, .. } if output == "second try"
     )));
-    // Same worktree, missing files copied again, and now ready.
     let wt = thread_of(&mut c, &s).await.worktree.unwrap();
     assert_eq!(wt.path, std::fs::canonicalize(&wt_path).unwrap());
     assert!(wt.ready);
@@ -584,7 +563,6 @@ async fn failed_setup_runs_again_next_time() {
     );
     assert!(wt_path.join("file.txt").is_file());
 
-    // Ready: no setup on later runs.
     post(&mut c, s.thread, "@Forge once more").await;
     let seen = c.until_status(RunStatus::Done).await;
     assert!(!seen.iter().any(is_setup_call));
@@ -626,7 +604,6 @@ async fn copied_files_stay_out_of_commits() {
     let committed = git(&wt_path, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(committed, "file.txt");
     assert!(wt_path.join(".env.local").is_file());
-    // The user's repo is left alone.
     assert_eq!(std::fs::read(&root_exclude).ok(), exclude_before);
 }
 
@@ -669,7 +646,6 @@ async fn stop_during_setup_kills_it() {
     assert!(!wt_path.join("file.txt").exists());
     assert!(!thread_of(&mut c, &s).await.worktree.unwrap().ready);
 
-    // The stopped setup runs again on the next writing run.
     c.call(Request::UpdateProject {
         project: s.project,
         setup_command: Some("echo quick".into()),
@@ -691,7 +667,6 @@ async fn diff_then_commit() {
     let mut c = d.client().await;
     let s = setup(&d, &mut c).await;
 
-    // No worktree yet: an empty diff.
     let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;
     assert_eq!(diff, Diff::default());
 
@@ -715,13 +690,11 @@ async fn diff_then_commit() {
     assert_eq!(git(&wt_path, &["rev-parse", "HEAD"]), sha);
     assert_eq!(git(&wt_path, &["log", "-1", "--format=%s"]), "Add file");
     assert!(wt_path.is_dir(), "the worktree stays after a commit");
-    // The project root is untouched.
     assert!(!d.root().join("file.txt").exists());
 
     let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;
     assert_eq!(diff, Diff::default());
 
-    // New work shows up again.
     std::fs::write(wt_path.join("a.txt"), "one\ntwo\n").unwrap();
     let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;
     assert_eq!(diff.files.len(), 1);
@@ -774,7 +747,6 @@ async fn discard_removes_worktree() {
     let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;
     assert_eq!(diff, Diff::default());
 
-    // The next writing run starts over with a fresh worktree.
     post(&mut c, s.thread, "@Forge again").await;
     c.until_status(RunStatus::Done).await;
     assert!(wt_path.join("file.txt").is_file());
@@ -820,7 +792,6 @@ async fn commit_refused_while_running() {
             .unwrap_err();
         assert_eq!(err, "Stop Forge first.");
     }
-    // Discard was refused, so the worktree and its branch stay.
     assert!(d.home.join("worktrees/demo/fix-login").is_dir());
     git(
         &d.root(),
@@ -859,7 +830,6 @@ async fn discard_keeps_a_branch_with_commits() {
     let wt_path = d.home.join("worktrees/demo/fix-login");
     assert!(!wt_path.exists());
     assert!(thread_of(&mut c, &s).await.worktree.is_none());
-    // The committed work is still on its branch.
     assert_eq!(
         git(&d.root(), &["branch", "--list", "crew/fix-login"]),
         "crew/fix-login"
@@ -1103,8 +1073,6 @@ async fn discard_can_delete_a_branch_with_commits() {
     );
 }
 
-/// A fake claude that edits `a.txt` ("one" becomes "ONE" plus "two"),
-/// writes `file.txt`, then replays `edit_and_test.jsonl`.
 fn editing_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude-edits.sh");
     std::fs::write(
@@ -1128,7 +1096,6 @@ fn summary(o: &ChannelOverview, thread: ThreadId) -> &ThreadSummary {
     o.threads.iter().find(|t| t.thread == thread).unwrap()
 }
 
-/// An app connection: subscribed to everything, snapshot read.
 async fn app_client(d: &Daemon) -> Client {
     let mut app = d.client().await;
     app.call(Request::SubscribeAll).await.unwrap();
@@ -1136,7 +1103,6 @@ async fn app_client(d: &Daemon) -> Client {
     app
 }
 
-/// The first `ThreadChanged` for `thread` where it is (or isn't) archived.
 async fn archive_change(app: &mut Client, thread: ThreadId, archived: bool) -> StoredThread {
     let seen = app
         .until(|m| {
@@ -1184,7 +1150,6 @@ async fn archiving_keeps_the_worktree_and_a_live_run() {
     let archived = archive_change(&mut app, s.thread, true).await;
     assert!(archived.worktree.is_some());
     assert!(thread_of(&mut c, &s).await.archived_at.is_some());
-    // The run goes on and the worktree stays.
     let working: Vec<crew_core::store::StoredRun> = c
         .ok(Request::ListRuns {
             status: Some(RunStatus::Working),
@@ -1251,7 +1216,6 @@ async fn channel_settings_check_the_name() {
     let channels: Vec<StoredChannel> = c.ok(Request::ListChannels { project: s.project }).await;
     assert!(channels.iter().any(|ch| ch.name == "general"));
 
-    // Keeping its own name is fine.
     c.call(update("general", "")).await.unwrap();
     c.call(update(" #bugs-2 ", "  Things that broke.  "))
         .await
@@ -1349,7 +1313,6 @@ async fn channel_overview_sums_up_each_thread() {
         (2, 3, 1)
     );
 
-    // Committed work still counts against the base.
     let _: String = c
         .ok(Request::Commit {
             thread: s.thread,
@@ -1370,7 +1333,6 @@ async fn channel_overview_sums_up_each_thread() {
     assert_eq!((fix.files, fix.added, fix.removed), (0, 0, 0));
     assert_eq!(o.threads.len(), 3);
 
-    // Discarding leaves no worktree at all.
     c.call(Request::Discard {
         thread: s.thread,
         repos: None,
@@ -1457,7 +1419,6 @@ async fn channel_settings_keep_an_old_name_and_cap_the_description() {
         (ch.name.as_str(), ch.description.as_str()),
         ("Old Name", "Still here")
     );
-    // A new name still has to follow the rules.
     let err = c
         .call(Request::UpdateChannel {
             channel: old,
@@ -1492,7 +1453,6 @@ async fn a_slow_count_comes_later_and_archived_threads_skip_git() {
     post(&mut c, s.thread, "@Forge fix it").await;
     c.until_status(RunStatus::Done).await;
 
-    // Archived: no git, no waiting, nothing to count.
     c.call(Request::ArchiveThread {
         thread: s.thread,
         archived: true,
@@ -1587,7 +1547,6 @@ async fn a_live_edit_refreshes_the_counts() {
     let fix = summary(&o, s.thread);
     assert_eq!(fix.worktree, WorktreeState::Uncommitted { files: 3 });
     assert_eq!(fix.files, 3);
-    // The app was told the channel's counts changed.
     app.until(
         |m| matches!(m, ServerMsg::ChannelOverviewStale { channel } if *channel == s.channel),
     )
@@ -1603,7 +1562,6 @@ async fn a_live_edit_refreshes_the_counts() {
     c.until_status(RunStatus::Stopped).await;
 }
 
-/// A fake claude that writes `file.txt` and reports no edit.
 fn quiet_writing_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude-writes-quietly.sh");
     std::fs::write(

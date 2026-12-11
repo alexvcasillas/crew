@@ -13,12 +13,9 @@ use crate::theme::scale::{self, ui_px, weight};
 use crate::ui::common::switch;
 use crate::ui::workspace::Workspace;
 
-/// How wide the page gets.
 pub const PAGE_WIDTH: f32 = 720.;
-/// The model select.
 const MODEL_WIDTH: f32 = 220.;
 
-/// The model select's items, in its order.
 pub const MODELS: [(TitleModel, &str); 3] = [
     (TitleModel::Haiku, "Haiku"),
     (TitleModel::Sonnet, "Sonnet"),
@@ -27,7 +24,6 @@ pub const MODELS: [(TitleModel, &str); 3] = [
 
 pub const CODEX_FALLBACK: &str = "When Claude isn't signed in, Crew uses Codex's cheapest model.";
 
-/// What the title run costs, on the model picked.
 pub fn cost_hint(model: TitleModel) -> String {
     let on = match model {
         TitleModel::Haiku => "Haiku",
@@ -39,7 +35,6 @@ pub fn cost_hint(model: TitleModel) -> String {
 
 pub type ModelSelect = SelectState<Vec<SharedString>>;
 
-/// The page's controls, made when it first opens.
 pub struct GeneralPage {
     pub model: Entity<ModelSelect>,
     _events: Subscription,
@@ -74,8 +69,6 @@ pub(crate) fn board_row(row: impl Styled + IntoElement) -> impl IntoElement {
 }
 
 impl Workspace {
-    /// Makes the model select the first time, else shows crewd's model in
-    /// it.
     pub(super) fn general_page_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.state().titles().model;
         let shown = self
@@ -119,8 +112,7 @@ impl Workspace {
         }
     }
 
-    /// Saves how new threads get their titles. It shows at once; crewd's
-    /// refusal puts it back.
+    /// It shows at once; crewd's refusal puts it back.
     pub(crate) fn set_titles(
         &mut self,
         titles: TitleSettings,

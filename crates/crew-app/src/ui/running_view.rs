@@ -1,8 +1,3 @@
-//! Running now: every agent in every project, in place of the body, with
-//! stop controls. Groups are Needs you, Working, In terminal, Queued and
-//! Finished in the last hour. Its nav also opens the History of ended
-//! runs and counts today's runs per runtime.
-
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -45,17 +40,13 @@ const RUNTIME_COL: f32 = 150.;
 const STATUS_COL: f32 = 110.;
 const ACTIONS_COL: f32 = 190.;
 const ROW_MIN_HEIGHT: f32 = 56.;
-/// Ended runs per History page.
 pub const HISTORY_PAGE: u32 = 50;
-/// How often today's runs are asked for while Running now is open.
 const USAGE_EVERY: Duration = Duration::from_secs(60);
-/// The status bar's words on Running now.
 pub const STOP_HINT: &str = "Stop ends the agent process and keeps every file change for review.";
 pub const PLAN_NOTE: &str =
     "Plan limits stay with each provider. Crew only counts runs and tokens. Cost is at API prices.";
 const NO_RUNS_TODAY: &str = "No runs yet today.";
 
-/// Esc leaves Running now.
 pub fn bindings() -> Vec<KeyBinding> {
     vec![KeyBinding::new(
         "escape",
@@ -64,40 +55,30 @@ pub fn bindings() -> Vec<KeyBinding> {
     )]
 }
 
-/// Which list Running now shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
-    /// Every group.
     All,
-    /// Only the Needs you group.
     NeedsYou,
-    /// Ended runs, newest first.
     History,
 }
 
-/// What Running now shows.
 pub(super) struct RunningView {
-    /// Only this project's rows, if set.
     pub(super) project: Option<ProjectId>,
     pub(super) section: Section,
-    /// The project filter's menu is open.
     pub(super) filter_open: bool,
     /// Where the press that last closed the menu went down, so the same
     /// press ending on the filter button doesn't open it again.
     filter_closed_at: Option<Point<Pixels>>,
     pub(super) focus: FocusHandle,
-    /// Today's runs per runtime, as crewd last said. `None` until it
-    /// answers.
+    /// `None` until crewd answers.
     usage: Option<Vec<RuntimeUsage>>,
     usage_task: Option<Task<()>>,
-    /// Asks for today's runs every [`USAGE_EVERY`].
     usage_timer: Option<Task<()>>,
     /// History's ended runs, newest first, and whether older ones may
     /// exist.
     history: Vec<StoredRun>,
     history_more: bool,
     history_loaded: bool,
-    /// Why the last History load failed, if it did.
     history_error: Option<String>,
     history_task: Option<Task<()>>,
 }
@@ -193,7 +174,6 @@ pub fn usage_line(runs: u32, total_ms: i64) -> String {
     format!("{runs} {word} · {}", usage_time(total_ms))
 }
 
-/// The runtime's name and the key its rows use.
 fn runtime_name(runtime: &Runtime) -> (&'static str, &'static str) {
     match runtime {
         Runtime::ClaudeCode => ("Claude Code", "claude"),
@@ -279,7 +259,6 @@ pub fn summary_line(working: usize, projects: usize, waiting: usize) -> String {
     }
 }
 
-/// Which group a row is in, and what its actions act on.
 #[derive(Clone, Copy)]
 enum RowKind {
     Ask {
@@ -295,7 +274,6 @@ enum RowKind {
     Working(RunId),
     Queued(RunId),
     Finished(RunId),
-    /// A row of History.
     History(RunId),
 }
 
@@ -307,7 +285,6 @@ struct Row {
     project: String,
     channel: String,
     title: String,
-    /// What the agent is doing now.
     now: String,
     now_mono: bool,
     /// The ask's command would run outside Claude Code's sandbox.
@@ -320,14 +297,11 @@ struct Row {
     rolling_from: Option<String>,
     state_token: &'static str,
     state_mono: bool,
-    /// Your answer to the row's approval was sent.
     deciding: bool,
-    /// The agent to ask to continue, for a stopped or interrupted run.
     resume: Option<String>,
 }
 
 impl Workspace {
-    /// Shows Running now in place of the body.
     pub(super) fn show_running(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_review(cx);
         self.flush_agent_save(cx);
@@ -350,8 +324,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks crewd for today's runs per runtime. "Today" starts at local
-    /// midnight. A failed ask keeps what was known.
+    /// "Today" starts at local midnight. A failed ask keeps what was known.
     pub(super) fn refresh_usage(&mut self, cx: &mut Context<Self>) {
         if self.running.is_none() || !self.connected() {
             return;
@@ -381,8 +354,6 @@ impl Workspace {
         }
     }
 
-    /// Asks for today's runs every [`USAGE_EVERY`] while Running now is
-    /// open.
     fn watch_usage(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.running.as_mut() else {
             return;
@@ -455,7 +426,6 @@ impl Workspace {
         }
     }
 
-    /// Loads History's first page again while it is shown.
     pub(super) fn refresh_history(&mut self, cx: &mut Context<Self>) {
         if self
             .running
@@ -475,7 +445,6 @@ impl Workspace {
         }
     }
 
-    /// Pauses new runs, or lets them start again.
     fn toggle_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let limits = *self.state().limits();
         self.set_limits(
@@ -488,8 +457,6 @@ impl Workspace {
         );
     }
 
-    /// Asks `agent` in `thread` to continue where it stopped, then opens
-    /// the thread.
     fn resume(
         &mut self,
         thread: ThreadId,
@@ -509,7 +476,6 @@ impl Workspace {
         self.open_from_running(thread, window, cx);
     }
 
-    /// Goes back to what was open before.
     pub(super) fn close_running(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.take().is_none() {
             return;
@@ -524,7 +490,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Leaves Running now for `thread`.
     fn open_from_running(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.running = None;
         self.open_thread(thread, window, cx);
@@ -545,29 +510,24 @@ impl Workspace {
         }
     }
 
-    /// Working runs that don't wait on you, and pending approvals.
     /// Working runs, even those waiting on you, and pending asks.
     pub(super) fn run_counts(&self) -> (usize, usize) {
         let state = self.state();
         (state.working_runs().len(), state.needs_you().len())
     }
 
-    /// Whether the app is connected to crewd now.
     pub(super) fn connected(&self) -> bool {
         self.state().connection() == Some(&crate::model::ConnectionState::Connected)
     }
 
-    /// Whether any run is queued or working.
     pub(super) fn anything_live(&self) -> bool {
         !self.state().running().is_empty()
     }
 
-    /// Whether a Stop all button works now, and its text colour.
     pub(super) fn stop_all_look(&self) -> (bool, &'static str) {
         stop_all_look(self.anything_live(), self.stopping_all)
     }
 
-    /// The title bar's content on Running now.
     pub(super) fn render_running_title(
         &self,
         cx: &mut Context<Self>,
@@ -628,7 +588,6 @@ impl Workspace {
         Some((left, right))
     }
 
-    /// Running now beside the sidebar.
     pub(super) fn render_running(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.running else {
             return div().into_any_element();
@@ -662,12 +621,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The project the filter shows, while that project still exists.
     fn running_project(&self, view: &RunningView) -> Option<ProjectId> {
         view.project.filter(|p| self.state().project(*p).is_some())
     }
 
-    /// The tabs, today's runs and the project filter, under the title.
     fn render_running_bar(&self, view: &RunningView, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
         let all = state.running_now(None, now_ms());
@@ -766,7 +723,6 @@ impl Workspace {
             )
     }
 
-    /// All projects, then each project, the one shown checked.
     fn render_project_menu(
         &self,
         project: Option<ProjectId>,
@@ -932,7 +888,6 @@ impl Workspace {
         main.into_any_element()
     }
 
-    /// Ended runs, newest first, with Show older while more may exist.
     fn render_history(&self, view: &RunningView, cx: &mut Context<Self>) -> AnyElement {
         let now = now_ms();
         let shown_project = self.running_project(view);
@@ -1020,7 +975,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The rows of each group: needs you, working, queued, finished.
     fn running_rows(&self, groups: &RunningNow<'_>, now: i64) -> [Vec<Row>; 4] {
         let asks = groups.needs_you.iter().map(|a| self.ask_row(a)).collect();
         let runs = |runs: &[&StoredRun], kind: fn(RunId) -> RowKind| {
@@ -1162,7 +1116,6 @@ impl Workspace {
                 }
             }
         }
-        // Steps name paths and commands.
         row.now_mono = step_shown;
         row
     }
@@ -1187,7 +1140,6 @@ pub fn queued_line(busy_in_thread: Option<&str>) -> String {
     }
 }
 
-/// How a finished run ended, as the line under its task.
 fn ended_word(status: &RunStatus) -> &'static str {
     match status {
         RunStatus::Done => "Done",
@@ -1302,7 +1254,6 @@ fn render_row(row: Row, cx: &mut Context<Workspace>) -> impl IntoElement {
         .border_b_1()
         .border_color(color("border-100"))
         .when(ask, |row| row.bg(color("warning-subtle")))
-        // A History row opens its thread.
         .when(history, |row| {
             row.cursor_pointer()
                 .hover(|row| row.bg(color("surface-100")))
@@ -1420,7 +1371,6 @@ fn render_row(row: Row, cx: &mut Context<Workspace>) -> impl IntoElement {
         .test_support()
 }
 
-/// A live terminal session: project and folder, title, "live" and Open.
 fn render_terminal_row(
     session: &TerminalSession,
     project: String,
@@ -1525,8 +1475,6 @@ fn render_terminal_row(
         .test_support()
 }
 
-/// Allow once / Deny or Approve / Decline, Open, Watch, Stop and Resume,
-/// by group.
 fn render_actions(row: &Row, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
     let thread = row.thread;
     let resume = |prefix: &str, run: RunId, cx: &mut Context<Workspace>| {
@@ -1536,7 +1484,6 @@ fn render_actions(row: &Row, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
                 .small()
                 .label("Resume")
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    // A History row opens the thread on its own click.
                     cx.stop_propagation();
                     this.resume(thread, agent.clone(), window, cx);
                 }))
@@ -1617,12 +1564,10 @@ fn render_actions(row: &Row, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
             .into_iter()
             .chain([open(format!("running-open-{run}"), "Open", cx)])
             .collect(),
-        // The row itself opens the thread.
         RowKind::History(run) => resume("history", run, cx).into_iter().collect(),
     }
 }
 
-/// The nav's footer: today's runs per runtime, then the plan note.
 fn render_usage(usage: Option<&[RuntimeUsage]>) -> impl IntoElement {
     let items: Vec<AnyElement> = usage
         .unwrap_or_default()
@@ -1682,7 +1627,6 @@ fn render_usage(usage: Option<&[RuntimeUsage]>) -> impl IntoElement {
         .test_support()
 }
 
-/// A row of the project filter's menu, checked when it is the one shown.
 fn filter_item(id: String, label: SharedString, on: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))

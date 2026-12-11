@@ -1,6 +1,3 @@
-//! End to end: the ⌘K palette, with a real crewd on a temp home and a
-//! fake claude, the window connected over the socket.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -21,7 +18,6 @@ use super::workspace::Workspace;
 use crate::recents::Recents;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
-/// The palette's rows, as (label, description), top to bottom.
 fn rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(String, String)> {
     (0..60usize)
         .map_while(|i| {
@@ -43,13 +39,11 @@ fn shows_in_palette(cx: &mut TestAppContext, window: AnyWindowHandle, label: &st
     shows_within(cx, window, "palette", label)
 }
 
-/// Opens the palette with ⌘K and draws it, so its field has focus.
 fn open_palette(cx: &mut TestAppContext, window: AnyWindowHandle) {
     press(cx, window, "cmd-k");
     wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
 }
 
-/// Types `text`, waits out the debounce and then for `label` to show.
 fn search(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str, label: &str) {
     type_text(cx, window, text);
     cx.executor()
@@ -114,7 +108,6 @@ fn cmd_k_opens_with_recent_and_actions(cx: &mut TestAppContext) {
     }
     assert!(!shows_within(cx, window, "palette-footer", "⌘C copy path"));
 
-    // ↑ from the first row wraps to the last, ↓ back.
     let selected = |cx: &mut TestAppContext| {
         ws.read_with(cx, |ws, cx| ws.palette().unwrap().read(cx).selected())
     };
@@ -124,7 +117,6 @@ fn cmd_k_opens_with_recent_and_actions(cx: &mut TestAppContext) {
     press(cx, window, "down");
     assert_eq!(selected(cx), 0);
 
-    // Kept in the prefs file for next time.
     wait_until(cx, "the recents on disk", |_| {
         let saved = Recents::load(home.path());
         saved.threads.first() == Some(&w.thread)
@@ -177,7 +169,6 @@ fn typing_finds_a_thread_and_enter_opens_it(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "palette"));
     assert!(!palette_open(cx, &ws));
 
-    // Channels and agents show as you type, before crewd answers.
     open_palette(cx, window);
     type_text(cx, window, "gen");
     assert!(shows_in_palette(cx, window, "Channels · 1"));
@@ -288,7 +279,6 @@ fn tab_toggles_all_projects(cx: &mut TestAppContext) {
     );
 }
 
-/// A claude that edits README.md and adds a file, then ends.
 fn editing_claude(dir: &Path) -> std::path::PathBuf {
     fake_claude(
         dir,
@@ -333,7 +323,6 @@ fn a_changed_worktree_file_says_so_and_opens_its_review(cx: &mut TestAppContext)
 
     open_palette(cx, window);
     search(cx, window, "readme", "Files in worktrees · 2");
-    // Nothing is open, so all projects are searched and named.
     let changed = row_index(
         cx,
         window,
@@ -342,7 +331,6 @@ fn a_changed_worktree_file_says_so_and_opens_its_review(cx: &mut TestAppContext)
     );
     let main = row_index(cx, window, "README.md", "demo · main");
 
-    // ⌘C on the changed row copies the worktree file's path.
     for _ in 0..changed {
         press(cx, window, "down");
     }
@@ -363,7 +351,6 @@ fn a_changed_worktree_file_says_so_and_opens_its_review(cx: &mut TestAppContext)
         Some(w.thread)
     );
 
-    // The unchanged copy in the project opens in the editor.
     open_palette(cx, window);
     search(cx, window, "readme", "Files in worktrees · 2");
     for _ in 0..main {
@@ -456,7 +443,6 @@ fn a_long_section_shows_five_then_all(cx: &mut TestAppContext) {
         .filter(|(_, sub)| sub == "demo")
         .count();
     assert_eq!(channels, 6);
-    // The channels show whole, with no Show all of their own.
     assert!(
         !rows(cx, window)
             .iter()
@@ -464,7 +450,6 @@ fn a_long_section_shows_five_then_all(cx: &mut TestAppContext) {
             .any(|(l, _)| l.starts_with("Show all"))
     );
 
-    // The click left the keys working in the field.
     let focused = cx
         .update_window(window, |_, window, cx| {
             ws.read(cx)
@@ -519,7 +504,6 @@ fn a_typing_burst_sends_one_search(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_failed_search_says_so_until_the_next_query(cx: &mut TestAppContext) {
-    // No crewd: every search fails.
     let home = short_home();
     let (window, ws) = open(cx, home.path());
     open_palette(cx, window);
@@ -565,8 +549,6 @@ fn stop_all_shows_while_a_run_is_live(cx: &mut TestAppContext) {
     assert!(!rows(cx, window).iter().any(|(l, _)| l == "Stop all agents"));
 }
 
-/// Projects named `names`, each with `#general`, rooted under `dir`, added
-/// through the world's client. Returns their ids and #general ids.
 fn more_projects(
     w: &super::thread_tests::World,
     dir: &Path,
@@ -632,7 +614,6 @@ fn typing_finds_projects_first_and_enter_opens_one(cx: &mut TestAppContext) {
         assert_eq!(ws.recents.project, Some(pick));
     });
 
-    // Recent lists it next time.
     open_palette(cx, window);
     assert!(
         rows(cx, window).contains(&("supapick".into(), path("supapick"))),
@@ -665,7 +646,6 @@ fn channels_match_with_their_project_name(cx: &mut TestAppContext) {
     press(cx, window, "enter");
     assert_eq!(ws.read_with(cx, |ws, _| ws.nav.channel), Some(added[0].1));
 
-    // Now in supapick: its own channels only, until tab.
     open_palette(cx, window);
     type_text(cx, window, "supa gen");
     assert!(shows_in_palette(cx, window, "Channels · 1"));
@@ -742,12 +722,10 @@ fn name_hits_come_before_files(cx: &mut TestAppContext) {
     assert!(found.iter().any(|(l, _)| l == "Show all 7"));
 }
 
-/// The keys chip on row `row`, if it has its own.
 fn keys_of(cx: &mut TestAppContext, window: AnyWindowHandle, row: usize) -> Option<String> {
     label_of(cx, window, ("palette-keys", row))
 }
 
-/// The section titles, top to bottom.
 fn section_titles(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     (0..60usize)
         .filter_map(|pos| label_of(cx, window, format!("palette-section-{pos}")))
@@ -790,7 +768,6 @@ fn typing_lists_commands_then_settings(cx: &mut TestAppContext) {
     assert_eq!(keys_of(cx, window, 1).as_deref(), Some("⌘−"));
     assert_eq!(keys_of(cx, window, 2).as_deref(), Some("⌘0"));
 
-    // Places come first.
     press(cx, window, "cmd-a backspace");
     search(cx, window, "gen", "Settings · 9");
     assert_eq!(
@@ -968,7 +945,6 @@ fn context_commands_hide_without_context(cx: &mut TestAppContext) {
     super::dialog_tests::select_card(cx, window, &ws, &w, w.thread);
     open_palette(cx, window);
     search(cx, window, "rename", "Rename thread");
-    // Nothing waits on you, so nothing to approve.
     press(cx, window, "cmd-a backspace");
     search(cx, window, "approve", "New thread in #general: “approve”");
     assert!(!shows_in_palette(cx, window, "Approve the newest request"));
@@ -1015,7 +991,6 @@ fn settings_cap_and_show_all(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
-    // Six agents and General › Thread titles, which picks a model too.
     let names = ["Atlas", "Bolt", "Cog", "Dune", "Echo", "Flint"];
     let w = world(home.path(), &tmp.path().join("repo"), &names);
     let (window, ws) = open(cx, home.path());
@@ -1040,7 +1015,6 @@ fn settings_cap_and_show_all(cx: &mut TestAppContext) {
     );
 }
 
-/// Moves to the row `label` and presses ↵.
 fn pick(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str, sub: &str) {
     let at = row_index(cx, window, label, sub);
     for _ in 0..at {

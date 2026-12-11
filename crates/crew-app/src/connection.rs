@@ -1,5 +1,3 @@
-//! Where crewd lives, whether it answers, and starting it.
-
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
@@ -12,12 +10,9 @@ use tokio::net::UnixStream;
 
 pub use crate::model::ConnectionState;
 
-/// The socket's file name inside the Crew home.
 const SOCKET_NAME: &str = "crewd.sock";
-/// How long a probe waits for crewd to answer `Hello`.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Where the app finds crewd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionConfig {
     pub crew_home: PathBuf,
@@ -41,14 +36,12 @@ impl ConnectionConfig {
         self.crew_home.join(SOCKET_NAME)
     }
 
-    /// Where a crewd the app starts writes its output.
     pub fn log(&self) -> PathBuf {
         self.crew_home.join("crewd.log")
     }
 }
 
-/// Connects to crewd and says `Hello`. Blocks for up to a few seconds, so
-/// run it off the UI thread.
+/// Blocks for up to a few seconds: run it off the UI thread.
 pub fn probe(conn: &ConnectionConfig) -> ConnectionState {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -85,8 +78,7 @@ pub(crate) fn their_version(refusal: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// Connects and says `Hello`. Returns the connection with crewd's answer,
-/// or `None` if it hung up first.
+/// `None` if crewd hung up before answering.
 pub(crate) async fn hello(socket: &Path) -> io::Result<Option<(UnixStream, Result<(), String>)>> {
     let mut stream = UnixStream::connect(socket).await?;
     let hello = ClientMsg::Request {
@@ -107,22 +99,18 @@ pub(crate) async fn hello(socket: &Path) -> io::Result<Option<(UnixStream, Resul
     }
 }
 
-/// Why crewd couldn't be started.
 #[derive(Debug)]
 pub enum StartError {
-    /// No crewd binary next to the app's own.
     NotFound,
     Io(io::Error),
 }
 
-/// The crewd binary shipped next to the app's executable `exe`.
 pub fn crewd_beside(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join("crewd"))
 }
 
-/// Starts the crewd next to the app as a detached process on `conn`'s
-/// home, its output going to `crewd.log` there. Doesn't wait for it to
-/// listen: probe for that.
+/// Detached, on `conn`'s home, logging to `crewd.log` there. Doesn't wait for it
+/// to listen: probe for that.
 pub fn start_crewd(conn: &ConnectionConfig) -> Result<(), StartError> {
     let exe = std::env::current_exe().map_err(StartError::Io)?;
     let bin = crewd_beside(&exe)
@@ -154,8 +142,7 @@ pub fn start_crewd(conn: &ConnectionConfig) -> Result<(), StartError> {
     Ok(())
 }
 
-/// Asks the crewd answering on `conn`'s socket to stop (SIGTERM) and waits
-/// up to `wait` for it to stop answering. Returns whether it stopped.
+/// Sends SIGTERM and waits up to `wait` for crewd to stop answering.
 #[cfg(target_os = "macos")]
 pub fn stop_crewd(conn: &ConnectionConfig, wait: Duration) -> bool {
     use nix::sys::signal::{Signal, kill};
@@ -182,7 +169,6 @@ pub fn stop_crewd(conn: &ConnectionConfig, wait: Duration) -> bool {
     false
 }
 
-/// The pid of whatever answers on `conn`'s socket, if anything does.
 #[cfg(target_os = "macos")]
 pub fn crewd_pid(conn: &ConnectionConfig) -> Option<u32> {
     use nix::sys::socket::{getsockopt, sockopt::LocalPeerPid};
@@ -206,7 +192,6 @@ pub fn children_of(pid: u32) -> usize {
     }
 }
 
-/// The number of pids `pgrep` printed, one a line.
 #[cfg(target_os = "macos")]
 fn count_pids(printed: &str) -> usize {
     printed

@@ -1,5 +1,3 @@
-//! Rename thread: a new title. The branch keeps its name.
-
 use crew_core::ids::ThreadId;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
@@ -10,7 +8,6 @@ use crate::theme::color;
 use crate::theme::scale::{code_family, ui_px};
 
 impl Workspace {
-    /// Asks for a new title for `thread`.
     pub(crate) fn open_rename_dialog(
         &mut self,
         thread: ThreadId,

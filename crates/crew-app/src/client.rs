@@ -1,18 +1,6 @@
-//! The connection to crewd: requests, and what crewd tells the app.
-//!
-//! All socket IO runs on one thread of its own with a small tokio runtime,
-//! never on the UI thread. What crewd sends reaches the UI as
-//! [`ClientEvent`]s through an unbounded channel.
-//!
-//! The client keeps two connections to crewd:
-//! - the stream, which subscribes to everything (`SubscribeAll`), to
-//!   each watched thread (`Subscribe`) and to each watched terminal
-//!   session (`SubscribeTerminal`), and
-//! - the control connection, which carries requests, answered by id.
-//!
-//! Requests get their own connection because crewd closes a stream that
-//! falls behind (`Resync`). Only the stream is reopened then, so requests
-//! still waiting for an answer, such as a commit, keep waiting.
+//! Requests get their own connection because crewd closes a stream that falls behind
+//! (`Resync`); only the stream is reopened then, so pending requests keep waiting.
+//! All socket IO runs off the UI thread.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -32,42 +20,31 @@ use tokio::task::JoinHandle;
 use crate::connection::{self, ConnectionConfig, PROBE_TIMEOUT};
 use crate::model::{ConnectionState, State};
 
-/// First pause before connecting again. It doubles up to [`MAX_BACKOFF`].
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 
-/// A request made while nothing listens on crewd's socket.
 pub const NOT_RUNNING: &str = "Crew's service isn't running. Start it, then try again.";
-/// A request made while crewd refuses this app's protocol version.
 pub const OUT_OF_DATE: &str = "Crew's service is out of date. Restart it, then try again.";
-/// A request made between losing crewd and connecting again.
 pub const RECONNECTING: &str = "Crew is reconnecting to its service. Try again in a moment.";
-/// A request whose connection closed before it was answered.
 pub const LOST: &str = "Crew lost its connection to its service. Try again.";
 
-/// What the client tells the UI.
 #[derive(Debug, Clone, PartialEq)]
 // A snapshot is the one big message, and it comes once per connection.
 #[allow(clippy::large_enum_variant)]
 pub enum ClientEvent {
-    /// Both connections are up. A `Snapshot` follows.
     Connected,
-    /// A connection dropped or crewd misbehaved. The client is connecting
-    /// again.
     Reconnecting(String),
-    /// Nothing listens on crewd's socket: it is missing or refuses
-    /// connections. The client keeps trying.
     NotRunning(io::ErrorKind),
-    /// crewd refused this app's protocol version. The client keeps trying,
-    /// for when crewd is restarted.
-    VersionMismatch { theirs: u32 },
+    /// crewd refused this app's protocol version.
+    VersionMismatch {
+        theirs: u32,
+    },
     /// A notice from the stream. After the stream is reopened, a fresh
     /// `Snapshot` and the watched threads' backlogs come again.
     Msg(ServerMsg),
 }
 
 impl ClientEvent {
-    /// Applies the event to the model.
     pub fn apply_to(self, state: &mut State) {
         match self {
             ClientEvent::Connected => state.set_connection(ConnectionState::Connected),
@@ -83,7 +60,6 @@ impl ClientEvent {
         }
     }
 
-    /// What a request made while this is the state gets.
     fn refusal(&self) -> &'static str {
         match self {
             ClientEvent::NotRunning(_) => NOT_RUNNING,
@@ -102,7 +78,6 @@ enum Command {
     Reconnect,
 }
 
-/// What the stream subscribes to, besides everything.
 #[derive(Default)]
 struct Watched {
     threads: Vec<ThreadId>,
@@ -110,8 +85,6 @@ struct Watched {
 }
 
 impl Watched {
-    /// Notes a watch command. Returns the request to send on an open
-    /// stream, if any. Other commands change nothing.
     fn take(&mut self, command: Command) -> Option<Request> {
         match command {
             Command::Watch(thread) => (!self.threads.contains(&thread)).then(|| {
@@ -135,7 +108,6 @@ impl Watched {
         }
     }
 
-    /// Everything a new stream subscribes to, in order.
     fn requests(&self) -> impl Iterator<Item = Request> + '_ {
         let threads = self
             .threads
@@ -153,17 +125,13 @@ impl Watched {
     }
 }
 
-/// Talks to the client thread. Cheap to clone; the thread stops once
-/// every handle, or the event receiver, is dropped.
+/// The client thread stops once every handle, or the event receiver, is dropped.
 #[derive(Clone)]
 pub struct ClientHandle {
     commands: mpsc::UnboundedSender<Command>,
 }
 
 impl ClientHandle {
-    /// Sends `req` on the control connection. Resolves to crewd's answer,
-    /// or an error to show if crewd isn't connected or the control
-    /// connection drops first.
     pub fn request(
         &self,
         req: Request,
@@ -178,37 +146,30 @@ impl ClientHandle {
         }
     }
 
-    /// Subscribes to `thread`, now and after every reconnect. crewd sends
-    /// its backlog, then its live events.
+    /// Resubscribes after every reconnect.
     pub fn watch_thread(&self, thread: ThreadId) {
         let _ = self.commands.send(Command::Watch(thread));
     }
 
-    /// Stops resubscribing to `thread`. crewd can't unsubscribe, so its
-    /// events keep coming on this connection; the model drops them.
+    /// crewd can't unsubscribe; its events keep coming and the model drops them.
     pub fn unwatch_thread(&self, thread: ThreadId) {
         let _ = self.commands.send(Command::Unwatch(thread));
     }
 
-    /// Subscribes to a terminal session, now, after every reconnect and
-    /// after crewd resets it. crewd sends its last items, then new ones.
+    /// Resubscribes after every reconnect and after crewd resets the session.
     pub fn watch_terminal(&self, session: String) {
         let _ = self.commands.send(Command::WatchTerminal(session));
     }
 
-    /// Unsubscribes from a terminal session.
     pub fn unwatch_terminal(&self, session: String) {
         let _ = self.commands.send(Command::UnwatchTerminal(session));
     }
 
-    /// Connects now instead of waiting out the backoff, as after starting
-    /// crewd.
     pub fn reconnect_now(&self) {
         let _ = self.commands.send(Command::Reconnect);
     }
 }
 
-/// Starts the client thread for crewd on `conn`.
 pub fn spawn(conn: ConnectionConfig) -> (ClientHandle, UnboundedReceiver<ClientEvent>) {
     let (commands, command_rx) = mpsc::unbounded_channel();
     let (events, event_rx) = unbounded();
@@ -231,16 +192,14 @@ pub fn spawn(conn: ConnectionConfig) -> (ClientHandle, UnboundedReceiver<ClientE
     (ClientHandle { commands }, event_rx)
 }
 
-/// The connection status last told to the UI. The same kind of failure
-/// is told once.
+/// The same kind of failure is told once.
 struct Status<'a> {
     events: &'a UnboundedSender<ClientEvent>,
     last: Option<ClientEvent>,
 }
 
 impl Status<'_> {
-    /// Tells the UI `status` unless it is a repeat. False once nobody
-    /// listens.
+    /// False once nobody listens.
     fn report(&mut self, status: ClientEvent) -> bool {
         let repeat = self
             .last
@@ -258,8 +217,6 @@ impl Status<'_> {
     }
 }
 
-/// Connects, serves the connections until the control one drops, waits
-/// and connects again, until every handle or the event receiver is gone.
 async fn run(
     socket: PathBuf,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -297,7 +254,6 @@ async fn run(
     }
 }
 
-/// Why a connection couldn't be opened.
 enum Refused {
     Version(u32),
     NotRunning(io::ErrorKind),
@@ -314,7 +270,6 @@ impl Refused {
     }
 }
 
-/// Connects and says `Hello`.
 async fn open(socket: &Path) -> Result<UnixStream, Refused> {
     match tokio::time::timeout(PROBE_TIMEOUT, connection::hello(socket)).await {
         Ok(Ok(Some((stream, Ok(()))))) => Ok(stream),
@@ -337,17 +292,12 @@ async fn open(socket: &Path) -> Result<UnixStream, Refused> {
 }
 
 enum Ended {
-    /// Every handle or the event receiver is gone.
     Shutdown,
-    /// Connected, then the control connection dropped, or the stream
-    /// couldn't be reopened.
     Lost(String),
-    /// Couldn't connect.
     Refused(Refused),
 }
 
-/// Which connection a frame came from. Each stream gets a new number, so
-/// frames from a stream already replaced are told apart.
+/// Each stream gets a new number, so frames from a replaced stream are told apart.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Control,
@@ -356,7 +306,6 @@ enum Side {
 
 type Frame = (Side, io::Result<Option<ServerMsg>>);
 
-/// Aborts a reader task when dropped, closing its half.
 struct Reader(JoinHandle<()>);
 
 impl Drop for Reader {
@@ -365,20 +314,16 @@ impl Drop for Reader {
     }
 }
 
-/// The stream: its write half and its reader.
 struct Stream {
     side: Side,
     wr: OwnedWriteHalf,
     _reader: Reader,
-    /// Terminal sessions asked for and not answered yet, by request id.
     terminal_asks: HashMap<u64, String>,
-    /// Watched terminal sessions crewd refused, as when it has not found
-    /// them yet after starting. Asked for again once crewd lists them.
+    /// Watched sessions crewd refused (not found yet after a start); asked again once crewd lists them.
     refused: HashSet<String>,
 }
 
 impl Stream {
-    /// Sends `req`, noting which terminal session it subscribes to.
     async fn send(&mut self, next_id: &mut u64, req: Request) -> io::Result<()> {
         if let Request::SubscribeTerminal { session } = &req {
             self.terminal_asks.insert(*next_id, session.clone());
@@ -387,8 +332,6 @@ impl Stream {
     }
 }
 
-/// Opens a stream and subscribes to everything, each watched thread and
-/// each watched terminal session.
 async fn open_stream(
     socket: &Path,
     number: u64,
@@ -415,11 +358,8 @@ async fn open_stream(
     Ok(stream)
 }
 
-/// Opens the control connection and a stream, then forwards notices and
-/// answers requests until the control connection drops. A stream that
-/// drops or falls behind (`Resync`) is reopened right away, or after
-/// [`MIN_BACKOFF`] if it was reopened less than [`MAX_BACKOFF`] ago.
-/// Requests in flight keep waiting for their answers.
+/// A stream that drops or falls behind (`Resync`) is reopened right away, or after
+/// [`MIN_BACKOFF`] if reopened less than [`MAX_BACKOFF`] ago.
 async fn session(
     socket: &Path,
     commands: &mut mpsc::UnboundedReceiver<Command>,
@@ -486,7 +426,6 @@ async fn session(
                         return Ended::Lost("crewd closed the connection.".into());
                     }
                     (Side::Control, Err(e)) => return Ended::Lost(e.to_string()),
-                    // From a stream already replaced.
                     (side, _) if side != stream.side => None,
                     (_, Ok(Some(ServerMsg::Response { id, result }))) => {
                         let session = stream.terminal_asks.remove(&id);
@@ -522,7 +461,6 @@ async fn session(
                         if !status.send(ClientEvent::Msg(reset)) {
                             return Ended::Shutdown;
                         }
-                        // Its new backlog follows the reset.
                         let req = Request::SubscribeTerminal { session };
                         let _ = stream.send(&mut next_id, req).await;
                         None
@@ -560,7 +498,6 @@ async fn send(wr: &mut OwnedWriteHalf, next_id: &mut u64, req: Request) -> io::R
     write_frame(wr, &ClientMsg::Request { id, req }).await
 }
 
-/// Reads frames into `tx` until the connection ends, sending that end too.
 async fn read_into(mut rd: OwnedReadHalf, side: Side, tx: mpsc::UnboundedSender<Frame>) {
     loop {
         let frame = read_frame(&mut rd).await;
@@ -577,9 +514,7 @@ enum Pause {
     Shutdown,
 }
 
-/// Waits `time` before connecting again. Requests made meanwhile fail
-/// right away with `refusal`; watches are remembered for the next
-/// connection.
+/// Requests made meanwhile fail right away with `refusal`; watches are kept.
 async fn pause(
     time: Duration,
     refusal: &'static str,

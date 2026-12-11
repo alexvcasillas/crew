@@ -1,6 +1,3 @@
-//! Both sidebars' footer: Settings, Running now with its count, Agents
-//! and the palette's shortcut.
-
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -10,14 +7,10 @@ use super::super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The footer's Running now.
 const PULSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg>"#;
-/// The footer's Agents.
 const PEOPLE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="6" r="2.5"/><path d="M1.5 14c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4"/><path d="M11 4a2 2 0 1 1 0 4M12.5 10.5c1.3.5 2 1.6 2 3.5" stroke-linecap="round"/></svg>"#;
 
 impl Workspace {
-    /// Settings, Running now with its count, Agents and the palette's
-    /// shortcut.
     pub(super) fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.state().working_runs().len();
         let open = self.running.is_some();
@@ -109,7 +102,6 @@ impl Workspace {
     }
 }
 
-/// A 28 px icon button of the footer.
 /// The Settings one is the same cog the title bar uses.
 fn footer_button(id: &'static str, icon: Icon, label: &'static str) -> Stateful<Div> {
     div()

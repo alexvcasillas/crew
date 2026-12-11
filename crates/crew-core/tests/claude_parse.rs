@@ -340,7 +340,6 @@ fn a_permission_denied_line_and_its_refused_result_make_one_denial() {
             ),
         ]
     );
-    // Each denial comes just before its tool result.
     let events = stream("auto_blocked_system.jsonl");
     let at = |want: &dyn Fn(&Event) -> bool| events.iter().position(want).unwrap();
     let denial = at(&|e| matches!(e, Event::PermissionDenied { tool, .. } if tool == "Bash"));

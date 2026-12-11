@@ -1,7 +1,3 @@
-//! End to end: the empty channel, the new thread composer and the thread
-//! and channel dialogs, with a real crewd on a temp home and fake claude
-//! scripts.
-
 use std::path::Path;
 
 use crew_core::agent::PermissionMode;
@@ -67,7 +63,6 @@ fn wait_dialog_closed(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Ent
     });
 }
 
-/// Replaces the text of the focused field.
 fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
     press(cx, window, "cmd-a backspace");
     type_text(cx, window, text);
@@ -160,7 +155,6 @@ fn cmd_n_opens_the_composer_and_previews_the_branch(cx: &mut TestAppContext) {
         Some("With Forge")
     );
 
-    // esc cancels and drops what you wrote.
     press(cx, window, "escape");
     wait_until(cx, "the composer to close", |cx| {
         !has(cx, window, "new-thread-composer")
@@ -176,7 +170,6 @@ fn cmd_n_opens_the_composer_and_previews_the_branch(cx: &mut TestAppContext) {
     assert!(menu.origin.y > composer.origin.y, "{menu:?} {composer:?}");
     press(cx, window, "escape backspace");
 
-    // ↵ starts the thread and opens it.
     type_text(cx, window, "Write the changelog");
     press(cx, window, "enter");
     let mut created = None;
@@ -248,7 +241,6 @@ fn archive_moves_the_card_and_unarchive_brings_it_back(cx: &mut TestAppContext) 
     })
     .unwrap();
     click(cx, window, format!("thread-more-{}", w.thread));
-    // Rename, then Unarchive: no branch to copy, no worktree to discard.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.within("popup-menu").click(1usize, cx);
@@ -264,8 +256,6 @@ fn archive_moves_the_card_and_unarchive_brings_it_back(cx: &mut TestAppContext) 
     });
 }
 
-/// A project on a real repo with Forge, who can edit, and a claude that
-/// runs `script`.
 fn editing_world(home: &Path, tmp: &Path, script: &str) -> (Daemon, World, AgentId) {
     let root = tmp.join("repo");
     repo_with_readme(&root);
@@ -322,7 +312,6 @@ fn discard_with_delete_branch_removes_the_worktree_and_branch(cx: &mut TestAppCo
     assert!(path.exists());
     select_card(cx, window, &ws, &w, w.thread);
 
-    // The archive dialog says the files stay.
     wait_label(
         cx,
         window,
@@ -345,8 +334,6 @@ fn discard_with_delete_branch_removes_the_worktree_and_branch(cx: &mut TestAppCo
     })
     .unwrap();
     click(cx, window, format!("thread-more-{}", w.thread));
-    // Rename, Copy branch name, Open worktree in terminal, Archive, a
-    // separator, Discard worktree.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.within("popup-menu").click(5usize, cx);
@@ -441,7 +428,6 @@ fn channel_settings_saves_a_description_and_rejects_bad_names(cx: &mut TestAppCo
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, w.channel);
 
-    // No description yet: the link opens settings with it to fill in.
     click(cx, window, "channel-add-description");
     wait_until(cx, "the dialog", |cx| {
         has(cx, window, "channel-settings-heading")

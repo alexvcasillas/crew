@@ -1,7 +1,3 @@
-//! The projects part of the sidebar: how projects are grouped and
-//! ordered, the hint that tells same-named projects apart, a project's
-//! row and its menu.
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path};
@@ -24,28 +20,24 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 /// A project with activity this recent counts as active.
 pub(crate) const ACTIVE_WITHIN_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// What grouping needs to know about a project.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProjectInfo {
     pub(crate) id: ProjectId,
     pub(crate) name: String,
     pub(crate) pinned: bool,
-    /// A run works or waits for a slot, or something needs you.
     pub(crate) live: bool,
-    /// When something last happened in one of its threads, in Unix ms.
+    /// Unix ms.
     pub(crate) activity: Option<i64>,
     /// When it was added, for ordering projects without activity.
     pub(crate) created_at: i64,
 }
 
 impl ProjectInfo {
-    /// Live, or a thread did something in the last 7 days.
     pub(crate) fn is_active(&self, now: i64) -> bool {
         self.live || self.activity.is_some_and(|at| now - at <= ACTIVE_WITHIN_MS)
     }
 }
 
-/// The sidebar's project groups, each in the chosen order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Groups {
     pub(crate) pinned: Vec<ProjectId>,
@@ -53,10 +45,7 @@ pub(crate) struct Groups {
     pub(crate) other: Vec<ProjectId>,
 }
 
-/// Puts each project in Pinned, Active (live, or thread activity in
-/// the last 7 days) or the rest, ordered by `sort`, and keeps only what
-/// `show` asks for, except `keep` (the open channel's project), which
-/// always stays so the selection shows.
+/// `keep` (the open channel's project) always stays so the selection shows.
 pub(crate) fn group_projects(
     mut projects: Vec<ProjectInfo>,
     show: ShowProjects,
@@ -100,15 +89,10 @@ pub(crate) fn sort_projects(projects: &mut [ProjectInfo], sort: SortProjects) {
     }
 }
 
-/// Whole paths up to this many characters show whole.
 const HINT_SHORT: usize = 24;
 
-/// For projects whose names clash (ignoring case), the end of the folder
-/// each one sits in that tells them apart, with `~` for `home` and other
-/// paths as they are: "~/code/a", "…/e2e3/shop". Short paths show whole;
-/// longer ones keep only the shortest end that differs, "…/" marking the
-/// cut. Projects in the same
-/// folder use their own path. Names that don't clash get no hint.
+/// The shortest end of the folder that tells name-clashing projects (ignoring case) apart: "~/code/a", "…/e2e3/shop".
+/// `~` stands for `home`; "…/" marks a cut; projects in one folder use their own path.
 pub(crate) fn duplicate_hints(
     projects: &[(ProjectId, &str, &Path)],
     home: Option<&Path>,
@@ -136,7 +120,6 @@ pub(crate) fn duplicate_hints(
         let shortest = (1..=longest)
             .find(|k| distinct(&hint_texts(&parts, *k)))
             .unwrap_or(longest);
-        // Short whole paths show whole, as the board's "~/code/a".
         let whole = hint_texts(&parts, longest)
             .iter()
             .all(|t| t.chars().count() <= HINT_SHORT);
@@ -177,8 +160,6 @@ fn distinct(texts: &[String]) -> bool {
     seen.len() == texts.len()
 }
 
-/// `root`'s folder names, with the home folder as one `~`, and whether
-/// the path starts at `/`.
 fn path_parts(root: &Path, home: Option<&Path>) -> (Vec<OsString>, bool) {
     if let Some(rest) = home.and_then(|h| root.strip_prefix(h).ok()) {
         let mut parts = vec![OsString::from("~")];
@@ -197,18 +178,14 @@ fn names(path: &Path) -> Vec<OsString> {
         .collect()
 }
 
-/// How a project row is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ProjectLook {
     pub(crate) project: ProjectId,
-    /// The filter result it is, if the filter is on.
     pub(crate) hit: Option<usize>,
 }
 
 impl Workspace {
-    /// "Scheduled" above Pinned: a green count of jobs that found
-    /// something you haven't read, or an amber one of jobs waiting on
-    /// you, which wins. It opens the Scheduled page.
+    /// Green count of jobs that found something unread, or amber count of jobs waiting on you, which wins.
     pub(super) fn render_scheduled_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (found, waiting) = self.scheduled_counts();
         let jobs = |n: usize| if n == 1 { "job" } else { "jobs" };
@@ -275,8 +252,6 @@ impl Workspace {
         )
     }
 
-    /// The project the open page, channel, thread or terminal session
-    /// belongs to.
     pub(super) fn open_project(&self) -> Option<ProjectId> {
         let state = self.state();
         if self.page.is_some() {
@@ -291,9 +266,6 @@ impl Workspace {
             .map(|c| c.project)
     }
 
-    /// A project's card, built like a thread row: its badge, folder and
-    /// what is live; its name; its branch, counts and runtimes. It opens
-    /// the project's overview.
     pub(super) fn render_project(
         &self,
         look: ProjectLook,
@@ -316,7 +288,6 @@ impl Workspace {
         let selected = self.open_project() == Some(id)
             || look.hit.is_some_and(|hit| hit == self.sidebar.selected);
         let live = live_words(card.needs_you, card.working);
-        // Messages you haven't seen, the open channel's left out.
         let unread: usize = state
             .channels(id)
             .into_iter()
@@ -521,7 +492,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Pins the project to the top of the sidebar, or unpins it.
     pub(super) fn pin_project(
         &mut self,
         project: ProjectId,
@@ -532,7 +502,6 @@ impl Workspace {
         self.request(Request::PinProject { project, pinned }, window, cx);
     }
 
-    /// Starts a new thread in the project's first channel.
     pub(super) fn new_thread_in_project(
         &mut self,
         project: ProjectId,
@@ -547,8 +516,6 @@ impl Workspace {
         self.new_thread(window, cx);
     }
 
-    /// Runs `open` with `args` off the UI thread, showing `failed` if it
-    /// doesn't work.
     pub(crate) fn run_open(
         &mut self,
         args: Vec<OsString>,
@@ -594,7 +561,6 @@ impl Workspace {
         self.run_open(args, failed, window, cx);
     }
 
-    /// The project's overview, at its setup files.
     fn open_setup_files(
         &mut self,
         project: ProjectId,
@@ -605,7 +571,6 @@ impl Workspace {
     }
 }
 
-/// A menu row with its shortcut on the right, labelled for tests.
 fn menu_row(label: String, keys: Option<&'static str>, danger: bool) -> PopupMenuItem {
     PopupMenuItem::element(move |_, _| {
         div()
@@ -628,7 +593,6 @@ fn menu_row(label: String, keys: Option<&'static str>, danger: bool) -> PopupMen
     })
 }
 
-/// The project's right-click menu, as the board has it.
 fn project_menu(
     menu: PopupMenu,
     this: WeakEntity<Workspace>,
@@ -734,7 +698,6 @@ pub(crate) fn card_counts(channels: usize, threads: usize, terminals: usize) -> 
     text
 }
 
-/// A status icon and its count, in its colour.
 fn live_count(svg: &'static [u8], token: &str, n: usize) -> impl IntoElement {
     div()
         .flex()
@@ -803,7 +766,6 @@ mod tests {
         assert_eq!(only_pinned.pinned, vec![pinned.id]);
         assert!(only_pinned.active.is_empty() && only_pinned.other.is_empty());
 
-        // The open channel's project stays, in its own group.
         let kept = group(ShowProjects::Pinned, SortProjects::Name, Some(old.id));
         assert_eq!(kept.other, vec![old.id]);
         assert!(kept.active.is_empty());
@@ -825,7 +787,6 @@ mod tests {
         );
         assert_eq!(groups.active, vec![busy.id]);
         assert_eq!(groups.other, vec![quiet.id]);
-        // Live always counts.
         let live = info("live", false, true, None);
         let groups = group_projects(
             vec![live.clone()],
@@ -890,7 +851,6 @@ mod tests {
             ),
             [Some("~".into()), Some("/opt/code".into())]
         );
-        // Two projects in one folder show their own paths.
         assert_eq!(
             hints(
                 &[("demo", "/Users/me/code/a"), ("demo", "/Users/me/code/b")],
@@ -908,7 +868,6 @@ mod tests {
             .map(|e| format!("{long}/{e}/shop/demo"))
             .collect();
         let list: Vec<(&str, &str)> = roots.iter().map(|r| ("demo", r.as_str())).collect();
-        // Outside home the path stays as it is: no tilde.
         assert_eq!(
             hints(&list, Some("/Users/me")),
             [
@@ -927,7 +886,6 @@ mod tests {
             ),
             [Some("…/a".into()), Some("…/b".into())]
         );
-        // Short enough to show whole.
         assert_eq!(
             hints(
                 &[

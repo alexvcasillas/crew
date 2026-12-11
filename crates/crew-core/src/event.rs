@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Rough category of a tool call, used to render it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
@@ -13,7 +12,6 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    /// Maps a Claude Code tool name to a kind.
     pub fn from_tool_name(name: &str) -> ToolKind {
         match name {
             "Read" => ToolKind::Read,
@@ -26,10 +24,8 @@ impl ToolKind {
     }
 }
 
-/// A tool's name as people read it. An MCP tool, named
-/// `mcp__<server>__<tool>`, reads as `<server> · <tool>` with spaces for
-/// underscores. A plugin's server, `plugin_<plugin>_<server>`, reads as
-/// just `<server>`. Crew's own tools and every other name stay as they are.
+/// `mcp__<server>__<tool>` reads as `<server> · <tool>` (underscores to spaces); a plugin's
+/// `plugin_<plugin>_<server>` reads as `<server>`. Other names stay as they are.
 pub fn tool_label(name: &str) -> String {
     let Some(rest) = name.strip_prefix("mcp__") else {
         return name.to_string();
@@ -57,7 +53,6 @@ pub fn tool_label(name: &str) -> String {
     }
 }
 
-/// One thing an agent did or said during a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -66,8 +61,7 @@ pub enum Event {
         model: String,
         cwd: String,
     },
-    /// The skills Claude Code says it has, from its init line. Only sent
-    /// when the line lists them.
+    /// Only sent when the init line lists them.
     SkillsListed {
         skills: Vec<String>,
     },
@@ -107,15 +101,13 @@ pub enum Event {
     Error {
         message: String,
     },
-    /// How full the agent's context is. `context_window` is the model's
-    /// size when the runtime said so.
+    /// `context_window` is the model's size when the runtime said so.
     Usage {
         context_tokens: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
     },
-    /// What the run spent so far. A later one for the same run replaces
-    /// the one before.
+    /// A later one for the same run replaces the one before.
     Spend {
         spend: Spend,
     },
@@ -139,7 +131,6 @@ pub struct Spend {
 }
 
 impl Spend {
-    /// Every input token, cached or not.
     pub fn input_total(&self) -> u64 {
         self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
     }
@@ -161,9 +152,8 @@ impl Spend {
 }
 
 impl Event {
-    /// Whether this is a `TurnEnd` for no turn at all: no turns and no
-    /// summary. A resumed Claude session prints one for something left
-    /// over from before, ahead of the result for its prompt.
+    /// A `TurnEnd` with no turns and no summary. A resumed Claude session prints one ahead of the result
+    /// for its prompt.
     pub fn is_empty_turn_end(&self) -> bool {
         matches!(self, Event::TurnEnd { num_turns: 0, summary, .. } if summary.trim().is_empty())
     }
@@ -198,7 +188,6 @@ pub fn humanize_reason(raw: &str) -> String {
     }
 }
 
-/// Lifecycle state of a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {

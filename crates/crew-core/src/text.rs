@@ -1,5 +1,3 @@
-//! Making text from agents and CLIs safe to show on one line.
-
 /// Characters that can hide or reorder what you read: control
 /// characters, bidi marks, line and paragraph separators, zero-width
 /// characters and the byte order mark.
@@ -17,13 +15,10 @@ pub fn is_hidden(c: char) -> bool {
         )
 }
 
-/// `text` without its [hidden](is_hidden) characters.
 pub fn strip_hidden(text: &str) -> String {
     text.chars().filter(|c| !is_hidden(*c)).collect()
 }
 
-/// One line safe to draw: tabs and carriage returns become spaces and
-/// other [hidden](is_hidden) characters go.
 pub fn clean_line(text: &str) -> String {
     text.chars()
         .filter_map(|c| match c {

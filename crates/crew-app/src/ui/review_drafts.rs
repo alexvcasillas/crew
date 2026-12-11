@@ -1,7 +1,3 @@
-//! Your review of someone else's pull request: drafts on its lines and
-//! replies to GitHub's threads, each approved before it goes, and the
-//! "Your review" column that sends them to GitHub as one review.
-
 use std::cell::Cell;
 
 use crew_core::ids::{DraftId, ThreadId};
@@ -21,28 +17,22 @@ use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 
 thread_local! {
-    /// Set while AI control's window tools click or type: what they do
-    /// then is not a person's.
+    /// Set while AI control's window tools click or type.
     pub(crate) static DRIVEN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// What the window says when AI control tries to approve.
 const ONLY_YOU_APPROVE: &str = "Only you can approve, in Crew.";
 
-/// What Settings says when AI control tries to let AI approve.
 const ONLY_YOU_LET_AI: &str = "Only you can let AI approve, in Crew.";
 
-/// What the Reviews switch says.
 pub(super) const AI_APPROVAL: &str = "Let AI approve review drafts";
 
-/// The verdicts, in the order the column shows them.
 const VERDICTS: [(ReviewVerdict, &str); 3] = [
     (ReviewVerdict::Comment, "Comment"),
     (ReviewVerdict::Approve, "Approve"),
     (ReviewVerdict::RequestChanges, "Request changes"),
 ];
 
-/// A draft card's header: who wrote it, where, and where it stands.
 pub(super) fn draft_header(draft: &ReviewDraft, threads: &[crew_proto::PrThread]) -> String {
     let who = draft.agent.clone().unwrap_or_else(|| "You".to_string());
     let at = match &draft.reply_to {
@@ -68,7 +58,6 @@ pub(super) fn draft_header(draft: &ReviewDraft, threads: &[crew_proto::PrThread]
 }
 
 impl Workspace {
-    /// The summary box's text.
     #[cfg(test)]
     pub(super) fn review_summary_text(&self, cx: &App) -> String {
         self.review
@@ -77,9 +66,7 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Shows the summary crewd holds when it changed there, as when an
-    /// agent wrote one or a send cleared it. What you typed and haven't
-    /// saved stays.
+    /// Shows the summary when it changed in crewd; what you typed and haven't saved stays.
     pub(super) fn sync_review_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
             return;
@@ -105,7 +92,6 @@ impl Workspace {
         }
     }
 
-    /// Opens the editor under new line `line` of `path`.
     pub(super) fn start_draft(
         &mut self,
         path: String,
@@ -126,7 +112,6 @@ impl Workspace {
         );
     }
 
-    /// Opens the editor under GitHub thread `t`, to reply.
     pub(super) fn start_reply(&mut self, t: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.review.as_ref().and_then(|r| r.threads.get(t)).cloned() else {
             return;
@@ -144,7 +129,6 @@ impl Workspace {
         );
     }
 
-    /// Opens the editor in place of draft `d`, with its text.
     fn edit_draft(&mut self, d: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.review.as_ref() else {
             return;
@@ -152,7 +136,6 @@ impl Workspace {
         let Some(draft) = review.drafts.get(d).cloned() else {
             return;
         };
-        // Where the folder's diff shows it.
         let path = format!("{}{}", review.prefix, draft.path);
         self.open_draft_editor(
             DraftSpot {
@@ -187,13 +170,11 @@ impl Workspace {
                 .default_value(text)
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        // Typing goes after what is there.
         window.dispatch_action(Box::new(MoveToEnd), cx);
         review.draft_input = input;
         self.rebuild_review_rows(cx);
     }
 
-    /// Closes the editor without saving.
     fn cancel_draft(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.review.as_mut() {
             review.spot = None;
@@ -201,7 +182,6 @@ impl Workspace {
         self.rebuild_review_rows(cx);
     }
 
-    /// Saves what the editor holds: a new draft, a reply, or a change.
     fn save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.review.as_ref() else {
             return;
@@ -242,9 +222,7 @@ impl Workspace {
         self.send_draft_request(req, cx);
     }
 
-    /// Approves the draft as shown, `seen` being when it last changed, or
-    /// takes that back. AI control's clicks may not, unless you let AI
-    /// approve.
+    /// AI control's clicks may not approve unless you let AI approve.
     fn approve_draft(&mut self, id: DraftId, approve: bool, seen: i64, cx: &mut Context<Self>) {
         let req = Request::ApproveDraft {
             draft: id,
@@ -261,7 +239,6 @@ impl Workspace {
         self.send_draft_request(Request::DropDraft { draft: id }, cx);
     }
 
-    /// Whether to refuse an approval because AI control clicked it.
     fn refuse_ai_approval(&mut self, cx: &mut Context<Self>) -> bool {
         if !DRIVEN.with(Cell::get) || self.state().ai_approval {
             return false;
@@ -273,8 +250,6 @@ impl Workspace {
         true
     }
 
-    /// Sends a change to the review to crewd; what it refuses shows in
-    /// the column.
     fn send_draft_request(&mut self, req: Request, cx: &mut Context<Self>) {
         let answer = self.client.request(req);
         cx.spawn(async move |this, cx| {
@@ -290,7 +265,6 @@ impl Workspace {
         .detach();
     }
 
-    /// The summary as typed now.
     fn summary_text(&self, cx: &App) -> String {
         self.review
             .as_ref()
@@ -310,8 +284,6 @@ impl Workspace {
         );
     }
 
-    /// Saves the summary as typed and approves it with the verdict, or
-    /// takes that approval back.
     fn approve_summary(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         let state = self.state();
         let verdict = state.verdict_draft(thread).cloned().unwrap_or_default();
@@ -359,7 +331,6 @@ impl Workspace {
         (approved, drafts.len() - approved)
     }
 
-    /// Whether `thread`'s pull request is yours, as far as GitHub said.
     fn own_pr(&self, thread: ThreadId) -> bool {
         let Some(review) = self.state().thread_review(thread) else {
             return false;
@@ -371,7 +342,6 @@ impl Workspace {
             .is_some_and(|d| !d.viewer.is_empty() && d.viewer == review.author)
     }
 
-    /// A draft's card under its line: who, the text, and what you can do.
     pub(super) fn render_draft_row(
         &self,
         ix: usize,
@@ -470,7 +440,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The editor of a new or changed draft.
     pub(super) fn render_draft_editor(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(review) = &self.review else {
             return div().into_any_element();
@@ -538,7 +507,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The review screen's right column for someone else's pull request.
     pub(super) fn render_your_review(
         &self,
         thread: ThreadId,
@@ -684,7 +652,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The Reviews row of Settings › General.
     pub(super) fn render_review_fields(&self, cx: &mut Context<Self>) -> AnyElement {
         let jump = self.jump(cx);
         let on = self.state().ai_approval;

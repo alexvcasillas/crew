@@ -1,9 +1,5 @@
-//! `crew-mcp --control`: tools that let an AI tool do in Crew what a
-//! person does there. Every connection to crewd says it is this server
-//! first, and crewd refuses it unless that is turned on in Crew's
-//! settings. What may lose work, merges or stops everything is not done
-//! on the first call: the answer says what would happen and the word to
-//! send back to go ahead.
+//! What may lose work, merges or stops everything is not done on the first call: the answer says
+//! what would happen and the word to send back to go ahead.
 
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -15,12 +11,10 @@ use tokio::net::UnixStream;
 
 use crate::{CONNECT_TIMEOUT, UNREACHABLE, exchange};
 
-/// How long Crew's window may take to answer a command.
 const WINDOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-/// What a window tool says when there is no window to talk to.
 const NO_WINDOW: &str =
     "Crew's window isn't reachable. Open Crew, and turn on AI control in Settings › General.";
-/// The most of a patch `changes` gives, in bytes.
+/// In bytes.
 const PATCH_LIMIT: usize = 20_000;
 
 fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
@@ -39,7 +33,6 @@ fn confirm_prop() -> Value {
     text_prop("The word a first call gave you, to go ahead.")
 }
 
-/// The tools of the control server.
 pub(crate) fn tools() -> Value {
     let thread = || text_prop("A thread's id.");
     let repo = || {
@@ -257,7 +250,6 @@ pub(crate) fn tools() -> Value {
     ])
 }
 
-/// What a request that isn't done at once would do, in a sentence.
 fn risk(req: &Request) -> Option<String> {
     Some(match req {
         Request::Discard { .. } => {
@@ -289,8 +281,6 @@ fn risk(req: &Request) -> Option<String> {
     })
 }
 
-/// Requests this server never passes on: its own gate, and what belongs
-/// to a connection or to a run.
 fn shut(req: &Request) -> bool {
     matches!(
         req,
@@ -309,7 +299,6 @@ fn shut(req: &Request) -> bool {
     )
 }
 
-/// The word that confirms exactly `req` in this server.
 fn word(salt: u64, req: &Request) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     salt.hash(&mut hasher);
@@ -319,7 +308,6 @@ fn word(salt: u64, req: &Request) -> String {
     format!("{:08x}", hasher.finish() as u32)
 }
 
-/// Sends `req` to crewd as the control server and waits for the answer.
 async fn ask(home: &Path, req: Request) -> Result<Value, String> {
     let mut stream = connect(home).await?;
     exchange(&mut stream, 3, req)
@@ -327,7 +315,6 @@ async fn ask(home: &Path, req: Request) -> Result<Value, String> {
         .unwrap_or_else(|| Err(UNREACHABLE.into()))
 }
 
-/// A connection crewd let in: past `Hello` and `ControlHello`.
 async fn connect(home: &Path) -> Result<UnixStream, String> {
     let connect = async {
         let mut stream = UnixStream::connect(home.join("crewd.sock")).await.ok()?;
@@ -348,7 +335,6 @@ async fn connect(home: &Path) -> Result<UnixStream, String> {
     }
 }
 
-/// `value` as the text a tool answers with.
 fn shown(value: &Value) -> String {
     match value {
         Value::Null => "Done.".into(),
@@ -357,7 +343,6 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// The request a tool call asks for, or what is missing.
 fn request_of(name: &str, args: &Value) -> Result<Request, String> {
     let read = |value: Value| -> Result<Request, String> {
         serde_json::from_value(value).map_err(|e| format!("I can't read that request: {e}"))
@@ -450,15 +435,12 @@ fn request_of(name: &str, args: &Value) -> Result<Request, String> {
     }
 }
 
-/// The socket Crew's window listens at: `CREW_UI_SOCK` when set, else
-/// in Crew's home.
 fn window_socket(home: &Path) -> std::path::PathBuf {
     std::env::var_os("CREW_UI_SOCK")
         .filter(|v| !v.is_empty())
         .map_or_else(|| home.join("app-ui.sock"), std::path::PathBuf::from)
 }
 
-/// Sends one command to Crew's window and gives what it answered.
 async fn window(home: &Path, cmd: Value) -> Result<Value, String> {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     let asked = async {
@@ -481,8 +463,6 @@ async fn window(home: &Path, cmd: Value) -> Result<Value, String> {
     }
 }
 
-/// A snapshot as lines, one element each: its id, what it says and
-/// where it is. Far shorter to read than the JSON it came as.
 fn listed(snapshot: &Value) -> String {
     let text = |el: &Value, key: &str| el[key].as_str().map(str::to_string);
     let mut out = format!(
@@ -526,7 +506,6 @@ fn listed(snapshot: &Value) -> String {
     out
 }
 
-/// The element a window tool is pointed at, as the window takes it.
 fn pointed(name: &str, args: &Value, cmd: &mut Value) -> Result<(), String> {
     match (
         args.get("id").and_then(Value::as_str),
@@ -539,7 +518,6 @@ fn pointed(name: &str, args: &Value, cmd: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the window shows what `args` names, now.
 async fn on_screen(home: &Path, args: &Value) -> Result<bool, String> {
     let snapshot = window(home, json!({"do": "snapshot"})).await?;
     let (id, label) = (args.get("id"), args.get("label"));
@@ -552,7 +530,6 @@ async fn on_screen(home: &Path, args: &Value) -> Result<bool, String> {
     }))
 }
 
-/// A window tool's answer: the text, and a picture for a screenshot.
 async fn window_tool(
     home: &Path,
     name: &str,
@@ -620,7 +597,6 @@ async fn window_tool(
     }
 }
 
-/// `bytes` in base64, as MCP carries a picture.
 fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -639,16 +615,13 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// What a tool call answers with.
 pub(crate) struct Said {
     pub(crate) text: String,
     pub(crate) is_error: bool,
-    /// A PNG in base64, for a screenshot.
     pub(crate) picture: Option<String>,
 }
 
-/// Answers a tool call. `salt` makes this server's confirming words its
-/// own.
+/// `salt` makes this server's confirming words its own.
 pub(crate) async fn call(home: &Path, salt: u64, name: &str, args: &Value) -> Said {
     if name.starts_with("ui_") {
         return match window_tool(home, name, args).await {
@@ -710,8 +683,6 @@ async fn send(
     Ok(shown(&answer))
 }
 
-/// Drops the patches from a `ThreadChanges`, or cuts the whole one at
-/// [`PATCH_LIMIT`].
 fn trim_patch(answer: &mut Value, keep: bool) {
     if let Some(repos) = answer.get_mut("repos").and_then(Value::as_array_mut) {
         for repo in repos {
@@ -740,8 +711,6 @@ fn trim_patch(answer: &mut Value, keep: bool) {
     }
 }
 
-/// Projects with their channels, agents, live runs and pending
-/// approvals, as crewd lists them.
 async fn overview(home: &Path) -> Result<String, String> {
     let projects = ask(home, Request::ListProjects).await?;
     let mut with_channels = Vec::new();
@@ -785,9 +754,7 @@ async fn overview(home: &Path) -> Result<String, String> {
     })))
 }
 
-/// A thread's messages. crewd writes a thread's history right after it
-/// answers `Subscribe` and before it answers anything else, so what
-/// arrives ahead of the next answer is the history.
+/// crewd writes a thread's history right after answering `Subscribe`, before anything else.
 async fn read_thread(home: &Path, args: &Value) -> Result<String, String> {
     let thread = match args.get("thread") {
         Some(v) if !v.is_null() => serde_json::from_value(v.clone())

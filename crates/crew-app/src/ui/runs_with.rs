@@ -1,6 +1,3 @@
-//! Who runs the skill you picked: the chip at the start of the text, the
-//! "Runs with" row under it, and its agent and model menus.
-
 use crew_core::agent::Runtime;
 use crew_proto::ModelInfo;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,20 +12,15 @@ use super::slash_menu::{SkillEntry, runtime_name};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// Under the agent menu.
 pub const ONLY_RUNTIME: &str = "Only agents on the skill's runtime are listed.";
 const MENU_GAP: f32 = 6.;
 const AGENT_MENU_WIDTH: f32 = 320.;
 const MODEL_MENU_WIDTH: f32 = 200.;
-/// A down chevron, as drawn on the board.
 const CHEVRON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 6l4 4 4-4"/></svg>"#;
-/// A circle with a mark, for the wrong runtime note.
 const ALERT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.5"/></svg>"#;
 
-/// Who runs the skill.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target<'a> {
-    /// An agent on the skill's runtime is mentioned: it runs it.
     Mentioned(&'a MentionAgent),
     /// No one is mentioned: the agent picked in the menu, if any is on
     /// the runtime.
@@ -41,7 +33,6 @@ pub enum Target<'a> {
     },
 }
 
-/// What the "Runs with" row shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunsWith<'a> {
     pub runtime: Runtime,
@@ -49,7 +40,6 @@ pub struct RunsWith<'a> {
 }
 
 impl<'a> RunsWith<'a> {
-    /// The agent that will run the skill, if there is one.
     pub fn agent(&self) -> Option<&'a MentionAgent> {
         match self.target {
             Target::Mentioned(agent) => Some(agent),
@@ -58,9 +48,7 @@ impl<'a> RunsWith<'a> {
     }
 }
 
-/// Who runs `skill` for a message reading `text`. `choice` is the runtime
-/// picked with the switch, `picked` the agent picked in the menu and
-/// `reply_to` the agent a reply goes to.
+/// `choice` is the runtime from the switch, `picked` the menu's agent.
 pub fn resolve<'a>(
     skill: &SkillEntry,
     agents: &'a [MentionAgent],
@@ -101,7 +89,6 @@ pub fn resolve<'a>(
     RunsWith { runtime, target }
 }
 
-/// "Quill is on Codex. /review is a Claude skill."
 pub fn wrong_runtime_note(mentioned: &MentionAgent, skill: &str, runtime: &Runtime) -> String {
     format!(
         "{} is on {}. /{skill} is a {} skill.",
@@ -111,7 +98,6 @@ pub fn wrong_runtime_note(mentioned: &MentionAgent, skill: &str, runtime: &Runti
     )
 }
 
-/// A model as its chip names it: `sonnet`, `luna`.
 pub fn model_name(runtime: &Runtime, id: &str, models: &[ModelInfo]) -> String {
     match runtime {
         Runtime::ClaudeCode => short_model(id).to_string(),
@@ -122,7 +108,6 @@ pub fn model_name(runtime: &Runtime, id: &str, models: &[ModelInfo]) -> String {
     }
 }
 
-/// `claude` or `codex`, as in a runtime chip.
 pub fn runtime_word(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::ClaudeCode => "claude",
@@ -130,7 +115,6 @@ pub fn runtime_word(runtime: &Runtime) -> &'static str {
     }
 }
 
-/// `/unslop` on a chip, marked with the runtime it runs on.
 pub fn skill_chip(id: impl Into<ElementId>, runtime: &Runtime, name: &str) -> Stateful<Div> {
     let name = format!("/{name}");
     div()
@@ -154,7 +138,6 @@ pub fn skill_chip(id: impl Into<ElementId>, runtime: &Runtime, name: &str) -> St
         .child(name)
 }
 
-/// Which of the "Runs with" menus is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunsMenu {
     Agents,
@@ -162,7 +145,6 @@ pub enum RunsMenu {
 }
 
 impl Composer {
-    /// "Quill is on Codex. /review is a Claude skill."
     pub(super) fn render_runtime_note(&self, note: String) -> impl IntoElement {
         div()
             .id("runs-with-note")
@@ -182,8 +164,6 @@ impl Composer {
             .test_support()
     }
 
-    /// "Runs with", then who and on which model. `send` adds the Send
-    /// button, for a reply.
     pub(super) fn render_runs_with(
         &self,
         skill: &SkillEntry,
@@ -233,7 +213,6 @@ impl Composer {
             Target::Picked(picked) => {
                 row = row.child(self.render_agent_picker(picked, &runs.runtime, !both, false, cx));
             }
-            // The picker is edged in blue to point you at it.
             Target::WrongRuntime { picked, .. } => {
                 row = row.child(self.render_agent_picker(picked, &runs.runtime, !both, true, cx));
             }
@@ -264,7 +243,6 @@ impl Composer {
         row.test_support()
     }
 
-    /// Claude | Codex, for a skill both have.
     fn render_runtime_switch(&self, picked: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |runtime: Runtime, cx: &mut Context<Self>| {
             let on = *picked == runtime;
@@ -304,7 +282,6 @@ impl Composer {
             .test_support()
     }
 
-    /// The button that opens the agent menu, and the menu when open.
     fn render_agent_picker(
         &self,
         picked: Option<&MentionAgent>,
@@ -393,8 +370,6 @@ impl Composer {
             .children(menu.map(|m| deferred(m).with_priority(2)))
     }
 
-    /// The model chip: this message's model, and the runtime's models
-    /// when open.
     fn render_model_picker(
         &self,
         agent: &MentionAgent,
@@ -443,8 +418,6 @@ impl Composer {
             .children(menu.map(|m| deferred(m).with_priority(2)))
     }
 
-    /// A menu over or under the "Runs with" row, closed by a click
-    /// elsewhere.
     fn popover(
         &self,
         id: &'static str,
@@ -491,8 +464,6 @@ impl Composer {
     }
 }
 
-/// A button of the "Runs with" row; blue edged while its menu is open or
-/// when it wants your attention.
 fn picker_button(id: &'static str, open: bool, edged: bool) -> Stateful<Div> {
     div()
         .id(id)

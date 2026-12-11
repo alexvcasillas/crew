@@ -1,6 +1,3 @@
-//! The pull request of a thread's branch, as crewd last saw it, and
-//! whether what the thread left on disk was cleaned up after it merged.
-
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -15,40 +12,37 @@ pub enum PrState {
     Closed,
 }
 
-/// What became of a merged pull request's worktree and branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Cleanup {
-    /// Removed at `at`, in Unix milliseconds.
-    Done { at: i64 },
-    /// Not removed by itself, and why.
-    Skipped { reason: String },
+    /// Unix ms.
+    Done {
+        at: i64,
+    },
+    Skipped {
+        reason: String,
+    },
 }
 
-/// One pull request of a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadPr {
     pub thread: ThreadId,
-    /// The repo inside a folder of repos; empty when the worktree is the
-    /// repo.
+    /// Empty when the worktree is the repo.
     #[serde(default)]
     pub repo: String,
-    /// The thread's branch it was opened from.
     pub branch: String,
     pub number: u64,
     pub url: String,
     pub state: PrState,
-    /// The branch it targets.
     pub base: String,
     pub title: String,
-    /// Its head commit.
     pub head_sha: String,
     /// crewd saw it open before it saw it merged.
     #[serde(default)]
     pub seen_open: bool,
     #[serde(default)]
     pub cleanup: Option<Cleanup>,
-    /// When it was last checked, in Unix milliseconds.
+    /// Unix ms.
     pub checked_at: i64,
 }
 
@@ -79,8 +73,6 @@ fn finish((mut pr, state, cleanup): (ThreadPr, String, Option<String>)) -> Resul
 }
 
 impl Store {
-    /// Saves `pr` as the pull request of its thread's repo, in place of
-    /// the one known before.
     pub fn upsert_thread_pr(&self, pr: &ThreadPr) -> Result<()> {
         let cleanup = pr.cleanup.as_ref().map(serde_json::to_string).transpose()?;
         self.conn.execute(
@@ -111,7 +103,6 @@ impl Store {
         Ok(())
     }
 
-    /// Every known pull request, by thread and then repo.
     pub fn thread_prs(&self) -> Result<Vec<ThreadPr>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM thread_prs ORDER BY thread_id, repo"
@@ -120,7 +111,6 @@ impl Store {
         rows.map(|r| finish(r?)).collect()
     }
 
-    /// The thread's pull requests, by repo.
     pub fn thread_prs_of(&self, thread: ThreadId) -> Result<Vec<ThreadPr>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM thread_prs WHERE thread_id = ?1 ORDER BY repo"
@@ -129,8 +119,6 @@ impl Store {
         rows.map(|r| finish(r?)).collect()
     }
 
-    /// Whether a thread is cleaned up by itself once its pull request is
-    /// merged. On unless turned off.
     pub fn auto_cleanup(&self) -> Result<bool> {
         Ok(self.setting("pr_auto_cleanup")?.as_deref() != Some("off"))
     }
@@ -139,8 +127,6 @@ impl Store {
         self.set_setting("pr_auto_cleanup", if on { "on" } else { "off" })
     }
 
-    /// Whether AI tools may control Crew through its MCP server. Off
-    /// unless turned on.
     pub fn control(&self) -> Result<bool> {
         Ok(self.setting("mcp_control")?.as_deref() == Some("on"))
     }

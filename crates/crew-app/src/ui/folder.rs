@@ -1,6 +1,3 @@
-//! Pieces shared by threads and reviews of folder projects: a folder of
-//! repos with a copy per thread, or any folder worked on in place.
-
 use crew_core::agent::PermissionMode;
 use crew_core::event::RunStatus;
 use crew_core::ids::{ProjectId, ThreadId};
@@ -13,26 +10,18 @@ use crate::model::State as AppState;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px};
 
-/// What the in-place callouts say.
 pub const IN_PLACE_WARNING: &str = "Agents edit your files directly. There's no undo outside git.";
 
-/// A repo, as a branch.
 pub const BRANCH_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><path d="M4.5 5v6"/></svg>"#;
-/// A file outside git.
 pub const FILE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 1.5h5.5L12.5 4.5v10h-8.5z"/></svg>"#;
 
-/// How a thread of a folder project keeps its work. `None` is a single
-/// repo with a worktree per thread, as before folder projects.
+/// `None` is a single repo with a worktree per thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderMode {
-    /// A thread folder with a worktree of each repo.
     OwnCopy,
-    /// Agents write in the project folder itself.
     InPlace,
 }
 
-/// The folder mode of `thread`'s project, if it isn't a single repo with
-/// a worktree per thread.
 pub fn folder_mode(state: &AppState, thread: ThreadId) -> Option<FolderMode> {
     let project = state
         .thread_project(thread)
@@ -74,8 +63,7 @@ pub fn files_count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "file" } else { "files" })
 }
 
-/// Runs writing in `project`'s folder, oldest first: agents that may
-/// change files, working now.
+/// Oldest first; only agents that may change files, working now.
 pub fn writers(state: &AppState, project: ProjectId) -> Vec<&StoredRun> {
     state
         .running()
@@ -90,7 +78,7 @@ pub fn writers(state: &AppState, project: ProjectId) -> Vec<&StoredRun> {
         .collect()
 }
 
-/// Runs waiting for the folder of `project`, first in line first.
+/// First in line first.
 pub fn write_queue(state: &AppState, project: ProjectId) -> Vec<&StoredRun> {
     state
         .running()
@@ -114,7 +102,6 @@ pub fn queue_hint(state: &AppState, thread: ThreadId) -> Option<String> {
     })
 }
 
-/// A mono chip as the boards draw them: no border, `fg` on `bg`.
 pub fn mode_chip(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -137,12 +124,10 @@ pub fn mode_chip(
         .child(text)
 }
 
-/// "in place", in the warning colours.
 pub fn in_place_chip(id: &'static str) -> impl IntoElement {
     mode_chip(id, "in place", "warning", "warning-subtle").test_support()
 }
 
-/// The warning callout: a triangle and `text`.
 pub fn warning_note(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
     div()

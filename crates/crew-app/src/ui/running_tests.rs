@@ -1,7 +1,3 @@
-//! End to end: Running now, the status bar and Stop all, with a real crewd
-//! on a temp home, two projects and a fake claude that keeps working
-//! until it is stopped.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::event::RunStatus;
@@ -17,8 +13,6 @@ use super::thread_tests::{World, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, recording_proxy, short_home};
 
-/// A claude that edits a file, starts the tests, then works until it is
-/// stopped.
 fn busy_claude(dir: &Path) -> PathBuf {
     fake_claude(
         dir,
@@ -29,7 +23,6 @@ fn busy_claude(dir: &Path) -> PathBuf {
     )
 }
 
-/// A second project, `shop`, with `#general` and one thread.
 struct Shop {
     project: ProjectId,
     thread: ThreadId,
@@ -66,7 +59,6 @@ fn post(w: &World, thread: ThreadId, body: &str) {
     });
 }
 
-/// The agent's run in the thread, once it has reached `status`.
 fn run_in(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
@@ -117,7 +109,6 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
     post(&w, shop.thread, "@Scout look around");
     let scout_run = run_in(cx, &ws, shop.thread, scout, RunStatus::Working);
 
-    // On every view: the title bar counts and the status bar.
     wait_label(cx, window, "title-running".into(), "2 running · 0 need you");
     wait_label(
         cx,
@@ -160,8 +151,6 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
         label_of(cx, window, format!("running-chip-{forge_run}")).as_deref(),
         Some("claude · haiku")
     );
-    // The open thread is watched, so its row shows the latest step. The
-    // other one only knows its status.
     wait_label(
         cx,
         window,
@@ -178,8 +167,6 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
         Some("Running now 2")
     );
 
-    // A project narrows the view; clicking it again, or All projects,
-    // shows everything.
     assert!(!has(cx, window, "running-nav"), "no nav column");
     assert_eq!(
         label_of(cx, window, "running-filter").as_deref(),
@@ -199,7 +186,6 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
         label_of(cx, window, "running-group-working").as_deref(),
         Some("WORKING · 1")
     );
-    // The filter stays across tabs.
     click(cx, window, "running-tab-history");
     click(cx, window, "running-tab-all");
     assert_eq!(
@@ -214,7 +200,6 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
     );
     assert!(has(cx, window, format!("running-run-{forge_run}")));
 
-    // Esc and ⌘1 go back; the title bar button opens it again.
     press(cx, window, "escape");
     assert!(!has(cx, window, "running"));
     assert!(has(cx, window, "sidebar"));
@@ -225,7 +210,6 @@ fn running_now_lists_runs_from_two_projects(cx: &mut TestAppContext) {
     click(cx, window, "title-running");
     assert!(has(cx, window, "running"));
 
-    // Picking a thread opens it in place of the view.
     click(cx, window, format!("running-watch-{scout_run}"));
     assert!(!has(cx, window, "running"));
     ws.read_with(cx, |ws, _| {
@@ -241,7 +225,6 @@ fn stop_all_shortcut_stops_everything(cx: &mut TestAppContext) {
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge", "Scout"]);
     let (forge, scout) = (w.agents[0], w.agents[1]);
     let shop = shop(&w, &tmp.path().join("shop"));
-    // Nothing opened or clicked: the shortcut works from anywhere.
     let (window, ws) = open(cx, home.path());
 
     w.post("@Forge fix the tests");
@@ -274,7 +257,6 @@ fn stop_all_shortcut_stops_everything(cx: &mut TestAppContext) {
         label_of(cx, window, "running-summary").as_deref(),
         Some("Nothing is running.")
     );
-    // Open goes to the thread.
     click(cx, window, format!("running-open-{forge_run}"));
     assert!(!has(cx, window, "running"));
     ws.read_with(cx, |ws, _| assert_eq!(ws.open_thread_id(), Some(w.thread)));
@@ -303,7 +285,6 @@ fn queued_run_shows_in_queued_group(cx: &mut TestAppContext) {
     post(&w, shop.thread, "@Scout look around");
     let queued = run_in(cx, &ws, shop.thread, scout, RunStatus::Queued);
 
-    // Queued runs don't count as running.
     wait_label(cx, window, "title-running".into(), "1 running · 0 need you");
     click(cx, window, "title-running");
     wait_label(cx, window, "running-group-queued".into(), "QUEUED · 1");
@@ -325,7 +306,6 @@ fn queued_run_shows_in_queued_group(cx: &mut TestAppContext) {
     );
     assert!(has(cx, window, format!("running-run-{working}")));
 
-    // Stop on the row drops it from the queue.
     click(cx, window, format!("running-stop-{queued}"));
     run_in(cx, &ws, shop.thread, scout, RunStatus::Stopped);
     wait_gone(cx, window, "running-group-queued".into());
@@ -336,8 +316,6 @@ fn queued_run_shows_in_queued_group(cx: &mut TestAppContext) {
         "FINISHED IN THE LAST HOUR · 1",
     );
 
-    // The title bar's Stop all ends the rest. Running now's status bar
-    // explains Stop instead of offering it.
     assert!(!has(cx, window, "status-stop-all"));
     click(cx, window, "running-stop-all");
     run_in(cx, &ws, w.thread, forge, RunStatus::Stopped);
@@ -371,7 +349,6 @@ fn needs_you_row_approves_inline(cx: &mut TestAppContext) {
     });
     let id = asked.unwrap();
 
-    // A run waiting on you still runs, and its ask counts on its own.
     wait_label(cx, window, "title-running".into(), "1 running · 1 need you");
     wait_label(cx, window, "status-needs".into(), "1 need you");
     assert!(has(cx, window, "status-working"));
@@ -421,7 +398,6 @@ fn needs_you_row_approves_inline(cx: &mut TestAppContext) {
         label_of(cx, window, "running-tab-all").as_deref(),
         Some("Running now 1")
     );
-    // Back on the threads, the status bar says who works again.
     press(cx, window, "escape");
     assert!(!has(cx, window, "status-needs"));
     assert_eq!(
@@ -430,8 +406,6 @@ fn needs_you_row_approves_inline(cx: &mut TestAppContext) {
     );
 }
 
-/// Two Stop all presses in one update send one request; once crewd
-/// answers, Stop all can be sent again.
 #[gpui_kit::test]
 fn stop_all_is_sent_once_while_in_flight(cx: &mut TestAppContext) {
     use gpui_kit::{Action as _, AppContext as _};
@@ -468,7 +442,6 @@ fn stop_all_is_sent_once_while_in_flight(cx: &mut TestAppContext) {
     wait_until(cx, "the second Stop all", |_| stop_alls() == 2);
 }
 
-/// A claude whose `--version` never answers still reads as installed.
 #[gpui_kit::test]
 fn status_bar_names_a_claude_that_wont_say_its_version(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
@@ -487,7 +460,6 @@ fn status_bar_names_a_claude_that_wont_say_its_version(cx: &mut TestAppContext) 
     );
 }
 
-/// A claude that answers at once and says what it spent.
 fn quick_claude(dir: &Path) -> PathBuf {
     fake_claude(dir, &format!("cat '{}'", fixture("usage.jsonl").display()))
 }
@@ -507,7 +479,6 @@ fn pausing_new_runs_holds_new_runs_in_the_queue(cx: &mut TestAppContext) {
     press(cx, window, "cmd-2");
     wait_label(cx, window, "running-pause".into(), "Pause new runs");
     assert!(!has(cx, window, "running-paused"));
-    // The status bar explains Stop and links to the limits.
     assert_eq!(
         label_of(cx, window, "status-running-hint").as_deref(),
         Some("Stop ends the agent process and keeps every file change for review.")
@@ -539,14 +510,11 @@ fn pausing_new_runs_holds_new_runs_in_the_queue(cx: &mut TestAppContext) {
         assert_eq!(ws.state().run(queued).unwrap().status, RunStatus::Queued);
     });
 
-    // Resuming starts it.
     click(cx, window, "running-pause");
     wait_label(cx, window, "running-pause".into(), "Pause new runs");
     run_in(cx, &ws, w.thread, forge, RunStatus::Working);
     wait_gone(cx, window, "running-paused".into());
 
-    // "change" opens Settings on the limits, where pausing flips the
-    // Running now button too.
     click(cx, window, "status-limits-change");
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.settings.as_ref().map(|s| s.page), Some(Page::Limits));
@@ -580,8 +548,6 @@ fn todays_runs_and_history_show_a_finished_run(cx: &mut TestAppContext) {
         Some(super::running_view::PLAN_NOTE)
     );
 
-    // History starts empty, and a run that ends while it is open shows
-    // there and in today's runs without asking again.
     click(cx, window, "running-tab-history");
     wait_to_show(cx, window, "No ended runs yet.");
     w.post("@Forge read the file");
@@ -604,11 +570,9 @@ fn todays_runs_and_history_show_a_finished_run(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "running-usage-none"));
     assert!(!has(cx, window, "running-usage-codex"), "no Codex runs");
 
-    // Clicking History again keeps the rows while it asks.
     click(cx, window, "running-tab-history");
     assert!(has(cx, window, format!("history-run-{run}")));
     assert!(!has(cx, window, "history-empty"));
-    // Its row names the run, and opening it opens its thread.
     assert_eq!(
         label_of(cx, window, format!("history-run-{run}")).as_deref(),
         Some("Forge · demo · #general · fix the login")
@@ -644,7 +608,6 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
     run_in(cx, &ws, w.thread, forge, RunStatus::Stopped);
 
     press(cx, window, "cmd-2");
-    // History offers it too.
     click(cx, window, "running-tab-history");
     wait_until(cx, "the history resume", |cx| {
         has(cx, window, format!("history-resume-{run}"))
@@ -664,7 +627,6 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
                 .any(|m| m.body == "@Forge continue where you stopped.")
         })
     });
-    // It starts Forge again.
     let mut again = None;
     wait_until(cx, "a new run", |cx| {
         again = ws.read_with(cx, |ws, _| {
@@ -678,8 +640,6 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
     });
     let again = again.unwrap();
 
-    // History's Resume posts once and opens the thread, its row's click
-    // adding nothing.
     let _: serde_json::Value = w.ask(Request::StopRun { run: again });
     run_in(cx, &ws, w.thread, forge, RunStatus::Stopped);
     wait_until(cx, "both stopped", |cx| {
@@ -708,7 +668,6 @@ fn resume_asks_a_stopped_agent_to_continue(cx: &mut TestAppContext) {
     let _: serde_json::Value = w.ask(Request::StopAll);
     assert_eq!(resumes(cx), 2, "posted once");
 
-    // A History that can't load says why.
     drop(daemon);
     wait_until(cx, "the lost connection", |cx| {
         ws.read_with(cx, |ws, _| !ws.connected())
@@ -745,11 +704,9 @@ fn running_now_sits_beside_the_sidebar(cx: &mut TestAppContext) {
     assert!(has(cx, window, "sidebar"), "the sidebar stays");
     assert!(is_selected(cx, window, "sidebar-footer-running"));
 
-    // Its footer button again keeps it open.
     click(cx, window, "sidebar-footer-running");
     assert!(has(cx, window, "running"));
 
-    // Any sidebar card is the way out.
     click(cx, window, channel_row.clone());
     assert!(!has(cx, window, "running"));
     assert!(has(cx, window, "overview-page"));
@@ -759,7 +716,6 @@ fn running_now_sits_beside_the_sidebar(cx: &mut TestAppContext) {
     click(cx, window, "sidebar-scheduled");
     assert!(!has(cx, window, "running"));
 
-    // The threads form too.
     click(cx, window, "sidebar-switch");
     press(cx, window, "cmd-2");
     assert!(has(cx, window, "running"));

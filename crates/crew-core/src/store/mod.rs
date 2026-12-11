@@ -1,6 +1,3 @@
-//! SQLite persistence for projects, channels, agents, threads, messages,
-//! runs and approvals.
-
 mod approval;
 mod draft;
 mod job;
@@ -33,7 +30,6 @@ pub use pr::{Cleanup, PrState, ThreadPr};
 pub use review::ThreadReview;
 
 const SCHEMA: &str = include_str!("schema.sql");
-/// Why a write into a removed project is refused.
 pub const REMOVED: &str = "That project was removed.";
 const SCHEMA_VERSION: i64 = 20;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
@@ -59,30 +55,23 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v20.sql"),
 ];
 
-/// How a new thread gets its title.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleMode {
-    /// A short run of a cheap model names the thread after its first
-    /// message. The first line stands until it answers.
     #[default]
     Generated,
-    /// The first line of the first message.
     FirstLine,
 }
 
-/// The model a generated title comes from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleModel {
     #[default]
     Haiku,
     Sonnet,
-    /// The cheapest model Codex lists.
     CodexCheapest,
 }
 
-/// How new threads get their titles. Stored as rows of `settings`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TitleSettings {
@@ -90,18 +79,13 @@ pub struct TitleSettings {
     pub model: TitleModel,
 }
 
-/// Where a thread's title came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleSource {
-    /// The first line of its first message, or the title it was created
-    /// with.
     #[default]
     FirstLine,
-    /// Still the first line, while a title is being generated.
     Generating,
     Generated,
-    /// You renamed it. Nothing replaces it.
     User,
 }
 
@@ -116,12 +100,10 @@ impl TitleSource {
     }
 }
 
-/// The global limits you set in the app. Stored as rows of `settings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// Agents that may run at once, 1 to 8.
     pub max_runs: u32,
-    /// While set, new runs stay queued. Live runs are not touched.
     pub paused: bool,
     /// The handoff policy when nothing narrower sets one. Only `AskFirst`
     /// and `Budget` are valid here.
@@ -142,7 +124,6 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// Checks the ranges and policy a client may set.
     pub fn validate(&self) -> std::result::Result<(), String> {
         if !(1..=8).contains(&self.max_runs) {
             return Err("Choose between 1 and 8 agents at once.".into());
@@ -157,7 +138,6 @@ impl Limits {
     }
 }
 
-/// What one runtime did in a span: runs and their summed duration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeUsage {
     pub runtime: Runtime,
@@ -168,7 +148,6 @@ pub struct RuntimeUsage {
     pub spend: Spend,
 }
 
-/// Errors from the store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("sqlite error: {0}")]
@@ -199,7 +178,6 @@ pub enum Author {
     System,
 }
 
-/// A message as saved in a thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: MessageId,
@@ -208,23 +186,19 @@ pub struct StoredMessage {
     pub body: String,
     /// Unix milliseconds.
     pub created_at: i64,
-    /// The run that produced this message, for agent replies and system notes.
     #[serde(default)]
     pub run: Option<RunId>,
-    /// The approval a system note is about, if any.
     #[serde(default)]
     pub approval: Option<ApprovalId>,
     /// An agent reply a job's run marked as nothing to report. Pruned
     /// after a while; the run stays.
     #[serde(default)]
     pub quiet: bool,
-    /// The message that holds a scheduled job's instructions.
     #[serde(default)]
     pub job_message: bool,
 }
 
-/// An agent as saved in the store. Deleted agents stay, so their past
-/// messages and runs can still name them.
+/// Deleted agents stay, so their past messages and runs can still name them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredAgent {
     pub id: AgentId,
@@ -235,7 +209,6 @@ pub struct StoredAgent {
     pub deleted_at: Option<i64>,
 }
 
-/// A project as saved in the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredProject {
     pub id: ProjectId,
@@ -244,23 +217,17 @@ pub struct StoredProject {
     pub main_branch: String,
     /// Unix milliseconds.
     pub created_at: i64,
-    /// Shell command run in a new worktree before its first run.
     pub setup_command: Option<String>,
-    /// Files copied from the root into a new worktree, relative to the root.
     pub copy_files: Vec<String>,
-    /// What the folder holds, as last seen.
     #[serde(default)]
     pub kind: ProjectKind,
-    /// Where agents write.
     #[serde(default)]
     pub work_mode: WorkMode,
-    /// When it was pinned to the top of the sidebar, in Unix
-    /// milliseconds. `None` when it isn't pinned.
+    /// Unix ms; `None` when it isn't pinned.
     #[serde(default)]
     pub pinned_at: Option<i64>,
 }
 
-/// A channel as saved in the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredChannel {
     pub id: ChannelId,
@@ -270,19 +237,15 @@ pub struct StoredChannel {
     pub created_at: i64,
     pub handoff_policy: Option<HandoffPolicy>,
     pub handoff_budget: Option<u32>,
-    /// What the channel is for. Empty if not set.
     #[serde(default)]
     pub description: String,
 }
 
-/// The git worktree a thread works in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadWorktree {
     pub path: PathBuf,
     pub branch: String,
-    /// Sha of the main branch when the worktree was made.
     pub base: String,
-    /// Set once files were copied in and the setup command succeeded.
     #[serde(default)]
     pub ready: bool,
     /// For a folder of repos: one worktree per repo at the same path
@@ -291,16 +254,12 @@ pub struct ThreadWorktree {
     pub repos: Vec<RepoWorktree>,
 }
 
-/// One repo's worktree inside a thread folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoWorktree {
-    /// Relative to the project folder and to the thread folder.
     pub repo: String,
-    /// Sha of the repo's branch when the worktree was made.
     pub base: String,
 }
 
-/// A thread as saved in the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredThread {
     pub id: ThreadId,
@@ -311,17 +270,14 @@ pub struct StoredThread {
     pub worktree: Option<ThreadWorktree>,
     pub handoff_policy: Option<HandoffPolicy>,
     pub handoff_budget: Option<u32>,
-    /// Agent-initiated handoffs that ran in this thread.
     pub handoffs_used: u32,
     /// Unix milliseconds, set while the thread is archived.
     #[serde(default)]
     pub archived_at: Option<i64>,
-    /// Where its title came from.
     #[serde(default)]
     pub title_source: TitleSource,
 }
 
-/// What a channel overview needs from one thread's messages and asks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadActivity {
     pub thread: ThreadId,
@@ -329,17 +285,12 @@ pub struct ThreadActivity {
     pub messages: u32,
     /// Unix milliseconds of the newest message of any kind.
     pub last_message_at: Option<i64>,
-    /// The newest agent reply.
     pub latest_agent: Option<String>,
-    /// Your first message.
     pub first_you: Option<String>,
-    /// Whether an approval waits for a decision.
     pub needs_you: bool,
-    /// The note of the newest pending approval.
     pub pending_ask: Option<String>,
 }
 
-/// A run as saved in the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredRun {
     pub id: RunId,
@@ -357,23 +308,18 @@ pub struct StoredRun {
     /// While queued: the run writing in the same folder it waits for.
     #[serde(default)]
     pub waiting_for: Option<RunId>,
-    /// The skill the run was asked to run, if any.
     #[serde(default)]
     pub skill: Option<String>,
     /// The model the run was asked to use instead of its agent's, for
     /// this one message. Boxed to keep runs small in messages.
     #[serde(default)]
     pub model_override: Option<Box<str>>,
-    /// The message that asked for the run, if one did.
     #[serde(default)]
     pub message: Option<MessageId>,
-    /// The scheduled job that started the run, if one did.
     #[serde(default)]
     pub job: Option<JobId>,
-    /// For a job's run: whether it found something to report.
     #[serde(default)]
     pub found: Option<bool>,
-    /// For a job's run: a line about what it found.
     #[serde(default)]
     pub summary: Option<Box<str>>,
     /// For a job's run: how many due slots it stands for after a wake.
@@ -398,14 +344,13 @@ fn claude_code() -> Runtime {
     Runtime::ClaudeCode
 }
 
-/// Narrows `Store::runs`. Unset fields match everything.
+/// Unset fields match everything.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunFilter {
     pub status: Option<RunStatus>,
     pub thread: Option<ThreadId>,
 }
 
-/// The crew database.
 pub struct Store {
     conn: Connection,
     /// When each run crewd is running started, on a clock that stops
@@ -421,7 +366,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// The snake_case name of a unit enum variant.
 fn enum_text<T: Serialize>(v: &T) -> Result<String> {
     match serde_json::to_value(v)? {
         serde_json::Value::String(s) => Ok(s),
@@ -481,7 +425,6 @@ impl Store {
         }
     }
 
-    /// Notes that `r` starts now, for its awake time.
     fn started(&self, r: RunId) {
         self.starts
             .lock()
@@ -489,12 +432,10 @@ impl Store {
             .insert(r, Instant::now());
     }
 
-    /// Opens (creating if needed) the database file.
     pub fn open(path: &Path) -> Result<Store> {
         Self::init(Connection::open(path)?)
     }
 
-    /// Opens a private in-memory database.
     pub fn open_in_memory() -> Result<Store> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -527,10 +468,8 @@ impl Store {
         Ok(Store::with(conn))
     }
 
-    /// A second, read-only connection to the same database file, for
-    /// reads that may take a while without holding up writers: the
-    /// database is in WAL mode, so readers and a writer go side by side.
-    /// `None` for an in-memory database.
+    /// For reads that may take a while without holding up writers: WAL lets readers and a writer go side
+    /// by side. `None` for an in-memory database.
     pub fn open_reader(&self) -> Result<Option<Store>> {
         let Some(path) = self.conn.path().filter(|p| !p.is_empty()) else {
             return Ok(None);
@@ -554,7 +493,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Saves one setting, replacing its value.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -564,19 +502,14 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the "/" menu lists the skill with this key. Skills are
-    /// shown until hidden.
     pub fn skill_shown(&self, key: &str) -> Result<bool> {
         Ok(self.setting(&format!("skill_shown:{key}"))?.as_deref() != Some("0"))
     }
 
-    /// Saves whether the "/" menu lists the skill with this key.
     pub fn set_skill_shown(&self, key: &str, shown: bool) -> Result<()> {
         self.set_setting(&format!("skill_shown:{key}"), if shown { "1" } else { "0" })
     }
 
-    /// How new threads get their titles. A missing or unreadable row
-    /// gives its default.
     pub fn title_settings(&self) -> Result<TitleSettings> {
         let mode = match self.setting("title_mode")?.as_deref() {
             Some("first_line") => TitleMode::FirstLine,
@@ -590,7 +523,6 @@ impl Store {
         Ok(TitleSettings { mode, model })
     }
 
-    /// Saves how new threads get their titles.
     pub fn set_title_settings(&self, titles: &TitleSettings) -> Result<()> {
         let mode = match titles.mode {
             TitleMode::Generated => "generated",
@@ -615,7 +547,6 @@ impl Store {
             .and_then(|raw| raw.parse().ok()))
     }
 
-    /// Remembers the context window of `model`.
     pub fn set_context_window(&self, model: &str, tokens: u64) -> Result<()> {
         self.set_setting(&format!("context_window:{model}"), &tokens.to_string())
     }
@@ -660,7 +591,7 @@ impl Store {
         })
     }
 
-    /// Saves all four limits. The caller validates them first.
+    /// The caller validates them first.
     pub fn set_limits(&self, limits: &Limits) -> Result<()> {
         let policy = match limits.handoff_policy {
             HandoffPolicy::Budget => "budget",
@@ -680,7 +611,6 @@ impl Store {
         Ok(())
     }
 
-    /// Sets `max_runs` to `n` (clamped) unless it was saved before.
     pub fn seed_max_runs(&self, n: u32) -> Result<()> {
         self.conn.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('max_runs', ?1)",
@@ -704,7 +634,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Sets what a new worktree of this project gets before its first run.
     pub fn set_project_setup(
         &self,
         p: ProjectId,
@@ -725,7 +654,6 @@ impl Store {
         Ok(())
     }
 
-    /// Saves what the project's folder holds.
     pub fn set_project_kind(&self, p: ProjectId, kind: &ProjectKind) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE projects SET kind = ?2 WHERE id = ?1",
@@ -737,7 +665,6 @@ impl Store {
         Ok(())
     }
 
-    /// Sets where the project's agents write.
     pub fn set_project_mode(&self, p: ProjectId, mode: WorkMode) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE projects SET work_mode = ?2 WHERE id = ?1",
@@ -760,8 +687,7 @@ impl Store {
         Ok(())
     }
 
-    /// Pins the project to the top of the sidebar, or unpins it. Pinning
-    /// a pinned project keeps the time it was first pinned.
+    /// Pinning a pinned project keeps the time it was first pinned.
     pub fn pin_project(&self, p: ProjectId, pinned: bool) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE projects SET pinned_at = CASE WHEN ?2 THEN COALESCE(pinned_at, ?3) END
@@ -774,9 +700,7 @@ impl Store {
         Ok(())
     }
 
-    /// Marks the project removed, and unpins it. It drops out of [`Self::projects`] and
-    /// [`Self::project`], and its threads out of the thread searches, but
-    /// its channels, threads and runs stay for history.
+    /// Removed projects drop out of projects and the thread searches; their channels, threads and runs stay for history.
     pub fn remove_project(&self, p: ProjectId) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE projects SET removed_at = ?2, pinned_at = NULL
@@ -789,7 +713,6 @@ impl Store {
         Ok(())
     }
 
-    /// Removed projects, the most recently removed first.
     pub fn removed_projects(&self) -> Result<Vec<StoredProject>> {
         let mut stmt = self.conn.prepare(&format!(
             "{PROJECT_COLUMNS} WHERE p.removed_at IS NOT NULL
@@ -799,8 +722,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Brings a removed project back under `name`, with its channels and
-    /// threads.
     pub fn restore_project(&self, p: ProjectId, name: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE projects SET removed_at = NULL, name = ?2
@@ -813,7 +734,6 @@ impl Store {
         Ok(())
     }
 
-    /// Runs `f` in one transaction: all of its writes are saved, or none.
     pub fn in_transaction<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
         let tx = self.conn.unchecked_transaction()?;
         let out = f(self)?;
@@ -831,7 +751,6 @@ impl Store {
         )
     }
 
-    /// Like [`Self::ensure_project_open`], for the channel's project.
     pub fn ensure_channel_open(&self, c: ChannelId) -> Result<()> {
         self.ensure_open(
             "SELECT p.removed_at FROM projects p JOIN channels c ON c.project_id = p.id
@@ -840,7 +759,6 @@ impl Store {
         )
     }
 
-    /// Like [`Self::ensure_project_open`], for the thread's project.
     pub fn ensure_thread_open(&self, t: ThreadId) -> Result<()> {
         self.ensure_open(
             "SELECT p.removed_at FROM projects p JOIN channels c ON c.project_id = p.id
@@ -858,7 +776,6 @@ impl Store {
         }
     }
 
-    /// Every project, removed ones included, in the order they were made.
     pub fn all_projects(&self) -> Result<Vec<StoredProject>> {
         let mut stmt = self
             .conn
@@ -867,7 +784,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Projects that aren't removed.
     pub fn projects(&self) -> Result<Vec<StoredProject>> {
         let mut stmt = self.conn.prepare(&format!(
             "{PROJECT_COLUMNS} WHERE p.removed_at IS NULL ORDER BY p.created_at, p.rowid"
@@ -876,7 +792,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// A project that isn't removed.
     pub fn project(&self, p: ProjectId) -> Result<StoredProject> {
         let row = self
             .conn
@@ -889,7 +804,6 @@ impl Store {
         row.ok_or(StoreError::NotFound("project"))?
     }
 
-    /// The project a thread belongs to.
     pub fn project_of_thread(&self, t: ThreadId) -> Result<StoredProject> {
         let row = self
             .conn
@@ -951,7 +865,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Replaces the spec of an agent that isn't deleted.
     pub fn update_agent(&self, a: AgentId, spec: &AgentSpec) -> Result<()> {
         let changed = self
             .conn
@@ -966,8 +879,6 @@ impl Store {
         Ok(())
     }
 
-    /// Marks an agent deleted. It keeps its messages and runs, and its
-    /// name is free for a new agent.
     pub fn delete_agent(&self, a: AgentId) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE agents SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
@@ -979,7 +890,6 @@ impl Store {
         Ok(())
     }
 
-    /// One agent, deleted or not.
     pub fn agent(&self, a: AgentId) -> Result<StoredAgent> {
         let row = self
             .conn
@@ -992,7 +902,6 @@ impl Store {
         row.ok_or(StoreError::NotFound("agent"))?
     }
 
-    /// Every agent, deleted ones included.
     pub fn all_agents(&self) -> Result<Vec<StoredAgent>> {
         let mut stmt = self
             .conn
@@ -1001,7 +910,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Agents that aren't deleted: those you can mention.
     pub fn agents(&self) -> Result<Vec<(AgentId, AgentSpec)>> {
         Ok(self
             .all_agents()?
@@ -1011,7 +919,6 @@ impl Store {
             .collect())
     }
 
-    /// Every agent's spec, deleted ones included, for naming past work.
     pub fn agents_with_deleted(&self) -> Result<Vec<(AgentId, AgentSpec)>> {
         Ok(self
             .all_agents()?
@@ -1020,14 +927,10 @@ impl Store {
             .collect())
     }
 
-    /// A thread titled with the first line of its first message, which a
-    /// generated title may replace.
     pub fn create_thread(&self, c: ChannelId, title: &str) -> Result<ThreadId> {
         self.create_thread_titled(c, title, false)
     }
 
-    /// A thread with a title you chose when `chosen`, which nothing
-    /// replaces; else as [`Store::create_thread`].
     pub fn create_thread_titled(
         &self,
         c: ChannelId,
@@ -1064,8 +967,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Threads that aren't archived, of one project or of all of them.
-    /// Removed projects are left out.
     pub fn open_threads(&self, p: Option<ProjectId>) -> Result<Vec<StoredThread>> {
         let mut stmt = self.conn.prepare(&format!(
             "{THREAD_COLUMNS} WHERE archived_at IS NULL AND channel_id IN ({OPEN_CHANNELS})
@@ -1075,7 +976,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Every thread of the project, archived ones included.
     pub fn project_threads(&self, p: ProjectId) -> Result<Vec<StoredThread>> {
         let mut stmt = self.conn.prepare(&format!(
             "{THREAD_COLUMNS} WHERE channel_id IN (SELECT id FROM channels WHERE project_id = ?1)
@@ -1085,11 +985,9 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Threads that aren't archived, of projects that aren't removed,
-    /// with a message from you or an agent holding `needle`, which must be
-    /// lowercase. Only the newest `cap` such messages are read, so the
-    /// cost stays bounded however long the history is. Matching folds case
-    /// for any script.
+    /// Threads that aren't archived, of projects that aren't removed, with a message from you or an agent
+    /// holding `needle` (lowercase). Only the newest `cap` such messages are read, so the cost stays bounded;
+    /// matching folds case for any script.
     pub fn threads_mentioning(
         &self,
         needle: &str,
@@ -1117,8 +1015,6 @@ impl Store {
         Ok(found)
     }
 
-    /// Marks a thread whose title is still its first line as having one
-    /// generated. False if its title came from anywhere else.
     pub fn start_title(&self, t: ThreadId) -> Result<bool> {
         let changed = self.conn.execute(
             "UPDATE threads SET title_source = 'generating'
@@ -1140,8 +1036,6 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Leaves the first line as the title of a thread whose title wasn't
-    /// generated. True if it was still being generated.
     pub fn keep_first_line(&self, t: ThreadId) -> Result<bool> {
         let changed = self.conn.execute(
             "UPDATE threads SET title_source = 'first_line'
@@ -1174,8 +1068,6 @@ impl Store {
         row.ok_or(StoreError::NotFound("thread"))
     }
 
-    /// Sets the title you gave the thread. A title being generated no
-    /// longer replaces it.
     pub fn rename_thread(&self, t: ThreadId, title: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE threads SET title = ?2, title_source = 'user' WHERE id = ?1",
@@ -1187,7 +1079,6 @@ impl Store {
         Ok(())
     }
 
-    /// Archives the thread now, or brings it back.
     pub fn set_thread_archived(&self, t: ThreadId, archived: bool) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE threads SET archived_at = ?2 WHERE id = ?1",
@@ -1199,8 +1090,6 @@ impl Store {
         Ok(())
     }
 
-    /// Message counts, excerpts and pending asks of every thread in the
-    /// channel.
     pub fn thread_activity(&self, c: ChannelId) -> Result<Vec<ThreadActivity>> {
         let mut stmt = self.conn.prepare(
             "SELECT t.id,
@@ -1235,7 +1124,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Every run of every thread in the channel, in order.
     pub fn channel_runs(&self, c: ChannelId) -> Result<Vec<StoredRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "{RUN_COLUMNS} WHERE thread_id IN (SELECT id FROM threads WHERE channel_id = ?1)
@@ -1245,7 +1133,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Sets or clears the thread's worktree.
     pub fn set_thread_worktree(&self, t: ThreadId, wt: Option<&ThreadWorktree>) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE threads SET worktree_path = ?2, worktree_branch = ?3, worktree_base = ?4,
@@ -1265,8 +1152,7 @@ impl Store {
         Ok(())
     }
 
-    /// Renames the channel and sets its description. The caller checks
-    /// the name first.
+    /// The caller checks the name first.
     pub fn update_channel(&self, c: ChannelId, name: &str, description: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE channels SET name = ?2, description = ?3 WHERE id = ?1",
@@ -1278,8 +1164,6 @@ impl Store {
         Ok(())
     }
 
-    /// Sets the channel's handoff policy and budget. `None` falls back to
-    /// the global default.
     pub fn set_channel_handoff(
         &self,
         c: ChannelId,
@@ -1296,8 +1180,6 @@ impl Store {
         Ok(())
     }
 
-    /// Sets the thread's own handoff policy and budget. `None` falls back
-    /// to the agent or channel.
     pub fn set_thread_handoff(
         &self,
         t: ThreadId,
@@ -1314,7 +1196,6 @@ impl Store {
         Ok(())
     }
 
-    /// Counts one more handoff in the thread and returns the new total.
     pub fn bump_handoffs_used(&self, t: ThreadId) -> Result<u32> {
         let used: Option<u32> = self
             .conn
@@ -1328,9 +1209,6 @@ impl Store {
         used.ok_or(StoreError::NotFound("thread"))
     }
 
-    /// Working directory for a thread: its worktree if it has one, else
-    /// the checkout of the pull request it reviews, else the project
-    /// root.
     pub fn thread_cwd(&self, t: ThreadId) -> Result<PathBuf> {
         let root: Option<String> = self
             .conn
@@ -1348,7 +1226,6 @@ impl Store {
             .ok_or(StoreError::NotFound("thread"))
     }
 
-    /// Saves a message. `run` is the run that produced it, if any.
     pub fn add_message(
         &self,
         t: ThreadId,
@@ -1359,12 +1236,10 @@ impl Store {
         self.insert_message(t, author, body, run, None, false)
     }
 
-    /// Saves a You message that holds a scheduled job's instructions.
     pub fn add_job_message(&self, t: ThreadId, body: &str) -> Result<MessageId> {
         self.insert_message(t, Author::You, body, None, None, true)
     }
 
-    /// Saves a system note about `approval`, asked by run `run`.
     pub fn add_approval_message(
         &self,
         t: ThreadId,
@@ -1410,7 +1285,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Marks a message as a quiet reply: a job run found nothing.
     pub fn set_message_quiet(&self, id: MessageId) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE messages SET quiet = 1 WHERE id = ?1",
@@ -1422,7 +1296,6 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes quiet messages made before `ms` (Unix ms). Returns how many.
     pub fn delete_quiet_messages_before(&self, ms: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "DELETE FROM messages WHERE quiet = 1 AND created_at < ?1",
@@ -1464,7 +1337,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Adds a run in the `Queued` state, with no session yet.
     pub fn create_run(&self, t: ThreadId, a: AgentId) -> Result<RunId> {
         let id = RunId::new();
         self.conn.execute(
@@ -1481,7 +1353,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Saves the skill a queued run was asked to run.
     pub fn set_run_skill(&self, r: RunId, skill: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET skill = ?2 WHERE id = ?1",
@@ -1493,8 +1364,6 @@ impl Store {
         Ok(())
     }
 
-    /// Saves the message that asked for a queued run and the model it
-    /// was asked to use for that message alone.
     pub fn set_run_request(
         &self,
         r: RunId,
@@ -1511,7 +1380,6 @@ impl Store {
         Ok(())
     }
 
-    /// Adds a queued run of `a` that `from` brought in with a handoff.
     pub fn create_handoff_run(&self, t: ThreadId, a: AgentId, from: RunId) -> Result<RunId> {
         let id = self.create_run(t, a)?;
         self.conn.execute(
@@ -1534,7 +1402,6 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Every run in the project's threads, in order.
     pub fn project_runs(&self, p: ProjectId) -> Result<Vec<StoredRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "{RUN_COLUMNS} WHERE thread_id IN (SELECT t.id FROM threads t
@@ -1545,7 +1412,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Every run of the agent, in order.
     pub fn agent_runs(&self, a: AgentId) -> Result<Vec<StoredRun>> {
         let mut stmt = self
             .conn
@@ -1554,8 +1420,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Moves a run to `Working` with the CLI that runs it and its session
-    /// id. `started_at` becomes now.
     pub fn start_run(&self, r: RunId, runtime: &Runtime, session_id: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET session_id = ?2, status = ?3, started_at = ?4, runtime = ?5,
@@ -1590,7 +1454,6 @@ impl Store {
         Ok(())
     }
 
-    /// Whether any run has this session id.
     pub fn has_run_session(&self, session_id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = ?1)",
@@ -1599,7 +1462,6 @@ impl Store {
         )?)
     }
 
-    /// Saves a run's session id once the CLI names it, as Codex does.
     pub fn set_run_session(&self, r: RunId, session_id: &str) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET session_id = ?2 WHERE id = ?1",
@@ -1611,7 +1473,6 @@ impl Store {
         Ok(())
     }
 
-    /// Saves what a run spent, replacing what was saved before.
     pub fn set_run_spend(&self, r: RunId, spend: &Spend) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET input_tokens = ?2, output_tokens = ?3, cache_read_tokens = ?4,
@@ -1631,7 +1492,6 @@ impl Store {
         Ok(())
     }
 
-    /// Sets the run a queued run waits for, or clears it.
     pub fn set_run_waiting(&self, r: RunId, waiting_for: Option<RunId>) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET waiting_for = ?2 WHERE id = ?1",
@@ -1643,8 +1503,6 @@ impl Store {
         Ok(())
     }
 
-    /// Sets the status. A terminal status also sets `ended_at`. Only a
-    /// queued run waits for another.
     pub fn set_run_status(&self, r: RunId, s: RunStatus) -> Result<()> {
         let ended = is_terminal(&s).then(now_ms);
         let awake = if ended.is_some() {
@@ -1690,11 +1548,9 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Ended runs that started (any final status), newest `ended_at` first.
-    /// `before` is an inclusive `ended_at` in Unix ms, so runs that share the
-    /// last end time of a page come again on the next one and none is lost;
-    /// callers drop repeats by id. `limit` is clamped to 1..=200. A run
-    /// stopped while still queued never started and is left out.
+    /// Ended runs that started, newest `ended_at` first. `before` is an inclusive `ended_at` in Unix ms, so
+    /// runs sharing the last end time of a page come again on the next and none is lost; callers drop
+    /// repeats by id. `limit` is clamped to 1..=200. Runs stopped while queued are left out.
     pub fn run_history(&self, before: Option<i64>, limit: u32) -> Result<Vec<StoredRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "{RUN_COLUMNS} WHERE ended_at IS NOT NULL AND session_id <> ''
@@ -1705,10 +1561,8 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Runs per runtime that ended at or after `since_ms`, counted by their
-    /// full duration, plus live runs counted by their time so far at `now_ms`.
-    /// The runtime is the one the run used. Queued runs and runs that never
-    /// started don't count. A runtime with no runs is left out.
+    /// Runs per runtime ended at or after `since_ms` by full duration, plus live runs by their time so far at
+    /// `now_ms`. Queued runs, never-started runs and runtimes with no runs are left out.
     pub fn usage_since(&self, since_ms: i64, now_ms: i64) -> Result<Vec<RuntimeUsage>> {
         let mut stmt = self
             .conn
@@ -1762,9 +1616,8 @@ impl Store {
         Ok(usage)
     }
 
-    /// Runs that are queued or working, plus those that ended at or after
-    /// `ended_since` (Unix ms), in order. Runs of removed projects are left
-    /// out.
+    /// Queued or working runs, plus those ended at or after `ended_since` (Unix ms). Runs of removed
+    /// projects are left out.
     pub fn recent_runs(&self, ended_since: i64) -> Result<Vec<StoredRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "{RUN_COLUMNS} WHERE (status IN (?1, ?2) OR ended_at >= ?3)
@@ -1796,7 +1649,6 @@ impl Store {
         Ok(seq as u64)
     }
 
-    /// Events of a run with `seq >= from_seq`, in order.
     pub fn events(&self, r: RunId, from_seq: u64) -> Result<Vec<(u64, Event)>> {
         let mut stmt = self
             .conn
@@ -1812,13 +1664,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Marks every `Queued` or `Working` run as `Interrupted`. Returns how
-    /// many changed.
-    ///
-    /// Each ends at its last known activity: its latest message or
-    /// approval, else its start. Events carry no time, so a run that only
-    /// streamed events counts from its start to its last message. The time
-    /// crewd was down never counts.
+    /// Marks every `Queued` or `Working` run `Interrupted`, returning how many. Each ends at its last
+    /// message or approval, else its start; events carry no time. The time crewd was down never counts.
     pub fn mark_unfinished_runs_interrupted(&self) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE runs SET status = ?1, ended_at = MAX(
@@ -1837,7 +1684,6 @@ impl Store {
     }
 }
 
-/// Turns a unique name clash into [`StoreError::DuplicateAgentName`].
 fn name_taken(e: rusqlite::Error, spec: &AgentSpec) -> StoreError {
     match e {
         rusqlite::Error::SqliteFailure(f, _)

@@ -1,8 +1,3 @@
-//! A scheduled job's thread, as `V11ScheduleThread` draws it: the
-//! header's repeat tag and Run now, the setup message's tag, quiet runs
-//! folded into one line, the found reply's tag, the composer's hint, and
-//! the notification for a run that found something.
-
 use crew_core::event::RunStatus;
 use crew_core::ids::{JobId, MessageId, RunId, ThreadId};
 use crew_core::schedule::describe;
@@ -22,23 +17,16 @@ use crate::model::State;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 
-/// The composer's hint in a job's thread.
 pub const JOB_HINT: &str = "A reply runs once. To change every run, edit the job.";
 
-/// How a message of a thread shows, given the quiet replies around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Quiet {
-    /// As a message.
     Full,
-    /// As one line: the latest quiet run, or one alone.
     OneLiner,
-    /// The first of quiet replies folded into one line.
     Fold(Fold),
-    /// Folded into the line the quiet reply `.0` starts.
     Folded(MessageId),
 }
 
-/// Quiet replies folded into one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Fold {
     pub first: MessageId,
@@ -48,9 +36,8 @@ pub(super) struct Fold {
     pub to: i64,
 }
 
-/// How each of `messages` shows. Quiet replies in a row fold into one
-/// line; at the end of the thread the latest stays out as a one-liner,
-/// and one alone is a one-liner too.
+/// Quiet replies in a row fold into one line; at the end of the thread the latest stays out as a
+/// one-liner, as does one alone.
 pub(super) fn quiet_plan(messages: &[StoredMessage]) -> Vec<Quiet> {
     let mut plan = vec![Quiet::Full; messages.len()];
     let mut at = 0;
@@ -124,8 +111,7 @@ fn repeat_words(job: &StoredJob) -> String {
     }
 }
 
-/// The tag and the time a job message shows: the first is the job's
-/// setup, the later ones its edits.
+/// The tag and time of a job message: the first is the job's setup, later ones its edits.
 pub(super) fn job_message_head(
     state: &State,
     message: &StoredMessage,
@@ -149,8 +135,7 @@ pub(super) fn job_message_head(
     Some(("Scheduled job", Some(time)))
 }
 
-/// `body` without the `/skill` it starts with, as an edited job message
-/// does, so a run's skill chip doesn't show it twice.
+/// `body` without its leading `/skill`, so a run's skill chip doesn't show it twice.
 pub(super) fn without_skill<'a>(body: &'a str, skill: &str) -> &'a str {
     let Some(rest) = body.strip_prefix('/').and_then(|b| b.strip_prefix(skill)) else {
         return body;
@@ -164,7 +149,6 @@ pub(super) fn without_skill<'a>(body: &'a str, skill: &str) -> &'a str {
     }
 }
 
-/// Whether `message` is the reply of a job's run that found something.
 pub(super) fn found_reply(state: &State, message: &StoredMessage) -> bool {
     matches!(message.author, Author::Agent(_))
         && message
@@ -173,8 +157,6 @@ pub(super) fn found_reply(state: &State, message: &StoredMessage) -> bool {
             .is_some_and(|r| r.job.is_some() && r.found == Some(true))
 }
 
-/// The boards' `.tag`: small grey text in a box, or green for news,
-/// after `icon` if given.
 pub(super) fn tag(
     id: String,
     text: String,
@@ -210,8 +192,6 @@ pub(super) fn tag(
 }
 
 impl Workspace {
-    /// What a job's thread's header shows: how the job repeats and when
-    /// it runs next, by the title, and Run now.
     pub(super) fn render_job_header(
         &self,
         job: &StoredJob,
@@ -237,7 +217,6 @@ impl Workspace {
         (tag, run_now)
     }
 
-    /// Quiet replies folded into one line, with Show.
     pub(super) fn render_fold(&self, fold: &Fold, cx: &mut Context<Self>) -> AnyElement {
         let first = fold.first;
         let open = self.job_folds_open.contains(&first);
@@ -289,7 +268,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// A quiet reply on one line: who, when and its first line.
     pub(super) fn render_quiet(&self, message: &StoredMessage) -> AnyElement {
         let name = match message.author {
             Author::Agent(a) => self
@@ -347,8 +325,7 @@ impl Workspace {
         (details.job.is_some() && *status == RunStatus::Done && was_live).then_some(*run)
     }
 
-    /// Tells you a job's run found something, unless you are looking at
-    /// its thread. Quiet replies never notify.
+    /// Quiet replies never notify, nor does a run in the thread you are looking at.
     pub(super) fn notify_found_run(
         &mut self,
         run: RunId,
@@ -393,20 +370,16 @@ impl Workspace {
         window.push_notification(notice, cx);
     }
 
-    /// Whether `thread` is open in front of you.
     fn viewing_thread(&self, thread: ThreadId) -> bool {
         self.thread_seen(thread) == i64::MAX
     }
 }
 
-/// The fold's strip shows at most this many runs.
 const FOLD_TICKS: usize = 24;
 
 /// One notification per job: a newer found run replaces the last.
 struct JobNotice;
 
-/// The toast for a found run: the clock, the job's name, the line, and
-/// Open, which opens the job's thread.
 fn job_notice(
     job: JobId,
     thread: ThreadId,

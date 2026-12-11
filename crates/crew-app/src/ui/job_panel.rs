@@ -1,7 +1,3 @@
-//! The right panel of a job's thread, as `V11ScheduleThread` draws it:
-//! the job's switch, its settings and next three runs, its last 24 runs
-//! as a strip, its recent runs, and Edit job, Pause and Delete job.
-
 use chrono::{Local, TimeZone as _};
 use crew_core::ids::{JobId, RunId};
 use crew_core::schedule::{describe, next_after};
@@ -21,18 +17,12 @@ use crate::model::State;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The board's panel width.
 const PANEL_WIDTH: f32 = 360.;
-/// Runs the strip shows.
 const STRIP_RUNS: usize = 24;
-/// Runs the Recent runs list shows.
 const RECENT_RUNS: usize = 4;
-/// Next runs listed.
 const NEXT_RUNS: usize = 3;
-/// The settings' label column.
 const LABEL_COL: f32 = 120.;
 
-/// "Every hour, any time".
 fn repeats(job: &StoredJob) -> String {
     let (first, second) = describe(&job.repeat);
     if second.is_empty() {
@@ -60,8 +50,7 @@ fn missed(missed: Missed) -> &'static str {
     }
 }
 
-/// "16:00 · 17:00 · 18:00": the next runs, a time naming its day when
-/// the day isn't today's or the one before it.
+/// A time names its day when the day isn't today's or the one before it.
 fn next_runs(job: &StoredJob, now: i64) -> String {
     let Some(due) = job.next_due.filter(|_| job.enabled) else {
         return paused(job);
@@ -104,8 +93,6 @@ fn paused(job: &StoredJob) -> String {
     }
 }
 
-/// A recent run's line: when it ended, what it found and how long it
-/// took.
 fn recent_run(
     state: &State,
     job: &StoredJob,
@@ -129,14 +116,12 @@ fn recent_run(
 }
 
 impl Workspace {
-    /// Shows `run`'s activity in the inspector, in place of the job panel.
     pub(super) fn show_job_run(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>) {
         self.job_run_shown = Some(run);
         self.inspector.picked = Some(run);
         self.show_tab(InspectorTab::Activity, window, cx);
     }
 
-    /// Back from a run's activity to the job panel.
     pub(super) fn back_to_job_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.job_run_shown = None;
         self.inspector.picked = None;
@@ -144,7 +129,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The bar over a job run's activity that leads back to the panel.
     pub(super) fn render_back_to_job(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("inspector-back-to-job")
@@ -167,7 +151,6 @@ impl Workspace {
             .test_support()
     }
 
-    /// The job panel, in place of the inspector beside a job's thread.
     pub(super) fn render_job_panel(&self, job: JobId, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
         let Some(job) = state.job(job) else {
@@ -407,8 +390,7 @@ impl Workspace {
     }
 }
 
-/// A setting: its name in grey on the left, its value. All but the first
-/// have a hairline above. The value is labelled `job-panel-{key}`.
+/// The value is labelled `job-panel-{key}`.
 fn kv(
     key: &str,
     name: &'static str,
@@ -445,12 +427,10 @@ fn kv(
         )
 }
 
-/// A setting whose value is plain text.
 fn text_kv(key: &str, name: &'static str, rule: bool, text: String) -> Stateful<Div> {
     kv(key, name, rule, text.clone().into_any_element(), text)
 }
 
-/// A section's title, `below` px over its content.
 fn section_label(id: &'static str, text: &'static str, below: f32) -> impl IntoElement {
     div()
         .id(id)

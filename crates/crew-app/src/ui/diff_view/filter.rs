@@ -1,27 +1,14 @@
-//! Finding files in a review: what you type in "Filter files" and the
-//! chips under it.
-//!
-//! The field takes words, each of which a file must match:
-//!
-//! - `sidebar` — anywhere in the path, whatever the case. `*` stands for
-//!   anything: `ui/*tests`.
-//! - `.rs`, `*.rs`, `ext:rs`, `type:rs` — the file's type.
-//! - `is:added`, `is:modified`, `is:deleted`, `is:renamed`, `is:viewed`,
-//!   `is:unviewed` (or just the first letter: `is:a`).
-//! - `-` before any of these leaves those files out: `-.md`, `-tests`.
+//! Words a file must all match: text (`*` is a wildcard), type (`.rs`, `ext:rs`),
+//! `is:added|modified|deleted|renamed|viewed|unviewed` (or its first letter); `-` negates.
 
 use std::ops::Range;
 
 use crate::diff_parse::FileKind;
 
-/// One word of the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Want {
-    /// Parts of the path, in order, lowercase. One part without `*`.
     Text(Vec<String>),
-    /// The type, lowercase, without its dot.
     Ext(String),
-    /// A status letter: `A`, `M`, `D` or `R`.
     Kind(char),
     Viewed(bool),
 }
@@ -29,24 +16,19 @@ enum Want {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Term {
     want: Want,
-    /// Leaves out what it matches.
     not: bool,
 }
 
-/// What narrows a review's files down.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FileFilter {
     terms: Vec<Term>,
-    /// The status chips that are on, by letter; none means any.
+    /// Status letters; empty means any.
     pub kinds: Vec<char>,
-    /// The type chips that are on; none means any.
     pub exts: Vec<String>,
     pub hide_viewed: bool,
 }
 
-/// The type of the file at `path`: what follows the last dot of its
-/// name, lowercase. Empty for a name without one, like `Makefile`, and
-/// for a dotfile like `.gitignore`.
+/// Empty for a name without a dot and for a dotfile like `.gitignore`.
 pub fn ext_of(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rfind('.') {
@@ -103,7 +85,6 @@ fn parse_term(word: &str) -> Option<Term> {
     Some(Term { want, not })
 }
 
-/// Where `parts` are found in `path` (lowercase), one after the other.
 fn find_parts(path: &str, parts: &[String]) -> Option<Range<usize>> {
     let mut from = 0;
     let mut first = None;
@@ -116,8 +97,7 @@ fn find_parts(path: &str, parts: &[String]) -> Option<Range<usize>> {
 }
 
 impl FileFilter {
-    /// The filter for what the field holds. A word it can't read, like
-    /// `is:` alone, is left out.
+    /// A word it can't read is left out.
     pub fn parse(query: &str) -> FileFilter {
         FileFilter {
             terms: query.split_whitespace().filter_map(parse_term).collect(),
@@ -125,7 +105,6 @@ impl FileFilter {
         }
     }
 
-    /// The same chips for another text in the field.
     pub fn with_query(&self, query: &str) -> FileFilter {
         FileFilter {
             terms: FileFilter::parse(query).terms,
@@ -133,7 +112,6 @@ impl FileFilter {
         }
     }
 
-    /// Whether it leaves any file out.
     pub fn is_on(&self) -> bool {
         !self.terms.is_empty()
             || !self.kinds.is_empty()
@@ -141,7 +119,6 @@ impl FileFilter {
             || self.hide_viewed
     }
 
-    /// Whether the viewed marks change what it shows.
     pub fn reads_viewed(&self) -> bool {
         self.hide_viewed || self.terms.iter().any(|t| matches!(t.want, Want::Viewed(_)))
     }
@@ -170,12 +147,9 @@ impl FileFilter {
         })
     }
 
-    /// The part of `path` to mark: where the first word you typed for
-    /// the path is found.
     pub fn mark(&self, path: &str) -> Option<Range<usize>> {
         let lower = path.to_lowercase();
-        // Lowercasing may change a character's length; then nothing is
-        // marked rather than the wrong letters.
+        // Lowercasing may change a length; mark nothing rather than the wrong letters.
         if lower.len() != path.len() {
             return None;
         }
@@ -190,8 +164,6 @@ impl FileFilter {
     }
 }
 
-/// The types among `paths` with how many files each has, the most
-/// common first, at most `limit`. Files without a type aren't counted.
 pub fn common_exts<'a>(paths: impl Iterator<Item = &'a str>, limit: usize) -> Vec<(String, usize)> {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for path in paths {
@@ -252,7 +224,6 @@ mod tests {
         assert_eq!(ext_of("Makefile"), "");
         assert_eq!(ext_of(".gitignore"), "");
         assert_eq!(ext_of("a.b/c"), "");
-        // A dot inside a longer word is text, as is a path.
         assert!(hit("main.rs", "src/main.rs", &M, false));
         assert!(hit(".github/", ".github/ci.yml", &M, false));
     }
@@ -273,7 +244,6 @@ mod tests {
         assert!(hit("is:viewed", "a", &M, true));
         assert!(!hit("is:viewed", "a", &M, false));
         assert!(hit("is:unviewed", "a", &M, false));
-        // What it can't read asks for nothing.
         assert!(hit("is:sideways", "a", &M, false));
         assert!(hit("is:", "a", &M, false));
         assert!(FileFilter::parse("is:viewed").reads_viewed());
@@ -302,7 +272,6 @@ mod tests {
         f.hide_viewed = true;
         assert!(!f.matches("src/a.rs", &A, true));
         assert!(f.reads_viewed());
-        // Typing keeps the chips.
         let typed = f.with_query("cargo");
         assert_eq!(typed.kinds, ['A', 'D']);
         assert!(typed.matches("src/Cargo.toml", &D, false));

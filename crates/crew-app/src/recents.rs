@@ -1,27 +1,19 @@
-//! What you opened lately, for the palette's Recent section, and the
-//! folders you picked lately, for Add project. Kept in the app prefs file
-//! under `recent`.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::ids::{AgentId, ChannelId, ProjectId, ThreadId};
 use crew_core::project_kind::ProjectKind;
 use serde::{Deserialize, Serialize};
 
-/// Threads kept, more than shown, so deleted or archived ones leave
-/// enough behind.
+/// More than shown, so deleted or archived ones leave enough behind.
 pub const KEPT_THREADS: usize = 10;
 
-/// Skills kept, more than the `/` menu shows, so hidden or removed ones
-/// leave enough behind.
+/// More than the `/` menu shows, so hidden or removed ones leave enough behind.
 pub const KEPT_SKILLS: usize = 10;
 
-/// Folders Add project lists under Recent folders.
 pub const KEPT_FOLDERS: usize = 3;
 
 const KEY: &str = "recent";
 
-/// A folder you picked or added, and what it held then.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecentFolder {
     pub path: PathBuf,
@@ -33,33 +25,28 @@ pub struct RecentFolder {
 pub struct Recents {
     /// Newest first.
     pub threads: Vec<ThreadId>,
-    /// The channel you last went to.
     pub channel: Option<ChannelId>,
-    /// The agent whose page you last opened.
     pub agent: Option<AgentId>,
-    /// The project you last went to.
     pub project: Option<ProjectId>,
-    /// Folders picked or added, newest first.
     pub folders: Vec<RecentFolder>,
     /// Skills you ran, by key such as `global:unslop`, newest first.
     pub skills: Vec<String>,
 }
 
 impl Recents {
-    /// What the prefs file in `crew_home` holds, or nothing.
     pub fn load(crew_home: &Path) -> Recents {
         crate::prefs::read(crew_home, KEY)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default()
     }
 
-    /// Writes them to the prefs file. Blocks, so call it off the UI thread.
+    /// Blocks, so call it off the UI thread.
     pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
         let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         crate::prefs::write(crew_home, KEY, value)
     }
 
-    /// Puts the skill `key` first. Whether anything changed.
+    /// Whether anything changed.
     pub fn used_skill(&mut self, key: &str) -> bool {
         if self.skills.first().map(String::as_str) == Some(key) {
             return false;
@@ -70,7 +57,7 @@ impl Recents {
         true
     }
 
-    /// Puts `thread` first. Whether anything changed.
+    /// Whether anything changed.
     pub fn opened_thread(&mut self, thread: ThreadId) -> bool {
         if self.threads.first() == Some(&thread) {
             return false;
@@ -91,8 +78,7 @@ impl Recents {
         self.project.replace(project) != Some(project)
     }
 
-    /// Puts `path` first, with what it holds now. Whether anything
-    /// changed.
+    /// Whether anything changed.
     pub fn picked_folder(&mut self, path: &Path, kind: ProjectKind) -> bool {
         let folder = RecentFolder {
             path: path.to_path_buf(),

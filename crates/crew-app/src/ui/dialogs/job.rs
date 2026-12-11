@@ -1,6 +1,3 @@
-//! New and edit scheduled job: what to do, who and where, how it
-//! repeats, when to tell you, what to do about asks and missed runs.
-
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Weekday};
 use crew_core::agent::Runtime;
 use crew_core::ids::{AgentId, ChannelId, JobId};
@@ -22,16 +19,12 @@ use super::DialogKind;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The dialog's width, as the board has it.
 pub(super) const WIDTH: f32 = 680.;
-/// How far down the window the dialog sits.
 pub(super) const TOP: f32 = 56.;
 const LABEL_COL: f32 = 150.;
 /// The title's line, as tall as a 16px heading's normal line.
 pub(crate) const TITLE_LINE: f32 = 20.;
-/// Space under the title; the first row's own padding follows it.
 pub(crate) const TITLE_GAP: f32 = 8.;
-/// Space above and below each row's content.
 pub(crate) const ROW_PAD: f32 = 14.;
 /// Moves the Name label down level with the text in its field.
 const NAME_LABEL_PAD: f32 = 3.;
@@ -58,12 +51,10 @@ const WEEK: [Weekday; 7] = [
     Weekday::Sun,
 ];
 const WEEKDAYS: [bool; 7] = [true, true, true, true, true, false, false];
-/// How many times the Next line shows.
 const NEXT_COUNT: usize = 3;
 /// Up to this many days ahead, a time's day reads as a weekday.
 const WEEKDAY_DAYS: i64 = 6;
 
-/// How a job repeats, as the segmented control picks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RepeatKind {
     Every,
@@ -71,7 +62,6 @@ pub(crate) enum RepeatKind {
     Weekly,
 }
 
-/// What the job form holds.
 pub(crate) struct JobForm {
     /// The job being edited, or `None` for a new one.
     editing: Option<StoredJob>,
@@ -86,22 +76,18 @@ pub(crate) struct JobForm {
     every_days: [bool; 7],
     from: Entity<InputState>,
     to: Entity<InputState>,
-    /// The time of a daily or weekly job.
     at: Entity<InputState>,
     weekly_days: [bool; 7],
     tell: Tell,
     on_ask: OnAsk,
     missed: Missed,
-    /// With Only on, whether the days and the hours apply. A stored job
-    /// can have one without the other; both apply once you pick a day or
-    /// turn Only on on.
+    /// With Only on, whether the days and the hours apply. A stored job can have one without the other.
     has_days: bool,
     has_hours: bool,
     /// The repeat controls as they opened, to tell if you changed them.
     opened: Controls,
 }
 
-/// The repeat controls' values, to compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Controls {
     kind: RepeatKind,
@@ -116,7 +102,6 @@ struct Controls {
     at: String,
 }
 
-/// What a form starts from.
 struct Start {
     name: String,
     body: String,
@@ -222,7 +207,6 @@ fn days_of(set: WeekdaySet) -> [bool; 7] {
     WEEK.map(|d| set.contains(d))
 }
 
-/// `09:00`.
 fn time_text(t: NaiveTime) -> String {
     t.format("%H:%M").to_string()
 }
@@ -231,7 +215,6 @@ fn parse_time(text: &str) -> Option<NaiveTime> {
     NaiveTime::parse_from_str(text.trim(), "%H:%M").ok()
 }
 
-/// The interval menu's words: `15 min`, `hour`, `2 hours`.
 fn interval_label(minutes: u16) -> String {
     match minutes {
         60 => "hour".into(),
@@ -240,13 +223,11 @@ fn interval_label(minutes: u16) -> String {
     }
 }
 
-/// `now`, if it isn't `was`: a patch's field.
 fn changed<T: PartialEq + Clone>(now: &T, was: &T) -> Option<T> {
     (now != was).then(|| now.clone())
 }
 
-/// What to do, split into the skill it runs, from a leading `/skill`,
-/// and the message.
+/// Splits a leading `/skill` from the message.
 fn split_skill(text: &str) -> (Option<String>, String) {
     let text = text.trim();
     if let Some(rest) = text.strip_prefix('/') {
@@ -258,7 +239,6 @@ fn split_skill(text: &str) -> (Option<String>, String) {
     (None, text.to_string())
 }
 
-/// The text a job's skill and message read as in the form.
 fn join_skill(skill: Option<&str>, body: &str) -> String {
     match skill {
         Some(skill) if body.is_empty() => format!("/{skill}"),
@@ -267,9 +247,7 @@ fn join_skill(skill: Option<&str>, body: &str) -> String {
     }
 }
 
-/// The next times `repeat` runs after `now`, in `now`'s time zone:
-/// `today 16:00, 17:00, 18:00`. A time names its day when the day
-/// changes: today, tomorrow, a weekday, or a date further on.
+/// In `now`'s time zone, e.g. `today 16:00, 17:00, 18:00`; a time names its day when the day changes.
 pub(crate) fn next_times<Tz: TimeZone>(repeat: &Repeat, now: DateTime<Tz>) -> String
 where
     Tz::Offset: std::fmt::Display,
@@ -402,8 +380,7 @@ impl JobForm {
         }
     }
 
-    /// Turns Only on on or off. Turned on, both the days and the hours
-    /// apply.
+    /// Turned on, both the days and the hours apply.
     fn toggle_only_on(&mut self) {
         self.only_on = !self.only_on;
         if self.only_on {
@@ -411,18 +388,15 @@ impl JobForm {
         }
     }
 
-    /// The job being edited, if one is.
     pub(crate) fn editing(&self) -> Option<JobId> {
         self.editing.as_ref().map(|j| j.id)
     }
 
-    /// Whether it has a name and something to do, so Create can be used.
     pub(crate) fn ready(&self, cx: &App) -> bool {
         let (skill, body) = split_skill(&self.what.read(cx).value());
         !self.name.read(cx).value().trim().is_empty() && (skill.is_some() || !body.is_empty())
     }
 
-    /// How the job repeats, as picked.
     fn repeat(&self, cx: &App) -> Result<Repeat, &'static str> {
         // An edited job you didn't change the repeat of keeps it as is.
         let now = self.controls(cx);
@@ -439,7 +413,6 @@ impl JobForm {
                 window: None,
             }),
             RepeatKind::Every => {
-                // Typing new hours makes them apply.
                 let hours =
                     self.has_hours || now.from != self.opened.from || now.to != self.opened.to;
                 let days = if self.has_days {
@@ -476,7 +449,6 @@ impl JobForm {
         }
     }
 
-    /// The job as the form has it, or what to fix first.
     pub(crate) fn new_job(&self, cx: &App) -> Result<NewJob, String> {
         let name = self.name.read(cx).value().trim().to_string();
         if name.is_empty() {
@@ -505,7 +477,6 @@ impl JobForm {
         })
     }
 
-    /// What Create or Save sends: the new job, or only what changed.
     pub(crate) fn request(&self, cx: &App) -> Result<Request, String> {
         let job = self.new_job(cx)?;
         let Some(was) = &self.editing else {
@@ -527,8 +498,6 @@ impl JobForm {
 }
 
 impl Workspace {
-    /// Opens the job form: `job` to edit, or a new job, filled from
-    /// `prefill`.
     pub(crate) fn open_job_form(
         &mut self,
         job: Option<JobId>,
@@ -573,7 +542,6 @@ impl Workspace {
         });
     }
 
-    /// The open job form, if the dialog on screen is one.
     pub(crate) fn job_form(&self) -> Option<&JobForm> {
         match self.dialog.as_ref().map(|d| &d.kind) {
             Some(DialogKind::Job(form)) => Some(form),
@@ -595,8 +563,7 @@ impl Workspace {
         }
     }
 
-    /// Test run now: creates the job turned off, runs it once and opens
-    /// its thread.
+    /// Creates the job turned off, runs it once and opens its thread.
     pub(super) fn test_run_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.dialog else {
             return;
@@ -649,8 +616,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The form's footer buttons' state: whether Create and Test run can
-    /// be used, and whether this is a new job.
+    /// (Create and Test run can be used, this is a new job).
     pub(super) fn job_form_ready(&self, cx: &App) -> Option<(bool, bool)> {
         self.job_form().map(|f| (f.ready(cx), f.editing.is_none()))
     }
@@ -1090,7 +1056,6 @@ impl Workspace {
                     )
                     .child(day_buttons(&form.every_days, on, this, |f, ix| {
                         f.every_days[ix] = !f.every_days[ix];
-                        // Picking a day makes the days apply.
                         f.has_days = true;
                     }))
                     .child(
@@ -1109,7 +1074,6 @@ impl Workspace {
     }
 }
 
-/// Calls `change` on the open job form.
 fn on_form(
     this: &WeakEntity<Workspace>,
     change: impl Fn(&mut JobForm) + 'static,
@@ -1120,9 +1084,7 @@ fn on_form(
     }
 }
 
-/// One of the form's rows: its label and help on the left, the control
-/// on the right, a line above all but the first. The first, Name, sets
-/// its label level with the field's text.
+/// The first row, Name, sets its label level with the field's text.
 fn row(
     label: &'static str,
     help: Option<&'static str>,
@@ -1159,7 +1121,6 @@ fn row(
         .child(div().flex_1().min_w_0().child(content))
 }
 
-/// A segmented control's frame.
 fn segmented(children: Vec<AnyElement>) -> Div {
     div()
         .flex()
@@ -1171,7 +1132,6 @@ fn segmented(children: Vec<AnyElement>) -> Div {
         .children(children)
 }
 
-/// One option of a segmented control.
 fn segment(
     id: &'static str,
     text: &'static str,
@@ -1210,7 +1170,6 @@ fn radio_group(rows: Vec<AnyElement>) -> Div {
     div().flex().flex_col().gap(ui_px(6.)).children(rows)
 }
 
-/// A radio row: the option in medium weight, what it means under it.
 fn radio_row(
     id: &'static str,
     title: &'static str,
@@ -1274,8 +1233,6 @@ fn radio_row(
         .into_any_element()
 }
 
-/// The week's day buttons, M to S, each on or off. When `enabled` is
-/// false they are dimmed and do nothing.
 fn day_buttons(
     days: &[bool; 7],
     enabled: bool,
@@ -1341,7 +1298,6 @@ fn day_name(day: Weekday) -> &'static str {
     }
 }
 
-/// A short field for a time, such as `09:00`.
 fn time_input(id: &'static str, state: &Entity<InputState>) -> impl IntoElement {
     time_input_off(id, state, false)
 }

@@ -1,6 +1,3 @@
-//! An agent's profile: what it is doing, its week in numbers, its recent
-//! runs, its permissions and limits, and the threads it is in.
-
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ChannelId, ProjectId, ThreadId};
 use crew_proto::{AgentProfile, AgentStats, RunRow};
@@ -22,12 +19,9 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 /// The profile's side column.
 const SIDE_WIDTH: f32 = 340.;
-/// Below this width of the main area the side column goes under the
-/// runs.
+/// Below this main-area width the side column goes under the runs.
 const TWO_COLUMNS_FROM: f32 = 880.;
-/// Threads listed before "Show {n} more".
 const THREADS_SHOWN: usize = 4;
-/// The run strip's width.
 const STRIP_WIDTH: f32 = 220.;
 
 /// `+88 −51` as one mono run of text, each part in its colour.
@@ -58,7 +52,6 @@ pub fn run_time(ms: i64) -> String {
     }
 }
 
-/// What a run's pill says, and its colours.
 pub fn run_pill(row: &RunRow) -> (CardStatus, &'static str) {
     if row.waiting {
         return (CardStatus::NeedsYou, "Waiting");
@@ -72,7 +65,6 @@ pub fn run_pill(row: &RunRow) -> (CardStatus, &'static str) {
     }
 }
 
-/// The run strip's colour for a run.
 fn strip_token(row: &RunRow) -> &'static str {
     match run_pill(row).0 {
         CardStatus::Done => "success",
@@ -141,7 +133,6 @@ pub fn stat_texts(stats: &AgentStats) -> [(&'static str, String, String); 5] {
 }
 
 impl Workspace {
-    /// What the agent is doing: waiting on you or working, and where.
     fn agent_doing(&self, agent: AgentId) -> (CardStatus, String) {
         let state = self.state();
         let channel_of = |thread: ThreadId| {
@@ -174,7 +165,6 @@ impl Workspace {
         (CardStatus::Idle, "Idle".into())
     }
 
-    /// The channel of the agent's latest run that is still around.
     fn agent_last_channel(&self, profile: Option<&AgentProfile>) -> Option<ChannelId> {
         let state = self.state();
         profile
@@ -183,8 +173,6 @@ impl Workspace {
             .find_map(|r| state.thread(r.run.thread).map(|t| t.channel))
     }
 
-    /// The new thread composer in the agent's last channel, with
-    /// `@Name ` written.
     pub(super) fn start_thread_with(
         &mut self,
         agent: AgentId,
@@ -217,7 +205,6 @@ impl Workspace {
         });
     }
 
-    /// Settings › Agents on this agent.
     fn edit_agent_settings(&mut self, agent: AgentId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Page::Agents, window, cx);
         self.edit_agent(agent, window, cx);
@@ -292,8 +279,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Monogram, name, runtime, what it is doing, its role, Start a thread
-    /// and Edit agent.
     fn render_agent_header(
         &self,
         agent: AgentId,
@@ -401,7 +386,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The runs table: status, thread, where, time, files and when.
     fn render_recent_runs(
         &self,
         profile: &AgentProfile,
@@ -568,8 +552,6 @@ impl Workspace {
         .test_support()
     }
 
-    /// What it can do, its longest run and how it brings in others, with
-    /// Change.
     fn render_limits(&self, agent: AgentId, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
         let Some(stored) = state.agent(agent) else {
@@ -753,7 +735,6 @@ impl Workspace {
     }
 }
 
-/// The week in five numbers.
 fn render_stats(stats: &AgentStats) -> impl IntoElement {
     let ids = [
         "agent-stat-runs",
@@ -781,7 +762,6 @@ fn render_stats(stats: &AgentStats) -> impl IntoElement {
                     } else {
                         format!("{key} {value} {after}")
                     };
-                    // The files' lines read in their colours.
                     let after_el = if ix == 3 {
                         div()
                             .font_family(code_family())

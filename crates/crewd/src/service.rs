@@ -1,5 +1,3 @@
-//! Chat state and run handling behind the server.
-//!
 //! Lock order: `state`, then `db`, then `terminal`. The change count cache
 //! and the file index are each locked on their own, never while taking
 //! another lock. No lock is held across an `.await`, nor while git, a
@@ -39,25 +37,17 @@ use crate::runner::{RunHandle, RunOutcome, spawn_run, spawn_setup};
 use crate::search::FileIndex;
 use crate::terminal::{Cmd, TerminalState};
 
-/// Told once per run when permission prompts can't reach crewd.
 pub const NO_CREW_MCP: &str = "Permission prompts are off: crew-mcp wasn't found next to crewd.";
-/// Name used for the user's messages in a new session's context.
 const YOU_NAME: &str = "You";
-/// The note on an approval closed because its project was removed.
 const PROJECT_GONE: &str = "Closed because the project was removed.";
-/// Tool call id of the setup command's events.
 const SETUP_ID: &str = "setup";
-/// Longest channel description, in characters.
+/// In characters.
 const MAX_DESCRIPTION: usize = 280;
-/// How long finished runs stay in a `SubscribeAll` snapshot.
 const RECENT_RUNS_MS: i64 = 60 * 60 * 1000;
 
-/// A notification. With a `thread`, its subscribers get it, and so do
-/// `SubscribeAll` clients unless it is an `Event`. Without one, only
-/// `SubscribeAll` clients get it.
-///
-/// `serial` grows by one per notification and lets a subscriber skip what
-/// its backlog already covered.
+/// With a `thread`, its subscribers get it, and so do `SubscribeAll` clients unless it is an `Event`.
+/// Without one, only `SubscribeAll` clients get it. `serial` grows by one per notification, so a
+/// subscriber can skip what its backlog already covered.
 #[derive(Debug, Clone)]
 pub struct Notice {
     pub serial: u64,
@@ -65,7 +55,6 @@ pub struct Notice {
     pub msg: ServerMsg,
 }
 
-/// What a subscriber gets first: past runs and messages of a thread.
 pub struct Backlog {
     pub msgs: Vec<ServerMsg>,
     /// Notices with a serial up to this are already in `msgs`.
@@ -80,26 +69,21 @@ pub(crate) struct Db {
 }
 
 impl Db {
-    /// The serial of the last notice.
     pub(crate) fn serial(&self) -> u64 {
         self.serial
     }
 }
 
-/// Skills found in a project. `codex` is `None` when its listing failed
-/// and is to be tried again.
+/// `codex` is `None` when its listing failed and is to be tried again.
 #[derive(Clone)]
 struct SkillCache {
     claude: Vec<crate::skills::Found>,
     codex: Option<Vec<crate::skills::Found>>,
 }
 
-/// What a queued run needs besides its job.
 pub(crate) struct Pending {
-    /// The skill the run is for, and the model to use for this run alone.
     pub(crate) skill: Option<SkillRef>,
     pub(crate) model_override: Option<String>,
-    /// The message that asked for the run.
     pub(crate) message: MessageId,
     /// The prompt to use if the run starts a new session.
     pub(crate) fresh: String,
@@ -109,24 +93,19 @@ pub(crate) struct State {
     pub(crate) scheduler: Scheduler,
     pub(crate) live: HashMap<RunId, (ThreadId, RunHandle)>,
     pub(crate) pending: HashMap<RunId, Pending>,
-    /// One task per started run, so shutdown can wait for them.
     watchers: JoinSet<()>,
-    /// Set once crewd is shutting down. Nothing starts after that.
+    /// Nothing starts after that.
     shutting_down: bool,
-    /// Permission asks waiting for a decision, by approval.
     pub(crate) waiting: HashMap<ApprovalId, oneshot::Sender<PermissionAnswer>>,
     /// Agents each live run handed off to with the tool.
     pub(crate) handed: HashMap<RunId, Vec<AgentId>>,
-    /// The time limit of each live run.
     timers: HashMap<RunId, AbortHandle>,
-    /// Runs stopped by their time limit, with the limit in minutes.
+    /// Limit in minutes.
     timed_out: HashMap<RunId, u32>,
     /// Allow rules a queued run gets for itself only: the call you let a
     /// retry make.
     pub(crate) retry_rules: HashMap<RunId, Vec<String>>,
-    /// The run writing in each project folder agents work in in place.
     pub(crate) writers: HashMap<ProjectId, RunId>,
-    /// Project folders with a commit or discard in place under way.
     pub(crate) changing: std::collections::HashSet<ProjectId>,
 }
 
@@ -138,9 +117,7 @@ struct Inner {
     state: Mutex<State>,
     tx: broadcast::Sender<Notice>,
     bins: CliBins,
-    /// Where thread worktrees go, one folder per project.
     worktrees: PathBuf,
-    /// The crew-mcp binary and the crew home it is given, if runs get it.
     crew_mcp: Option<(PathBuf, PathBuf)>,
     /// Held while a worktree's slug is picked and the worktree made, so
     /// two threads can't pick the same one.
@@ -148,44 +125,32 @@ struct Inner {
     /// Held while a project is checked against the others and made, so
     /// two can't take one folder at once.
     adding_project: Mutex<()>,
-    /// How long one minute of a run's time limit lasts.
     minute: Duration,
-    /// Terminal sessions. Locked after `db` when both are.
+    /// Locked after `db` when both are.
     terminal: Mutex<TerminalState>,
-    /// Requests to the terminal session watcher, once it runs.
     terminal_cmd: OnceLock<mpsc::UnboundedSender<Cmd>>,
-    /// Change counts of thread worktrees, for channel overviews.
     changes: Mutex<ChangeCache>,
-    /// Woken each time counts were worked out.
     counted: tokio::sync::Notify,
-    /// Slots for working out counts, so git runs a few at a time.
+    /// So git runs a few at a time.
     count_slots: Arc<tokio::sync::Semaphore>,
     /// Extra time each count takes, in ms. Tests set it.
     count_delay_ms: std::sync::atomic::AtomicU64,
-    /// File lists of project roots and worktrees, for search.
     files: Mutex<FileIndex>,
-    /// Claude Code's home, where its skills and plugins are looked for.
     claude_home: OnceLock<PathBuf>,
-    /// Skills found per project, until a reload.
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
-    /// The skills a Claude Code run's init line listed, by project.
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
-    /// The time scheduled jobs go by. Tests set it.
     clock: crate::jobs::Clock,
 }
 
-/// Holds the store, the scheduler and the live runs.
 #[derive(Clone)]
 pub struct Service(Arc<Inner>);
 
 pub(crate) type Reply = Result<serde_json::Value, String>;
 
-/// How long `Runtimes` waits for the CLIs before it answers with less,
-/// unless set otherwise.
 pub const QUICK_ANSWER: Duration = Duration::from_secs(1);
 
 pub(crate) fn json(v: impl Serialize) -> Reply {
@@ -196,16 +161,11 @@ pub(crate) fn log(msg: impl std::fmt::Display) {
     eprintln!("crewd: {msg}");
 }
 
-/// Overrides for the agent CLIs crewd runs or looks for. `None` means the
-/// default: `CREW_CLAUDE_BIN` or `claude`, and `codex`.
+/// `None` means the default: `CREW_CLAUDE_BIN` or `claude`, and `codex`.
 #[derive(Debug, Clone, Default)]
 pub struct CliBins {
-    /// Used for every Claude Code run.
     pub claude: Option<PathBuf>,
-    /// Used for every Codex run.
     pub codex: Option<PathBuf>,
-    /// How long `Runtimes` waits for the CLIs before it answers with
-    /// less. `None` is [`QUICK_ANSWER`].
     pub runtimes_wait: Option<Duration>,
     /// For tests only: never generate thread titles.
     pub no_title_runs: bool,
@@ -215,11 +175,8 @@ pub struct CliBins {
 pub const CONTROL_OFF: &str = "Controlling Crew through MCP is turned off. Turn it on in Crew: Settings › General › AI control.";
 
 impl Service {
-    /// Wraps an open store. `bins` overrides the agent CLIs.
-    /// Thread worktrees are made under `worktrees`. `crew_mcp` is the
-    /// crew-mcp binary and crew home passed to every run, if any. A run's
-    /// time limit counts in units of `minute`. A subscriber may fall up to
-    /// `notice_buffer` notifications behind.
+    /// `bins` overrides the agent CLIs. `crew_mcp` is the crew-mcp binary and crew home passed to every run, if any.
+    /// A run's time limit counts in units of `minute`. A subscriber may fall up to `notice_buffer` notifications behind.
     pub fn new(
         store: Store,
         max_runs: usize,
@@ -293,13 +250,11 @@ impl Service {
         }))
     }
 
-    /// Where to look for Claude Code's own skills and plugins. Without it,
-    /// only a project's skills are found.
+    /// Without it, only a project's skills are found.
     pub fn set_claude_home(&self, home: PathBuf) {
         let _ = self.0.claude_home.set(home);
     }
 
-    /// A receiver for all notifications from now on.
     pub fn notices(&self) -> broadcast::Receiver<Notice> {
         self.0.tx.subscribe()
     }
@@ -326,7 +281,6 @@ impl Service {
             .unwrap_or_default()
     }
 
-    /// The time scheduled jobs go by.
     pub(crate) fn clock(&self) -> &crate::jobs::Clock {
         &self.0.clock
     }
@@ -335,7 +289,6 @@ impl Service {
         self.0.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How long one minute of a run's time limit lasts.
     pub(crate) fn minute(&self) -> Duration {
         self.0.minute
     }
@@ -355,7 +308,6 @@ impl Service {
     }
 
     /// The live runs whose process started, by process id. Each process
-    /// is its own process group.
     pub(crate) fn live_run_pids(&self) -> Vec<(i32, RunId)> {
         self.state()
             .live
@@ -378,8 +330,6 @@ impl Service {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `f` on the search reader, or on the main store when there is
-    /// none.
     pub(crate) fn with_reader<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
         match &self.0.reader {
             Some(reader) => f(&reader.lock().unwrap_or_else(PoisonError::into_inner)),
@@ -391,7 +341,6 @@ impl Service {
         self.0.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Forgets the thread's cached change counts and file list.
     pub(crate) fn changes_may_differ(&self, thread: ThreadId) {
         {
             let mut cache = self.changes();
@@ -401,7 +350,6 @@ impl Service {
         self.files_may_differ(thread);
     }
 
-    /// Resolves the next time counts were worked out.
     pub(crate) fn counted(&self) -> tokio::sync::futures::Notified<'_> {
         self.0.counted.notified()
     }
@@ -434,8 +382,7 @@ impl Service {
             .store(ms, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Drops the thread's counts when a live run finished editing or
-    /// writing a file, at most once every few seconds.
+    /// At most once every few seconds.
     fn note_edit(&self, thread: ThreadId, event: &Event) {
         match event {
             Event::ToolCall {
@@ -473,8 +420,6 @@ impl Service {
         }
     }
 
-    /// Tells `SubscribeAll` clients that the overview of `thread`'s
-    /// channel changed.
     pub(crate) fn thread_overview_stale(&self, thread: ThreadId) {
         let channel = match self.db().store.thread(thread) {
             Ok(t) => t.channel,
@@ -486,7 +431,6 @@ impl Service {
         self.overview_stale(channel);
     }
 
-    /// Tells `SubscribeAll` clients that the channel's overview changed.
     pub(crate) fn overview_stale(&self, channel: ChannelId) {
         let mut db = self.db();
         self.publish_global(&mut db, ServerMsg::ChannelOverviewStale { channel });
@@ -515,12 +459,10 @@ impl Service {
             .map_err(|_| "Terminal sessions stopped.".to_string())
     }
 
-    /// Where thread worktrees go.
     pub(crate) fn worktrees(&self) -> &Path {
         &self.0.worktrees
     }
 
-    /// Whether one of Crew's runs uses this session id.
     pub(crate) fn is_crew_session(&self, session: &str) -> bool {
         self.db()
             .store
@@ -531,11 +473,8 @@ impl Service {
             })
     }
 
-    /// Handles every request except `Hello`, `Subscribe`, `SubscribeAll`
-    /// and `PermissionAsk`, which belong to the connection. `ThreadDiff`,
-    /// `Commit`, `Discard` and `ChannelOverview` run git, and `Runtimes`,
-    /// `RunJobNow` and `TestJob` may run the agent CLIs, so they can take
-    /// a while.
+    /// Everything except `Hello`, `Subscribe`, `SubscribeAll` and `PermissionAsk`, which belong to the connection.
+    /// `ThreadDiff`, `Commit`, `Discard`, `ChannelOverview`, `Runtimes`, `RunJobNow` and `TestJob` can take a while.
     pub async fn handle(&self, req: Request) -> Reply {
         self.refuse_removed(&req)?;
         match req {
@@ -657,7 +596,6 @@ impl Service {
         open.map_err(|e| e.to_string())
     }
 
-    /// Requests that only touch the store or the scheduler.
     fn handle_now(&self, req: Request) -> Reply {
         match req {
             Request::Hello { .. }
@@ -724,12 +662,10 @@ impl Service {
                     .set_thread_archived(thread, archived)
                     .map_err(|e| e.to_string())?;
                 self.thread_changed(&mut db, thread)?;
-                // An archived thread's job stops for good.
                 if archived {
                     self.delete_thread_job(&mut db, thread)?;
                 }
                 drop(db);
-                // An archived thread's runs are no longer undone.
                 if archived {
                     self.forget_thread_snapshots(thread);
                     // A review's checkout goes with it.
@@ -997,7 +933,6 @@ impl Service {
         }
     }
 
-    /// Tells `SubscribeAll` clients the project as it is now.
     pub(crate) fn project_changed(&self, db: &mut Db, project: ProjectId) -> Result<(), String> {
         let project = db.store.project(project).map_err(|e| e.to_string())?;
         self.publish_global(db, ServerMsg::ProjectChanged { project });
@@ -1006,10 +941,8 @@ impl Service {
         Ok(())
     }
 
-    /// The agent CLIs. A check that takes longer than the wait (by
-    /// default [`QUICK_ANSWER`]) is
-    /// answered with what was found on `PATH`, and `SubscribeAll` clients
-    /// get the whole of it once it ends.
+    /// A check that takes longer than the wait (default [`QUICK_ANSWER`]) is answered with what was found on `PATH`;
+    /// `SubscribeAll` clients get the whole of it once it ends.
     async fn runtimes(&self) -> Reply {
         let (tx, rx) = oneshot::channel();
         let service = self.clone();
@@ -1027,11 +960,8 @@ impl Service {
         }
     }
 
-    /// The skills of both CLIs in the project. Found once and kept until
-    /// `force_reload`. Codex ones are left out if it isn't installed or
-    /// signed in. A Codex listing that failed or timed out isn't kept, so
-    /// the next request tries it again. Plugin skills of Claude Code that
-    /// a run's init line didn't list are left out, once a run has told.
+    /// Found once and kept until `force_reload`. Codex ones are left out if it isn't installed or signed in; a listing
+    /// that failed or timed out isn't kept. Claude Code plugin skills a run's init line didn't list are left out, once a run has told.
     pub(crate) async fn skills(&self, project: ProjectId, force_reload: bool) -> Reply {
         let cached = (!force_reload)
             .then(|| self.0.skills.lock().unwrap().get(&project).cloned())
@@ -1095,15 +1025,12 @@ impl Service {
         json(list)
     }
 
-    /// Tells `SubscribeAll` clients the channel as it is now.
     fn channel_changed(&self, db: &mut Db, channel: ChannelId) -> Result<(), String> {
         let channel = db.store.channel(channel).map_err(|e| e.to_string())?;
         self.publish_global(db, ServerMsg::ChannelChanged { channel });
         Ok(())
     }
 
-    /// Renames the channel and sets its description, once the name is
-    /// valid and no other channel of its project has it.
     fn update_channel(
         &self,
         channel: ChannelId,
@@ -1143,21 +1070,18 @@ impl Service {
         self.channel_changed(&mut db, channel)
     }
 
-    /// Tells `SubscribeAll` clients the agent as it is now.
     fn agent_changed(&self, db: &mut Db, agent: AgentId) -> Result<(), String> {
         let agent = db.store.agent(agent).map_err(|e| e.to_string())?;
         self.publish_global(db, ServerMsg::AgentChanged { agent });
         Ok(())
     }
 
-    /// Tells `SubscribeAll` clients the thread as it is now.
     pub(crate) fn thread_changed(&self, db: &mut Db, thread: ThreadId) -> Result<(), String> {
         let thread = db.store.thread(thread).map_err(|e| e.to_string())?;
         self.publish_global(db, ServerMsg::ThreadChanged { thread });
         Ok(())
     }
 
-    /// Saves a thread and tells `SubscribeAll` clients.
     /// A `chosen` title is never replaced by a generated one.
     pub(crate) fn create_thread(
         &self,
@@ -1173,7 +1097,6 @@ impl Service {
         Ok(id)
     }
 
-    /// Deletes an agent unless it has queued or working runs.
     fn delete_agent(&self, agent: AgentId) -> Result<(), String> {
         // The state lock keeps a run from being queued meanwhile.
         let _state = self.state();
@@ -1200,11 +1123,8 @@ impl Service {
         Ok(())
     }
 
-    /// Adds a project, unless another one uses the folder. A removed
-    /// project with the folder comes back instead, the most recently
-    /// removed one, with its channels and threads. Folders are compared
-    /// with links resolved, which reads the disk, so not under a lock.
-    /// Any folder works; what it holds decides the default work mode.
+    /// A removed project with the folder comes back instead, the most recently removed one, with its channels
+    /// and threads. Folders are compared with links resolved, which reads the disk, so not under a lock.
     fn create_project(&self, new: NewProject) -> Result<ProjectId, String> {
         let NewProject {
             name,
@@ -1276,7 +1196,6 @@ impl Service {
         for thread in db.store.project_threads(old.id).map_err(err)? {
             self.publish_global(&mut db, ServerMsg::ThreadChanged { thread });
         }
-        // Runs that ended lately, as a snapshot would bring them.
         let since = now_ms() - RECENT_RUNS_MS;
         for run in db.store.project_runs(old.id).map_err(err)? {
             if run.ended_at.is_some_and(|e| e >= since) {
@@ -1286,12 +1205,9 @@ impl Service {
         Ok(old.id)
     }
 
-    /// Removes the project from Crew. Refused while one of its runs is
-    /// live or a worktree change is under way. In one transaction, its
-    /// queued runs are dropped with a note, its pending approvals closed
-    /// with a note, and the project marked removed. Its threads and runs
-    /// stay for history; its terminal sessions are no longer listed.
-    /// Nothing on disk is touched.
+    /// Refused while one of its runs is live or a worktree change is under way. One transaction: queued runs are
+    /// dropped with a note, pending approvals closed with a note, the project marked removed. Threads and runs
+    /// stay for history. Nothing on disk is touched.
     fn remove_project(&self, project: ProjectId) -> Result<(), String> {
         let err = |e: StoreError| e.to_string();
         let (dirs, threads) = {
@@ -1375,7 +1291,6 @@ impl Service {
             }
             drop(terminal);
             self.publish_global(&mut db, ServerMsg::ProjectRemoved { project });
-            // Its channels are gone, and so are the jobs in them.
             for thread in &threads {
                 if let Err(e) = self.delete_thread_job(&mut db, thread.id) {
                     log(format!(
@@ -1414,10 +1329,8 @@ impl Service {
         Ok(())
     }
 
-    /// Removes the thread's worktree, uncommitted changes included. Its
-    /// branch goes too, unless it has commits beyond the worktree's base
-    /// and `delete_branch` is off: then it is kept and the thread is told.
-    /// The thread is claimed by the caller, which releases it.
+    /// Its branch goes too, unless it has commits beyond the worktree's base and `delete_branch` is off: then it is
+    /// kept and the thread is told. The thread is claimed by the caller, which releases it.
     pub(crate) async fn discard_claimed(
         &self,
         thread: ThreadId,
@@ -1460,10 +1373,8 @@ impl Service {
         cleared
     }
 
-    /// Holds the thread so no run starts there while its changes are
-    /// committed or dropped, and returns its worktree if it has one.
-    /// Refuses while a run in the thread is live, saying `busy` of its
-    /// agent's name.
+    /// Holds the thread so no run starts there meanwhile. Refuses while a run in the thread is live, saying `busy`
+    /// of its agent's name.
     pub(crate) fn claim_for_change(
         &self,
         thread: ThreadId,
@@ -1492,14 +1403,11 @@ impl Service {
         Ok(wt)
     }
 
-    /// Lets runs start in the thread again.
     pub(crate) fn release_change(&self, thread: ThreadId) {
         self.state().scheduler.finished(thread);
         self.start_ready();
     }
 
-    /// Past runs (status and events from seq 0), all messages and all
-    /// approvals of a thread.
     pub fn subscribe(&self, thread: ThreadId) -> Result<Backlog, StoreError> {
         let db = self.db();
         db.store.thread_cwd(thread)?;
@@ -1548,8 +1456,6 @@ impl Service {
         })
     }
 
-    /// Everything a `SubscribeAll` client starts from, and the serial it
-    /// covers.
     pub fn snapshot(&self) -> Result<(ServerMsg, u64), StoreError> {
         let db = self.db();
         let projects = db.store.projects()?;
@@ -1613,10 +1519,8 @@ impl Service {
         Ok((msg, db.serial))
     }
 
-    /// Saves the message, then queues a run for each mentioned agent. A
-    /// message that mentions no one goes to the agent that ran last in
-    /// the thread, if none is queued or working there; otherwise it is
-    /// context for the next run.
+    /// A message that mentions no one goes to the agent that ran last in the thread, if none is queued or working
+    /// there; otherwise it is context for the next run.
     pub fn post_message(
         &self,
         thread: ThreadId,
@@ -1747,8 +1651,6 @@ impl Service {
         Ok(id)
     }
 
-    /// Marks the thread's title as being generated, when titles are and
-    /// it is still its first line, and gives the model to generate it on.
     /// A message with no text, such as a skill alone, keeps its title.
     fn start_title(&self, db: &mut Db, thread: ThreadId, body: &str) -> Option<TitleModel> {
         if body.trim().is_empty() || self.0.bins.no_title_runs {
@@ -1776,13 +1678,10 @@ impl Service {
         }
     }
 
-    /// Generates the thread's title from its first message, apart from
-    /// any run. The first line stays if it fails or you renamed the
-    /// thread meanwhile.
+    /// The first line stays if it fails or you renamed the thread meanwhile.
     fn spawn_title(&self, thread: ThreadId, message: String, model: TitleModel) {
         let svc = self.clone();
         let mut titles = self.0.titles.lock().unwrap_or_else(PoisonError::into_inner);
-        // Forget the ones that ended.
         while titles.try_join_next().is_some() {}
         titles.spawn(async move {
             let title = crate::titles::generate(&svc.0.bins, model, &message).await;
@@ -1799,8 +1698,6 @@ impl Service {
         });
     }
 
-    /// The agent that ran last in `thread`, if it still exists and no run
-    /// there is queued or working.
     fn last_agent(
         &self,
         db: &Db,
@@ -1824,7 +1721,6 @@ impl Service {
             .find(|agent| agents.iter().any(|(id, _)| id == agent)))
     }
 
-    /// Stops a live run, or takes a queued one out of the queue.
     fn stop_run(&self, run: RunId) -> Result<(), String> {
         let mut state = self.state();
         if state.live.contains_key(&run) {
@@ -1842,7 +1738,6 @@ impl Service {
         }
     }
 
-    /// Stops the thread's live run and drops its queued jobs.
     fn stop_thread(&self, thread: ThreadId) -> Result<(), StoreError> {
         let mut state = self.state();
         let live: Vec<RunId> = state
@@ -1867,7 +1762,6 @@ impl Service {
         self.note_dropped(&dropped, RunStatus::Stopped)
     }
 
-    /// Stops every live run and drops the whole queue.
     fn stop_all(&self) -> Result<(), StoreError> {
         let mut state = self.state();
         let live: Vec<RunId> = state.live.keys().copied().collect();
@@ -1880,9 +1774,8 @@ impl Service {
         self.note_dropped(&dropped, RunStatus::Stopped)
     }
 
-    /// Stops every run for good and waits until all of them have ended.
-    /// Live runs end as `Interrupted`, and so do queued ones. Runs stop
-    /// at the same time, so this takes at most one stop escalation.
+    /// Live runs end as `Interrupted`, and so do queued ones. Runs stop at the same time, so this takes at most one
+    /// stop escalation.
     pub async fn shutdown(&self) {
         let mut watchers = {
             let mut state = self.state();
@@ -1899,7 +1792,6 @@ impl Service {
             }
             std::mem::take(&mut state.watchers)
         };
-        // Title runs are dropped, their processes with them.
         self.0
             .titles
             .lock()
@@ -1908,8 +1800,7 @@ impl Service {
         while watchers.join_next().await.is_some() {}
     }
 
-    /// Stops a live run and denies its pending permission asks at once,
-    /// so nobody decides them while the run winds down.
+    /// Denies its pending permission asks at once, so nobody decides them while the run winds down.
     fn stop_live(&self, state: &mut State, run: RunId) {
         if let Some((_, handle)) = state.live.get(&run) {
             handle.stop();
@@ -1918,9 +1809,7 @@ impl Service {
         self.cancel_permissions(state, &mut db, run);
     }
 
-    /// Starts the run's time limit, which counts from now: the moment its
-    /// `claude` process starts, after any worktree setup. An agent with no
-    /// limit gets no timer.
+    /// Counts from now: the moment its `claude` process starts, after any worktree setup. No limit, no timer.
     fn start_timer(&self, state: &mut State, job: &Job) {
         let minutes = self
             .db()
@@ -1953,8 +1842,6 @@ impl Service {
         state.timers.insert(job.run, timer.abort_handle());
     }
 
-    /// Forgets a run that is no longer live, its time limit, and the
-    /// folder it was writing in.
     fn end_live(state: &mut State, run: RunId) {
         state.live.remove(&run);
         state.writers.retain(|_, writer| *writer != run);
@@ -1963,7 +1850,6 @@ impl Service {
         }
     }
 
-    /// Records queued runs that will never start, and tells each thread.
     /// Callers hold the state lock.
     fn note_dropped(&self, dropped: &[Job], status: RunStatus) -> Result<(), StoreError> {
         let mut db = self.db();
@@ -1989,9 +1875,7 @@ impl Service {
         Ok(())
     }
 
-    /// Saves the limits, applies them to the scheduler, tells every client
-    /// and starts queued jobs the new limits allow. Live runs are never
-    /// stopped by a lower cap or a pause.
+    /// Live runs are never stopped by a lower cap or a pause.
     pub(crate) fn set_limits(&self, limits: Limits) -> Result<(), String> {
         limits.validate()?;
         {
@@ -2006,7 +1890,6 @@ impl Service {
         Ok(())
     }
 
-    /// Starts queued jobs while the scheduler allows.
     pub(crate) fn start_ready(&self) {
         let mut state = self.state();
         if state.shutting_down {
@@ -2030,7 +1913,6 @@ impl Service {
                 state.writers.insert(project, job.run);
             }
             let pending = state.pending.remove(&job.run);
-            // Forget watchers that are done, so the set stays small.
             while state.watchers.try_join_next().is_some() {}
             // A run that writes in place first notes what the folder holds.
             if self.needs_worktree(&job) || writes_in.is_some() {
@@ -2042,9 +1924,8 @@ impl Service {
         self.update_waiting(&state);
     }
 
-    /// Whether the job's agent may write, its project gives each thread
-    /// its own copy, and the thread has no worktree, or one whose setup
-    /// didn't finish. Store errors say no, so `prepare` reports them.
+    /// Whether the job's agent may write, its project gives each thread its own copy, and the thread has no
+    /// worktree or one whose setup didn't finish. Store errors say no, so `prepare` reports them.
     fn needs_worktree(&self, job: &Job) -> bool {
         let db = self.db();
         // A review thread needs its checkout, whoever runs.
@@ -2068,8 +1949,7 @@ impl Service {
                 .is_ok_and(|t| t.worktree.is_none_or(|wt| !wt.ready))
     }
 
-    /// Marks the run `Working` and makes the thread's worktree in a task of
-    /// its own. The run counts as live, so it can be stopped meanwhile.
+    /// The run counts as live, so it can be stopped meanwhile.
     fn begin_setup(&self, state: &mut State, job: Job, pending: Option<Pending>) {
         let (handle, stop_rx) = RunHandle::idle();
         {
@@ -2086,8 +1966,6 @@ impl Service {
             .spawn(svc.set_up_then_run(job, pending, stop_rx));
     }
 
-    /// Puts a Codex run's approval requests to you, like a Claude run's
-    /// permission asks, and lets it post notes in its thread.
     fn codex_hooks(&self, thread: ThreadId, run: RunId) -> Hooks {
         let (asks, notes) = (self.clone(), self.clone());
         Hooks {
@@ -2105,9 +1983,8 @@ impl Service {
         }
     }
 
-    /// Spawns the agent's CLI for a job. Returns the task that watches it, or
-    /// `None` if it couldn't start, in which case the run is marked failed.
-    /// `announce` publishes `Working`, which a run that was set up did already.
+    /// `None` if it couldn't start, in which case the run is marked failed. `announce` publishes `Working`,
+    /// which a run that was set up did already.
     fn launch(
         &self,
         state: &mut State,
@@ -2160,8 +2037,7 @@ impl Service {
         }
     }
 
-    /// Makes the thread's worktree, then starts `claude` in it unless the
-    /// run was stopped. A failed or stopped setup ends the run.
+    /// A failed or stopped setup ends the run.
     async fn set_up_then_run(
         self,
         job: Job,
@@ -2218,10 +2094,7 @@ impl Service {
             .map_or_else(|| "The agent".to_string(), |(_, spec)| spec.name)
     }
 
-    /// Makes the worktree, or reuses one whose setup didn't finish, copies
-    /// the project's files into it and runs its setup command there. Only
-    /// then is the worktree marked ready. The setup command's output
-    /// becomes run events.
+    /// Only then is the worktree marked ready. The setup command's output becomes run events.
     async fn set_up_worktree(
         &self,
         job: &Job,
@@ -2340,7 +2213,6 @@ impl Service {
             .map_err(|e| failed("Couldn't save the worktree", &e))
     }
 
-    /// Saves the thread's worktree and tells `SubscribeAll` clients.
     fn save_worktree(&self, thread: ThreadId, wt: &ThreadWorktree) -> Result<(), StoreError> {
         self.changes_may_differ(thread);
         let mut db = self.db();
@@ -2357,8 +2229,6 @@ impl Service {
         }
     }
 
-    /// Runs the project's setup command in the worktree, recording its
-    /// output as events of the job's run.
     async fn run_setup(
         &self,
         job: &Job,
@@ -2403,8 +2273,6 @@ impl Service {
         }
     }
 
-    /// Picks the session and prompt for a job, marks its run `Working` and
-    /// builds what starts the agent's CLI.
     fn prepare(
         &self,
         db: &mut Db,
@@ -2466,14 +2334,11 @@ impl Service {
                 break;
             }
         }
-        // The prompt for a new session: the chat so far, then the prompt.
         let fresh = match &pending {
             Some(p) => p.fresh.clone(),
             None if job_run => job.prompt.clone(),
-            // A handoff: the whole thread so far, then the brief.
             None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
         };
-        // A resumed session gets what it missed, then the prompt.
         let resume = match previous {
             Some(run) => {
                 let messages = db.store.messages(job.thread)?;
@@ -2601,7 +2466,6 @@ impl Service {
         Ok((spec.name, inv))
     }
 
-    /// Saves and forwards a run's events, then records how it ended.
     async fn watch(
         self,
         thread: ThreadId,
@@ -2613,7 +2477,6 @@ impl Service {
     ) {
         let mut summary = String::new();
         let mut texts: Vec<String> = Vec::new();
-        // Whether the last turn that counts ended well.
         let mut answered = false;
         let mut model = String::new();
         while let Some(mut event) = rx.recv().await {
@@ -2721,8 +2584,7 @@ impl Service {
         }
     }
 
-    /// Records how a run ended and posts what it has to say. `reply` is
-    /// its answer, empty if it gave none.
+    /// `reply` is its answer, empty if it gave none.
     fn finish(
         &self,
         thread: ThreadId,
@@ -2732,7 +2594,6 @@ impl Service {
         outcome: RunOutcome,
         reply: String,
     ) -> Result<(), StoreError> {
-        // The run may have changed files.
         self.changes_may_differ(thread);
         let mut state = self.state();
         // The process is gone, so dropping the handle does nothing more.
@@ -2794,7 +2655,6 @@ impl Service {
         Ok(())
     }
 
-    /// Saves a run's event and notifies the thread.
     fn record_event(&self, thread: ThreadId, run: RunId, event: Event) {
         self.note_edit(thread, &event);
         let mut db = self.db();
@@ -2813,8 +2673,7 @@ impl Service {
         }
     }
 
-    /// Tells the thread's subscribers that `run` is now `status`. The run
-    /// must be saved with that status first.
+    /// The run must be saved with that status first.
     pub(crate) fn publish_status(
         &self,
         db: &mut Db,
@@ -2841,8 +2700,7 @@ impl Service {
         );
     }
 
-    /// Saves a message and notifies the thread. `run` is the run it is
-    /// about, if any.
+    /// `run` is the run it is about, if any.
     pub(crate) fn add_message(
         &self,
         db: &mut Db,
@@ -2855,8 +2713,6 @@ impl Service {
         self.publish_message(db, thread, id)
     }
 
-    /// Saves a system note about `approval`, asked by `run`, and notifies
-    /// the thread.
     pub(crate) fn add_approval_message(
         &self,
         db: &mut Db,
@@ -2890,7 +2746,6 @@ impl Service {
         self.send_notice(db, Some(thread), msg);
     }
 
-    /// Notifies `SubscribeAll` clients only.
     pub(crate) fn publish_global(&self, db: &mut Db, msg: ServerMsg) {
         self.send_notice(db, None, msg);
     }
@@ -2906,7 +2761,6 @@ impl Service {
     }
 }
 
-/// What starts a run: the agent's CLI and how it is called.
 enum Invocation {
     Claude(ClaudeInvocation),
     Codex(Box<CodexInvocation>),
@@ -2918,7 +2772,6 @@ pub(crate) fn same_folder(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.components().collect())
 }
 
-/// What a new project is made with.
 struct NewProject<'a> {
     name: &'a str,
     root: &'a Path,
@@ -2928,7 +2781,6 @@ struct NewProject<'a> {
     setup_command: Option<&'a str>,
 }
 
-/// Runs blocking work, such as git, off the async threads.
 pub(crate) async fn blocking<T, E>(
     f: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, String>
@@ -2995,7 +2847,6 @@ fn with_context(
     }
 }
 
-/// Messages as plain text, one per line.
 fn render_context(
     messages: &[crew_core::store::StoredMessage],
     agents: &[(AgentId, AgentSpec)],
@@ -3052,7 +2903,7 @@ pub(crate) fn tidy_model_override(model: Option<String>) -> Result<Option<String
     Ok(model)
 }
 
-/// Now, in Unix ms.
+/// Unix ms.
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3158,7 +3009,6 @@ mod tests {
         let (thread, agent) = {
             let db = svc.db();
             let p = db.store.create_project("demo", &root, "main").unwrap();
-            // The worktree's setup fails, so the run never starts.
             db.store.set_project_setup(p, Some("exit 1"), &[]).unwrap();
             let c = db.store.create_channel(p, "general").unwrap();
             let t = db.store.create_thread(c, "work").unwrap();
@@ -3192,12 +3042,10 @@ mod tests {
             run
         };
 
-        // Stopped while still queued.
         let stopped = queue(&svc);
         svc.stop_run(stopped).unwrap();
         assert!(svc.state().retry_rules.is_empty());
 
-        // Its worktree setup failed.
         let failed = queue(&svc);
         svc.start_ready();
         let started = Instant::now();

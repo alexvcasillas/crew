@@ -18,7 +18,6 @@ fn slug_dedupes_and_truncates() {
     let s = slugify(&long, &none);
     assert_eq!(s.len(), 48);
     assert_eq!(s, format!("{}-{}", "a".repeat(30), "b".repeat(17)));
-    // Truncation never leaves a trailing dash.
     let s = slugify(&format!("{} tail", "x".repeat(47)), &none);
     assert_eq!(s, "x".repeat(47));
 
@@ -54,7 +53,6 @@ fn worktree_from_main_ignores_dirty_root() {
     );
     assert!(!dest.join("new.txt").exists());
     assert_eq!(git(&dest, &["branch", "--show-current"]), "crew/t");
-    // The root keeps its edit and its branch.
     assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "dirty\n");
     assert_eq!(git(&root, &["branch", "--show-current"]), "main");
 
@@ -103,7 +101,6 @@ fn diff_lists_modified_added_and_untracked() {
     assert!(diff.patch.contains("+fn main() {}"));
     assert!(diff.patch.contains("-two"));
     assert!(!diff.patch.contains("b/ignored.txt"));
-    // Looking at the diff leaves the index alone.
     assert_eq!(git(&dest, &["status", "--porcelain"]), status_before);
 }
 
@@ -127,7 +124,6 @@ fn commit_then_diff_is_empty() {
     let diff = worktree::diff(&dest, &sha, &[]).unwrap();
     assert!(diff.files.is_empty());
     assert_eq!(diff.patch, "");
-    // Against the thread's base the committed work still shows.
     assert_eq!(worktree::diff(&dest, &base, &[]).unwrap().files.len(), 2);
 }
 
@@ -167,7 +163,6 @@ fn remove_deletes_dir_and_branch() {
     assert!(!worktree::branch_exists(&root, "crew/t").unwrap());
     assert!(!git(&root, &["worktree", "list"]).contains("worktrees/demo/t "));
 
-    // Keeping the branch, and a directory that is already gone.
     let dest2 = tmp.path().join("worktrees/demo/t2");
     worktree::create(&root, "main", &dest2, "crew/t2").unwrap();
     fs::remove_dir_all(&dest2).unwrap();
@@ -184,7 +179,6 @@ fn commits_beyond_base_are_found() {
     assert!(!worktree::has_commits_beyond(&root, "crew/t", &base).unwrap());
     worktree::commit(&dest, "feat: change a", &[]).unwrap();
     assert!(worktree::has_commits_beyond(&root, "crew/t", &base).unwrap());
-    // Main moving on doesn't count.
     let fresh = tmp.path().join("worktrees/demo/u");
     let base_u = worktree::create(&root, "main", &fresh, "crew/u").unwrap();
     fs::write(root.join("a.txt"), "on main\n").unwrap();
@@ -235,7 +229,6 @@ fn excluded_paths_stay_out_of_diff_and_commit() {
     fs::write(dest.join(".env.local"), "SECRET=1\n").unwrap();
     fs::create_dir_all(dest.join("config")).unwrap();
     fs::write(dest.join("config/dev.toml"), "x = 1\n").unwrap();
-    // A tracked file that was copied over is left out too.
     fs::write(dest.join("b.txt"), "copied\n").unwrap();
     fs::write(dest.join("new.txt"), "new\n").unwrap();
     let exclude = vec![
@@ -259,7 +252,6 @@ fn excluded_paths_stay_out_of_diff_and_commit() {
     );
     assert!(dest.join(".env.local").is_file());
     assert_eq!(fs::read_to_string(dest.join("b.txt")).unwrap(), "copied\n");
-    // The excluded paths are still there, unstaged.
     let paths: Vec<String> = worktree::diff(&dest, "HEAD", &[])
         .unwrap()
         .files
@@ -267,7 +259,6 @@ fn excluded_paths_stay_out_of_diff_and_commit() {
         .map(|f| f.path)
         .collect();
     assert_eq!(paths, vec![".env.local", "b.txt", "config/dev.toml"]);
-    // The repo's own exclude file is never touched.
     assert_eq!(fs::read(&root_exclude).ok(), before);
 }
 
@@ -281,7 +272,6 @@ fn change_counts_cover_commits_and_uncommitted_edits() {
         worktree::ChangeCounts::default()
     );
 
-    // Uncommitted: one edit and one new file.
     fs::write(dest.join("a.txt"), "one\nTWO\nthree\n").unwrap();
     fs::write(dest.join("new.txt"), "n\n").unwrap();
     let counts = worktree::change_counts(&dest, &base, none).unwrap();
@@ -306,7 +296,6 @@ fn change_counts_cover_commits_and_uncommitted_edits() {
     assert_eq!((counts.uncommitted, counts.committed), (1, true));
     assert_eq!((counts.files, counts.added, counts.removed), (3, 3, 2));
 
-    // Copied files stay out.
     let copied = vec!["b.txt".to_string()];
     let counts = worktree::change_counts(&dest, &base, &copied).unwrap();
     assert_eq!((counts.uncommitted, counts.files), (0, 2));
@@ -433,7 +422,6 @@ fn a_scoped_diff_lists_only_the_given_paths_under_a_prefix() {
     assert_eq!(paths, ["a.txt", "new.txt"]);
     assert!(d.patch.contains("diff --git a/api/a.txt b/api/a.txt"));
     assert!(!d.patch.contains("b.txt"));
-    // Nothing asked for, nothing listed.
     let none = worktree::diff_scoped(&root, "HEAD", &[], Some(&[]), "").unwrap();
     assert!(none.files.is_empty());
 }
@@ -445,7 +433,6 @@ fn commit_only_leaves_everything_else_alone() {
     repo(&root);
     fs::write(root.join("a.txt"), "agent\n").unwrap();
     fs::write(root.join("new.txt"), "agent made this\n").unwrap();
-    // Your own work: one staged edit and one new file.
     fs::write(root.join("b.txt"), "you\n").unwrap();
     git(&root, &["add", "b.txt"]);
     fs::write(root.join("mine.txt"), "yours\n").unwrap();
@@ -456,7 +443,6 @@ fn commit_only_leaves_everything_else_alone() {
     assert_eq!(git(&root, &["branch", "--show-current"]), "main");
     let committed = git(&root, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(committed, "a.txt\nnew.txt");
-    // b.txt is still staged, mine.txt still new.
     let status = git(&root, &["status", "--porcelain"]);
     assert!(status.contains("M  b.txt"), "{status}");
     assert!(status.contains("?? mine.txt"), "{status}");
@@ -514,7 +500,6 @@ fn a_failed_commit_only_unstages_what_it_staged() {
     let hook = root.join(".git/hooks/pre-commit");
     fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    // You staged b.txt; the run changed a.txt and made new.txt.
     fs::write(root.join("b.txt"), "you\n").unwrap();
     git(&root, &["add", "b.txt"]);
     fs::write(root.join("a.txt"), "agent\n").unwrap();

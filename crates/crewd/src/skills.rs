@@ -1,9 +1,4 @@
-//! Finds the skills Claude Code and Codex can run in a project.
-//!
-//! Claude Code: a folder scan of Claude's home and the project, plus the
-//! installed and enabled plugins. Codex: `skills/list` on a short-lived
-//! `codex app-server`, like `model/list`. Only reads skill folders and the
-//! plugin manifest and enabled list. Never reads credentials, and never
+//! Only reads skill folders and the plugin manifest and enabled list. Never reads credentials, and never
 //! writes into a CLI's home.
 
 use std::path::{Path, PathBuf};
@@ -22,10 +17,8 @@ use tokio::process::Command;
 use crate::runner::signal_group;
 use crate::service::log;
 
-/// How long Codex may take to list its skills.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A skill as found, before the "Show in /" setting is applied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub runtime: Runtime,
@@ -36,7 +29,6 @@ pub struct Found {
 }
 
 impl Found {
-    /// The skill as the client sees it.
     pub fn info(&self, shown: bool) -> SkillInfo {
         SkillInfo {
             runtime: self.runtime.clone(),
@@ -49,7 +41,6 @@ impl Found {
     }
 }
 
-/// What a skill file's frontmatter says.
 #[derive(Debug, Default, PartialEq)]
 struct Front {
     name: Option<String>,
@@ -162,8 +153,6 @@ fn command_in(file: &Path, prefix: &str, source: &SkillSource) -> Option<Found> 
     })
 }
 
-/// The skills (`<base>/skills/*/SKILL.md`) and commands
-/// (`<base>/commands/*.md`) of one Claude folder, by name.
 fn scan_base(base: &Path, prefix: &str, source: &SkillSource) -> Vec<Found> {
     let entries = |dir: PathBuf| -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -210,10 +199,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
         .unwrap_or_default()
 }
 
-/// The skills of the plugins Claude Code lists as installed, from its
-/// plugin manifest and the plugins' own folders. Whether a plugin is
-/// enabled isn't known from disk; the service learns it from a run's init
-/// line. A plugin that isn't there or can't be read adds none.
+/// Whether a plugin is enabled isn't known from disk; the service learns it from a run's init line.
 fn scan_plugins(claude_home: &Path) -> Vec<Found> {
     let installed: Installed = read_json(&claude_home.join("plugins/installed_plugins.json"));
     let mut found = Vec::new();
@@ -235,9 +221,7 @@ fn scan_plugins(claude_home: &Path) -> Vec<Found> {
     found
 }
 
-/// Claude Code's skills for a project. `claude_home` is `~/.claude`. A
-/// name in both the project and the user's folder is listed once, as the
-/// project's.
+/// A name in both the project and the user's folder is listed once, as the project's.
 pub fn scan_claude(claude_home: Option<&Path>, root: &Path) -> Vec<Found> {
     let mut found = scan_base(&root.join(".claude"), "", &SkillSource::Project);
     if let Some(home) = claude_home {
@@ -282,8 +266,7 @@ fn yes() -> bool {
     true
 }
 
-/// Codex's skills from a `skills/list` answer. Disabled ones and ones
-/// without a name or path can't run, so they are left out.
+/// Disabled ones and ones without a name or path can't run, so they are left out.
 fn codex_found(answer: serde_json::Value) -> Vec<Found> {
     let list: SkillsList = serde_json::from_value(answer).unwrap_or_default();
     let mut found: Vec<Found> = Vec::new();
@@ -305,7 +288,6 @@ fn codex_found(answer: serde_json::Value) -> Vec<Found> {
             source,
             path: skill.path,
         };
-        // The project's skill wins over a global one of the same name.
         match found.iter().position(|f| f.name == skill.name) {
             Some(at) if skill.source == SkillSource::Project => found[at] = skill,
             Some(_) => {}
@@ -315,9 +297,7 @@ fn codex_found(answer: serde_json::Value) -> Vec<Found> {
     found
 }
 
-/// What a short-lived `codex app-server` lists for `root`. `None` if it
-/// fails or takes too long, so the caller can try again. Its process group
-/// is killed after.
+/// `None` if it fails or takes too long, so the caller can try again. Its process group is killed after.
 pub async fn scan_codex(bin: &Path, root: &Path, force_reload: bool) -> Option<Vec<Found>> {
     let mut cmd = Command::new(bin);
     cmd.arg("app-server").stderr(Stdio::null()).process_group(0);

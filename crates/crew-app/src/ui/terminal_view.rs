@@ -1,7 +1,3 @@
-//! A Claude Code session run in a terminal, shown read-only: what you
-//! typed and what Claude did, in a virtual list. There is no composer;
-//! you reply in the terminal.
-
 use std::collections::{HashMap, HashSet};
 
 use crew_core::claude::transcript::TranscriptItem;
@@ -18,42 +14,24 @@ use crate::model::changed_lines;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// What the open session's header shows of its folder.
+/// Most characters of its folder the header shows.
 const CWD_MAX: usize = 60;
-/// The name over Claude's turns.
 const AGENT: &str = "Claude";
 /// The left edge of a turn's content, past the avatar.
 const INDENT: f32 = 24. + 32. + 12.;
 /// Most characters of one prompt, message or thought drawn.
 pub const TEXT_MAX: usize = 20_000;
 
-/// One row of a terminal session's list.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TerminalRow {
-    /// What you typed, with its seq.
-    You {
-        seq: u64,
-        text: String,
-    },
-    /// Claude starts a turn.
+    You { seq: u64, text: String },
     Agent,
-    /// What Claude said, as Markdown.
-    Said {
-        seq: u64,
-        text: String,
-    },
-    /// Claude's thinking, shown when you open it.
-    Thinking {
-        seq: u64,
-        text: String,
-    },
-    /// Tool calls in a row, each filled in by its result.
+    Said { seq: u64, text: String },
+    Thinking { seq: u64, text: String },
     Steps(Vec<Step>),
     Error(String),
 }
 
-/// The rows for a session's items: a "You" row per prompt, and Claude's
-/// output after it grouped like a run.
 pub fn terminal_rows<'a>(
     items: impl IntoIterator<Item = (u64, &'a TranscriptItem)>,
     cwd: &str,
@@ -153,15 +131,12 @@ fn shown(text: &str) -> String {
     }
 }
 
-/// Puts Claude's name over its output, once per turn.
 fn start_turn(rows: &mut Vec<TerminalRow>) {
     if matches!(rows.last(), None | Some(TerminalRow::You { .. })) {
         rows.push(TerminalRow::Agent);
     }
 }
 
-/// A tool call as first seen: where its step is, and what finishing it
-/// needs.
 struct Call<'a> {
     row: usize,
     ix: usize,
@@ -170,8 +145,6 @@ struct Call<'a> {
     lines: Option<(u32, u32)>,
 }
 
-/// A finished step: past tense, and its line counts if it worked, as the
-/// run card shows it.
 fn finish(step: &mut Step, call: &Call, is_error: bool) {
     step.state = if is_error {
         StepState::Failed
@@ -182,7 +155,6 @@ fn finish(step: &mut Step, call: &Call, is_error: bool) {
     step.lines = call.lines.filter(|_| !is_error);
 }
 
-/// The open terminal session and what its list keeps between frames.
 pub(super) struct TerminalView {
     pub(super) session: String,
     pub(super) list: ListState,
@@ -191,9 +163,7 @@ pub(super) struct TerminalView {
     version: Option<u64>,
     /// The log generation `docs` and `open_thinking` belong to.
     generation: u64,
-    /// Thinking rows you opened, by seq.
     open_thinking: HashSet<u64>,
-    /// Its messages read as Markdown.
     docs: DocCache,
 }
 
@@ -214,8 +184,6 @@ impl TerminalView {
 }
 
 impl Workspace {
-    /// Opens a terminal session in the main area and subscribes to it, in
-    /// place of what was open.
     pub(super) fn open_terminal(
         &mut self,
         session: String,
@@ -238,7 +206,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Unsubscribes from the open terminal session, if any.
     pub(super) fn close_terminal(&mut self) {
         if let Some(open) = self.terminal.take() {
             self.state_mut().unwatch_terminal(&open.session);
@@ -246,8 +213,7 @@ impl Workspace {
         }
     }
 
-    /// Brings the open session's rows in line with its items. Called once
-    /// per batch of what crewd sent; does nothing unless the items moved.
+    /// Called once per batch of what crewd sent; does nothing unless the items moved.
     pub(super) fn sync_terminal(&mut self) {
         let Some(open) = &self.terminal else {
             return;
@@ -414,7 +380,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Row `ix` of the open session's list.
     fn render_terminal_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(open) = &self.terminal else {
             return div().into_any_element();
@@ -538,7 +503,6 @@ impl Workspace {
     }
 }
 
-/// An avatar, a name and an optional chip: the start of a turn.
 fn author_row(ix: usize, avatar: Div, name: &str, runtime: Option<&str>) -> Stateful<Div> {
     div()
         .id(("terminal-row", ix))

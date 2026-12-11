@@ -42,7 +42,6 @@ fn fixture_summary(name: &str) -> String {
         .unwrap()
 }
 
-/// Writes a script that replays `fixture` through the fake claude.
 fn replay_script(dir: &Path, fixture_name: &str) -> PathBuf {
     let path = dir.join("claude-replay.sh");
     std::fs::write(
@@ -58,7 +57,6 @@ fn replay_script(dir: &Path, fixture_name: &str) -> PathBuf {
     path
 }
 
-/// Like `replay_script`, but also appends the arguments to `args.log`.
 /// Each argument ends with byte 0x1e and each call with byte 0x1f.
 fn logging_replay_script(dir: &Path, fixture_name: &str) -> (PathBuf, PathBuf) {
     let path = dir.join("claude-logging.sh");
@@ -77,7 +75,6 @@ fn logging_replay_script(dir: &Path, fixture_name: &str) -> (PathBuf, PathBuf) {
     (path, log)
 }
 
-/// Splits the args log into one argument list per call.
 fn logged_calls(log: &Path) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(log).unwrap();
     text.split_terminator('\u{1f}')
@@ -89,7 +86,6 @@ fn arg_after(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
-/// The prompt: the one argument after `--`, which must come last.
 fn prompt_of(args: &[String]) -> String {
     let n = args.len();
     assert!(
@@ -165,7 +161,6 @@ impl Daemon {
 struct Client {
     stream: UnixStream,
     next_id: u64,
-    /// Notifications read while waiting for a response.
     pending: Vec<ServerMsg>,
 }
 
@@ -216,7 +211,6 @@ impl Client {
         serde_json::from_value(self.call(req).await.unwrap()).unwrap()
     }
 
-    /// Reads notifications until `done` returns true, and returns them all.
     async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
         let mut seen = Vec::new();
         loop {
@@ -245,8 +239,6 @@ fn forge() -> AgentSpec {
     }
 }
 
-/// Makes `dir` a git repo on `main` with one empty commit, so writing
-/// agents can get a worktree there.
 fn git_repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     for args in [
@@ -275,8 +267,6 @@ fn git_repo(dir: &Path) {
     }
 }
 
-/// Makes `root` a git repo, then creates a project rooted there, a channel,
-/// the Forge agent and `n` threads.
 async fn setup(c: &mut Client, root: &Path, n: usize) -> (AgentId, Vec<ThreadId>) {
     git_repo(root);
     let project: ProjectId = c
@@ -465,12 +455,10 @@ async fn usage_gets_the_window_remembered_for_its_model() {
                 .collect::<Vec<_>>(),
         );
     }
-    // The first run learns the window from its result line only.
     assert_eq!(
         usages[0],
         vec![(40_807, None), (40_825, None), (40_825, Some(1_000_000))]
     );
-    // The second run has it from the start.
     assert_eq!(
         usages[1],
         vec![
@@ -731,7 +719,6 @@ async fn stop_all_stops_running_and_queued() {
     let queued = runs.iter().find(|r| r.thread == t2).unwrap();
     assert_eq!(queued.session_id, "", "the queued run never started");
 
-    // Nothing starts later from the dropped queue.
     tokio::time::sleep(Duration::from_millis(200)).await;
     let working: Vec<StoredRun> = c
         .ok(Request::ListRuns {
@@ -792,7 +779,6 @@ async fn second_daemon_refuses_and_leaves_runs_alone() {
         })
         .await;
     assert_eq!(working.len(), 1, "the live run must stay Working");
-    // The first daemon still answers.
     let mut again = d.client().await;
     let _: Vec<StoredRun> = again.ok(Request::ListRuns { status: None }).await;
     c.call(Request::StopAll).await.unwrap();
@@ -967,10 +953,8 @@ async fn runs_get_crew_mcp_when_it_exists() {
         allowed.split(',').any(|t| t == "mcp__crew_run__handoff"),
         "{allowed}"
     );
-    // Edits go through without asking only inside the working folder.
     assert!(allowed.split(',').any(|t| t == "Edit(./**)"), "{allowed}");
     assert!(!allowed.split(',').any(|t| t == "Edit"), "{allowed}");
-    // A wired run hears nothing about prompts being off.
     assert!(!seen.iter().any(|m| matches!(
         m,
         ServerMsg::Message { message, .. } if message.author == Author::System
@@ -1229,9 +1213,7 @@ async fn resumed_agent_hears_what_it_missed() {
     );
 }
 
-/// A process an agent run started connects to crewd. It may hand off and
-/// ask for permission, as crew-mcp does, but nothing else: an agent must
-/// not be able to approve its own asks or steer Crew.
+/// A process an agent run started may hand off and ask for permission, as crew-mcp does, but nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn connections_from_inside_a_run_may_only_hand_off_and_ask() {
     let dir = tempfile::tempdir().unwrap();
@@ -1255,7 +1237,6 @@ async fn connections_from_inside_a_run_may_only_hand_off_and_ask() {
         Request::StopAll,
         Request::CreateAgent { spec: forge() },
         Request::SubscribeAll,
-        // Asking as another run.
         Request::Handoff {
             run: other,
             agent: "Nobody".into(),
@@ -1293,8 +1274,6 @@ async fn connections_from_inside_a_run_may_only_hand_off_and_ask() {
         .collect();
     std::fs::write(&frames, lines.join("\n") + "\n").unwrap();
     let answers = base.join("answers.jsonl");
-    // Connects as a child of the run, like crew-mcp or a command the
-    // agent runs, sends each request and writes down each answer.
     let helper = base.join("agent_client.py");
     std::fs::write(
         &helper,
@@ -1358,7 +1337,6 @@ for line in open({frames:?}):
     })
     .await
     .unwrap();
-    // The ask from inside the run reaches you, and you decide it.
     let seen = c
         .until(|m| {
             matches!(m, ServerMsg::Approval { approval, .. }
@@ -1404,14 +1382,12 @@ for line in open({frames:?}):
     ] {
         assert_eq!(answers[i]["result"], refused, "{what}: {answers:#?}");
     }
-    // Handed off and asked like crew-mcp does.
     assert_ne!(answers[7]["result"], refused, "{answers:#?}");
     assert_eq!(
         answers[8]["result"]["Ok"]["allow"],
         serde_json::json!(true),
         "{answers:#?}"
     );
-    // Nothing it tried took effect.
     let agents: Vec<crew_core::store::StoredAgent> = c
         .ok(Request::ListAgents {
             include_deleted: false,
@@ -1420,8 +1396,6 @@ for line in open({frames:?}):
     assert_eq!(agents.len(), 1);
 }
 
-/// Writes a script that prints `fixture` and then waits, like a CLI kept
-/// alive by a background task after it answered.
 fn answer_then_wait_script(dir: &Path, fixture_name: &str) -> PathBuf {
     let path = dir.join("claude-answer-wait.sh");
     std::fs::write(
@@ -1436,8 +1410,6 @@ fn answer_then_wait_script(dir: &Path, fixture_name: &str) -> PathBuf {
     path
 }
 
-/// The bodies of the messages in `seen` not written by you, with who
-/// wrote them.
 fn messages(seen: &[ServerMsg]) -> Vec<(Author, String)> {
     seen.iter()
         .filter_map(|m| match m {
@@ -1519,7 +1491,6 @@ async fn run_stopped_by_its_limit_still_posts_its_answer() {
     .unwrap();
     let seen = c.until(|m| is_status(m, RunStatus::Stopped)).await;
     let posted = messages(&seen);
-    // Before them is the note that permission prompts are off.
     assert_eq!(
         posted[posted.len() - 2..],
         [
@@ -1573,7 +1544,6 @@ async fn unmentioned_reply_goes_to_the_last_agent() {
     let thread = threads[0];
     c.call(Request::Subscribe { thread }).await.unwrap();
 
-    // Nobody ran here yet, so this one goes to no one.
     c.call(Request::PostMessage {
         thread,
         body: "hello".into(),

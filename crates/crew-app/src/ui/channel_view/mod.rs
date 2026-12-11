@@ -1,6 +1,3 @@
-//! A channel's view: its header and stats, a toolbar to filter, sort and
-//! search, and one card per thread, grouped in sections.
-
 pub(in crate::ui) mod card;
 mod empty;
 mod new_thread;
@@ -21,20 +18,15 @@ use super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 
-/// How long the view waits after a change before asking crewd again.
 const REFETCH_AFTER: Duration = Duration::from_millis(500);
-/// While crewd is still counting changes, how long the view waits for it
-/// to say they are done before asking again anyway.
+/// If crewd hasn't said counting is done by then, ask again anyway.
 const COUNTING_FALLBACK: Duration = Duration::from_secs(3);
-/// "This week" and "Recent": the last 7 days.
 pub const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// What a thread card says about its thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CardStatus {
     NeedsYou,
     Working,
-    /// Runs wait for a free slot and none works yet.
     Queued,
     Done,
     Stopped,
@@ -56,7 +48,6 @@ impl CardStatus {
     }
 }
 
-/// A status pill's text, fill and border tokens.
 pub fn pill_tokens(status: CardStatus) -> (&'static str, Option<&'static str>, &'static str) {
     match status {
         CardStatus::Working => ("accent-blue", Some("info-subtle"), "info-border"),
@@ -68,8 +59,7 @@ pub fn pill_tokens(status: CardStatus) -> (&'static str, Option<&'static str>, &
     }
 }
 
-/// A card's status: an ask waiting on you comes first, then a working
-/// run, then one waiting for a slot, then how the latest run ended.
+/// An ask waiting on you comes first, then a working run, a queued one, then how the latest ended.
 pub fn card_status(
     pending: bool,
     working: bool,
@@ -94,8 +84,7 @@ pub fn card_status(
     }
 }
 
-/// The right-click menu's Stop item: `Stop Forge` for one working agent,
-/// `Stop all in thread` for more, nothing when none works.
+/// `Stop Forge` for one working agent, `Stop all in thread` for more.
 pub fn stop_label(working: &[String]) -> Option<String> {
     match working {
         [] => None,
@@ -104,8 +93,7 @@ pub fn stop_label(working: &[String]) -> Option<String> {
     }
 }
 
-/// How long to wait before asking again after `failures` failed
-/// overviews in a row: 2 s, 5 s, 15 s, then 30 s.
+/// 2 s, 5 s, 15 s, then 30 s after `failures` failed overviews in a row.
 pub fn retry_after(failures: u32) -> Duration {
     let secs = match failures {
         0 | 1 => 2,
@@ -116,7 +104,6 @@ pub fn retry_after(failures: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// The toolbar's filters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
@@ -168,7 +155,6 @@ impl Filter {
     }
 }
 
-/// How cards are ordered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
     #[default]
@@ -189,7 +175,6 @@ impl Sort {
     }
 }
 
-/// The groups of the All filter, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     NeedsYou,
@@ -229,7 +214,6 @@ impl Section {
     }
 }
 
-/// One thread as its card shows it, before the live parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub thread: ThreadId,
@@ -242,11 +226,9 @@ pub struct Card {
     pub summary: ThreadSummary,
     /// `crew/<slug>`, once the thread has a worktree.
     pub branch: Option<String>,
-    /// Its title is being generated.
     pub generating: bool,
 }
 
-/// One row of the card list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Section {
@@ -257,11 +239,9 @@ pub enum Row {
     },
     /// Two cards side by side, or one on the left.
     Cards(ThreadId, Option<ThreadId>),
-    /// Nothing matches the filter or the search.
     Nothing,
 }
 
-/// What the toolbar asks for.
 #[derive(Debug, Clone, Default)]
 pub struct Shown<'a> {
     pub filter: Filter,
@@ -270,8 +250,6 @@ pub struct Shown<'a> {
     pub folded: Option<&'a HashSet<Section>>,
 }
 
-/// The rows to draw: the cards `shown` admits, sorted, in sections under
-/// All and as a flat list otherwise. Empty sections are left out.
 pub fn arrange(cards: &[Card], shown: &Shown<'_>, now: i64) -> Vec<Row> {
     let query = shown.query.trim().to_lowercase();
     let mut picked: Vec<&Card> = cards
@@ -370,8 +348,6 @@ pub fn lines_changed(added: u32, removed: u32) -> String {
     format!("+{} −{}", thousands(added), thousands(removed))
 }
 
-/// The counts row: messages, runs, handoffs, files and agent time, or
-/// `running {elapsed}` while an agent works.
 pub fn counts_line(summary: &ThreadSummary, running: Option<&str>) -> String {
     let runs = u32::try_from(summary.runs.len()).unwrap_or(u32::MAX);
     let mut files = count(summary.files, "file", "files");
@@ -395,7 +371,6 @@ pub fn counts_line(summary: &ThreadSummary, running: Option<&str>) -> String {
     .join(" · ")
 }
 
-/// Where the worktree stands, as the card says it, and its colour token.
 pub fn worktree_word(state: WorktreeState, has_branch: bool) -> (String, &'static str) {
     match state {
         WorktreeState::Uncommitted { files } => (format!("{files} uncommitted"), "text-secondary"),
@@ -454,10 +429,8 @@ pub fn working_line(agent: &str, step: Option<&Step>) -> String {
     }
 }
 
-/// A run strip's segments as (run index, width): each run's share of
-/// `scale` ms on a `track` px wide strip, at least 3 px, with `gap` px
-/// between. When they don't fit, every width shrinks alike down to 2 px,
-/// then the oldest runs are left out, so the newest always show.
+/// (run index, width): at least 3 px, shrinking alike down to 2 px when they don't fit,
+/// then the oldest runs are dropped so the newest always show.
 pub fn strip_layout(runs: &[i64], scale: i64, track: f32, gap: f32) -> Vec<(usize, f32)> {
     let scale = scale.max(1) as f32;
     let mut segments: Vec<(usize, f32)> = runs
@@ -482,7 +455,6 @@ pub fn strip_layout(runs: &[i64], scale: i64, track: f32, gap: f32) -> Vec<(usiz
     segments
 }
 
-/// What a channel's rows were built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RowsKey {
     channel: ChannelId,
@@ -494,36 +466,24 @@ struct RowsKey {
     hour: i64,
 }
 
-/// What the channel view keeps between redraws.
 pub struct ChannelView {
-    /// The channel the rest is about.
     pub(super) channel: Option<ChannelId>,
     overview: Option<ChannelOverview>,
     fetch: Option<Task<()>>,
     refetch: Option<Task<()>>,
-    /// Asks again if crewd never says counts it was working out are done.
     fallback: Option<Task<()>>,
-    /// Why the last overview failed, shown until one loads.
     pub(super) error: Option<String>,
-    /// Failed overviews in a row.
     pub(super) failures: u32,
-    /// Asks again after a failure, backing off.
     retry: Option<Task<()>>,
-    /// Moves whenever something the cards are built from changes.
     generation: u64,
-    /// What the rows were last built from.
     built: Option<RowsKey>,
-    /// Something changed in the channel since the last overview.
     dirty: bool,
-    /// Whether the view was shown when last synced.
     shown: bool,
     pub(super) filter: Filter,
     pub(super) sort: Sort,
     pub(super) folded: HashSet<Section>,
     pub(super) hovered: Option<ThreadId>,
-    /// The card whose overflow menu is open.
     pub(super) menu_open: Option<ThreadId>,
-    /// The thread you had open last, highlighted when you come back.
     pub(super) selected: Option<ThreadId>,
     pub(super) search: Entity<InputState>,
     _search_events: Subscription,
@@ -576,8 +536,6 @@ impl ChannelView {
         }
     }
 
-    /// Starts over for `channel`: its filter, sort, sections and overview
-    /// go back to how a channel opens.
     fn start(&mut self, channel: ChannelId) {
         self.channel = Some(channel);
         self.overview = None;
@@ -597,8 +555,6 @@ impl ChannelView {
         self.to_top = true;
     }
 
-    /// Whether `thread`'s card is in the rows drawn now: not hidden by the
-    /// filter, the search or a folded section.
     pub(super) fn card_in_view(&self, thread: ThreadId) -> bool {
         self.rows.iter().any(|row| match row {
             Row::Cards(left, right) => *left == thread || *right == Some(thread),
@@ -606,7 +562,6 @@ impl ChannelView {
         })
     }
 
-    /// Where the worktree of `thread`'s card stands, as last counted.
     pub(super) fn card_worktree(&self, thread: ThreadId) -> Option<WorktreeState> {
         self.cards.get(&thread).map(|c| c.summary.worktree)
     }
@@ -620,7 +575,6 @@ impl ChannelView {
 }
 
 impl Workspace {
-    /// The channel whose view is in the main area, if one is.
     pub(super) fn shown_channel(&self) -> Option<ChannelId> {
         let channel = self.nav.channel?;
         let shown = self.nav.thread.is_none()
@@ -629,7 +583,6 @@ impl Workspace {
         shown.then_some(channel)
     }
 
-    /// Shows `channel` from the start, with an empty search.
     pub(super) fn reset_channel_view(
         &mut self,
         channel: ChannelId,
@@ -645,9 +598,6 @@ impl Workspace {
             .update(cx, |search, cx| search.set_value("", window, cx));
     }
 
-    /// Notes changes crewd reported in `threads`, or in the overviews of
-    /// `stale` channels, so the overview of the shown channel is asked for
-    /// again.
     pub(super) fn channel_touched(
         &mut self,
         threads: &[ThreadId],
@@ -669,8 +619,6 @@ impl Workspace {
         }
     }
 
-    /// Asks crewd for the shown channel's overview when it opens, and
-    /// again [`REFETCH_AFTER`] a change.
     pub(super) fn sync_channel(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_channel();
         let was_shown = std::mem::replace(&mut self.channel_view.shown, shown.is_some());
@@ -761,8 +709,6 @@ impl Workspace {
         }));
     }
 
-    /// Marks the overview of `channel` for asking again after
-    /// [`COUNTING_FALLBACK`].
     fn counting_fallback(&self, channel: ChannelId, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COUNTING_FALLBACK).await;
@@ -778,8 +724,6 @@ impl Workspace {
         })
     }
 
-    /// Whether the shown channel has a working run, so its cards' timers
-    /// need a redraw every second.
     pub(super) fn channel_ticks(&self) -> bool {
         let Some(channel) = self.shown_channel() else {
             return false;
@@ -791,9 +735,7 @@ impl Workspace {
         })
     }
 
-    /// Works out the cards and rows to draw, only when what they are built
-    /// from changed since the last time. The list keeps its place unless
-    /// the toolbar changed.
+    /// Only when what the rows are built from changed. The list keeps its place unless the toolbar changed.
     pub(super) fn refresh_channel_rows(&mut self, cx: &App) {
         let Some(channel) = self.shown_channel() else {
             return;
@@ -941,9 +883,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The channel view: header, stats, toolbar and the card list. An
-    /// empty channel shows how to start instead, and a new thread is
-    /// written above the cards.
     pub(super) fn render_channel_view(
         &self,
         channel: ChannelId,
@@ -994,7 +933,6 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    // Written above, the cards step back.
                     .when(drafting, |cards| cards.pt(ui_px(20.)).opacity(0.45))
                     .child(
                         list(

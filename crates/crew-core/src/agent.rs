@@ -1,26 +1,20 @@
-//! Agent configuration.
-
 use serde::{Deserialize, Serialize};
 
 use crate::policy::HandoffPolicy;
 
-/// Run time limit for agents that do not set one: none.
 pub const DEFAULT_MAX_RUN_MINUTES: u32 = 0;
 
 fn default_max_run_minutes() -> u32 {
     DEFAULT_MAX_RUN_MINUTES
 }
 
-/// Which CLI runs the agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Runtime {
     ClaudeCode,
-    /// Runs through `codex app-server`.
     Codex,
 }
 
-/// How much the agent may do without asking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
@@ -32,7 +26,6 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    /// Whether the agent may change files.
     pub fn edits(&self) -> bool {
         *self != PermissionMode::ReadOnly
     }
@@ -73,7 +66,6 @@ pub fn auto_supported(model: &str) -> bool {
     (major, minor) >= least
 }
 
-/// A chat member backed by an agent CLI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSpec {
     pub name: String,
@@ -88,7 +80,6 @@ pub struct AgentSpec {
     pub handoff_policy: Option<HandoffPolicy>,
     #[serde(default)]
     pub handoff_budget: Option<u32>,
-    /// A run is stopped once it takes longer than this many minutes.
     /// 0 means no limit.
     #[serde(default = "default_max_run_minutes")]
     pub max_run_minutes: u32,

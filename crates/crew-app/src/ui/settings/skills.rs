@@ -1,6 +1,3 @@
-//! Settings › Skills: the skills each CLI can run in a project, by
-//! runtime and source, with a "Show in /" switch for each.
-
 use std::path::Path;
 
 use crew_core::agent::Runtime;
@@ -20,17 +17,13 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{chip, provider_icon, switch};
 use crate::ui::workspace::Workspace;
 
-/// How wide the page gets.
 const PAGE_WIDTH: f32 = 860.;
-/// The search field.
 const SEARCH_WIDTH: f32 = 240.;
-/// The column of the "Show in /" switch.
 const SWITCH_COLUMN: f32 = 92.;
 
 pub const INTRO: &str = "Crew reads skills from your CLIs' folders. It never edits them. \
 Turn one off to hide it from the / menu.";
 
-/// Which runtime's skills the page lists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RuntimeFilter {
     #[default]
@@ -51,56 +44,45 @@ impl RuntimeFilter {
 
 pub type ProjectSelect = SelectState<Vec<SharedString>>;
 
-/// The page's controls, made when it first opens.
 pub struct SkillsPage {
-    /// The project whose own skills are listed.
     pub project: Option<ProjectId>,
     pub runtime: RuntimeFilter,
     pub search: Entity<InputState>,
     pub projects: Entity<ProjectSelect>,
-    /// The projects in the select's order.
     project_ids: Vec<ProjectId>,
     _events: [Subscription; 2],
 }
 
-/// One row of the page: a skill, or a plugin with all its skills.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkillRow {
     pub runtime: Runtime,
     pub source: SkillSource,
-    /// The skill shown: a plugin's first one, or its first that matches
-    /// the search.
+    /// The skill shown: a plugin's first one, or its first that matches the search.
     pub name: String,
     pub description: String,
     /// A Claude Code command rather than a skill.
     pub command: bool,
     /// `also in Codex`, or the plugin's name.
     pub chip: Option<String>,
-    /// Where the file is, or which plugin it comes with.
     pub place: String,
     /// On while every skill of the row shows in the "/" menu.
     pub shown: bool,
-    /// The row's skills by name: one, or each of a plugin's.
     pub skills: Vec<String>,
-    /// The project whose own skills the page lists.
     pub project: ProjectId,
 }
 
 impl SkillRow {
-    /// The key of the skill shown, which names the row.
     pub fn key(&self) -> String {
         skill_key(&self.runtime, &self.source, &self.name, self.project)
     }
 }
 
-/// The skills of one source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub title: String,
     pub rows: Vec<SkillRow>,
 }
 
-/// The skills of one runtime.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeGroup {
     pub runtime: Runtime,
@@ -109,17 +91,13 @@ pub struct RuntimeGroup {
     pub sections: Vec<Section>,
 }
 
-/// The project whose skills the page lists.
 pub struct Listed<'a> {
     pub id: ProjectId,
     pub name: &'a str,
     pub root: &'a Path,
 }
 
-/// What the page lists for `list`, crewd's answer for `project`: one
-/// group per runtime that `filter` keeps and that has skills matching
-/// `query` (by name or description, ignoring case), sections in the order
-/// This project, Global, Plugins. A plugin is one row.
+/// Sections in the order This project, Global, Plugins; a plugin is one row.
 pub fn groups(
     list: &[SkillInfo],
     project: &Listed,
@@ -217,8 +195,7 @@ fn other_name(runtime: &Runtime) -> &'static str {
     }
 }
 
-/// A Claude Code command: a file in a `commands` folder, not a skill's
-/// `SKILL.md`.
+/// A Claude Code command: a file in a `commands` folder, not a skill's `SKILL.md`.
 fn is_command(s: &SkillInfo) -> bool {
     s.runtime == Runtime::ClaudeCode
         && !s.path.ends_with("SKILL.md")
@@ -238,8 +215,6 @@ fn place(s: &SkillInfo, project: &str, root: &Path) -> String {
 }
 
 impl Workspace {
-    /// Makes the page's controls the first time, picks the project of the
-    /// channel you were in, and asks for its skills.
     pub(super) fn skills_page_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let projects: Vec<(ProjectId, String)> = self
             .state()
@@ -316,7 +291,6 @@ impl Workspace {
         self.settings.as_ref()?.skills.as_ref()
     }
 
-    /// Lists `project`'s own skills.
     pub(crate) fn pick_skills_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         if let Some(page) = self.settings.as_mut().and_then(|s| s.skills.as_mut()) {
             page.project = Some(project);
@@ -332,7 +306,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks crewd to look at the skill folders again.
     fn rescan_skills(&mut self, cx: &mut Context<Self>) {
         if let Some(project) = self.skills_page().and_then(|p| p.project) {
             self.fetch_skills(project, true, cx);
@@ -340,9 +313,7 @@ impl Workspace {
         }
     }
 
-    /// Shows or hides the row's skills in the "/" menu: one skill, or
-    /// every skill of a plugin. The lists they are in change at once, so
-    /// open menus follow; crewd's refusal puts them back.
+    /// The lists they are in change at once, so open menus follow; crewd's refusal puts them back.
     pub(crate) fn set_skill_shown(
         &mut self,
         row: &SkillRow,
@@ -650,7 +621,6 @@ impl Workspace {
     }
 }
 
-/// `Claude Code  9 found`, with the runtime's mark.
 fn group_header(group: &RuntimeGroup) -> impl IntoElement {
     let name = match group.runtime {
         Runtime::ClaudeCode => "Claude Code",
@@ -681,7 +651,6 @@ fn group_header(group: &RuntimeGroup) -> impl IntoElement {
         .test_support()
 }
 
-/// `THIS PROJECT · CURL-RUNNER`, `GLOBAL` or `PLUGINS`.
 fn section_header(runtime: &Runtime, title: &str) -> impl IntoElement {
     let runtime = match runtime {
         Runtime::ClaudeCode => "claude",
@@ -804,7 +773,6 @@ mod tests {
         assert_eq!(global[0].chip.as_deref(), Some("also in Codex"));
         assert!(!global[1].shown);
 
-        // A plugin is one row: its first skill, all its skills under it.
         let plugins = &claude.sections[2].rows;
         assert_eq!(plugins.len(), 1);
         assert_eq!(plugins[0].name, "docs:write");
@@ -842,7 +810,6 @@ mod tests {
 
         let by_description = groups(&list(), &p, RuntimeFilter::Claude, "write things");
         assert_eq!(by_description[0].sections[0].rows[0].name, "docs:write");
-        // A search that finds a plugin's later skill shows that one.
         let later = groups(&list(), &p, RuntimeFilter::Claude, "check");
         assert_eq!(later[0].sections[0].rows[0].name, "docs:check");
         assert_eq!(later[0].sections[0].rows[0].place, "plugin docs · 2 skills");

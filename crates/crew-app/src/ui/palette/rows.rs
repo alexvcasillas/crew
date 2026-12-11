@@ -1,6 +1,3 @@
-//! What the palette lists: its sections and rows, worked out from what the
-//! app knows, what you typed and crewd's latest answer. No drawing here.
-
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -21,7 +18,6 @@ use crate::ui::settings::page_name;
 
 /// Rows a section shows before "Show all {n}".
 pub const MAX_ROWS: usize = 5;
-/// Threads in Recent.
 pub const RECENT_THREADS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,7 +33,6 @@ pub enum SectionKind {
     Settings,
 }
 
-/// What ↵ on a row does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Thread(ThreadId),
@@ -45,7 +40,6 @@ pub enum Target {
     Agent(AgentId),
     Project(ProjectId),
     File(FileHit),
-    /// The new thread composer in the channel, holding `text` if any.
     NewThread {
         channel: ChannelId,
         text: Option<String>,
@@ -53,25 +47,18 @@ pub enum Target {
     Running,
     StopAll,
     AddProject,
-    /// Runs the command at this index of [`super::catalog::commands`].
     Command(usize),
-    /// Jumps to a settings field, of `item` on a per-agent or per-project
-    /// page.
     Setting {
         field: &'static str,
         item: Option<Item>,
     },
-    /// Lists every row of the section.
     ShowAll(SectionKind),
 }
 
-/// The mark before a row's text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lead {
-    /// A status dot in the colour token.
     Dot(&'static str),
     Hash,
-    /// The agent's monogram.
     Agent(String),
     File,
     Plus,
@@ -80,14 +67,10 @@ pub enum Lead {
     Folder,
     ZoomIn,
     ZoomOut,
-    /// A magnifier.
     Find,
     Check,
-    /// A settings row's gear.
     Gear,
-    /// Scheduled's clock.
     Clock,
-    /// Any other command.
     Command,
     None,
 }
@@ -98,7 +81,6 @@ pub struct Row {
     pub label: String,
     /// The part of `label` that matches what you typed, in bytes.
     pub highlight: Option<Range<usize>>,
-    /// Grey text after the label; a setting's value, on the right.
     pub sub: String,
     /// The part of `sub` that matches what you typed, in bytes.
     pub sub_highlight: Option<Range<usize>>,
@@ -106,12 +88,9 @@ pub struct Row {
     pub sub_dim_from: Option<usize>,
     /// A setting: `label` is a `Page › Field` path, `sub` its value.
     pub setting: bool,
-    /// Paths and branches are mono.
     pub mono: bool,
-    /// Only the grey text is mono, as a project's path.
     pub sub_mono: bool,
     pub lead: Lead,
-    /// The row's own shortcut.
     pub keys: Option<String>,
     pub danger: bool,
 }
@@ -157,7 +136,6 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
-/// crewd's answer to one search.
 #[derive(Debug, Clone, Default)]
 pub struct Remote {
     pub query: String,
@@ -165,29 +143,20 @@ pub struct Remote {
     pub results: SearchResults,
 }
 
-/// What the palette lists from.
 pub struct Inputs<'a> {
     pub state: &'a State,
     pub query: &'a str,
-    /// The project searched, `None` for all.
     pub scope: Option<ProjectId>,
     pub recents: &'a Recents,
-    /// Where "New thread in #{channel}" goes.
     pub channel: Option<ChannelId>,
     pub remote: Option<&'a Remote>,
-    /// Sections whose "Show all" you chose.
     pub expanded: &'a HashSet<SectionKind>,
-    /// Every command, as [`super::catalog::commands`] lists them.
     pub commands: &'a [CommandEntry],
-    /// Whether a card is there for Rename and Archive thread.
     pub card: bool,
-    /// Whether the open thread waits on a request.
     pub pending_request: bool,
-    /// A setting's value now, when its page knows it.
     pub value: &'a dyn Fn(&SettingEntry, Option<Item>) -> Option<String>,
 }
 
-/// The palette's sections, in order, empty ones left out.
 pub fn sections(i: &Inputs) -> Vec<Section> {
     let query = i.query.trim();
     let mut out = if query.is_empty() {
@@ -303,7 +272,6 @@ fn capped<T>(
     }
 }
 
-/// Your last threads, channel and agent.
 fn recent(i: &Inputs) -> Section {
     let state = i.state;
     let mut rows: Vec<Row> = i
@@ -425,7 +393,6 @@ fn thread_row_in(
     if !word.is_empty() {
         parts.push(word);
     }
-    // A job's thread leads with the clock.
     let lead = if state.thread_job(thread).is_some() {
         Lead::Clock
     } else {
@@ -548,7 +515,6 @@ fn local_channels(i: &Inputs, query: &str) -> Vec<Row> {
         .collect()
 }
 
-/// Every project whose name matches, whatever the scope.
 fn local_projects(i: &Inputs, query: &str) -> Vec<Row> {
     let state = i.state;
     let mut hits: Vec<(u8, String, ProjectId)> = state
@@ -655,7 +621,6 @@ fn local_settings(i: &Inputs, query: &str) -> Vec<Row> {
             Scope::Global => rows.extend(setting_row(i, entry, None, &[page], query)),
             Scope::Agent => {
                 for a in &agents {
-                    // Codex has no allowed-tools list.
                     if entry.field == "field-agent-tools" && a.spec.runtime != Runtime::ClaudeCode {
                         continue;
                     }
@@ -744,7 +709,6 @@ fn setting_row(
     Some(row)
 }
 
-/// Where a thread stands as the app knows it now.
 pub fn local_state(state: &State, thread: ThreadId) -> ThreadState {
     let live = state.live_runs(thread);
     let first = |status: RunStatus| live.iter().find(|r| r.status == status).map(|r| r.agent);
@@ -773,7 +737,6 @@ fn state_word(state: &State, thread: &ThreadState) -> (String, &'static str) {
     }
 }
 
-/// Whether `text` holds `needle`, ignoring case.
 fn contains(text: &str, needle: &str) -> bool {
     match_range(text, needle).is_some()
 }

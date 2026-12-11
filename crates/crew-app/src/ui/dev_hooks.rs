@@ -5,7 +5,6 @@ use crew_core::ids::{JobId, ThreadId};
 
 use super::settings::Page;
 
-/// What the environment asked for.
 #[derive(Debug, Default, PartialEq)]
 pub struct DevHooks {
     /// `CREW_APP_OPEN_THREAD`: opened once the thread is known.
@@ -17,11 +16,9 @@ pub struct DevHooks {
     /// `CREW_APP_SHOW=diff:<thread>`: the thread's changes, opened once
     /// the thread is known.
     pub review: Option<ThreadId>,
-    /// `CREW_APP_SHOW=running`: Running now.
     pub running: bool,
-    /// `CREW_APP_SHOW=scheduled`: Scheduled.
     pub scheduled: bool,
-    /// `CREW_APP_SHOW=settings` or `settings:skills|agents|projects|runtimes|limits|shortcuts`.
+    /// `CREW_APP_SHOW=settings[:skills|agents|projects|runtimes|limits|shortcuts]`.
     pub settings: Option<Page>,
     /// `CREW_APP_SHOW=terminal:<session>`: a terminal session, opened
     /// once it is known.
@@ -38,7 +35,6 @@ pub struct DevHooks {
     pub job_form: Option<Option<JobId>>,
 }
 
-/// Reads the hooks through `var`, logging values it can't use.
 pub fn read(var: impl Fn(&str) -> Option<String>) -> DevHooks {
     let open_thread = var("CREW_APP_OPEN_THREAD").and_then(|v| {
         let id = v.trim().parse().ok().map(ThreadId);

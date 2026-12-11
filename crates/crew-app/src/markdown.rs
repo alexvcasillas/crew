@@ -1,16 +1,10 @@
-//! Reads the Markdown agents write into a small model of blocks and styled
-//! text that the views draw. Anything outside that model reads as plain
-//! text.
-
 use std::ops::Range;
 
-/// A parsed message.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Doc {
     pub blocks: Vec<Block>,
 }
 
-/// One block of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Paragraph(Text),
@@ -30,7 +24,6 @@ pub enum Block {
     },
 }
 
-/// How a table column lines up its text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Align {
     #[default]
@@ -52,34 +45,29 @@ impl From<pulldown_cmark::Alignment> for Align {
     }
 }
 
-/// Text and how each stretch of it looks. The spans cover all of `text`
-/// in order.
+/// The spans cover all of `text` in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Text {
     pub text: String,
     pub spans: Vec<Span>,
 }
 
-/// A stretch of text in one style.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub range: Range<usize>,
     pub style: Style,
 }
 
-/// How a stretch of text looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub code: bool,
     pub mention: bool,
-    /// Where a link goes.
     pub link: Option<String>,
 }
 
 impl Text {
-    /// Adds `s` in `style`, joining the last span when it looks the same.
     fn push(&mut self, s: &str, style: Style) {
         if s.is_empty() {
             return;
@@ -97,14 +85,12 @@ impl Text {
     }
 }
 
-/// What kind of block the text being read belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
     Paragraph,
     Heading,
 }
 
-/// A list or list item still being read.
 enum Frame {
     List {
         start: Option<u64>,
@@ -113,7 +99,6 @@ enum Frame {
     Item(Vec<Block>),
 }
 
-/// A table still being read.
 #[derive(Default)]
 struct TableFrame {
     aligns: Vec<Align>,
@@ -123,7 +108,6 @@ struct TableFrame {
     cell: Option<Text>,
 }
 
-/// The state of a parse: open containers, open text and inline styles.
 #[derive(Default)]
 struct Reader {
     blocks: Vec<Block>,
@@ -169,7 +153,6 @@ impl Reader {
         self.text = Some((kind, Text::default()));
     }
 
-    /// Ends the open text, if any, as a block.
     fn close(&mut self) {
         if let Some((kind, text)) = self.text.take()
             && !text.text.is_empty()
@@ -306,7 +289,6 @@ impl Reader {
     }
 }
 
-/// Drops trailing newlines from the end of `text`.
 fn trim_end(text: &mut Text) {
     let len = text.text.trim_end_matches('\n').len();
     text.text.truncate(len);
@@ -316,7 +298,6 @@ fn trim_end(text: &mut Text) {
     });
 }
 
-/// Reads `source` as Markdown.
 pub fn parse(source: &str) -> Doc {
     use pulldown_cmark::{Event, Options, Parser, TextMergeStream};
     let mut reader = Reader::default();
@@ -325,7 +306,6 @@ pub fn parse(source: &str) -> Doc {
         match event {
             Event::Start(tag) => reader.start(tag),
             Event::End(tag) => reader.end(tag),
-            // Bare web addresses link too, as on GitHub.
             Event::Text(s) if reader.links.is_empty() && reader.code.is_none() => {
                 let style = reader.style();
                 let mut at = 0;
@@ -369,8 +349,6 @@ pub fn parse(source: &str) -> Doc {
     }
 }
 
-/// The spans of `text` with known `@Agent` mentions cut out and marked,
-/// outside code and links.
 pub fn with_mentions(text: &Text, names: &[String]) -> Vec<Span> {
     let mentions = mention_spans(&text.text, names);
     let mut spans = Vec::new();
@@ -409,10 +387,8 @@ pub fn with_mentions(text: &Text, names: &[String]) -> Vec<Span> {
     spans
 }
 
-/// `spans` of `text` with the whitespace right next to inline code split
-/// off and marked `true`. Views draw it in the code font: the interface
-/// font's space is so narrow beside a code background that it reads as
-/// no space at all.
+/// `spans` with the whitespace beside inline code split off and marked `true`, to draw in the
+/// code font: the interface font's space reads as no space beside a code background.
 pub fn with_code_gaps(text: &str, spans: Vec<Span>) -> Vec<(Span, bool)> {
     let code: Vec<bool> = spans.iter().map(|s| s.style.code).collect();
     let mut out = Vec::new();
@@ -461,7 +437,6 @@ pub fn with_code_gaps(text: &str, spans: Vec<Span>) -> Vec<(Span, bool)> {
     out
 }
 
-/// Byte ranges of `@Name` for known agent names.
 pub fn mention_spans(body: &str, names: &[String]) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     for (at, _) in body.match_indices('@') {
@@ -480,9 +455,7 @@ pub fn mention_spans(body: &str, names: &[String]) -> Vec<Range<usize>> {
     spans
 }
 
-/// Where `text` holds bare `http` and `https` addresses. An address ends
-/// at a space or a quote, and leaves out the punctuation after it and a
-/// closing bracket it didn't open.
+/// An address ends at a space or a quote, leaving out trailing punctuation and an unopened `)`.
 fn bare_urls(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let lower = text.to_ascii_lowercase();
@@ -531,7 +504,6 @@ fn bare_urls(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// Whether a link may be opened: only `http` and `https` ones.
 pub fn opens(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
@@ -544,7 +516,6 @@ mod tests {
         with_mentions,
     };
 
-    /// Each stretch of `text` with a short tag for its style.
     fn styled(text: &Text) -> Vec<(&str, &'static str)> {
         text.spans
             .iter()

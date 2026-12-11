@@ -15,60 +15,40 @@ use crew_core::store::{
 };
 use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
 
-/// Whether the app can talk to crewd.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     Connected,
-    /// The connection dropped and the client is connecting again. What is
-    /// known stays shown meanwhile.
     Reconnecting,
-    /// Nothing listens on crewd's socket.
     NotRunning,
-    /// crewd answered but refused this app's protocol version.
-    VersionMismatch {
-        theirs: u32,
-        ours: u32,
-    },
+    VersionMismatch { theirs: u32, ours: u32 },
 }
 
-/// What a thread, or a project's threads, need from you.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ThreadStatus {
     Idle,
-    /// Runs wait for a free slot, none works yet.
     Queued,
     Working,
     NeedsYou,
 }
 
-/// What the sidebar sorts and groups a project by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectFacts {
-    /// The most urgent status among its threads.
     pub status: ThreadStatus,
-    /// When something last happened in one of its threads, in Unix ms: a
-    /// thread made, a run started or ended, an ask, a message known.
-    /// `None` for a project without threads.
+    /// Unix ms; `None` for a project without threads.
     pub activity: Option<i64>,
 }
 
-/// What the threads sidebar shows and groups a thread by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadFacts {
-    /// An ask waits on you, a run works, runs wait for a slot, or none.
     pub status: ThreadStatus,
-    /// The status of its latest known run.
     pub last_run: Option<RunStatus>,
-    /// The CLI its latest known run ran on.
     pub runtime: Option<crew_core::agent::Runtime>,
-    /// When its oldest working run started, in Unix ms.
+    /// Unix ms.
     pub working_since: Option<i64>,
-    /// When something last happened in it, in Unix ms: made, a run
-    /// started or ended, an ask, a message known.
+    /// Unix ms.
     pub activity: i64,
 }
 
-/// A pending approval: something waiting for you to decide.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NeedsYou<'a> {
     pub approval: &'a StoredApproval,
@@ -77,7 +57,6 @@ pub struct NeedsYou<'a> {
 /// How far back Running now lists finished runs.
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
-/// Running now's groups.
 #[derive(Debug, Default)]
 pub struct RunningNow<'a> {
     /// Pending approvals, oldest first.
@@ -90,14 +69,12 @@ pub struct RunningNow<'a> {
     pub finished: Vec<&'a StoredRun>,
 }
 
-/// One event of a run, in a watched thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoggedEvent {
     pub run: RunId,
     pub seq: u64,
     pub event: Event,
-    /// Lines an edit or a new file adds and removes, counted once here
-    /// rather than on every redraw.
+    /// Added and removed line counts, computed once rather than per redraw.
     pub lines: Option<(u32, u32)>,
 }
 
@@ -118,18 +95,14 @@ impl LoggedEvent {
 
 pub use crew_core::edits::{PatchMark, changed_lines, patch_lines, patch_marks};
 
-/// The events of one watched thread, each `(run, seq)` once.
 #[derive(Debug, Default)]
 struct EventLog {
     events: Vec<LoggedEvent>,
     seen: HashSet<(RunId, u64)>,
 }
 
-/// Most items a watched terminal session keeps. Older ones are dropped.
 pub const TERMINAL_ITEMS_MAX: usize = 2000;
 
-/// The items of the watched terminal session, each seq once, in seq
-/// order.
 #[derive(Debug, Default)]
 struct TerminalLog {
     items: BTreeMap<u64, TranscriptItem>,
@@ -143,7 +116,6 @@ struct TerminalLog {
 impl TerminalLog {
     fn add(&mut self, seq: u64, item: TranscriptItem) {
         let full = self.items.len() >= TERMINAL_ITEMS_MAX;
-        // Older than all kept: it would be dropped at once.
         if full
             && self
                 .items
@@ -169,7 +141,6 @@ impl TerminalLog {
     }
 }
 
-/// Everything the UI renders from.
 #[derive(Debug, Default)]
 pub struct State {
     /// `None` until the client first reports.
@@ -184,18 +155,14 @@ pub struct State {
     messages: HashMap<ThreadId, Vec<StoredMessage>>,
     /// Pending ones and those decided since connecting.
     approvals: HashMap<ApprovalId, StoredApproval>,
-    /// One log per watched thread.
     logs: HashMap<ThreadId, EventLog>,
     /// Handoff settings sent to crewd and not yet reported back.
     sent_channel_handoffs: HashMap<ChannelId, Handoff>,
     sent_thread_handoffs: HashMap<ThreadId, Handoff>,
     /// Claude Code sessions run in a terminal, by id.
     terminal: HashMap<String, TerminalSession>,
-    /// Scheduled jobs.
     jobs: HashMap<JobId, StoredJob>,
-    /// One log per watched terminal session.
     terminal_logs: HashMap<String, TerminalLog>,
-    /// crewd's global limits, as last reported.
     limits: Limits,
     /// Counts what crewd sent, so views can tell when to rebuild.
     revision: u64,
@@ -208,34 +175,24 @@ pub struct State {
     /// When a generated title replaced each thread's first line, and that
     /// first line, for the cross-fade.
     titles_landed: HashMap<ThreadId, (std::time::Instant, String)>,
-    /// Each thread's pull requests, by repo.
     prs: HashMap<ThreadId, Vec<ThreadPr>>,
-    /// What each review thread reviews.
     reviews: HashMap<ThreadId, crew_core::store::ThreadReview>,
-    /// Each review thread's drafts, oldest first.
     drafts: HashMap<ThreadId, Vec<crew_core::store::ReviewDraft>>,
-    /// Each review thread's verdict and summary.
     verdicts: HashMap<ThreadId, crew_core::store::ReviewVerdictDraft>,
-    /// Whether AI may approve review drafts.
     pub ai_approval: bool,
-    /// What happens once one merges, as last reported, and as sent but
-    /// not yet reported back.
+    /// As last reported, and as sent but not yet reported back.
     pr_settings: PrSettings,
     sent_pr_settings: Option<PrSettings>,
-    /// Whether crewd can use GitHub's `gh`.
     gh: GhStatus,
-    /// Whether AI tools may control Crew through its MCP server.
     control: bool,
 }
 
-/// How long a generated title counts as just in.
 const TITLE_LANDING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A handoff policy and budget, `None` for "fall back".
 pub type Handoff = (Option<HandoffPolicy>, Option<u32>);
 
 impl State {
-    /// Goes up with every message from crewd taken in.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -420,7 +377,6 @@ impl State {
         }
     }
 
-    /// Forgets a removed project and everything in it.
     fn remove_project(&mut self, project: ProjectId) {
         self.projects.remove(&project);
         self.channels.retain(|_, c| c.project != project);
@@ -440,7 +396,6 @@ impl State {
         self.terminal.retain(|_, s| s.project != project);
     }
 
-    /// Replaces everything with what a fresh `SubscribeAll` starts from.
     /// Watched threads stay watched with empty logs, for their backlog to
     /// fill again.
     fn reset_from_snapshot(
@@ -476,14 +431,12 @@ impl State {
         });
     }
 
-    /// Takes crewd's limits, which show from now on: crewd reports every
-    /// change in order, so its next word follows anything sent before.
+    /// crewd reports every change in order, so its next word follows anything sent before.
     fn limits_changed(&mut self, limits: Limits) {
         self.sent_limits = None;
         self.limits = limits;
     }
 
-    /// Keeps `pr` as its thread's pull request in its repo.
     fn pr_changed(&mut self, pr: ThreadPr) {
         let prs = self.prs.entry(pr.thread).or_default();
         match prs.binary_search_by(|known| known.repo.cmp(&pr.repo)) {
@@ -492,7 +445,6 @@ impl State {
         }
     }
 
-    /// Takes crewd's title settings, as for limits.
     fn titles_changed(&mut self, titles: TitleSettings) {
         self.sent_titles = None;
         self.titles = titles;
@@ -528,13 +480,10 @@ impl State {
         }
     }
 
-    /// Keeps `thread`'s events from now on. crewd's backlog for it fills
-    /// the log.
     pub fn watch(&mut self, thread: ThreadId) {
         self.logs.entry(thread).or_default();
     }
 
-    /// Drops `thread`'s events and stops keeping them.
     pub fn unwatch(&mut self, thread: ThreadId) {
         self.logs.remove(&thread);
     }
@@ -543,13 +492,10 @@ impl State {
         self.logs.contains_key(&thread)
     }
 
-    /// Keeps `session`'s items from now on. crewd's backlog for it fills
-    /// the log.
     pub fn watch_terminal(&mut self, session: &str) {
         self.terminal_logs.entry(session.to_string()).or_default();
     }
 
-    /// Drops `session`'s items and stops keeping them.
     pub fn unwatch_terminal(&mut self, session: &str) {
         self.terminal_logs.remove(session);
     }
@@ -583,7 +529,6 @@ impl State {
             .flat_map(|log| log.items.iter().map(|(seq, item)| (*seq, item)))
     }
 
-    /// Moves whenever the watched session's items change.
     pub fn terminal_version(&self, session: &str) -> u64 {
         self.terminal_logs.get(session).map_or(0, |log| log.version)
     }
@@ -688,22 +633,18 @@ impl State {
             })
     }
 
-    /// Notes a channel handoff setting just sent to crewd.
     pub fn expect_channel_handoff(&mut self, channel: ChannelId, handoff: Handoff) {
         self.sent_channel_handoffs.insert(channel, handoff);
     }
 
-    /// Notes a thread handoff setting just sent to crewd.
     pub fn expect_thread_handoff(&mut self, thread: ThreadId, handoff: Handoff) {
         self.sent_thread_handoffs.insert(thread, handoff);
     }
 
-    /// Goes back to crewd's channel setting, as when sending failed.
     pub fn drop_channel_handoff(&mut self, channel: ChannelId) {
         self.sent_channel_handoffs.remove(&channel);
     }
 
-    /// Goes back to crewd's thread setting, as when sending failed.
     pub fn drop_thread_handoff(&mut self, thread: ThreadId) {
         self.sent_thread_handoffs.remove(&thread);
     }
@@ -714,13 +655,10 @@ impl State {
         self.sent_limits.as_ref().unwrap_or(&self.limits)
     }
 
-    /// Notes limits just sent to crewd.
     pub fn expect_limits(&mut self, limits: Limits) {
         self.sent_limits = Some(limits);
     }
 
-    /// The pull requests the PR tab shows for `thread`: its own, or the
-    /// one it reviews.
     pub fn tab_prs(&self, thread: ThreadId) -> Vec<ThreadPr> {
         let own = self.thread_prs(thread);
         if !own.is_empty() {
@@ -745,12 +683,10 @@ impl State {
             .collect()
     }
 
-    /// What `thread` reviews, if it is a review thread.
     pub fn thread_review(&self, thread: ThreadId) -> Option<&crew_core::store::ThreadReview> {
         self.reviews.get(&thread)
     }
 
-    /// A review thread's drafts, oldest first.
     pub fn drafts(&self, thread: ThreadId) -> &[crew_core::store::ReviewDraft] {
         self.drafts
             .get(&thread)
@@ -758,19 +694,14 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// A review thread's verdict and summary, when set.
     pub fn verdict_draft(&self, thread: ThreadId) -> Option<&crew_core::store::ReviewVerdictDraft> {
         self.verdicts.get(&thread)
     }
 
-    /// The thread's pull requests, by repo: one, or one per repo of a
-    /// folder of repos.
     pub fn thread_prs(&self, thread: ThreadId) -> &[ThreadPr] {
         self.prs.get(&thread).map_or(&[], Vec::as_slice)
     }
 
-    /// Each thread whose merged pull requests are all cleaned up and
-    /// that has none still open, with when the last cleanup was.
     pub fn cleanups(&self) -> Vec<(ThreadId, i64)> {
         self.prs
             .iter()
@@ -788,8 +719,7 @@ impl State {
             .collect()
     }
 
-    /// Whether a merged pull request of the thread still waits for its
-    /// cleanup, and why crewd left it, if it said.
+    /// `Some` holds why crewd left it, if it said.
     pub fn cleanup_waiting(&self, thread: ThreadId) -> Option<Option<String>> {
         let waiting: Vec<&ThreadPr> = self
             .thread_prs(thread)
@@ -810,28 +740,23 @@ impl State {
         Some((!reasons.is_empty()).then(|| reasons.join("; ")))
     }
 
-    /// What happens once a pull request merges: the settings last sent,
-    /// until crewd reports them, else crewd's.
+    /// The settings last sent, until crewd reports them, else crewd's.
     pub fn pr_settings(&self) -> PrSettings {
         self.sent_pr_settings.unwrap_or(self.pr_settings)
     }
 
-    /// Notes pull request settings just sent to crewd.
     pub fn expect_pr_settings(&mut self, settings: PrSettings) {
         self.sent_pr_settings = Some(settings);
     }
 
-    /// Goes back to crewd's pull request settings after a failed send.
     pub fn drop_pr_settings(&mut self) {
         self.sent_pr_settings = None;
     }
 
-    /// Whether crewd can use GitHub's `gh`.
     pub fn gh(&self) -> GhStatus {
         self.gh
     }
 
-    /// Whether AI tools may control Crew through its MCP server.
     pub fn control(&self) -> bool {
         self.control
     }
@@ -851,17 +776,14 @@ impl State {
             .map(|(_, first_line)| first_line.as_str())
     }
 
-    /// Notes title settings just sent to crewd.
     pub fn expect_titles(&mut self, titles: TitleSettings) {
         self.sent_titles = Some(titles);
     }
 
-    /// Goes back to crewd's title settings, as when sending failed.
     pub fn drop_titles(&mut self) {
         self.sent_titles = None;
     }
 
-    /// Goes back to crewd's limits, as when sending failed.
     pub fn drop_limits(&mut self) {
         self.sent_limits = None;
     }
@@ -916,7 +838,6 @@ impl State {
         self.status_of(|t| t == thread)
     }
 
-    /// The most urgent status among the project's threads.
     pub fn project_status(&self, project: ProjectId) -> ThreadStatus {
         let channels: HashSet<ChannelId> = self
             .channels
@@ -933,7 +854,6 @@ impl State {
         self.status_of(|t| threads.contains(&t))
     }
 
-    /// The most urgent status among the channel's threads.
     pub fn channel_status(&self, channel: ChannelId) -> ThreadStatus {
         let threads = self.thread_ids(|c| c == channel);
         self.status_of(|t| threads.contains(&t))
@@ -963,7 +883,6 @@ impl State {
             .count()
     }
 
-    /// Every scheduled job, oldest first.
     pub fn jobs(&self) -> Vec<&StoredJob> {
         sorted(self.jobs.values(), |j| (j.created_at, j.id.0))
     }
@@ -977,7 +896,6 @@ impl State {
         self.jobs.values().find(|j| j.thread == thread)
     }
 
-    /// Jobs turned on.
     pub fn jobs_on(&self) -> usize {
         self.jobs.values().filter(|j| j.enabled).count()
     }
@@ -989,7 +907,6 @@ impl State {
         })
     }
 
-    /// Whether the job's latest run waits on you to answer an ask.
     pub fn job_waiting(&self, job: JobId) -> bool {
         let waiting = self.waiting_runs();
         self.job_runs(job)
@@ -1055,7 +972,6 @@ impl State {
             .collect()
     }
 
-    /// Agents of the [`working_runs`](Self::working_runs), each once.
     pub fn working_agents(&self) -> Vec<AgentId> {
         let mut agents: Vec<AgentId> = Vec::new();
         for run in self.working_runs() {
@@ -1132,19 +1048,15 @@ impl State {
         )
     }
 
-    /// The thread's newest known message.
     pub fn last_message(&self, thread: ThreadId) -> Option<&StoredMessage> {
         self.messages(thread).last()
     }
 
-    /// The project `thread` belongs to.
     pub fn thread_project(&self, thread: ThreadId) -> Option<ProjectId> {
         let channel = self.threads.get(&thread)?.channel;
         self.channels.get(&channel).map(|c| c.project)
     }
 
-    /// What Running now lists, in `project` or everywhere, at `now`
-    /// (Unix ms).
     pub fn running_now(&self, project: Option<ProjectId>, now: i64) -> RunningNow<'_> {
         let here = |thread: ThreadId| project.is_none() || self.thread_project(thread) == project;
         let needs_you: Vec<&StoredApproval> = self
@@ -1181,8 +1093,6 @@ impl State {
         }
     }
 
-    /// Every project's status and latest activity, in one pass over what
-    /// is known.
     pub fn project_facts(&self) -> HashMap<ProjectId, ProjectFacts> {
         let mut facts: HashMap<ProjectId, ProjectFacts> = self
             .projects
@@ -1234,8 +1144,6 @@ impl State {
         facts
     }
 
-    /// Every known thread's status, latest run and activity, in one pass
-    /// over what is known.
     pub fn thread_facts(&self) -> HashMap<ThreadId, ThreadFacts> {
         let mut facts: HashMap<ThreadId, ThreadFacts> = self
             .threads
@@ -1294,7 +1202,6 @@ impl State {
         facts
     }
 
-    /// Threads whose channel `matches` accepts.
     fn thread_ids(&self, matches: impl Fn(ChannelId) -> bool) -> HashSet<ThreadId> {
         self.threads
             .values()
@@ -1303,7 +1210,6 @@ impl State {
             .collect()
     }
 
-    /// The most urgent status among threads `matches` accepts.
     fn status_of(&self, matches: impl Fn(ThreadId) -> bool) -> ThreadStatus {
         let asks = self
             .approvals
@@ -1316,7 +1222,6 @@ impl State {
     }
 }
 
-/// Working if any of `runs` works, else Queued if any waits, else Idle.
 fn run_status<'a>(runs: impl Iterator<Item = &'a StoredRun>) -> ThreadStatus {
     runs.fold(ThreadStatus::Idle, |most, run| {
         let this = match run.status {
@@ -1511,7 +1416,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A state holding one project, channel and thread.
     fn one_thread() -> (State, StoredProject, StoredChannel, StoredThread) {
         let p = project(1);
         let c = channel(p.id);
@@ -1566,7 +1470,6 @@ pub(crate) mod tests {
         assert_eq!(facts.status, ThreadStatus::NeedsYou);
         assert_eq!(facts.activity, Some(90));
 
-        // A project with channels and no threads has no activity.
         let empty = project(500);
         state.apply(ServerMsg::ProjectChanged {
             project: empty.clone(),
@@ -1697,7 +1600,6 @@ pub(crate) mod tests {
         state.unwatch(t.id);
         state.apply(event(t.id, r, 3, "after"));
         assert!(state.events(t.id).is_empty());
-        // Watching again starts from the backlog crewd resends.
         state.watch(t.id);
         state.apply(event(t.id, r, 1, "before"));
         state.apply(event(t.id, r, 2, "during"));
@@ -1945,7 +1847,6 @@ pub(crate) mod tests {
         assert!(state.needs_you().is_empty());
         assert_eq!(state.running()[0].id, r2.id);
         assert_eq!(state.thread_status(t.id), ThreadStatus::Idle);
-        // Still watched, rebuilt from the backlog crewd resends.
         assert!(state.events(t.id).is_empty());
         state.apply(event(t.id, r, 1, "old"));
         assert_eq!(texts(&state, t.id), ["old"]);
@@ -1996,7 +1897,6 @@ pub(crate) mod tests {
             approval: ask,
         });
         assert_eq!(state.agent_status(forge.id), ThreadStatus::NeedsYou);
-        // Someone else's run says nothing about Forge.
         assert_eq!(state.agent_status(AgentId::new()), ThreadStatus::Idle);
     }
 
@@ -2037,7 +1937,6 @@ pub(crate) mod tests {
         assert_eq!(state.working_agents(), [forge]);
         assert_eq!(state.working_runs().len(), 2);
 
-        // A run waiting on you still counts as running.
         let prism = AgentId::new();
         let mut w = run(t.id, RunStatus::Working, 4);
         w.agent = prism;
@@ -2217,7 +2116,6 @@ pub(crate) mod tests {
         seen.handoff_budget = Some(5);
         state.apply(ServerMsg::ChannelChanged { channel: seen });
         assert_eq!(state.channel_handoff(c.id), (Some(Budget), Some(5)));
-        // Now crewd's copy is what shows, so a later change from elsewhere does too.
         let mut other = c.clone();
         other.handoff_policy = Some(AskFirst);
         state.apply(ServerMsg::ChannelChanged { channel: other });
@@ -2225,7 +2123,6 @@ pub(crate) mod tests {
 
         state.expect_thread_handoff(t.id, (Some(Budget), Some(2)));
         assert_eq!(state.thread_handoff(t.id), (Some(Budget), Some(2)));
-        // A failed request goes back to crewd's copy.
         state.drop_thread_handoff(t.id);
         assert_eq!(state.thread_handoff(t.id), (None, None));
         state.expect_thread_handoff(t.id, (Some(Budget), Some(2)));
@@ -2267,7 +2164,6 @@ pub(crate) mod tests {
         });
         assert_eq!(*state.limits(), stored);
 
-        // A change just sent shows at once, until crewd says anything.
         let sent = Limits {
             max_runs: 6,
             ..stored
@@ -2287,7 +2183,6 @@ pub(crate) mod tests {
         };
         state.apply(ServerMsg::LimitsChanged { limits: other });
         assert_eq!(*state.limits(), other);
-        // So does a fresh snapshot.
         state.expect_limits(Limits::default());
         state.apply(ServerMsg::Snapshot {
             projects: vec![],
@@ -2304,7 +2199,6 @@ pub(crate) mod tests {
             job_history: Default::default(),
         });
         assert_eq!(*state.limits(), other);
-        // A failed request goes back to crewd's copy.
         state.expect_limits(Limits::default());
         state.drop_limits();
         assert_eq!(*state.limits(), other);
@@ -2586,12 +2480,10 @@ pub(crate) mod tests {
             cleanup,
             ..pr(t.id, repo, pr_state)
         };
-        // Open: nothing to clean, nothing cleaned.
         change(&mut state, with("api", PrState::Open, None));
         assert_eq!(state.cleanups(), []);
         assert_eq!(state.cleanup_waiting(t.id), None);
 
-        // Merged and waiting.
         change(&mut state, with("api", PrState::Merged, None));
         assert_eq!(state.cleanups(), []);
         assert_eq!(state.cleanup_waiting(t.id), Some(None));
@@ -2604,7 +2496,6 @@ pub(crate) mod tests {
             Some(Some("1 uncommitted file".to_string()))
         );
 
-        // Cleaned.
         change(
             &mut state,
             with("api", PrState::Merged, Some(Cleanup::Done { at: 50 })),
@@ -2707,7 +2598,6 @@ pub(crate) mod tests {
             state.thread_review(t.id).map(|r| r.head_sha.as_str()),
             Some("9b1e0c2")
         );
-        // A snapshot says it all again.
         let snapshot = |reviews| ServerMsg::Snapshot {
             projects: Vec::new(),
             channels: Vec::new(),

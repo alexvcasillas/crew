@@ -1,6 +1,3 @@
-//! The right-hand column of an open thread: what a run is doing, what
-//! the thread changed and the thread's settings.
-
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -26,7 +23,6 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 pub const INSPECTOR_WIDTH: f32 = 400.;
 const NO_RUNS: &str = "No runs yet. Mention an agent to start one.";
-/// Why Review changes is off.
 pub(super) const NOTHING_TO_REVIEW: &str = "No uncommitted changes in this thread.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,65 +32,41 @@ pub enum InspectorTab {
     Changes,
     Terminal,
     Thread,
-    /// The thread's pull request, as GitHub has it.
     Pr,
 }
 
 type RunSelect = SelectState<Vec<SharedString>>;
 
-/// What the inspector shows and keeps between frames.
 pub(super) struct Inspector {
     pub(super) tab: InspectorTab,
-    /// The run you picked, if any. Otherwise the latest is shown.
     pub(super) picked: Option<RunId>,
     pub(super) list: ListState,
-    /// The shown run's activity.
     pub(super) rows: Vec<ActivityRow>,
-    /// The run and event count `rows` were made from.
     pub(super) rows_from: Option<(RunId, usize)>,
-    /// Tool calls, by run and call id, whose whole output is shown.
     pub(super) expanded: HashSet<(RunId, String)>,
-    /// Each run's changed files and the event count they were made from.
     run_files: HashMap<RunId, (usize, Vec<FileChange>)>,
-    /// The thread's changed files, all runs merged.
     pub(super) changes: Vec<FileChange>,
-    /// The run picker, once the thread has several runs.
     select: Option<(Entity<RunSelect>, Subscription)>,
-    /// The picker's runs and their labels, oldest first.
     choices: Vec<(RunId, SharedString)>,
-    /// Uncommitted changes in the open thread's working copy, per repo.
-    /// What GitHub said of the threads' pull requests.
     pub(super) pr_details: super::pr_view::PrDetailsCache,
-    /// GitHub's comment threads on each review thread's pull request,
-    /// and when they were asked for.
     pub(super) pr_threads: HashMap<ThreadId, (i64, Vec<crew_proto::PrThread>)>,
     pub(super) pr_threads_task: Option<Task<()>>,
     pub(super) diff: Option<ThreadChanges>,
-    /// The thread `diff` was read for.
     pub(super) diff_thread: Option<ThreadId>,
-    /// What `diff` was asked for: thread, worktree and finished runs.
     diff_for: Option<(ThreadId, Option<PathBuf>, usize)>,
     pub(super) diff_task: Option<Task<()>>,
-    /// The plain files at the top of a folder of repos, which a thread
-    /// folder leaves out, once read.
     pub(super) top_files: Option<(ProjectId, Vec<String>)>,
     top_files_task: Option<Task<()>>,
-    /// The shown run's commands, for the Terminal tab.
     pub(super) term: CommandLog,
     pub(super) term_list: ListState,
-    /// The run `term` was made from.
     pub(super) term_run: Option<RunId>,
-    /// How many of the thread's events `term` has taken in.
     pub(super) term_done: usize,
-    /// Whether that run is still live.
     pub(super) term_live: bool,
     /// The thread and the last event (run, seq) `term` has taken in, to
     /// tell a replayed log from the one it was made from.
     pub(super) term_thread: Option<ThreadId>,
     pub(super) term_last: Option<(RunId, u64)>,
-    /// Commands, by run and call id, whose whole output is shown.
     pub(super) term_expanded: HashSet<(RunId, String)>,
-    /// A command to scroll to once the rows have it.
     pub(super) term_reveal: Option<(RunId, String)>,
 }
 
@@ -133,7 +105,6 @@ impl Default for Inspector {
     }
 }
 
-/// The activity list. It follows new rows while you are at its end.
 fn activity_list() -> ListState {
     let list = ListState::new(0, ListAlignment::Top, px(400.));
     list.set_follow_mode(FollowMode::Tail);
@@ -141,7 +112,6 @@ fn activity_list() -> ListState {
 }
 
 impl Inspector {
-    /// Forgets what was shown for the thread you left.
     pub(super) fn reset(&mut self) {
         let tab = self.tab;
         *self = Self {
@@ -169,8 +139,6 @@ fn run_labels(runs: &[(RunId, String, i64)]) -> Vec<(RunId, SharedString)> {
         .collect()
 }
 
-/// Files changed by several runs, merged by path in the order first
-/// touched.
 pub fn merge_changes<'a>(runs: impl IntoIterator<Item = &'a [FileChange]>) -> Vec<FileChange> {
     let mut files: Vec<FileChange> = Vec::new();
     for f in runs.into_iter().flatten() {
@@ -186,8 +154,6 @@ pub fn merge_changes<'a>(runs: impl IntoIterator<Item = &'a [FileChange]>) -> Ve
 }
 
 impl Workspace {
-    /// What `thread` changed: its working copy when it is the open
-    /// thread and that was read, else what its runs say they edited.
     pub(super) fn thread_changed(&self, thread: ThreadId) -> super::changes::Changed {
         let open = self.nav.thread == Some(thread);
         let diff = self
@@ -202,7 +168,6 @@ impl Workspace {
     }
 }
 
-/// How many events each run has, runs in the order first seen.
 fn events_per_run(events: &[LoggedEvent]) -> Vec<(RunId, usize)> {
     let mut counts: Vec<(RunId, usize)> = Vec::new();
     for e in events {
@@ -214,9 +179,7 @@ fn events_per_run(events: &[LoggedEvent]) -> Vec<(RunId, usize)> {
     counts
 }
 
-/// The footer's context text for `run`, from its latest `Usage`: the
-/// percent used once the window is known, else the tokens in thousands.
-/// `None` until the run reported any.
+/// `None` until the run reported any usage.
 pub(super) fn context_label(events: &[LoggedEvent], run: RunId) -> Option<String> {
     let (tokens, window) = events.iter().rev().find_map(|e| match &e.event {
         Event::Usage {
@@ -234,7 +197,6 @@ pub(super) fn context_label(events: &[LoggedEvent], run: RunId) -> Option<String
     })
 }
 
-/// Where a run is, as a word, its colour token and how long it took.
 pub(super) fn run_state(run: &StoredRun) -> (String, &'static str) {
     let took = || elapsed(run.took_ms().unwrap_or(0));
     match run.status {
@@ -251,8 +213,6 @@ pub(super) fn run_state(run: &StoredRun) -> (String, &'static str) {
 }
 
 impl Workspace {
-    /// The run the inspector shows: the one you picked, else the latest
-    /// live one, else the latest.
     pub(super) fn shown_run(&self, thread: ThreadId) -> Option<&StoredRun> {
         let state = self.state();
         let runs = state.thread_runs(thread);
@@ -265,8 +225,6 @@ impl Workspace {
         live.last().or(runs.last()).copied()
     }
 
-    /// Brings the inspector in line with what is known: the run picker,
-    /// the activity rows and the working copy's changes.
     pub(super) fn sync_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.nav.thread else {
             return;
@@ -284,7 +242,6 @@ impl Workspace {
             .collect();
         let choices = run_labels(&runs);
         let shown = self.shown_run(thread).map(|r| r.id);
-        // A skill run's row needs the skill's file.
         if let Some(project) = shown
             .and_then(|r| state.run(r))
             .filter(|r| r.skill.is_some())
@@ -377,8 +334,6 @@ impl Workspace {
         }
     }
 
-    /// Lists the plain files at the top of the folder of repos the
-    /// thread copies, once per thread shown.
     fn read_top_files(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         let state = self.state();
         if folder_mode(state, thread) != Some(FolderMode::OwnCopy) {
@@ -413,7 +368,6 @@ impl Workspace {
         }));
     }
 
-    /// Keeps the run picker's items and choice in line.
     fn sync_picker(
         &mut self,
         choices: Vec<(RunId, SharedString)>,
@@ -481,8 +435,6 @@ impl Workspace {
         }
     }
 
-    /// Shows `run`'s Terminal tab, scrolled to the command `call`, even
-    /// when the inspector was hidden.
     pub(super) fn show_run_command(
         &mut self,
         thread: ThreadId,
@@ -509,14 +461,12 @@ impl Workspace {
     ) {
         self.inspector.tab = tab;
         if tab == InspectorTab::Thread {
-            // Opening the tab always reads the working copy afresh.
             self.inspector.diff_for = None;
         }
         self.sync_inspector(window, cx);
         cx.notify();
     }
 
-    /// The inspector column for the open thread.
     pub(super) fn render_inspector(
         &self,
         thread: ThreadId,
@@ -603,9 +553,7 @@ impl Workspace {
                         if run.status == RunStatus::Working {
                             // `Working ·` stays still while the time rolls.
                             let ms = now_ms() - run.started_at;
-                            // Mono digits keep their width as they change, and
-                            // one line height keeps the roll level with the
-                            // words.
+                            // Mono digits keep their width; one line height keeps the roll level.
                             state
                                 .flex()
                                 .items_center()
@@ -717,7 +665,6 @@ impl Workspace {
             )
     }
 
-    /// The run picker, once the thread has several runs.
     pub(super) fn render_picker(&self) -> Option<impl IntoElement + use<>> {
         self.inspector.select.as_ref().map(|(select, _)| {
             div()
@@ -979,7 +926,7 @@ impl Workspace {
     }
 }
 
-/// The files right in `root`, not hidden, sorted. Folders aren't listed.
+/// Not hidden, sorted; folders aren't listed.
 fn plain_top_files(root: &std::path::Path) -> Vec<String> {
     let mut files: Vec<String> = std::fs::read_dir(root)
         .map(|entries| {

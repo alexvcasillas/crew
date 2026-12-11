@@ -1,9 +1,4 @@
-//! Runs one Codex agent turn through its own `codex app-server`.
-//!
-//! The process gets the run's MCP server on its command line and the
-//! agent's settings in `thread/start` and `turn/start`. Nothing is written
-//! to Codex's own config, and its sign-in is only checked with
-//! `codex login status`.
+//! Nothing is written to Codex's own config; its sign-in is only checked with `codex login status`.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -39,29 +34,18 @@ use crate::runner::{
 };
 use crate::runtimes::codex_signed_in;
 
-/// Shown when the `codex` binary can't be found.
 pub const MISSING_CODEX: &str = "Couldn't start `codex`. Is Codex installed?";
-/// Shown when `codex login status` says nobody is signed in.
 pub const CODEX_SIGNED_OUT: &str = "Codex isn't signed in. Run `codex login`.";
 
-/// How long a stopped turn gets to end after `turn/interrupt`.
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
-/// How long the app-server gets to exit once its stdin is closed.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
-/// JSON-RPC "method not found", for server requests Crew doesn't handle.
 const NOT_HANDLED: i64 = -32601;
-/// Tool results of items still open when a stopped run ends.
 const STOPPED: &str = "Stopped.";
-/// Tool results of items still open when a run fails.
 const UNFINISHED: &str = "Didn't finish.";
-/// The only crew-mcp tool a Codex agent gets. Codex asks through its own
-/// app-server, so it has no use for `approve`.
+/// Codex asks through its own app-server, so it has no use for `approve`.
 const CODEX_CREW_TOOLS: &str = "handoff";
-/// What a Codex job run gets: `handoff`, and `report`.
 const CODEX_JOB_TOOLS: &str = "handoff,report";
 
-/// Puts a question to you as a Crew permission approval: the tool, its
-/// input and the Codex item it is about. The receiver gets the answer.
 /// An error means it couldn't be asked.
 pub type Ask = Box<
     dyn Fn(&str, Value, Option<String>) -> Result<oneshot::Receiver<PermissionAnswer>, String>
@@ -69,51 +53,39 @@ pub type Ask = Box<
         + Sync,
 >;
 
-/// Posts a System note about the run in its thread.
 pub type Note = Box<dyn Fn(&str) + Send + Sync>;
 
-/// How a Codex run reaches the rest of Crew.
 pub struct Hooks {
     pub ask: Ask,
     pub note: Note,
 }
 
-/// A Codex thread to continue.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resume {
     pub thread: String,
-    /// What the agent missed, then the new prompt.
     pub prompt: String,
 }
 
-/// What one Codex run needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexInvocation {
     pub bin: PathBuf,
-    /// The agent's name, for notes in the thread.
     pub agent: String,
     /// The thread's folder. The app-server runs here, and an `EditFiles`
     /// agent may write only here.
     pub cwd: PathBuf,
     pub model: String,
     pub permission_mode: PermissionMode,
-    /// The Crew block and the agent's own instructions.
     pub developer_instructions: String,
-    /// The prompt for a new thread: the chat so far, then the new prompt.
     pub prompt: String,
-    /// A skill to run, as its name and file.
     pub skill: Option<(String, String)>,
     /// The thread to continue, if any. If Codex no longer has it, a new
     /// thread starts with `prompt`.
     pub resume: Option<Resume>,
     pub mcp: Option<McpWiring>,
-    /// Extra environment for the app-server.
     pub env: Vec<(String, String)>,
 }
 
 impl CodexInvocation {
-    /// Arguments of `codex`: the app-server, with crew-mcp as an MCP
-    /// server for this process only.
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["app-server".to_string()];
         if let Some(mcp) = &self.mcp {
@@ -189,7 +161,6 @@ impl CodexInvocation {
         }
     }
 
-    /// The same writable root as config, for the thread itself.
     fn config(&self) -> Option<Value> {
         self.permission_mode
             .edits()
@@ -251,11 +222,8 @@ impl CodexInvocation {
     }
 }
 
-/// Starts a Codex run and streams its events.
-///
-/// Must be called inside a tokio runtime. Dropping the returned
-/// [`RunHandle`] stops the run. Its pid is set once the process starts,
-/// after the sign-in check.
+/// Must be called inside a tokio runtime. Dropping the returned [`RunHandle`] stops the run;
+/// its pid is set after the sign-in check.
 pub fn spawn_codex_run(
     inv: CodexInvocation,
     hooks: Hooks,
@@ -281,7 +249,6 @@ async fn run(
     }
     let signed_in = tokio::select! {
         signed_in = codex_signed_in(&inv.bin) => signed_in,
-        // A stop, or the handle being dropped.
         _ = stop_rx.wait_for(|stop| *stop) => return RunOutcome::Stopped,
     };
     match signed_in {
@@ -336,7 +303,6 @@ async fn run(
             escalate(&mut child, pgid).await;
         }
     }
-    // Clear anything the app-server left behind in its group.
     signal_group(pgid, Signal::SIGKILL);
     join_until(stderr_task, Instant::now() + READERS_GRACE).await;
     let tail: Vec<String> =
@@ -366,27 +332,19 @@ async fn run(
     }
 }
 
-/// How the driving of a turn ended.
 enum End {
-    /// `turn/completed` arrived. `error` is the turn's own error.
     Turn { ok: bool, error: Option<String> },
-    /// Stopped before the turn ended.
     Stopped,
-    /// The app-server went away first.
     Gone,
-    /// Codex refused to start the thread or the turn.
     Refused(String),
 }
 
 struct Driven {
     end: End,
-    /// Whether a stop was asked for.
     stopping: bool,
-    /// The app-server's exit, if it exited meanwhile.
     exited: Option<ExitStatus>,
 }
 
-/// The thread and turn a run works in.
 struct Started {
     thread: String,
     turn: String,
@@ -394,13 +352,11 @@ struct Started {
     cwd: String,
 }
 
-/// Whether Codex refused a resume because it doesn't have the thread.
 fn thread_missing(e: &CodexError) -> bool {
     matches!(e, CodexError::Rpc { message, .. } if message.to_lowercase().contains("not found"))
 }
 
-/// Starts the thread, or resumes it, and the turn. A thread Codex no
-/// longer has is started again, once.
+/// A thread Codex no longer has is started again, once.
 async fn start_turn(conn: &CodexConn, inv: &CodexInvocation) -> Result<Started, CodexError> {
     conn.initialize(&InitializeParams::crew(env!("CARGO_PKG_VERSION")))
         .await?;
@@ -446,16 +402,13 @@ async fn start_turn(conn: &CodexConn, inv: &CodexInvocation) -> Result<Started, 
     })
 }
 
-/// Talks to one app-server for one turn.
 struct Driver<'a> {
     inv: &'a CodexInvocation,
     hooks: &'a Hooks,
     conn: CodexConn,
     tx: &'a mpsc::Sender<Event>,
-    /// False once nobody listens for events.
     listening: bool,
     translator: CodexTranslator,
-    /// Requests put to you and not answered yet.
     asked: Vec<(RequestId, ReplyKind)>,
     /// The changes of each file change item still running, by item id.
     files: HashMap<String, Vec<FileChange>>,
@@ -488,8 +441,7 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Runs until the turn ends, the run is stopped or the app-server
-    /// goes away. Consumes the driver, so the connection closes on return.
+    /// Consumes the driver, so the connection closes on return.
     async fn drive(
         mut self,
         mut incoming: mpsc::UnboundedReceiver<Incoming>,
@@ -584,7 +536,6 @@ impl<'a> Driver<'a> {
                 Some((id, answer)) = replies_rx.recv() => {
                     self.answer(id, answer).await;
                 }
-                // A dropped handle stops the run too.
                 stop = async { stop_rx.changed().await.is_err() || *stop_rx.borrow_and_update() }, if !stopping => {
                     if !stop {
                         continue;
@@ -624,7 +575,6 @@ impl<'a> Driver<'a> {
         driven(end, stopping, exited)
     }
 
-    /// Answers a request at once, or asks you and answers once you decide.
     async fn on_request(
         &mut self,
         id: RequestId,
@@ -696,7 +646,6 @@ impl<'a> Driver<'a> {
     }
 }
 
-/// Waits until `deadline`, or for ever without one.
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -721,7 +670,6 @@ fn exit_message(status: Option<ExitStatus>) -> String {
     }
 }
 
-/// A log line without its terminal colour codes.
 fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
@@ -730,7 +678,6 @@ fn plain(line: &str) -> String {
             out.push(c);
             continue;
         }
-        // `ESC [ ... letter`.
         if chars.next() == Some('[') {
             for c in chars.by_ref() {
                 if c.is_ascii_alphabetic() {

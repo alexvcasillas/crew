@@ -1,9 +1,5 @@
-//! Sizes, weights and fonts from the appearance settings. Every size in
-//! the app goes through these helpers: layout lengths follow the zoom, text
-//! follows its size setting and the zoom, weights follow Bolder text.
-//!
-//! The helpers read a per-thread copy of the settings, so views call them
-//! without a context. GPUI draws on one thread; tests each get their own.
+//! Helpers read a per-thread copy of the settings, so views call them without a
+//! context. GPUI draws on one thread; tests each get their own.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -19,18 +15,13 @@ use gpui_kit::{
 use crate::fonts;
 use crate::prefs::{self, Appearance, DEFAULT_CODE_FONT, DEFAULT_UI_FONT};
 
-/// The interface text size the app was drawn at, which `text` scales from.
 const BASE_UI: f32 = 13.;
-/// The code text size the app was drawn at, which `mono` scales from.
 const BASE_CODE: f32 = 12.;
-/// How much the window's frame grows per px of interface text over 13.
 const CHROME_PER_PX: f32 = 0.045;
-/// The Kit's base size at the original look: its rem.
 const KIT_BASE: f32 = 13.;
 
 impl Global for Appearance {}
 
-/// The factors the helpers apply, worked out once per change.
 #[derive(Debug, Clone, PartialEq)]
 struct Scale {
     zoom: f32,
@@ -102,33 +93,26 @@ pub fn mono(n: f32) -> Pixels {
     px(n * with(|s| s.code * s.zoom))
 }
 
-/// The height of a line of interface text that is `n` px at the default
-/// size and line height.
+/// `n` px at the default size and line height.
 pub fn line(n: f32) -> Pixels {
     px(n * with(|s| s.line * s.text * s.zoom))
 }
 
-/// The height of a line of code that is `n` px at the default size and
-/// line height.
+/// `n` px at the default size and line height.
 pub fn mono_line(n: f32) -> Pixels {
     px(n * with(|s| s.line * s.code * s.zoom))
 }
 
-/// A row height or a row's vertical padding: `n` px at the default
-/// density, text size and zoom. Whole pixels, so row borders stay sharp.
+/// Whole pixels, so row borders stay sharp.
 pub fn row(n: f32) -> Pixels {
     px((n * with(|s| s.row * s.zoom)).round())
 }
 
-/// A length of the window's frame (title bar height, sidebar, inspector
-/// and settings nav widths, the main area's side padding): `n` px at the
-/// default text size and zoom, a little bigger with bigger text. Whole
-/// pixels.
+/// Title bar height, sidebar, inspector and settings nav widths, main area side padding. Whole pixels.
 pub fn chrome(n: f32) -> Pixels {
     px((n * with(|s| s.chrome * s.zoom)).round())
 }
 
-/// `w`, one step heavier with Bolder text, up to Black.
 pub fn weight(w: FontWeight) -> FontWeight {
     if with(|s| s.bolder) {
         FontWeight((w.0 + 100.).min(FontWeight::BLACK.0))
@@ -137,8 +121,7 @@ pub fn weight(w: FontWeight) -> FontWeight {
     }
 }
 
-/// The line height text without one of its own gets, relative to its
-/// size: GPUI's default at the default line height.
+/// GPUI's default at the default line height.
 pub fn relative_line() -> DefiniteLength {
     match phi() {
         DefiniteLength::Fraction(f) => relative(f * with(|s| s.line)),
@@ -146,33 +129,26 @@ pub fn relative_line() -> DefiniteLength {
     }
 }
 
-/// The interface font family in use.
 pub fn ui_family() -> SharedString {
     with(|s| s.ui_family.clone()).unwrap_or_else(fonts::ui_font)
 }
 
-/// The code font family in use.
 pub fn code_family() -> SharedString {
     with(|s| s.code_family.clone()).unwrap_or_else(fonts::mono_font)
 }
 
-/// The Kit's base text size, its rem: buttons, inputs, selects, menus and
-/// tooltips size themselves from it.
 fn kit_font_size() -> Pixels {
     text(KIT_BASE)
 }
 
-/// The Kit's code text size.
 fn kit_mono_size() -> Pixels {
     mono(KIT_BASE)
 }
 
-/// The system's own fonts the settings offer by name. They aren't listed
-/// as installed families, so they're drawn through the system's names.
+/// Not listed as installed families, so drawn through the system's names.
 pub const SF_PRO: &str = "SF Pro";
 pub const SF_MONO: &str = "SF Mono";
 
-/// The family a chosen font is drawn with.
 fn family_name(chosen: &str) -> &str {
     match chosen {
         SF_PRO => ".SystemUIFont",
@@ -181,8 +157,7 @@ fn family_name(chosen: &str) -> &str {
     }
 }
 
-/// `chosen` if it is installed, else the slot's default family. GPUI
-/// panics on a family it can't find, so never name a missing one.
+/// GPUI panics on a family it can't find, so never name a missing one.
 fn resolve_family(
     chosen: &str,
     default_name: &str,
@@ -199,8 +174,6 @@ fn is_system_font(name: &str) -> bool {
     name == SF_PRO || name == SF_MONO
 }
 
-/// Whether the font `name` can be drawn. A font of your own counts as
-/// installed until the list of installed fonts is in.
 pub fn font_installed(name: &str, cx: &App) -> bool {
     if name == DEFAULT_UI_FONT || name == DEFAULT_CODE_FONT || is_system_font(name) {
         return true;
@@ -208,14 +181,11 @@ pub fn font_installed(name: &str, cx: &App) -> bool {
     listed(installed_fonts(cx).as_deref().map(Vec::as_slice), name)
 }
 
-/// Whether `names` has `family`. Until the list is in (`None`), every
-/// family counts as installed, so a font of your own draws from the
-/// start; GPUI falls back on a family it can't load.
+/// `None` (list not in yet): every family counts as installed; GPUI falls back on one it can't load.
 fn listed(names: Option<&[String]>, family: &str) -> bool {
     names.is_none_or(|n| n.iter().any(|f| f == family))
 }
 
-/// Where the settings are saved, and the save in flight.
 struct Store {
     home: PathBuf,
     /// Numbers the saves, so an older one never lands over a newer.
@@ -225,7 +195,6 @@ struct Store {
 
 impl Global for Store {}
 
-/// The installed font families, listed once at startup.
 struct Fonts {
     names: Option<Arc<Vec<String>>>,
     _listing: Option<Task<()>>,
@@ -233,8 +202,6 @@ struct Fonts {
 
 impl Global for Fonts {}
 
-/// Reads the settings saved in `crew_home` and applies them. Later
-/// changes are saved there.
 pub fn load(crew_home: PathBuf, cx: &mut App) {
     let saved = Appearance::load(&crew_home);
     cx.set_global(Store {
@@ -261,7 +228,6 @@ pub fn load(crew_home: PathBuf, cx: &mut App) {
             if a.ui_font != DEFAULT_UI_FONT || a.code_font != DEFAULT_CODE_FONT {
                 apply(a, cx);
             } else {
-                // The font list shows the fonts now.
                 cx.refresh_windows();
             }
         });
@@ -269,13 +235,10 @@ pub fn load(crew_home: PathBuf, cx: &mut App) {
     cx.global_mut::<Fonts>()._listing = Some(listing);
 }
 
-/// The installed font families, once listed.
 pub fn installed_fonts(cx: &App) -> Option<Arc<Vec<String>>> {
     cx.try_global::<Fonts>().and_then(|f| f.names.clone())
 }
 
-/// Replaces the list of installed fonts, as tests do, and applies the
-/// settings again.
 #[cfg(test)]
 pub fn set_installed_fonts(names: Vec<String>, cx: &mut App) {
     if cx.try_global::<Fonts>().is_none() {
@@ -290,7 +253,6 @@ pub fn set_installed_fonts(names: Vec<String>, cx: &mut App) {
     apply(appearance(cx), cx);
 }
 
-/// Forgets the list of installed fonts, as if it were still loading.
 #[cfg(test)]
 pub fn forget_installed_fonts(cx: &mut App) {
     cx.set_global(Fonts {
@@ -299,12 +261,10 @@ pub fn forget_installed_fonts(cx: &mut App) {
     });
 }
 
-/// The settings in use.
 pub fn appearance(cx: &App) -> Appearance {
     cx.try_global::<Appearance>().cloned().unwrap_or_default()
 }
 
-/// Applies `appearance` to every window and saves it.
 pub fn set_appearance(appearance: Appearance, cx: &mut App) {
     apply(appearance.clone(), cx);
     let Some(store) = cx.try_global::<Store>() else {
@@ -323,7 +283,7 @@ pub fn set_appearance(appearance: Appearance, cx: &mut App) {
     cx.global_mut::<Store>()._save = Some(save);
 }
 
-/// Changes the zoom by one step: 1 bigger, -1 smaller, 0 back to 100%.
+/// 1 bigger, -1 smaller, 0 back to 100%.
 pub fn step_zoom(direction: i8, cx: &mut App) {
     let mut a = appearance(cx);
     a.zoom = if direction == 0 {
@@ -334,7 +294,6 @@ pub fn step_zoom(direction: i8, cx: &mut App) {
     set_appearance(a, cx);
 }
 
-/// Makes `appearance` the one the helpers and the Kit read, and redraws.
 fn apply(appearance: Appearance, cx: &mut App) {
     let names = installed_fonts(cx);
     let installed = |family: &str| listed(names.as_deref().map(Vec::as_slice), family);
@@ -346,7 +305,6 @@ fn apply(appearance: Appearance, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The Kit theme with the fonts and sizes in use.
 pub fn apply_kit_theme(cx: &mut App) {
     let config = super::theme_config(
         &ui_family(),

@@ -370,7 +370,6 @@ async fn closed_stream_over_plain_io_fails_pending_requests() {
         let conn = conn.clone();
         tokio::spawn(async move { conn.request("initialize", json!({})).await })
     };
-    // Read the request line, then hang up.
     let mut server_end = tokio::io::BufReader::new(server_end);
     let mut line = String::new();
     timeout(
@@ -418,7 +417,6 @@ fn unknown_server_request_is_raw() {
         ServerRequest::parse("execCommandApproval", &params),
         ServerRequest::Raw(params.clone())
     );
-    // A known method with params it cannot read also stays raw.
     assert_eq!(
         ServerRequest::parse(method::FILE_CHANGE_APPROVAL, &json!("nope")),
         ServerRequest::Raw(json!("nope"))
@@ -466,7 +464,6 @@ async fn odd_server_request_id_is_kept_and_echoed() {
     assert!(matches!(after, ServerNotification::Raw(ref v) if v["method"] == "after/reply"));
 }
 
-/// A connection over an in-memory pipe; the returned half plays the server.
 fn duplex(
     max_line: usize,
 ) -> (

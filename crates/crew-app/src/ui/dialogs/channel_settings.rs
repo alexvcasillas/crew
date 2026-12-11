@@ -1,5 +1,3 @@
-//! Channel settings: the channel's name and description.
-
 use crew_core::ids::ChannelId;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
@@ -10,7 +8,6 @@ use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
 impl Workspace {
-    /// Asks for the channel's name and description.
     pub(crate) fn open_channel_settings_dialog(
         &mut self,
         channel: ChannelId,

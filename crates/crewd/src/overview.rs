@@ -1,10 +1,6 @@
-//! A channel at a glance: stats and one summary per thread.
-//!
-//! Change counts come from git, so they are cached per thread and only
-//! worked out again once something may have changed them: a run ended or
-//! edited a file, a commit, a discard or a worktree setup. An overview
-//! waits a short while for counts it lacks; the rest keep being worked out
-//! in the background and the overview says so.
+//! Change counts come from git, so they are cached per thread and only worked out again
+//! once something may have changed them. An overview waits a short while for counts it
+//! lacks; the rest keep being worked out in the background and the overview says so.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -21,42 +17,28 @@ use crate::service::{Reply, Service, json, log, now_ms};
 
 /// Longest excerpt, in characters.
 pub const EXCERPT_LEN: usize = 240;
-/// What "this week" covers.
 pub(crate) const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-/// Threads whose counts are worked out at once, across all overviews.
 pub(crate) const GIT_AT_ONCE: usize = 8;
-/// Channel overviews one `ThreadSummaries` works out at once.
 const SUMMARIES_AT_ONCE: usize = 4;
-/// How long an overview waits for counts it lacks.
 const OVERVIEW_WAIT: Duration = Duration::from_millis(1500);
-/// How often a live run's edits may drop its thread's counts.
 const LIVE_EVERY: Duration = Duration::from_secs(5);
 /// How often counts are worked out again when the thread keeps changing
 /// meanwhile.
 const TRIES: u32 = 3;
 
-/// Change counts per thread. Each thread has a generation that grows when
-/// its counts may have changed, so counts worked out before that are
-/// never saved as current. The last counts stay, to show while new ones
-/// are worked out.
+/// Each thread has a generation that grows when its counts may have changed, so counts
+/// worked out before that are never saved as current. The last counts stay to show meanwhile.
 #[derive(Default)]
 pub(crate) struct ChangeCache {
     generation: HashMap<ThreadId, u64>,
     counts: HashMap<ThreadId, (u64, ChangeCounts)>,
-    /// Threads whose counts are being worked out.
     computing: HashSet<ThreadId>,
-    /// When a live run last dropped each thread's counts.
     live: HashMap<ThreadId, Instant>,
-    /// Threads with a live edit that came too soon after the last drop.
     live_pending: HashSet<ThreadId>,
-    /// Edit and write calls of live runs that haven't finished, by thread.
     edits: HashSet<(ThreadId, String)>,
-    /// Channels with a waiter that tells clients once the counts an
-    /// overview left out are worked out.
     waiting: HashSet<ChannelId>,
 }
 
-/// What a live run's edit did to its thread's counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LiveEdit {
     /// They are no longer current.
@@ -71,19 +53,15 @@ impl ChangeCache {
         self.generation.get(&thread).copied().unwrap_or(0)
     }
 
-    /// The counts, if worked out since the last change.
     pub(crate) fn fresh(&self, thread: ThreadId) -> Option<ChangeCounts> {
         let (generation, counts) = self.counts.get(&thread)?;
         (*generation == self.generation(thread)).then_some(*counts)
     }
 
-    /// The last counts worked out, current or not.
     fn last(&self, thread: ThreadId) -> Option<ChangeCounts> {
         self.counts.get(&thread).map(|(_, c)| *c)
     }
 
-    /// Marks the thread's counts as being worked out and returns the
-    /// generation they are for, unless that is already under way.
     pub(crate) fn claim(&mut self, thread: ThreadId) -> Option<u64> {
         self.computing
             .insert(thread)
@@ -110,7 +88,6 @@ impl ChangeCache {
         None
     }
 
-    /// Drops the thread's counts as current.
     pub(crate) fn invalidate(&mut self, thread: ThreadId) {
         *self.generation.entry(thread).or_default() += 1;
         self.live_pending.remove(&thread);
@@ -135,24 +112,19 @@ impl ChangeCache {
         LiveEdit::Dropped
     }
 
-    /// Drops the thread's counts for a held back live edit once
-    /// [`LIVE_EVERY`] has passed. Returns whether it did.
     pub(crate) fn apply_due(&mut self, thread: ThreadId, now: Instant) -> bool {
         self.live_pending.contains(&thread)
             && self.invalidate_live(thread, now) == LiveEdit::Dropped
     }
 
-    /// Notes an edit or write call of a live run.
     pub(crate) fn edit_started(&mut self, thread: ThreadId, call: String) {
         self.edits.insert((thread, call));
     }
 
-    /// Forgets the thread's unfinished edit calls, as when its run ended.
     pub(crate) fn forget_edits(&mut self, thread: ThreadId) {
         self.edits.retain(|(t, _)| *t != thread);
     }
 
-    /// Whether `call` was an edit or write call. Forgets it.
     pub(crate) fn edit_finished(&mut self, thread: ThreadId, call: &str) -> bool {
         self.edits.remove(&(thread, call.to_string()))
     }
@@ -168,7 +140,6 @@ impl Service {
         json(self.channel_overview_data(channel).await?)
     }
 
-    /// The overview [`Self::channel_overview`] answers with.
     pub(crate) async fn channel_overview_data(
         &self,
         channel: ChannelId,
@@ -275,7 +246,6 @@ impl Service {
                         cache.last(thread.id).unwrap_or_default()
                     }
                 };
-                // A folder deleted outside Crew since the counts were made.
                 let c = if target.exists() {
                     c
                 } else {
@@ -296,10 +266,6 @@ impl Service {
         ))
     }
 
-    /// Answers `ThreadSummaries`: the summaries of every thread that
-    /// isn't archived, in `project` or in every project, and in
-    /// `channels` if given, from their channels' overviews, a few at a
-    /// time.
     pub(crate) async fn thread_summaries(
         &self,
         project: Option<ProjectId>,
@@ -307,7 +273,6 @@ impl Service {
     ) -> Reply {
         let (channels, archived) = self
             .with_reader(|store| {
-                // Removed projects are left out.
                 let projects = store.projects()?;
                 let mut channels = Vec::new();
                 let mut archived = HashSet::new();
@@ -429,8 +394,7 @@ impl Service {
     }
 }
 
-/// The thread's change counts, every repo's added up. A missing folder or
-/// a git failure gives zeros; a failure is logged.
+/// Every repo's added up. A missing folder or a git failure gives zeros; a failure is logged.
 fn count_changes(thread: ThreadId, target: &CountTarget, copied: &[String]) -> ChangeCounts {
     if !target.exists() {
         return ChangeCounts::default();
@@ -449,11 +413,9 @@ fn count_changes(thread: ThreadId, target: &CountTarget, copied: &[String]) -> C
     })
 }
 
-/// What a thread's changes are counted on.
 #[derive(Clone)]
 enum CountTarget {
     Copy(ThreadWorktree),
-    /// The project folder, where the thread's runs touched `edits`.
     InPlace {
         root: std::path::PathBuf,
         kind: ProjectKind,
@@ -504,8 +466,7 @@ fn worktree_state(thread: &StoredThread, counts: Option<&ChangeCounts>) -> Workt
     }
 }
 
-/// Builds the overview from what the store and git said. Stats leave
-/// archived threads out.
+/// Stats leave archived threads out.
 pub(crate) fn summarise(
     threads: &[StoredThread],
     activity: &[ThreadActivity],
@@ -612,9 +573,6 @@ pub fn pick_excerpt(pending: Option<&str>, agent: Option<&str>, you: Option<&str
         .unwrap_or_default()
 }
 
-/// Markdown as one line of plain text, at most [`EXCERPT_LEN`]
-/// characters: code fences, heading, quote and list marks, emphasis,
-/// inline code ticks and link targets go.
 pub fn plain_excerpt(text: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut in_fence = false;
@@ -644,7 +602,6 @@ pub fn plain_excerpt(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// A line without its leading heading, quote or list marks.
 fn strip_line_marks(mut line: &str) -> &str {
     loop {
         let before = line;
@@ -710,7 +667,6 @@ mod tests {
         assert_eq!(cache.claim(t), None, "already under way");
         assert_eq!(cache.finish(t, generation, files(2), true), None);
         assert_eq!(cache.fresh(t), Some(files(2)));
-        // Free again once done.
         assert!(cache.claim(t).is_some());
     }
 
@@ -722,7 +678,6 @@ mod tests {
         assert_eq!(cache.finish(t, generation, files(1), true), None);
         let generation = cache.claim(t).unwrap();
         cache.invalidate(t);
-        // Worked out again, still claimed.
         let next = cache.finish(t, generation, files(2), true).unwrap();
         assert_eq!(cache.claim(t), None);
         assert_eq!(cache.fresh(t), None);
@@ -763,14 +718,12 @@ mod tests {
             }
         );
         assert_eq!(cache.fresh(t), Some(files(2)));
-        // The held back edit drops them once its time comes.
         assert!(!cache.apply_due(t, start + Duration::from_millis(4900)));
         assert_eq!(cache.fresh(t), Some(files(2)));
         assert!(cache.apply_due(t, start + Duration::from_secs(5)));
         assert_eq!(cache.fresh(t), None);
         let generation = cache.claim(t).unwrap();
         cache.finish(t, generation, files(3), true);
-        // Nothing held back: nothing to do.
         assert!(!cache.apply_due(t, start + Duration::from_secs(20)));
         assert_eq!(cache.fresh(t), Some(files(3)));
         assert_eq!(
@@ -778,7 +731,6 @@ mod tests {
             LiveEdit::Dropped
         );
         assert_eq!(cache.fresh(t), None);
-        // Each thread on its own.
         assert_eq!(
             cache.invalidate_live(ThreadId::new(), start),
             LiveEdit::Dropped

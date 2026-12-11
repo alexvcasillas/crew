@@ -1,5 +1,3 @@
-//! Requests and broadcasts the app relies on.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -179,7 +177,6 @@ fn forge() -> AgentSpec {
     }
 }
 
-/// A project rooted at `root`, one channel and the Forge agent.
 async fn setup(c: &mut Client, root: &Path) -> (ProjectId, ChannelId, AgentId) {
     std::fs::create_dir_all(root).unwrap();
     let project: ProjectId = c
@@ -219,7 +216,6 @@ fn status_of(m: &ServerMsg) -> Option<(ThreadId, RunId, RunStatus)> {
             status,
             details,
         } => {
-            // The full run comes along, as saved.
             assert_eq!((details.id, details.thread), (*run, *thread));
             assert_eq!(&details.status, status);
             assert_eq!(
@@ -504,7 +500,6 @@ async fn update_agent_changes_next_run_args() {
         "run did not use the new model: {args}"
     );
 
-    // A name another agent has is refused.
     let other: AgentId = c
         .ok(Request::CreateAgent {
             spec: AgentSpec {
@@ -521,7 +516,6 @@ async fn update_agent_changes_next_run_args() {
         .await
         .unwrap_err();
     assert_eq!(err, "an agent named \"Forge\" already exists");
-    // Codex agents are taken, made or changed.
     c.call(Request::UpdateAgent {
         agent: other,
         spec: AgentSpec {
@@ -615,7 +609,6 @@ async fn delete_agent_refused_while_running() {
     })
     .await;
 
-    // Its history stays, and the snapshot still names it.
     app.call(Request::SubscribeAll).await.unwrap();
     let ServerMsg::Snapshot { agents, runs, .. } = app.recv().await else {
         panic!("expected a snapshot");
@@ -626,7 +619,6 @@ async fn delete_agent_refused_while_running() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].agent, agent);
 
-    // The name is free again.
     let again: AgentId = c.ok(Request::CreateAgent { spec: forge() }).await;
     assert_ne!(again, agent);
     assert!(c.call(Request::DeleteAgent { agent }).await.is_err());
@@ -671,7 +663,6 @@ async fn runtimes_reports_fake_claude_version() {
     assert_eq!(ids, ["opus", "sonnet", "haiku"]);
     assert_eq!(codex_info.path.as_deref(), Some(codex.to_str().unwrap()));
 
-    // Signed out: the status command fails and says so.
     let bin = script(
         &dir.path().join("claude-out.sh"),
         "case \"$1 $2\" in\n\
@@ -685,7 +676,6 @@ async fn runtimes_reports_fake_claude_version() {
     assert_eq!(list[0].runtime, Runtime::ClaudeCode);
     assert_eq!(list[0].signed_in, Some(false));
 
-    // No status command: unknown.
     let bin = script(
         &dir.path().join("claude-old.sh"),
         "[ \"$1\" = --version ] && echo '1.0.0 (Claude Code)' && exit 0\nexit 1\n",
@@ -706,7 +696,6 @@ async fn runtimes_reports_fake_claude_version() {
     assert_eq!(list[0].signed_in, None);
     assert_eq!(list[0].path.as_deref(), Some(bin.to_str().unwrap()));
 
-    // Missing binary.
     let d = Daemon::start(dir.path().join("no-such-claude")).await;
     let mut c = d.client().await;
     let list: Vec<RuntimeInfo> = c.ok(Request::Runtimes).await;

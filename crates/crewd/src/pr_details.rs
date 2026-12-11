@@ -1,5 +1,3 @@
-//! Reading what `gh pr view --json` prints into a [`PrDetails`].
-
 use chrono::{DateTime, Utc};
 use crew_proto::{
     CheckState, Mergeable, PrCheck, PrComment, PrCommit, PrDetails, PrReview, ReviewDecision,
@@ -7,7 +5,6 @@ use crew_proto::{
 };
 use serde::Deserialize;
 
-/// The fields asked of `gh pr view`.
 pub(crate) const FIELDS: &str = "additions,assignees,author,baseRefName,body,changedFiles,comments,commits,createdAt,deletions,headRefName,headRefOid,isDraft,labels,latestReviews,mergeStateStatus,mergeable,mergedAt,mergedBy,milestone,number,reviewDecision,reviewRequests,state,statusCheckRollup,title,updatedAt,url";
 
 type Time = Option<DateTime<Utc>>;
@@ -141,7 +138,7 @@ fn check_state(c: &Check) -> CheckState {
     }
 }
 
-/// What `gh pr view --json` printed, read at `now` (Unix ms).
+/// `now` is Unix ms.
 pub(crate) fn parse(json: &[u8], now: i64) -> Result<PrDetails, String> {
     let v: Viewed = serde_json::from_slice(json).map_err(|e| e.to_string())?;
     Ok(PrDetails {
@@ -240,8 +237,7 @@ pub(crate) fn parse(json: &[u8], now: i64) -> Result<PrDetails, String> {
     })
 }
 
-/// The ids of the Actions runs whose checks failed, each once, read off
-/// the checks' pages (`…/actions/runs/<id>/job/<job>`).
+/// Read off the checks' pages (`…/actions/runs/<id>/job/<job>`).
 pub(crate) fn failed_runs(details: &PrDetails) -> Vec<String> {
     let mut runs: Vec<String> = Vec::new();
     for check in &details.checks {
@@ -263,7 +259,6 @@ pub(crate) fn failed_runs(details: &PrDetails) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// As `gh pr view` prints it, cut down.
     const OPEN: &str = r#"{
       "additions": 770, "deletions": 5537, "changedFiles": 187,
       "assignees": [{"login": "mara"}],

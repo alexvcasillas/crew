@@ -1,7 +1,3 @@
-//! Reviews of other people's pull requests: what a review thread
-//! reviews, found by a link or a number, and the read-only checkout of
-//! its code the thread's runs work in.
-
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
 use crew_core::worktree;
@@ -10,7 +6,6 @@ use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadCha
 use crate::prs::GhError;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
 
-/// A pull request as you name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrRef {
     /// `#1766` or `1766`: in the project's repo.
@@ -23,7 +18,6 @@ pub(crate) enum PrRef {
     },
 }
 
-/// What a pull request field holds, read.
 pub(crate) fn parse_pr_ref(text: &str) -> Result<PrRef, String> {
     let text = text.trim();
     let digits = text.strip_prefix('#').unwrap_or(text);
@@ -79,7 +73,6 @@ fn checks_line(details: &PrDetails) -> String {
     .join(" · ")
 }
 
-/// What a lookup answers, from what `gh pr view` said.
 fn lookup_of(repo: &str, details: PrDetails) -> PrLookup {
     PrLookup {
         repo: repo.to_string(),
@@ -108,13 +101,11 @@ pub(crate) struct Found {
 }
 
 impl Service {
-    /// Answers `LookUpPr`.
     pub(crate) async fn look_up_pr(&self, channel: ChannelId, pr: String) -> Reply {
         let found = self.find_pr(channel, &pr).await?;
         json(lookup_of(&found.repo, found.details))
     }
 
-    /// The pull request `pr` names, in the repo of `channel`'s project.
     pub(crate) async fn find_pr(&self, channel: ChannelId, pr: &str) -> Result<Found, String> {
         let named = parse_pr_ref(pr)?;
         let project = {
@@ -228,9 +219,6 @@ impl Service {
 }
 
 impl Service {
-    /// Answers `StartReview`: the thread, the checkout of the pull
-    /// request, the note, then your message. Nothing is left behind when
-    /// it is refused.
     pub(crate) async fn start_review(
         &self,
         channel: ChannelId,
@@ -367,7 +355,6 @@ impl Service {
         Ok(review)
     }
 
-    /// Saves what a thread reviews and tells every client.
     pub(crate) fn save_review(&self, review: &ThreadReview) -> Result<(), String> {
         let mut db = self.db();
         db.store
@@ -382,7 +369,6 @@ impl Service {
         Ok(())
     }
 
-    /// A note in `thread`.
     pub(crate) fn note(&self, thread: ThreadId, body: &str) {
         let mut db = self.db();
         if let Err(e) = self.add_message(&mut db, thread, Author::System, body, None) {
@@ -392,7 +378,6 @@ impl Service {
 }
 
 impl Service {
-    /// Answers `UpdateReview`: the checkout moves to the newest head.
     pub(crate) async fn update_review(&self, thread: ThreadId) -> Reply {
         let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
         let done = self.check_out_review(thread).await;
@@ -618,7 +603,6 @@ impl Service {
     }
 }
 
-/// What a fetch that isn't the pull request's head says.
 fn not_its_head(number: u64, name: &str) -> String {
     format!(
         "The code fetched for #{number} isn't its head on GitHub. Is a remote of this repo {name}?"
@@ -633,7 +617,6 @@ impl Service {
         json(self.review_diff(thread, &review).await?)
     }
 
-    /// [`Service::review_changes`], as it is.
     pub(crate) async fn review_diff(
         &self,
         thread: ThreadId,
@@ -677,7 +660,6 @@ impl Service {
     }
 }
 
-/// `owner/name` out of a pull request's address on GitHub.
 fn repo_of_url(url: &str) -> String {
     url.split("github.com/")
         .nth(1)
@@ -702,7 +684,6 @@ fn checked_out_note(number: u64, head: &str) -> String {
     format!("Checked out #{number} at {short}, read-only.")
 }
 
-/// A pull request's state as `gh` words it.
 fn pr_state(state: &str) -> PrState {
     match state {
         "merged" => PrState::Merged,
@@ -723,7 +704,6 @@ fn free_path(dir: &std::path::Path, number: u64) -> std::path::PathBuf {
         .unwrap_or(first)
 }
 
-/// The project's own checkout of its repo `dir`.
 pub(crate) fn src(project: &StoredProject, dir: &str) -> std::path::PathBuf {
     match dir {
         "" => project.root.clone(),

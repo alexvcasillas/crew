@@ -1,6 +1,3 @@
-//! The screen shown while crewd isn't reachable: start it, or restart an
-//! out-of-date one.
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 
@@ -10,7 +7,6 @@ use crate::connection::ConnectionState;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 
-/// What the screen says and offers for `state`.
 struct Wording {
     title: &'static str,
     body: &'static str,

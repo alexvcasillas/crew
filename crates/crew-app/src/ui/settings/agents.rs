@@ -1,5 +1,3 @@
-//! Settings › Agents: the list and the form that makes or changes one.
-
 use crew_core::agent::{
     AgentSpec, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
 };
@@ -25,9 +23,7 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{monogram, provider_icon, runtime_badge, runtime_chip};
 use crate::ui::workspace::Workspace;
 
-/// The models the segmented control offers, by the names `claude` takes.
 pub const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
-/// What the instructions add to.
 const INSTRUCTIONS_HELP: &str =
     "Added on top of the project's own CLAUDE.md or AGENTS.md, which still load.";
 pub const CREDENTIALS: &str = "Your sign-ins stay with each CLI. Crew never reads, stores or sends a login token, and never calls a provider's API itself. It starts `claude` or `codex` and reads what the CLI prints.";
@@ -35,10 +31,7 @@ pub const INSTALL_CLAUDE: &str = "Install Claude Code and run `claude auth login
 pub const CODEX_LOGIN: &str = "Run `codex login` in a terminal.";
 pub const INSTALL_CODEX: &str = "Install Codex to run agents with it.";
 const COMING_SOON: &str = "Coming soon.";
-/// Codex models up to this many show as a segmented control; more go in a
-/// menu.
 const MODEL_SEGMENTS: usize = 4;
-/// Runtimes shown but not usable yet.
 pub const COMING_RUNTIMES: [(&str, &str); 3] = [
     ("grok", "Grok Build"),
     ("cursor", "Cursor"),
@@ -61,7 +54,6 @@ const PERMISSIONS: [(PermissionMode, &str, &str); 3] = [
         "Read only (plan)",
     ),
 ];
-/// What an agent with `mode` may do, as its settings word it.
 pub fn permission_label(mode: PermissionMode) -> &'static str {
     PERMISSIONS
         .iter()
@@ -69,7 +61,7 @@ pub fn permission_label(mode: PermissionMode) -> &'static str {
         .map_or("", |(_, _, label)| label)
 }
 
-/// The longest run choices, in minutes. 0 is no limit.
+/// In minutes. 0 is no limit.
 pub const RUN_LIMITS: [u32; 5] = [0, 30, 60, 120, 240];
 
 /// How a run limit reads: `No limit`, `30 min`, `1 h`.
@@ -81,7 +73,7 @@ pub fn run_limit_label(minutes: u32) -> String {
     }
 }
 
-/// The agent's own handoff setting. `None` leaves it to the channel.
+/// `None` leaves it to the channel.
 const AGENT_POLICIES: [(Option<HandoffPolicy>, &str, &str); 3] = [
     (None, "agent-policy-channel", "Channel default"),
     (
@@ -96,30 +88,24 @@ const AGENT_POLICIES: [(Option<HandoffPolicy>, &str, &str); 3] = [
     ),
 ];
 
-/// How long typing pauses before an existing agent's text is saved.
 pub const AUTOSAVE_PAUSE: Duration = Duration::from_millis(600);
 
-/// Saves of existing agents, one at a time, so the last edit lands last.
+/// Saves of existing agents go one at a time, so the last edit lands last.
 #[derive(Default)]
 pub struct AgentSaves {
-    /// A save is in flight.
     busy: bool,
-    /// Edits waiting for the save in flight, in order, at most one per
-    /// agent: a newer edit takes the place of its agent's older one.
+    /// At most one per agent: a newer edit replaces its agent's older one.
     queued: Vec<AgentSave>,
-    /// The newest spec sent or queued per agent, until crewd's copy
-    /// matches it. A reopened form starts from it.
+    /// The newest spec sent or queued per agent, until crewd's copy matches it.
     latest: HashMap<AgentId, AgentSpec>,
     task: Option<Task<()>>,
 }
 
 impl AgentSaves {
-    /// Nothing in flight and nothing waiting.
     pub fn idle(&self) -> bool {
         !self.busy && self.queued.is_empty()
     }
 
-    /// How many edits wait for the save in flight.
     pub fn queued(&self) -> usize {
         self.queued.len()
     }
@@ -132,29 +118,23 @@ impl AgentSaves {
     }
 }
 
-/// One agent's spec to save, and the form it came from.
 struct AgentSave {
     agent: AgentId,
     spec: AgentSpec,
     form: EntityId,
 }
 
-/// Settings › Agents.
 #[derive(Default)]
 pub struct AgentsPage {
     pub form: Option<AgentForm>,
 }
 
-/// The agent being made or changed.
 pub struct AgentForm {
-    /// `None` for a new agent.
     pub editing: Option<AgentId>,
     pub name: Entity<InputState>,
     pub role: Entity<InputState>,
     pub runtime: Runtime,
-    /// One of the runtime's models, used unless `other_model` holds a
-    /// name. Empty for a Codex agent before crewd listed its models: the
-    /// default one is then used.
+    /// Empty for a Codex agent before crewd listed its models: the default is then used.
     pub model: String,
     pub other_model: Entity<InputState>,
     pub instructions: Entity<TextareaState>,
@@ -162,29 +142,22 @@ pub struct AgentForm {
     pub allowed_tools: Entity<InputState>,
     pub policy: Option<HandoffPolicy>,
     pub budget: Entity<InputState>,
-    /// The longest a run may take, in minutes. 0 is no limit.
+    /// In minutes. 0 is no limit.
     pub max_minutes: u32,
     pub error: Option<String>,
     pub saving: bool,
-    /// Saved, and nothing changed since.
     pub saved: bool,
-    /// The last spec sent for an existing agent, so the same one isn't
-    /// sent twice.
     sent: Option<AgentSpec>,
-    /// Saves typed text once typing pauses.
     debounce: Option<Task<()>>,
     _edits: Vec<Subscription>,
 }
 
-/// Said when a Claude model can't use Auto.
 pub const AUTO_NEEDS: &str = "Auto needs Opus 4.6, Sonnet 4.6, Haiku 5.5 or newer.";
 
-/// Whether an agent of `runtime` on `model` may use Auto. Codex always can.
 pub fn auto_allowed(runtime: &Runtime, model: &str) -> bool {
     *runtime == Runtime::Codex || auto_supported(model)
 }
 
-/// What a new agent starts as.
 pub fn blank_spec() -> AgentSpec {
     AgentSpec {
         name: String::new(),
@@ -200,7 +173,6 @@ pub fn blank_spec() -> AgentSpec {
     }
 }
 
-/// The form's fields as text, before they are checked.
 pub struct Draft<'a> {
     pub name: &'a str,
     pub role: &'a str,
@@ -215,8 +187,6 @@ pub struct Draft<'a> {
     pub max_minutes: u32,
 }
 
-/// Checks a draft against the names `taken` by other agents, giving the
-/// spec to save or the sentence to show.
 pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
     let name = d.name.trim();
     check_name(name, taken)?;
@@ -251,7 +221,6 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
     })
 }
 
-/// A name you can @mention and no other agent has.
 pub fn check_name(name: &str, taken: &[&str]) -> Result<(), String> {
     if name.is_empty() {
         return Err("Give the agent a name.".into());
@@ -297,13 +266,11 @@ pub fn split_tools(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The Codex model a new agent starts on: the first Luna model, else the
-/// first listed. Empty if none is listed, which leaves it to Codex.
+/// The first Luna model, else the first listed; empty if none, which leaves it to Codex.
 pub fn default_codex_model(models: &[ModelInfo]) -> String {
     crew_proto::default_codex_model(models).map_or_else(String::new, |m| m.id.clone())
 }
 
-/// The models crewd listed for `runtime`.
 pub fn models_of<'a>(runtimes: &'a [RuntimeInfo], runtime: &Runtime) -> &'a [ModelInfo] {
     runtimes
         .iter()
@@ -311,8 +278,7 @@ pub fn models_of<'a>(runtimes: &'a [RuntimeInfo], runtime: &Runtime) -> &'a [Mod
         .map_or(&[], |r| r.models.as_slice())
 }
 
-/// Whether an agent on `runtime` can be saved: Claude Code isn't known to
-/// be missing, or Codex is installed and not known to be signed out.
+/// Claude Code isn't known to be missing, or Codex is installed and not known to be signed out.
 pub fn runtime_usable(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> bool {
     match runtime {
         Runtime::ClaudeCode => claude_check(runtimes) != ClaudeCheck::NotInstalled,
@@ -323,10 +289,8 @@ pub fn runtime_usable(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> bool {
     }
 }
 
-/// What the app knows about the `claude` CLI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClaudeCheck {
-    /// crewd hasn't said yet.
     Checking,
     NotInstalled,
     Installed {
@@ -350,7 +314,6 @@ pub fn claude_check(runtimes: &[RuntimeInfo]) -> ClaudeCheck {
     }
 }
 
-/// A form's fields as you typed them, valid or not.
 #[derive(Clone)]
 struct Fields {
     name: String,
@@ -367,8 +330,6 @@ struct Fields {
 }
 
 impl Fields {
-    /// The fields of `spec`, with `runtimes` telling which Codex models
-    /// are known.
     fn of(spec: &AgentSpec, runtimes: &[RuntimeInfo]) -> Self {
         let known = match spec.runtime {
             Runtime::ClaudeCode => MODELS.iter().any(|(m, _)| *m == spec.model),
@@ -463,7 +424,6 @@ impl AgentForm {
             max_minutes: f.max_minutes,
             error: None,
             saving: false,
-            // An existing agent opens as saved.
             saved: editing.is_some(),
             sent: None,
             debounce: None,
@@ -471,7 +431,6 @@ impl AgentForm {
         }
     }
 
-    /// What is in the form now.
     fn fields(&self, cx: &App) -> Fields {
         let text = |e: &Entity<InputState>| e.read(cx).value().to_string();
         Fields {
@@ -494,8 +453,7 @@ impl AgentForm {
         self.name.entity_id()
     }
 
-    /// The spec to save. A Codex agent with no model picked yet gets the
-    /// default of `models`.
+    /// A Codex agent with no model picked yet gets the default of `models`.
     fn spec(&self, taken: &[&str], models: &[ModelInfo], cx: &App) -> Result<AgentSpec, String> {
         let f = self.fields(cx);
         let model = match (&f.runtime, f.model.is_empty()) {
@@ -540,7 +498,6 @@ impl Workspace {
         self.settings.as_mut()?.agents.form.as_mut()
     }
 
-    /// Opens an empty form.
     pub(crate) fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = AgentForm::new(None, Fields::of(&blank_spec(), &self.runtimes), window, cx);
         self.set_agent_form(form, window, cx);
@@ -560,8 +517,7 @@ impl Workspace {
         if open {
             return;
         }
-        // What you typed in the open form goes first, so a form for the
-        // same agent starts from it.
+        // What you typed in the open form goes first, so a form for the same agent starts from it.
         self.flush_agent_save(cx);
         let Some(stored) = self.state().agent(agent).map(|a| a.spec.clone()) else {
             return;
@@ -580,9 +536,7 @@ impl Workspace {
         self.set_agent_form(form, window, cx);
     }
 
-    /// Focuses the text control of the open form's `field`, if it has
-    /// one. Runtime, Model and What it can do keep focus where it was:
-    /// they are cards, a picker and a menu, and typing in Model's "Other
+    /// Runtime, Model and What it can do keep focus where it was: typing in Model's "Other
     /// model" box would replace the picked model.
     pub(super) fn focus_agent_field(
         &mut self,
@@ -607,8 +561,6 @@ impl Workspace {
         input.clone().update(cx, |i, cx| i.focus(window, cx));
     }
 
-    /// A new form holding what this one holds, as typed, named
-    /// `<Name>-copy`.
     fn duplicate_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.settings.as_ref().and_then(|s| s.agents.form.as_ref()) else {
             return;
@@ -627,7 +579,6 @@ impl Workspace {
             // A jump highlights a field of the form it opened, not the next.
             settings.drop_highlight();
         }
-        // Only a new agent's name wants typing at once.
         let new = self
             .settings
             .as_ref()
@@ -648,7 +599,6 @@ impl Workspace {
         self.agent_changed(false, cx);
     }
 
-    /// Picks the runtime, starting on its default model.
     fn set_runtime(&mut self, runtime: Runtime, window: &mut Window, cx: &mut Context<Self>) {
         let model = match runtime {
             Runtime::ClaudeCode => "sonnet".to_string(),
@@ -682,8 +632,6 @@ impl Workspace {
         self.agent_changed(false, cx);
     }
 
-    /// Saves the form: a new agent, or the changes to one. Its next run
-    /// uses them.
     pub(crate) fn save_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.settings.as_ref().and_then(|s| s.agents.form.as_ref()) else {
             return;
@@ -742,9 +690,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Something in the form changed. An existing agent saves it now, or
-    /// after a pause when you're `typing`. A new agent waits for its
-    /// button.
+    /// An existing agent saves now, or after a pause when you're `typing`; a new one waits for its button.
     pub(crate) fn agent_changed(&mut self, typing: bool, cx: &mut Context<Self>) {
         let Some(form) = self.agent_form_mut() else {
             return;
@@ -765,8 +711,6 @@ impl Workspace {
         }
     }
 
-    /// Saves typed text that is still waiting for its pause: on blur, and
-    /// before the form goes away.
     pub(crate) fn flush_agent_save(&mut self, cx: &mut Context<Self>) {
         let waiting = self
             .settings
@@ -778,8 +722,6 @@ impl Workspace {
         }
     }
 
-    /// Saves the existing agent the form shows, if what it holds is
-    /// valid. A sentence says why not otherwise.
     fn autosave_agent(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self.settings.as_ref().and_then(|s| s.agents.form.as_ref()) else {
             return;
@@ -828,8 +770,6 @@ impl Workspace {
         );
     }
 
-    /// Sends `save` now, or after the save in flight, in place of any
-    /// edit already waiting.
     fn send_agent_save(&mut self, save: AgentSave, cx: &mut Context<Self>) {
         self.agent_saves
             .latest
@@ -850,9 +790,7 @@ impl Workspace {
         }));
     }
 
-    /// Drops the newest spec kept for an agent once crewd's copy holds it
-    /// and no save for it is waiting, so a change made elsewhere later
-    /// isn't hidden behind it.
+    /// Once crewd's copy holds it and no save is waiting, so a later change made elsewhere isn't hidden.
     pub(crate) fn forget_landed_specs(&mut self) {
         let saves = &self.agent_saves;
         let landed: Vec<AgentId> = saves
@@ -872,7 +810,6 @@ impl Workspace {
         }
     }
 
-    /// crewd answered `save`. The next edit waiting, if any, goes next.
     fn agent_save_answered(
         &mut self,
         save: AgentSave,
@@ -906,7 +843,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks before deleting the agent the form shows.
     fn confirm_delete_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(agent) = self
             .settings
@@ -1236,7 +1172,6 @@ impl Workspace {
                                         })),
                                 )
                             })
-                            // An existing agent saves as you change it.
                             .when(form.editing.is_none(), |row| {
                                 row.child(
                                     Button::new("agent-save")
@@ -1412,9 +1347,6 @@ impl Workspace {
             .test_support()
     }
 
-    /// The runtime's models: Claude's three, or the ones Codex lists, as
-    /// a segmented control, or a menu when Codex lists more than
-    /// [`MODEL_SEGMENTS`].
     fn render_model_picker(
         &self,
         form: &AgentForm,
@@ -1485,7 +1417,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Claude Code and Codex, then the runtimes that are coming.
     fn render_runtime_cards(&self, picked: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
         let claude = self.render_runtime_card(Runtime::ClaudeCode, picked, cx);
         let codex = self.render_runtime_card(Runtime::Codex, picked, cx);
@@ -1513,8 +1444,6 @@ impl Workspace {
             .children(coming)
     }
 
-    /// One runtime's card: its version and path, or how to make it ready,
-    /// and its state. You can pick it once it is installed.
     fn render_runtime_card(
         &self,
         runtime: Runtime,
@@ -1604,7 +1533,6 @@ impl Workspace {
     }
 }
 
-/// A radio card. Disabled cards are dimmed and do nothing.
 fn runtime_card(id: impl Into<SharedString>, selected: bool, enabled: bool) -> Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))

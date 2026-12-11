@@ -1,45 +1,34 @@
-//! Handoff policy: when an agent may bring in another agent without asking.
-
 use crate::mention::parse_mentions;
 use serde::{Deserialize, Serialize};
 
-/// How handoffs between agents are approved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffPolicy {
-    /// Every handoff waits for you.
     AskFirst,
-    /// Handoffs run on their own until the budget is used up.
     Budget,
-    /// The requesting agent's own setting decides.
     PerAgent,
 }
 
-/// Budget used when no layer sets one.
 const DEFAULT_BUDGET: u32 = 3;
 
-/// One layer's setting: a policy and a budget, each optional.
 pub type Layer = (Option<HandoffPolicy>, Option<u32>);
 
-/// Everything `decide` needs to know about one handoff request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyInputs {
     pub thread: Layer,
     pub agent: Layer,
     pub channel: Layer,
-    /// Agent-initiated handoffs already run in this thread.
     pub used: u32,
 }
 
-/// What to do with a handoff request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Ask the user first.
     Ask,
-    /// Run it now.
     Run,
     /// The budget is used up, so wait for the user.
-    Pause { budget: u32 },
+    Pause {
+        budget: u32,
+    },
 }
 
 /// Decides a handoff. The policy is the first one set of thread, then
@@ -81,7 +70,6 @@ pub fn budget(i: &PolicyInputs) -> u32 {
         .unwrap_or(DEFAULT_BUDGET)
 }
 
-/// Finds `@Agent` mentions in a reply, skipping `self_name`.
 pub fn mentions_in_reply(text: &str, agents: &[&str], self_name: &str) -> Vec<String> {
     parse_mentions(text, agents)
         .0

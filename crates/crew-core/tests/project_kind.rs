@@ -21,7 +21,6 @@ fn a_repo_is_a_repo() {
     let root = tmp.path().join("api");
     repo(&root);
     assert_eq!(detect_kind(&root), ProjectKind::Repo);
-    // A folder inside a checkout works in that checkout.
     fs::create_dir_all(root.join("src")).unwrap();
     assert_eq!(detect_kind(&root.join("src")), ProjectKind::Repo);
 }
@@ -52,9 +51,7 @@ fn nested_repos_and_submodules_count_with_their_parent() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("platform");
     repo(&root.join("api"));
-    // A repo inside a repo.
     repo(&root.join("api/vendor/lib"));
-    // A submodule of web.
     let lib = tmp.path().join("lib");
     repo(&lib);
     repo(&root.join("web"));

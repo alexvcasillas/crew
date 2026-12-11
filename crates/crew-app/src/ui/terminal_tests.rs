@@ -1,6 +1,3 @@
-//! End to end: Claude Code sessions run in a terminal, shown read-only,
-//! with a real crewd reading a synthetic claude home. Never the real one.
-
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,7 +16,6 @@ use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::ConnectionConfig;
 use crate::test_support::{Daemon, recording_proxy, short_home};
 
-/// A crewd reading `claude_home`, and a project `demo` at `root`.
 struct Setup {
     daemon: Option<Daemon>,
     home: PathBuf,
@@ -68,7 +64,6 @@ impl Setup {
                 name: "general".into(),
             },
         );
-        // A thread keeps the project active, so the sidebar lists it.
         let _: crew_core::ids::ThreadId = ask(
             &client,
             Request::CreateThread {
@@ -89,15 +84,12 @@ impl Setup {
         }
     }
 
-    /// Stops crewd, runs `meanwhile`, then starts it again on the same
-    /// homes.
     fn restart(&mut self, meanwhile: impl FnOnce(&Self)) {
         drop(self.daemon.take());
         meanwhile(self);
         self.daemon = Some(start(&self.home, &self.claude_home));
     }
 
-    /// Writes session `id` whole: a prompt and one reply.
     fn write(&self, id: &str, prompt: &str, answer: &str) -> PathBuf {
         let path = self.transcript(id);
         let lines = [user(&self.root, 1, prompt), reply(&self.root, 2, answer)];
@@ -108,8 +100,6 @@ impl Setup {
         path
     }
 
-    /// The file Claude Code writes for session `id` started in the
-    /// project's root.
     fn transcript(&self, id: &str) -> PathBuf {
         let folder: String = self
             .root
@@ -122,7 +112,6 @@ impl Setup {
         dir.join(format!("{id}.jsonl"))
     }
 
-    /// A session with one prompt and one reply.
     fn session(&self, id: &str, prompt: &str) -> PathBuf {
         let path = self.transcript(id);
         let lines = [user(&self.root, 1, prompt), reply(&self.root, 2, "On it.")];
@@ -149,7 +138,6 @@ impl Setup {
     }
 }
 
-/// crewd on `home`, reading `claude_home`.
 fn start(home: &Path, claude_home: &Path) -> Daemon {
     Daemon::start_with_options(
         home.to_path_buf(),
@@ -220,8 +208,6 @@ fn append(path: &Path, lines: &[String]) {
     }
 }
 
-/// Opens the project's overview from its card and waits for the session
-/// `id` in its "In terminal" list.
 fn expand(cx: &mut TestAppContext, window: AnyWindowHandle, s: &Setup, id: &str) {
     let card = format!("project-{}", s.project);
     wait_until(cx, "the project's card", |cx| has(cx, window, card.clone()));
@@ -232,7 +218,6 @@ fn expand(cx: &mut TestAppContext, window: AnyWindowHandle, s: &Setup, id: &str)
     });
 }
 
-/// Opens a window on `home` and the session from its project's overview.
 fn open_session(
     cx: &mut TestAppContext,
     home: &Path,
@@ -364,7 +349,6 @@ fn opening_a_terminal_session_streams_its_lines_read_only(cx: &mut TestAppContex
         "Maybe the timeout."
     ));
 
-    // Leaving unsubscribes.
     click(cx, window, format!("project-{}", s.project));
     assert!(!has(cx, window, "terminal-view"));
     ws.read_with(cx, |ws, _| {
@@ -388,8 +372,6 @@ fn a_replaced_terminal_session_fills_again(cx: &mut TestAppContext) {
         shows_within(cx, window, "terminal-list", "bold Old")
     });
 
-    // A new file in its place: crewd resets the session, the app asks
-    // for its backlog again.
     s.write("s-one", "Fix the flaky test", "**New** reply.");
     wait_until(cx, "the new backlog", |cx| {
         shows_within(cx, window, "terminal-list", "bold New")
@@ -528,8 +510,6 @@ fn a_deleted_terminal_session_goes_away(cx: &mut TestAppContext) {
     });
 }
 
-/// Inline code keeps the words and spaces around it, in a list item and
-/// in a paragraph, and the spaces next to it are drawn wide enough to see.
 #[gpui_kit::test]
 fn inline_code_keeps_the_spaces_around_it(cx: &mut TestAppContext) {
     use super::markdown_view::drawn::parts;
@@ -546,7 +526,6 @@ fn inline_code_keeps_the_spaces_around_it(cx: &mut TestAppContext) {
     wait_until(cx, "the reply", |_| {
         parts(item).is_some() && parts(paragraph).is_some()
     });
-    // The list item reads whole.
     assert!(shows(cx, window, item));
     let gap = |t: &str| (t.to_string(), true, false);
     let words = |t: &str| (t.to_string(), false, false);
@@ -579,8 +558,6 @@ fn inline_code_keeps_the_spaces_around_it(cx: &mut TestAppContext) {
     );
 }
 
-/// A Markdown table draws as a table with one row per line, header
-/// included, inside the width it is given.
 #[gpui_kit::test]
 fn a_markdown_table_draws_as_a_table(cx: &mut TestAppContext) {
     use super::markdown_view::drawn::parts;

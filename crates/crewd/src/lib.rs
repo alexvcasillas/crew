@@ -1,5 +1,3 @@
-//! The Crew daemon: runs agent processes and serves clients.
-
 mod approvals;
 mod codex_asks;
 pub mod codex_runner;

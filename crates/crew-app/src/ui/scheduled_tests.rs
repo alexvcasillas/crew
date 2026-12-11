@@ -1,7 +1,3 @@
-//! The Scheduled page, its sidebar row and its ⌘K commands, with a real
-//! crewd on a temp home. Jobs and their runs that crewd would only make
-//! over hours are handed to the window's state as crewd would send them.
-
 use chrono::{Local, NaiveTime, TimeZone as _, Weekday};
 use crew_core::agent::Runtime;
 use crew_core::event::RunStatus;
@@ -45,7 +41,6 @@ fn t(h: u32, m: u32) -> NaiveTime {
     NaiveTime::from_hms_opt(h, m, 0).unwrap()
 }
 
-/// A job as crewd would send it, in `thread`.
 pub(super) fn job(
     name: &str,
     body: &str,
@@ -104,7 +99,6 @@ pub(super) fn run(job: &StoredJob, status: RunStatus, found: Option<bool>, ago: 
     }
 }
 
-/// Hands `msgs` to the window's state, as if crewd had sent them.
 pub(super) fn send(cx: &mut TestAppContext, ws: &Entity<Workspace>, msgs: Vec<ServerMsg>) {
     ws.update(cx, |ws, cx| {
         for msg in msgs {
@@ -180,7 +174,6 @@ pub(super) fn new_thread(w: &World, title: &str) -> ThreadId {
     })
 }
 
-/// Opens the window and waits for the world's channel in the sidebar.
 pub(super) fn open_world(
     cx: &mut TestAppContext,
     home: &std::path::Path,
@@ -234,7 +227,6 @@ fn sidebar_row_counts_found_and_waiting(cx: &mut TestAppContext) {
         "Nothing new"
     );
 
-    // A run that found something counts green until you open its thread.
     let stock = job(
         "OVH VPS stock",
         "Check ovhcloud.com",
@@ -249,7 +241,6 @@ fn sidebar_row_counts_found_and_waiting(cx: &mut TestAppContext) {
         "1 job found something"
     );
 
-    // A job waiting on you shows amber, over green.
     let prs = job(
         "PRs waiting for my review",
         "Check GitHub",
@@ -272,7 +263,6 @@ fn sidebar_row_counts_found_and_waiting(cx: &mut TestAppContext) {
         "1 job waiting on you"
     );
 
-    // Clicking the row opens the page; opening the job's thread reads it.
     click(cx, window, "sidebar-scheduled");
     assert!(has(cx, window, "scheduled"));
     assert!(has(cx, window, "sidebar"), "the sidebar stays");
@@ -428,14 +418,11 @@ fn page_lists_jobs_with_repeats_last_and_next(cx: &mut TestAppContext) {
         label(cx, window, format!("job-strip-{}", weekly.id)),
         "found"
     );
-    // Done, as the job panel says it, for a run that didn't say it found
-    // something.
     assert_eq!(
         label(cx, window, format!("job-last-{}", weekly.id)),
         format!("Done · {}", run_time(weekly_done.ended_at.unwrap(), now))
     );
 
-    // Rows are in the order the jobs were made.
     let top = |cx: &mut TestAppContext, id: JobId| {
         bounds_of(cx, window, format!("job-{id}")).unwrap().origin.y
     };
@@ -449,14 +436,12 @@ fn page_lists_jobs_with_repeats_last_and_next(cx: &mut TestAppContext) {
         label(cx, window, "scheduled-note".into()).starts_with("Jobs run while your Mac is awake.")
     );
 
-    // A click on the row opens the job's thread.
     click(cx, window, format!("job-{s}"));
     wait_until(cx, "the job's thread", |cx| {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(w.thread))
     });
     assert!(!has(cx, window, "scheduled"));
 
-    // ⌘K finds the page and a new job.
     press(cx, window, "cmd-k");
     wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
     type_text(cx, window, "sched");
@@ -505,7 +490,6 @@ fn paused_jobs_have_their_own_section(cx: &mut TestAppContext) {
         days: WeekdaySet::from_days(&[Weekday::Fri]),
         at: t(17, 0),
     };
-    // Its last run failed; being off says more.
     let failed = run(&notes, RunStatus::Failed, None, MIN);
     let mut on = job(
         "OVH VPS stock",
@@ -545,7 +529,6 @@ fn paused_jobs_have_their_own_section(cx: &mut TestAppContext) {
     );
 }
 
-/// A job made through crewd, as the form makes one: weekly, Sundays 3:00.
 fn create_job(w: &World, name: &str) -> JobId {
     w.ask(Request::CreateJob {
         job: NewJob {
@@ -580,7 +563,6 @@ fn each_job_is_one_row_across_the_page(cx: &mut TestAppContext) {
     });
     show_scheduled(cx, window, &ws);
 
-    // No column headers: each row says what it is.
     for th in ["Job", "Agent", "Repeats", "Last runs", "Next"] {
         assert!(!has(cx, window, format!("scheduled-th-{th}")), "{th}");
     }
@@ -594,7 +576,6 @@ fn each_job_is_one_row_across_the_page(cx: &mut TestAppContext) {
         at(cx, "job-repeats"),
         at(cx, "job-strip"),
     );
-    // Name, then the description, then agent, schedule and runs on one line.
     assert!(desc.origin.y >= name.origin.y + name.size.height);
     assert!(agent.origin.y >= desc.origin.y + desc.size.height);
     assert_eq!(agent.origin.x, name.origin.x, "lines start together");
@@ -606,11 +587,9 @@ fn each_job_is_one_row_across_the_page(cx: &mut TestAppContext) {
         );
         assert!(b.origin.x > agent.origin.x, "{what} after the agent");
     }
-    // Next and the switch sit on the right of the first line.
     let (next, toggle) = (at(cx, "job-next"), at(cx, "job-toggle"));
     assert!(next.origin.x > name.origin.x + name.size.width);
     assert!(toggle.origin.x > next.origin.x);
-    // The list fills the page: no width cap.
     let page = bounds_of(cx, window, "scheduled").unwrap();
     let row = at(cx, "job");
     assert!(
@@ -648,7 +627,6 @@ fn hovering_a_job_moves_nothing(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     };
     let still = layout(cx);
-    // A paused row's columns line up with an enabled one's.
     let x = |i: usize| still[i].origin.x;
     for c in 0..cells.len() {
         assert_eq!(x(c), x(cells.len() + c), "{} lines up", cells[c]);
@@ -666,7 +644,6 @@ fn hovering_a_job_moves_nothing(cx: &mut TestAppContext) {
         assert_eq!(layout(cx), still, "nothing moves on hover");
     }
 
-    // The actions fit their column at the largest text size too.
     for size in [13, 18] {
         cx.update(|cx| {
             scale::set_appearance(
@@ -690,7 +667,6 @@ fn hovering_a_job_moves_nothing(cx: &mut TestAppContext) {
     cx.update(|cx| scale::set_appearance(Appearance::default(), cx));
     cx.run_until_parked();
 
-    // With its menu open, the row keeps its actions after the mouse leaves.
     hover(cx, window, format!("job-{on}"));
     click(cx, window, format!("job-more-{on}"));
     hover(cx, window, "scheduled-new".into());
@@ -936,7 +912,6 @@ fn row_states(cx: &mut TestAppContext) {
         "Paused until you pick another agent"
     );
 
-    // Hovered, each state offers what it needs.
     hover(cx, window, format!("job-{a}"));
     assert!(has(cx, window, format!("job-stop-{a}")));
     hover(cx, window, format!("job-{p}"));
@@ -962,7 +937,6 @@ fn empty_page_suggestions(cx: &mut TestAppContext) {
         window,
         "An agent can check something on a schedule and tell you when it changes."
     ));
-    // Each opens the job form, filled from the suggestion.
     let opened = |cx: &mut TestAppContext| {
         ws.read_with(cx, |ws, cx| {
             ws.job_form()

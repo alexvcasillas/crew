@@ -1,5 +1,3 @@
-//! Discard the worktree: its folder goes, and the branch too if you ask.
-
 use crew_core::ids::ThreadId;
 use crew_core::worktree::Diff;
 use crew_proto::{Request, WorktreeState};
@@ -12,10 +10,8 @@ use super::{DialogKind, heading};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
-/// File rows the dialog lists before "and N more files".
 const ROWS: usize = 2;
 
-/// The confirm button: how many files go, or the worktree when clean.
 pub fn discard_label(files: usize) -> String {
     match files {
         0 => "Discard worktree".into(),
@@ -24,7 +20,6 @@ pub fn discard_label(files: usize) -> String {
     }
 }
 
-/// The row after the listed files.
 pub fn more_files(n: usize) -> String {
     if n == 1 {
         "and 1 more file".into()
@@ -34,7 +29,6 @@ pub fn more_files(n: usize) -> String {
 }
 
 impl Workspace {
-    /// Asks before discarding `thread`'s worktree, listing what is lost.
     pub(crate) fn open_discard_dialog(
         &mut self,
         thread: ThreadId,

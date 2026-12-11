@@ -1,5 +1,3 @@
-//! A small blocking-style client for the crewd socket.
-
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -8,7 +6,6 @@ use crew_proto::{ClientMsg, PROTO_VERSION, Request, ServerMsg, read_frame, write
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
-/// The socket is missing or refuses the connection.
 #[derive(Debug)]
 pub struct NotRunning;
 
@@ -20,16 +17,13 @@ impl std::fmt::Display for NotRunning {
 
 impl std::error::Error for NotRunning {}
 
-/// One connection to crewd, already past the `Hello` handshake.
 pub struct Client {
     stream: UnixStream,
     next_id: u64,
-    /// Notifications that arrived while waiting for a response.
     pending: Vec<ServerMsg>,
 }
 
 impl Client {
-    /// Connects to `<home>/crewd.sock` and says hello.
     pub async fn connect(home: &Path) -> Result<Client> {
         let stream = match UnixStream::connect(home.join("crewd.sock")).await {
             Ok(stream) => stream,
@@ -51,7 +45,6 @@ impl Client {
         Ok(client)
     }
 
-    /// Sends a request and waits for its response.
     pub async fn call(&mut self, req: Request) -> Result<serde_json::Value> {
         let id = self.next_id;
         self.next_id += 1;
@@ -67,7 +60,6 @@ impl Client {
         }
     }
 
-    /// Like `call`, decoding the answer.
     pub async fn ask<T: DeserializeOwned>(&mut self, req: Request) -> Result<T> {
         Ok(serde_json::from_value(self.call(req).await?)?)
     }
@@ -79,7 +71,7 @@ impl Client {
         self.pending.len()
     }
 
-    /// The next notification, or `None` when crewd hangs up.
+    /// `None` when crewd hangs up.
     pub async fn next(&mut self) -> Result<Option<ServerMsg>> {
         if !self.pending.is_empty() {
             return Ok(Some(self.pending.remove(0)));

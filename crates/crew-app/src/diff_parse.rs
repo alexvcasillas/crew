@@ -1,18 +1,12 @@
-//! Reads a unified diff, as `git diff` prints it, into files, hunks and
-//! numbered lines.
-
-/// What happened to a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileKind {
     Added,
     Deleted,
     Modified,
-    /// Moved from the path it names.
     Renamed(String),
 }
 
 impl FileKind {
-    /// The status letter: `A`, `D`, `M` or `R`.
     pub fn letter(&self) -> char {
         match self {
             FileKind::Added => 'A',
@@ -32,7 +26,6 @@ pub enum LineKind {
     NoNewline,
 }
 
-/// One line of a hunk with its numbers in the old and new file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub kind: LineKind,
@@ -44,32 +37,27 @@ pub struct Line {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hunk {
-    /// The `@@ -1,3 +1,4 @@ fn main` line.
     pub header: String,
     pub lines: Vec<Line>,
 }
 
-/// One file of a diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
-    /// The new path, or the old one for a deleted file.
     pub path: String,
     pub kind: FileKind,
     pub hunks: Vec<Hunk>,
-    /// Shown in place of hunks, such as for a binary file.
     pub note: Option<String>,
     pub added: u32,
     pub removed: u32,
 }
 
 impl FileDiff {
-    /// Lines in all hunks, headers not counted.
     pub fn line_count(&self) -> usize {
         self.hunks.iter().map(|h| h.lines.len()).sum()
     }
 }
 
-/// The files of `patch`, in order. Text outside any file is skipped.
+/// Text outside any file is skipped.
 pub fn parse(patch: &str) -> Vec<FileDiff> {
     let mut files = Vec::new();
     let mut lines = patch.lines().peekable();
@@ -81,7 +69,6 @@ pub fn parse(patch: &str) -> Vec<FileDiff> {
         let mut kind = FileKind::Modified;
         let mut rename_from = None;
         let mut binary = false;
-        // Extended headers, up to the first hunk or the next file.
         while let Some(&next) = lines.peek() {
             if next.starts_with("@@") || next.starts_with("diff --git ") {
                 break;
@@ -202,7 +189,7 @@ pub fn parse(patch: &str) -> Vec<FileDiff> {
     files
 }
 
-/// `-1,3 +1,4` from `@@ -1,3 +1,4 @@ …`: starts and lengths. A missing
+/// A missing length is 1.
 /// length is 1.
 fn hunk_range(line: &str) -> Option<(u32, u32, u32, u32)> {
     let rest = line.strip_prefix("@@ -")?;
@@ -219,8 +206,7 @@ fn hunk_range(line: &str) -> Option<(u32, u32, u32, u32)> {
     Some((os, ol, ns, nl))
 }
 
-/// The two paths of `a/x b/x`. When both sides read alike the split is
-/// exact, even with spaces in the path.
+/// Exact when both sides read alike, even with spaces in the path.
 fn git_paths(rest: &str) -> (Option<String>, Option<String>) {
     let strip = |p: String, prefix: &str| p.strip_prefix(prefix).map(String::from);
     // A quoted old side: `"a/x y" b/z` or `"a/x y" "b/z"`.
@@ -260,8 +246,6 @@ fn git_paths(rest: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// The byte just past the closing quote of the quoted string `s` starts
-/// with.
 fn quoted_end(s: &str) -> Option<usize> {
     let mut escaped = false;
     for (i, b) in s.bytes().enumerate().skip(1) {
@@ -275,8 +259,7 @@ fn quoted_end(s: &str) -> Option<usize> {
     None
 }
 
-/// The path on a `---`/`+++` line, without `prefix`. `None` for
-/// `/dev/null`.
+/// `None` for `/dev/null`.
 fn side_path(path: &str, prefix: &str) -> Option<String> {
     let path = path.trim_end_matches('\t');
     let path = unquote(path);
@@ -286,8 +269,7 @@ fn side_path(path: &str, prefix: &str) -> Option<String> {
     Some(path.strip_prefix(prefix).unwrap_or(&path).to_string())
 }
 
-/// Git's C-style quoting: `"a\tb"` reads as `a<tab>b`. Unquoted text is
-/// kept as it is.
+/// Git's C-style quoting: `"a\tb"` reads as `a<tab>b`.
 fn unquote(s: &str) -> String {
     let Some(inner) = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
         return s.to_string();
@@ -324,10 +306,7 @@ fn unquote(s: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// A hunk's lines as side by side rows, by line index: a run of deletions
-/// pairs in order with the run of additions after it, the longer run
-/// leaves the other side empty, and context shows on both sides. A
-/// `\ No newline` mark stays on the side of the line before it.
+/// Deletion runs pair with the addition run after them; `\ No newline` stays with the line before it.
 pub fn split_pairs(hunk: &Hunk) -> Vec<(Option<usize>, Option<usize>)> {
     fn flush(
         out: &mut Vec<(Option<usize>, Option<usize>)>,
@@ -342,7 +321,6 @@ pub fn split_pairs(hunk: &Hunk) -> Vec<(Option<usize>, Option<usize>)> {
     }
     let mut out = Vec::new();
     let (mut dels, mut adds) = (Vec::new(), Vec::new());
-    // Whether the line before was an addition.
     let mut after_add = false;
     for (i, line) in hunk.lines.iter().enumerate() {
         match line.kind {
@@ -375,7 +353,6 @@ pub fn split_pairs(hunk: &Hunk) -> Vec<(Option<usize>, Option<usize>)> {
     out
 }
 
-/// [`split_pairs`] with the lines themselves.
 pub fn split_rows(hunk: &Hunk) -> Vec<(Option<Line>, Option<Line>)> {
     let line = |i: Option<usize>| i.map(|i| hunk.lines[i].clone());
     split_pairs(hunk)
@@ -575,7 +552,6 @@ index 1111111..2222222 100644
 
     #[test]
     fn hunk_lengths_decide_where_a_hunk_ends() {
-        // Content that looks like headers stays content.
         let patch = "\
 diff --git a/my notes.md b/my notes.md
 index 1111111..2222222 100644

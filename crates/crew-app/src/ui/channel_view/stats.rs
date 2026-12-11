@@ -1,5 +1,3 @@
-//! The channel's header, its stats strip and the toolbar above the cards.
-
 use crew_core::ids::ChannelId;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -18,7 +16,6 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 const SEARCH_WIDTH: f32 = 240.;
 
 impl Workspace {
-    /// `# name` in its project, its description, and Channel settings.
     pub(super) fn render_channel_header(
         &self,
         channel: ChannelId,
@@ -124,7 +121,6 @@ impl Workspace {
             )
     }
 
-    /// Threads, Active now, Needs you, Agent time and Files changed.
     pub(super) fn render_channel_stats(&self) -> impl IntoElement {
         let stats = self.channel_view.stats();
         let note = |text: String| {
@@ -244,7 +240,6 @@ impl Workspace {
             ))
     }
 
-    /// The filter, the sort, the search and New thread.
     pub(super) fn render_channel_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.channel_view;
         let filters: Vec<AnyElement> = Filter::EVERY

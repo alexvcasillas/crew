@@ -1,14 +1,10 @@
-//! Test helpers: a real crewd in-process and a fake one that refuses
-//! `Hello`.
-
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crew_proto::{ClientMsg, PROTO_VERSION, ServerMsg, read_frame, write_frame};
 
-/// A temp Crew home with a short path, so its socket stays under the Unix
-/// path limit.
+/// Short path, so its socket stays under the Unix path limit.
 pub fn short_home() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("crew")
@@ -16,21 +12,18 @@ pub fn short_home() -> tempfile::TempDir {
         .unwrap()
 }
 
-/// crewd serving `home` on its own tokio runtime thread, stopped and
-/// joined on drop.
+/// Stopped and joined on drop.
 pub struct Daemon {
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Daemon {
-    /// Starts crewd and waits until its socket accepts. Agents can't run:
-    /// there is no `claude` for them.
+    /// Agents can't run: there is no `claude`.
     pub fn start(home: PathBuf) -> Self {
         Self::start_with(home, PathBuf::from("/nonexistent/claude"))
     }
 
-    /// Like [`Daemon::start`], running agents with the fake `claude_bin`.
     pub fn start_with(home: PathBuf, claude_bin: PathBuf) -> Self {
         Self::start_with_options(
             home,
@@ -42,8 +35,6 @@ impl Daemon {
         )
     }
 
-    /// Like [`Daemon::start_with`], asking the fake `gh` about pull
-    /// requests.
     pub fn start_with_gh(home: PathBuf, claude_bin: PathBuf, gh: PathBuf) -> Self {
         Self::start_with_options(
             home,
@@ -65,7 +56,6 @@ impl Daemon {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(async move {
                 let opts = crewd::ServeOptions {
-                    // Never the real codex.
                     codex_bin: opts
                         .codex_bin
                         .clone()
@@ -109,8 +99,7 @@ impl Drop for Daemon {
     }
 }
 
-/// Listens on `socket` and answers one client's `Hello` the way a crewd
-/// speaking protocol `theirs` does. Join it after the client is done.
+/// Answers one client's `Hello` as a crewd speaking protocol `theirs` would. Join it after the client is done.
 pub fn refuse_hello(socket: &Path, theirs: u32) -> JoinHandle<()> {
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -136,8 +125,6 @@ pub fn refuse_hello(socket: &Path, theirs: u32) -> JoinHandle<()> {
     })
 }
 
-/// Like [`refuse_hello`], for every client, for as long as the test
-/// process runs. Used by `tests/client.rs`.
 #[allow(dead_code)]
 pub fn always_refuse_hello(socket: &Path, theirs: u32) {
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
@@ -168,16 +155,13 @@ pub fn always_refuse_hello(socket: &Path, theirs: u32) {
     });
 }
 
-/// A recorded claude session from crew-core's fixtures, such as
-/// `read_file.jsonl`.
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crew-core/tests/fixtures/claude")
         .join(name)
 }
 
-/// A fake `claude` in `dir` that runs the shell script `run` as an agent
-/// and answers `--version` at once.
+/// Runs the shell script `run` as an agent; answers `--version` at once.
 pub fn fake_claude(dir: &Path, run: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("claude.sh");
@@ -206,10 +190,8 @@ pub fn fake_app_server() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../crew-core/tests/fake/codex_app_server.py")
 }
 
-/// A fake `codex` in `dir`. `login status` exits with `login_exit`. An
-/// app-server started in `run_dir` (a run) plays `run-<n>.json` for the
-/// n-th run; one started anywhere else (crewd listing models) plays
-/// `models.json`. Scenarios are those of [`fake_app_server`].
+/// `login status` exits with `login_exit`. An app-server started in `run_dir` plays
+/// `run-<n>.json` for the n-th run; one started anywhere else plays `models.json`.
 pub fn fake_codex(dir: &Path, run_dir: &Path, login_exit: i32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("codex");
@@ -238,8 +220,6 @@ pub fn fake_codex(dir: &Path, run_dir: &Path, login_exit: i32) -> PathBuf {
     bin
 }
 
-/// Forwards every client on `front` to crewd on `back`, keeping each
-/// request the clients send, for as long as the test process runs.
 pub fn recording_proxy(
     front: &Path,
     back: PathBuf,
@@ -277,9 +257,7 @@ pub fn recording_proxy(
     seen
 }
 
-/// Forwards every client on `front` to crewd on `back`, except that while
-/// `failing` is set, `ChannelOverview` is answered with an error here.
-/// Counts the `ChannelOverview` requests clients send.
+/// While `failing` is set, `ChannelOverview` is answered with an error here. Counts those requests.
 pub fn failing_overview_proxy(
     front: &Path,
     back: PathBuf,
@@ -342,20 +320,15 @@ pub fn failing_overview_proxy(
     (failing, asked)
 }
 
-/// What [`holding_overview_proxy`] gives the test: hold project overview
-/// requests back while `hold` is set, or only full ones while `hold_full`
-/// is, and the `light` flag of each one asked, in order.
+/// Holds project overview requests while `hold` is set (only full ones while `hold_full`);
+/// records the `light` flag of each one asked, in order.
 pub struct OverviewHold {
     pub hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub hold_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Full overviews are refused with an error while set.
     pub fail_full: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub lights: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
 }
 
-/// A proxy from `front` to crewd at `back` that keeps project overview
-/// requests from reaching crewd while `hold` is set, so the app shows
-/// what it shows before an answer.
 pub fn holding_overview_proxy(front: &Path, back: PathBuf) -> OverviewHold {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
