@@ -1,5 +1,3 @@
-//! Builds the `claude` command line for an agent.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -9,18 +7,14 @@ use uuid::Uuid;
 use crate::agent::{AgentSpec, PermissionMode};
 use crate::ids::RunId;
 
-/// The name crew-mcp is registered under for a run, for both runtimes.
-/// Distinct from a plain `crew` so a server of the user's own never
-/// shares its name, settings or auto-accepted asks.
+/// Distinct from a plain `crew` so a user's own server never shares its name, settings or auto-accepted asks.
 pub const MCP_SERVER: &str = "crew_run";
 
-/// Name of the permission prompt tool crew-mcp serves.
 pub const APPROVE_TOOL: &str = "mcp__crew_run__approve";
 
-/// The handoff tool crew-mcp serves. Every wired agent may use it.
+/// Every wired agent may use it.
 pub const HANDOFF_TOOL: &str = "mcp__crew_run__handoff";
 
-/// The tool a job run reports what it found with.
 pub const REPORT_TOOL: &str = "mcp__crew_run__report";
 
 /// Edits an `EditFiles` agent may make without asking when crew-mcp is
@@ -41,7 +35,6 @@ fn scoped_edit(tool: &str) -> &str {
         .unwrap_or(tool)
 }
 
-/// The path a tool call works on, if it has one.
 fn call_path(input: &serde_json::Value) -> Option<&str> {
     ["file_path", "notebook_path", "path"]
         .iter()
@@ -49,8 +42,6 @@ fn call_path(input: &serde_json::Value) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
-/// Said when a stopped call can't be allowed by a rule that matches it
-/// and nothing else.
 pub const NO_EXACT_RULE: &str = "This call can't be allowed exactly, so Crew won't retry it. Reply in the thread to ask for another way.";
 
 /// Characters that would let a rule match more than one call, or that
@@ -59,16 +50,11 @@ const NOT_EXACT: [char; 12] = [
     '*', ',', '(', ')', '\\', '{', '}', '?', '[', ']', '\n', '\r',
 ];
 
-/// Tools whose rule names a single file.
 const PATH_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 
-/// An allow rule for exactly one call, or `None` if there is no such
-/// rule: `Bash(<command>)` for a command, else a file tool with the file
-/// it works on. An absolute path is written `//path`, as Claude Code reads
-/// a single `/` as relative to the settings; a relative one `./path`, so
-/// it never matches the same name in another folder. MCP tools, web tools
-/// and anything else get no rule, as does any text with a wildcard, a
-/// separator or a line break in it.
+/// An allow rule for exactly one call, or `None`: `Bash(<command>)`, else a file tool with its file.
+/// An absolute path is `//path` (a single `/` is relative to the settings), a relative one `./path`.
+/// MCP and web tools, and text with a wildcard, separator or line break, get no rule.
 pub fn retry_rule(tool: &str, input: &serde_json::Value) -> Option<String> {
     let exact = |text: &str| !text.trim().is_empty() && !text.contains(NOT_EXACT);
     if tool == "Bash" {
@@ -96,12 +82,10 @@ pub fn retry_rule(tool: &str, input: &serde_json::Value) -> Option<String> {
     })
 }
 
-/// The `--settings` value that allows `rules` for one run.
 fn allow_settings(rules: &[String]) -> String {
     serde_json::json!({ "permissions": { "allow": rules } }).to_string()
 }
 
-/// The prompt of the run that retries a call the safety check stopped.
 pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
     let what = match input.get("command").and_then(serde_json::Value::as_str) {
         Some(command) if tool == "Bash" => command.to_string(),
@@ -115,13 +99,11 @@ pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
     )
 }
 
-/// What a run needs to reach crewd through crew-mcp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct McpWiring {
     pub crew_mcp_bin: PathBuf,
     pub run: RunId,
     pub crew_home: PathBuf,
-    /// A job run, which also gets the `report` tool.
     pub report: bool,
     /// A run in a review thread, which also gets the draft tools.
     pub review: bool,
@@ -158,7 +140,6 @@ struct CrewEnv {
 }
 
 impl McpWiring {
-    /// The `--mcp-config` value: one stdio server named [`MCP_SERVER`].
     pub fn config_json(&self) -> String {
         let mut args = vec!["--run".into(), self.run.to_string()];
         if self.report || self.review {
@@ -184,7 +165,6 @@ impl McpWiring {
     }
 }
 
-/// Another agent the running agent can bring in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Teammate {
     pub name: String,
@@ -192,8 +172,7 @@ pub struct Teammate {
     pub edits: bool,
 }
 
-/// How agents write review findings, so Crew can pin them to the diff.
-/// [`crate::review::parse_findings`] reads them.
+/// Read by [`crate::review::parse_findings`].
 const REVIEW_FORMAT: &str =
     "When you review changes, list each finding on its own line as `path:line: comment`.";
 
@@ -226,16 +205,14 @@ pub const REVIEW_TOOLS: [&str; 9] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrewContext {
     pub project: String,
-    /// Live agents other than the one running.
     pub team: Vec<Teammate>,
-    /// Agents work in the project folder itself, not a worktree.
     pub in_place: bool,
     /// A review thread: the pull request it reviews.
     pub review: Option<Reviewing>,
 }
 
 impl CrewContext {
-    /// The plain text block for `agent`. `wired` adds how to hand off.
+    /// `wired` adds how to hand off.
     pub fn render(&self, agent: &AgentSpec, wired: bool) -> String {
         let handoff = wired.then(|| {
             format!(
@@ -245,8 +222,7 @@ impl CrewContext {
         self.render_with(agent, handoff, wired)
     }
 
-    /// [`CrewContext::render`] for a Codex agent, which sees crew-mcp's
-    /// tools by server and tool name.
+    /// For a Codex agent, which sees crew-mcp's tools by server and tool name.
     pub fn render_codex(&self, agent: &AgentSpec, wired: bool) -> String {
         let handoff = wired.then(|| {
             "To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.".to_string()
@@ -314,30 +290,23 @@ impl CrewContext {
     }
 }
 
-/// How the run attaches to a Claude session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionArg {
-    /// Start a session with an id chosen by Crew.
     New(Uuid),
-    /// Continue an existing session.
     Resume(String),
 }
 
-/// The program, arguments and working directory to spawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeInvocation {
     pub bin: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
-    /// Extra environment for the process.
     pub env: Vec<(String, String)>,
 }
 
 impl ClaudeInvocation {
-    /// Lets the agent read `dir` besides its working folder, with
-    /// `--add-dir`, and denies edits and writes there. The deny rules go
-    /// in `--settings` as JSON, so a path with spaces or commas stays one
-    /// rule; glob characters in the path are escaped.
+    /// Adds `dir` with `--add-dir` and denies edits there. Deny rules go in `--settings` as JSON, so a path
+    /// with spaces or commas stays one rule; glob characters are escaped.
     pub fn add_read_only_dir(&mut self, dir: &Path) {
         let at = self
             .args
@@ -386,7 +355,6 @@ impl ClaudeInvocation {
     }
 }
 
-/// Picks the binary: the given override if set, else `claude` on `PATH`.
 pub fn claude_bin_from(env: Option<OsString>) -> PathBuf {
     match env {
         Some(v) if !v.is_empty() => PathBuf::from(v),
@@ -394,22 +362,14 @@ pub fn claude_bin_from(env: Option<OsString>) -> PathBuf {
     }
 }
 
-/// Builds the command line. The prompt goes last, after `--`.
+/// The prompt goes last, after `--`.
 ///
-/// With `mcp`, the run gets crew-mcp as an MCP server. An `EditFiles`
-/// agent then runs in `default` mode and asks crewd through
-/// `mcp__crew_run__approve` before anything but file edits under its working
-/// folder. Every wired agent may use `mcp__crew_run__handoff` without asking.
+/// With `mcp`, an `EditFiles` agent runs in `default` mode and asks crewd through
+/// `mcp__crew_run__approve` before anything but file edits under its working folder; an `Auto` agent
+/// runs in `auto` mode, wired the same way. Every wired agent may use `mcp__crew_run__handoff` freely.
 ///
-/// An `Auto` agent runs in `auto` mode, wired the same way: a safety
-/// check lets it run what is safe, and anything else still asks.
-///
-/// With `context`, the Crew block goes before the agent's own instructions
-/// in one `--append-system-prompt`.
-///
-/// `extra_allowed` are allow rules for this run only, such as the one
-/// call you let a retry make. They go in `--settings` as JSON, so a rule
-/// is never split on a comma the way `--allowedTools` splits its list.
+/// `context` goes before the agent's own instructions in one `--append-system-prompt`. `extra_allowed`
+/// go in `--settings` as JSON, so a rule is never split on a comma the way `--allowedTools` splits its list.
 pub fn build_claude(
     agent: &AgentSpec,
     prompt: &str,

@@ -1,6 +1,3 @@
-//! Add project: pick a folder (or drop one on the dialog), see what it
-//! holds, choose how agents work there and add it with its `#general`.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::ids::{ChannelId, ProjectId};
@@ -22,11 +19,9 @@ use super::{DialogKind, field_label, heading, hint};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The dialog's width, from the board.
 pub(super) const WIDTH: f32 = 560.;
 /// Repos named in "Folder with {n} git repos inside", before "and {n} more".
 const NAMED_REPOS: usize = 3;
-/// Files counted in a setup folder you add, at most.
 const MAX_COUNTED: u32 = 10_000;
 
 pub(super) const NO_NAME: &str = "Give the project a name.";
@@ -36,28 +31,21 @@ const PICK_A_FOLDER: &str =
 const READING: &str = "Reading folder…";
 const WARNING: &str = "Agents edit your files directly. There's no undo outside git.";
 
-/// What the Add project dialog holds.
 pub(crate) struct AddProject {
-    /// The folder picked, once crewd said what it holds.
     pub(super) picked: Option<Picked>,
-    /// The folder crewd is being asked about, shown as "Reading folder…".
     pub(super) reading: Option<PathBuf>,
     /// Counts the folders asked about, so only the last answer lands.
     pub(super) seq: u64,
-    /// Asking crewd about a folder, or looking at a setup file you added.
     task: Option<Task<()>>,
 }
 
 pub(super) struct Picked {
-    /// The folder to add: the repo's top folder when you picked a folder
-    /// inside a repo.
+    /// The repo's top folder when you picked a folder inside a repo.
     pub(super) path: PathBuf,
-    /// You picked a folder inside the repo at `path`.
     pub(super) inside_repo: bool,
     pub(super) info: FolderInfo,
     pub(super) name: Entity<InputState>,
     pub(super) mode: WorkMode,
-    /// The setup files on offer, and whether each is copied.
     pub(super) files: Vec<(SetupFile, bool)>,
     pub(super) setup: Entity<InputState>,
 }
@@ -84,8 +72,6 @@ pub fn size_label(size: SetupFileSize) -> String {
     }
 }
 
-/// What a setup file's row says on its right: its size, or why it starts
-/// left out.
 pub fn file_note(file: &SetupFile, checked: bool) -> String {
     match (file.looks_secret && !checked, is_live_keys(&file.path)) {
         (true, true) => "live keys, left out".into(),
@@ -115,7 +101,6 @@ pub fn short_remote(url: &str) -> String {
         .to_string()
 }
 
-/// The repos a folder holds, the first few by name.
 pub fn repos_line(repos: &[String]) -> String {
     let mut named: Vec<&str> = repos.iter().map(String::as_str).collect();
     named.sort_unstable();
@@ -129,7 +114,6 @@ pub fn repos_line(repos: &[String]) -> String {
     }
 }
 
-/// The chip of a recent folder.
 pub fn kind_chip(kind: &ProjectKind) -> String {
     match kind {
         ProjectKind::Repo => "git".into(),
@@ -138,7 +122,6 @@ pub fn kind_chip(kind: &ProjectKind) -> String {
     }
 }
 
-/// A work mode's title and help, for a folder of `kind`.
 pub fn mode_copy(kind: &ProjectKind, mode: WorkMode) -> (&'static str, &'static str) {
     match (kind, mode) {
         (ProjectKind::Repo, WorkMode::OwnCopy) => (
@@ -165,15 +148,13 @@ pub fn mode_copy(kind: &ProjectKind, mode: WorkMode) -> (&'static str, &'static 
     }
 }
 
-/// The folder's own name.
 fn folder_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// A setup file you picked, relative to the project folder, with its
-/// size. Reads the disk, so off the UI thread.
+/// Reads the disk, so call it off the UI thread.
 pub(crate) fn setup_file_in(root: &Path, picked: &Path) -> Option<SetupFile> {
     let root = root.canonicalize().ok()?;
     let picked = picked.canonicalize().ok()?;
@@ -199,7 +180,6 @@ pub(crate) fn setup_file_in(root: &Path, picked: &Path) -> Option<SetupFile> {
     })
 }
 
-/// Files under `dir`, counted up to [`MAX_COUNTED`].
 fn count_files(dir: &Path) -> u32 {
     let mut count = 0;
     let mut todo = vec![dir.to_path_buf()];
@@ -222,7 +202,6 @@ fn count_files(dir: &Path) -> u32 {
 }
 
 impl Workspace {
-    /// Opens Add project at its first step: pick a folder.
     pub(crate) fn open_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_dialog(
             DialogKind::AddProject(Box::new(AddProject {
@@ -236,8 +215,6 @@ impl Workspace {
         );
     }
 
-    /// Opens Add project and its folder picker at once, as the first
-    /// launch does.
     pub(crate) fn open_add_project_and_pick(
         &mut self,
         window: &mut Window,
@@ -254,7 +231,6 @@ impl Workspace {
         }
     }
 
-    /// Whether Add project can add the folder shown.
     pub(in crate::ui) fn add_project_ready(&self) -> bool {
         match self.dialog.as_ref().map(|d| &d.kind) {
             Some(DialogKind::AddProject(add)) => add.picked.as_ref().is_some_and(Picked::valid),
@@ -262,7 +238,6 @@ impl Workspace {
         }
     }
 
-    /// How many folders Add project asked crewd about.
     #[cfg(test)]
     pub(crate) fn add_project_seq(&self) -> u64 {
         match self.dialog.as_ref().map(|d| &d.kind) {
@@ -271,7 +246,6 @@ impl Workspace {
         }
     }
 
-    /// The name typed in Add project, once a folder is picked.
     #[cfg(test)]
     pub(crate) fn add_project_name(&self, cx: &App) -> Option<String> {
         match self.dialog.as_ref().map(|d| &d.kind) {
@@ -283,7 +257,6 @@ impl Workspace {
         }
     }
 
-    /// Opens the folder picker, then asks crewd about the folder.
     fn add_project_choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One picker at a time.
         if self.folder_task.is_some() {
@@ -303,11 +276,8 @@ impl Workspace {
         }));
     }
 
-    /// While Add project is open, a folder dropped anywhere on the window,
-    /// the whole dialog included, is picked. The dialog's layer sits above
-    /// the window, so the drop is followed from the window's root: drag
-    /// moves note the paths, and the mouse up that ends the drag picks
-    /// them.
+    /// The dialog's layer sits above the window, so the drop is tracked from the window's root:
+    /// drag moves note the paths, the mouse up picks them.
     pub(in crate::ui) fn add_project_drop_target(
         &self,
         root: Stateful<Div>,
@@ -341,7 +311,6 @@ impl Workspace {
         }
     }
 
-    /// A folder dropped on the dialog.
     fn add_project_dropped(
         &mut self,
         paths: &ExternalPaths,
@@ -353,7 +322,6 @@ impl Workspace {
         }
     }
 
-    /// Asks crewd what `path` holds and shows it.
     pub(in crate::ui) fn add_project_inspect(
         &mut self,
         path: PathBuf,
@@ -389,8 +357,7 @@ impl Workspace {
         }
     }
 
-    /// crewd's answer about the folder asked `seq`-th. A later ask makes
-    /// it stale, and it is dropped.
+    /// A later ask makes this answer stale, and it is dropped.
     pub(in crate::ui) fn add_project_answer(
         &mut self,
         seq: u64,
@@ -489,7 +456,6 @@ impl Workspace {
         }
     }
 
-    /// Picks a file or folder inside the project folder to copy too.
     fn add_project_add_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.folder_task.is_some() {
             return;
@@ -549,7 +515,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// "Open it": the project that already has the folder.
     fn add_project_open_existing(
         &mut self,
         project: ProjectId,
@@ -572,8 +537,7 @@ impl Workspace {
         self.open_place(Place::Project(project), window, cx);
     }
 
-    /// Adds the folder picked, then its `#general`, and opens it. In the
-    /// first launch, step 1 is done instead.
+    /// In the first launch, step 1 is done instead.
     pub(super) fn confirm_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.dialog else {
             return;
@@ -664,8 +628,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Lands in the new project's `#general`, or its first channel when
-    /// it came back with channels of its own.
+    /// Lands in `#general`, or the first channel if the project came with its own.
     fn project_added(
         &mut self,
         project: ProjectId,
@@ -684,7 +647,6 @@ impl Workspace {
         }
     }
 
-    /// The dialog's body: the drop zone and recent folders, or what the
     /// folder picked holds and how agents work there.
     pub(super) fn add_project_body(&self, add: &AddProject, this: WeakEntity<Self>) -> AnyElement {
         let body = div().id("add-project").flex().flex_col().gap(ui_px(16.));
@@ -823,7 +785,6 @@ impl Workspace {
         fields
     }
 
-    /// The folder's path with Change, and what it holds or who has it.
     fn folder_field(&self, picked: &Picked, this: WeakEntity<Self>) -> AnyElement {
         let taken = picked.info.already_added;
         let below = match taken {
@@ -842,7 +803,6 @@ impl Workspace {
     }
 }
 
-/// The Folder field: label, the path with Change, and `below`.
 fn folder_with(
     path: &Path,
     taken: bool,
@@ -904,7 +864,6 @@ fn folder_with(
         .into_any_element()
 }
 
-/// Under the folder while crewd reads it.
 fn reading_line() -> AnyElement {
     hint()
         .id("add-project-reading")
@@ -914,7 +873,6 @@ fn reading_line() -> AnyElement {
         .into_any_element()
 }
 
-/// Under the folder when you picked a folder inside a repo.
 fn inside_repo_line(root: &Path) -> AnyElement {
     let text = inside_repo_note(&folder_name(root));
     hint()
@@ -933,12 +891,10 @@ fn inside_repo_line(root: &Path) -> AnyElement {
         .into_any_element()
 }
 
-/// The note for a folder inside the repo `repo`.
 pub fn inside_repo_note(repo: &str) -> String {
     format!("Inside the {repo} repo, so Crew adds the whole repo.")
 }
 
-/// A field's label, findable by its text.
 fn label(text: &'static str) -> AnyElement {
     field_label(text)
         .id(SharedString::from(format!("add-project-label-{text}")))
@@ -960,7 +916,6 @@ fn mono_span(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// Step 1: "Choose a folder", "or drag one here", Choose….
 fn drop_zone(this: WeakEntity<Workspace>) -> AnyElement {
     div()
         .id("add-project-drop")
@@ -1012,7 +967,6 @@ fn drop_zone(this: WeakEntity<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// Under the folder: what it holds, with a check.
 fn about_line(info: &FolderInfo) -> AnyElement {
     let check = || {
         Icon::new(IconName::Check)
@@ -1074,7 +1028,6 @@ fn about_line(info: &FolderInfo) -> AnyElement {
     line.test_support().into_any_element()
 }
 
-/// Under the folder when a project has it already.
 fn taken_line(project: ProjectId, name: String, this: WeakEntity<Workspace>) -> AnyElement {
     div()
         .id("add-project-taken")
@@ -1119,8 +1072,6 @@ fn taken_line(project: ProjectId, name: String, this: WeakEntity<Workspace>) -> 
         .into_any_element()
 }
 
-/// "How agents work here": the modes the folder allows, the default
-/// first.
 fn mode_field(picked: &Picked, this: WeakEntity<Workspace>) -> AnyElement {
     let kind = &picked.info.kind;
     let order = match kind {
@@ -1217,7 +1168,6 @@ fn mode_field(picked: &Picked, this: WeakEntity<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-/// The in-place callout.
 fn warning() -> AnyElement {
     div()
         .id("add-project-warning")
@@ -1244,7 +1194,6 @@ fn warning() -> AnyElement {
         .into_any_element()
 }
 
-/// The setup files checklist and Add another file.
 fn setup_files_field(picked: &Picked, this: WeakEntity<Workspace>) -> AnyElement {
     let count = picked.files.len();
     let rows = picked

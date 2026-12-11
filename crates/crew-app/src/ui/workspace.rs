@@ -1,7 +1,3 @@
-//! The window's root view: title bar, sidebar, main area and status bar.
-//! The views themselves live in their own files; this one holds what is
-//! selected and talks to the client.
-
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -42,23 +38,17 @@ use crate::theme::color;
 use crate::theme::scale::{self, ui_family, weight};
 
 pub const SIDEBAR_WIDTH: f32 = 264.;
-/// The most of the window's width the sidebar takes, for big text and zoom
-/// in a small window.
+/// For big text and zoom in a small window.
 const SIDEBAR_MAX_SHARE: f32 = 0.4;
-/// Narrower windows hide the inspector until you show it.
 pub const INSPECTOR_MIN_WINDOW: f32 = 1200.;
 /// Longest thread title taken from a first message.
 pub const TITLE_MAX: usize = 80;
 
-/// What is selected and open. Only when you looked at each channel and
-/// thread, and when you settled each thread, is saved, as
-/// [`crate::seen::Seen`].
+/// Only the looked-at and settled times are saved, as [`crate::seen::Seen`].
 #[derive(Default)]
 pub(super) struct Nav {
     pub(super) channel: Option<ChannelId>,
-    /// The open, watched thread.
     pub(super) thread: Option<ThreadId>,
-    /// Writing the first message of a new thread in `channel`.
     pub(super) drafting: bool,
     /// When you last looked at each channel, in Unix ms.
     pub(super) viewed: HashMap<ChannelId, i64>,
@@ -66,8 +56,6 @@ pub(super) struct Nav {
     pub(super) thread_viewed: HashMap<ThreadId, i64>,
     /// When you settled each thread, in Unix ms.
     pub(super) settled: HashMap<ThreadId, i64>,
-    /// The cleanup each thread was last settled for, by when crewd did
-    /// it.
     pub(super) cleaned: HashMap<ThreadId, i64>,
     pub(super) scroll: ScrollHandle,
     /// Messages in the open thread when last drawn, to scroll on new ones.
@@ -76,19 +64,14 @@ pub(super) struct Nav {
     stick_to_bottom: bool,
 }
 
-/// Whose text the composer holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DraftKey {
     Thread(ThreadId),
-    /// The first message of a new thread in the channel.
     NewThread(ChannelId),
 }
 
-/// How often the status bar asks which agent CLIs are ready.
 const RUNTIMES_EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// The least time between two asks for crewd to look at every pull
-/// request.
 const PRS_EVERY: Duration = Duration::from_secs(30);
 
 /// How close to the end, in px, still counts as reading the end.
@@ -96,196 +79,114 @@ const NEAR_BOTTOM: f32 = 40.;
 
 pub struct Workspace {
     pub(super) conn: ConnectionConfig,
-    /// What crewd told the client, connection included.
     state: State,
     pub(super) client: ClientHandle,
-    /// Takes in what the client reports.
     _client_events: Task<()>,
-    /// Starting (or restarting) crewd.
     pub(super) starting: bool,
     pub(super) composer: Entity<Composer>,
     _composer_events: Subscription,
     focus: FocusHandle,
     pub(super) nav: Nav,
-    /// What you wrote and left, per thread and per new-thread draft.
     drafts: HashMap<DraftKey, String>,
-    /// The skill picked for a message on its way, by where it was
-    /// written; put back with the text if the send fails.
+    /// Put back with the text if the send fails.
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
-    /// The skill picked for a draft you left, put back when you return.
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
-    /// The channel whose new thread is being created.
     creating: Option<ChannelId>,
-    /// A thread to open once it is known (debug builds' startup hook).
     open_pending: Option<ThreadId>,
-    /// The open terminal session, shown read-only in the main area.
     pub(super) terminal: Option<TerminalView>,
-    /// A terminal session to open once it is known (debug builds'
-    /// startup hook).
     terminal_pending: Option<String>,
-    /// ⌘K to open with this query once the state is loaded (debug
-    /// builds' startup hook).
     palette_pending: Option<String>,
-    /// A settings field to jump to, with the name of its agent or project,
-    /// once that is known (debug builds' startup hook).
     pub(super) setting_pending: Option<(String, Option<String>)>,
-    /// The job dialog to open, New or Edit for a job, once the state is
-    /// loaded and the job known (debug builds' startup hook).
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
-    /// Redraws the open thread's timers once a second while a run works.
     ticker: Option<Task<()>>,
-    /// Requests waiting for their answers, by a number of their own.
     requests: HashMap<u64, Task<()>>,
-    /// Threads whose Clean up is on its way to crewd.
     pub(super) cleaning: HashSet<ThreadId>,
-    /// AI control tried to let AI approve, and was refused.
     pub(super) ai_approval_refused: bool,
-    /// The socket the window is seen and driven through, while AI
-    /// control is on.
     #[cfg(any(feature = "ui-control", test))]
     ui_control: Option<crate::ui_control::UiControl>,
-    /// What is being done to a pull request, by thread, repo and the
-    /// button that asked.
     pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
     next_request: u64,
-    /// Starting crewd and waiting for it to answer.
     pub(super) service_task: Option<Task<()>>,
-    /// The bundled crewd launchd runs, when the app runs from its bundle.
     /// A dev build starts the crewd beside it instead.
     pub(super) bundled_crewd: Option<std::path::PathBuf>,
     /// An out-of-date crewd was restarted, or found busy, once already.
     pub(super) auto_restarted: bool,
-    /// The last error shown as a notification.
     pub(super) last_error: Option<SharedString>,
     pub(super) inspector: Inspector,
-    /// Agent messages read as Markdown, by message or event.
     pub(super) docs: DocCache,
-    /// The handoff brief you are editing, if any.
     pub(super) editing: Option<BriefEditor>,
-    /// Permission asks whose whole input is shown.
     pub(super) open_inputs: HashSet<ApprovalId>,
-    /// Approvals whose answer was sent.
     pub(super) deciding: HashSet<ApprovalId>,
-    /// Whether you showed or hid the inspector. Until you do, it follows
-    /// the window's width.
+    /// Until you do, it follows the window's width.
     pub(super) inspector_open: Option<bool>,
-    /// Whether the inspector is shown, as last drawn.
     pub(super) inspector_shown: bool,
-    /// The open review of a thread's changes, shown in place of the body.
     pub(super) review: Option<Review>,
     /// Review changes shows lines side by side. Kept while the app runs.
     pub(super) diff_split: bool,
-    /// Files you marked as viewed, per thread, kept in memory only.
+    /// Kept in memory only.
     pub(super) viewed: HashMap<ThreadId, HashSet<String>>,
-    /// A thread whose review opens once the thread is open (debug
-    /// builds' startup hook).
     review_pending: Option<ThreadId>,
-    /// Commit messages of closed reviews, per thread.
     pub(super) commit_messages: HashMap<ThreadId, SavedMessage>,
-    /// The same, per thread and repo, for folder projects.
     pub(super) repo_messages: HashMap<(ThreadId, String), SavedMessage>,
     /// Numbers the thread diff reads, so only the latest lands.
     pub(super) diff_seq: u64,
-    /// Running now, shown in place of the body.
     pub(super) running: Option<RunningView>,
-    /// Scheduled, shown in place of the body beside the sidebar.
     pub(super) scheduled: Option<super::scheduled_view::ScheduledView>,
-    /// A job whose thread opens once it and its thread are known, after
-    /// a test run.
     job_open_pending: Option<crew_core::ids::JobId>,
-    /// The run of the open job's thread shown in the inspector, in place
-    /// of the job panel.
     pub(super) job_run_shown: Option<crew_core::ids::RunId>,
-    /// Folds of quiet job runs you opened, by their first reply.
     pub(super) job_folds_open: HashSet<crew_core::ids::MessageId>,
-    /// A Stop all request is waiting for its answer.
     pub(super) stopping_all: bool,
-    /// The agent CLIs crewd found, as last asked.
     pub(super) runtimes: Vec<RuntimeInfo>,
-    /// Asks crewd for the runtimes now and every [`RUNTIMES_EVERY`].
     runtimes_task: Option<Task<()>>,
-    /// A Refresh of the runtimes is waiting for its answer.
     pub(super) runtimes_checking: bool,
     pub(super) runtimes_refresh: Option<Task<()>>,
-    /// Settings, shown in place of the body.
     pub(super) settings: Option<SettingsView>,
-    /// Why the last change of limits failed, shown on their page.
     pub(super) limits_error: Option<String>,
-    /// The first launch, shown in place of the body until it is done.
     pub(super) first_launch: Option<FirstLaunch>,
-    /// Whether the first snapshot was seen, which decides the first
-    /// launch.
     snapshot_seen: bool,
-    /// Opens a folder picker.
     pub(super) pick_folder: PickFolder,
-    /// Opens a picker for a setup file to add.
     pub(super) pick_file: PickFolder,
-    /// Picking a folder or a setup file.
     pub(super) folder_task: Option<Task<()>>,
-    /// Folders being dragged over the window from outside.
     pub(super) dragged_paths: Option<ExternalPaths>,
-    /// The editor you chose in settings, if you did.
     pub(super) editor_choice: Option<String>,
-    /// The editors found on this Mac.
     pub(super) editors: Vec<String>,
-    /// Launches the editor.
     pub(super) opener: crate::editor::Opener,
-    /// The Editor row of General.
     pub(super) editor_select: Entity<EditorSelect>,
     _editor_events: Subscription,
-    /// The selected channel's cards and toolbar.
     pub(super) channel_view: ChannelView,
-    /// The thread or channel dialog on screen, if any.
     pub(super) dialog: Option<super::dialogs::OpenDialog>,
-    /// The sidebar's filter, groups and list.
     pub(super) sidebar: super::sidebar::Sidebar,
-    /// The project overview or agent profile in the main area, if open.
     pub(super) page: Option<super::project_view::OpenPage>,
-    /// Each project's last full overview this run, shown at once when it
-    /// opens again while a fresh one loads.
+    /// Shown at once when a project opens again while a fresh one loads.
     pub(super) overviews: HashMap<ProjectId, crew_proto::ProjectOverview>,
-    /// Projects whose overview is being fetched ahead of a click.
     pub(super) preloading: HashSet<ProjectId>,
-    /// Fetches every project's overview after launch, one at a time.
     preload_all: Option<Task<()>>,
-    /// The ⌘K palette, while it is open.
     pub(super) palette: Option<Entity<super::palette::Palette>>,
-    /// What you opened lately, for the palette.
     pub(super) recents: Recents,
-    /// The skills crewd found, per project.
     pub(super) skills: super::skills_cache::SkillsCache,
-    /// Writing the recents to the prefs file.
     recents_task: Option<Task<()>>,
     /// The last save of when you looked at channels and threads, and
     /// what it saved, by [`seen_mark`].
     seen_task: Option<Task<()>>,
     seen_saved: i64,
-    /// Saves of existing agents from Settings › Agents.
     pub(super) agent_saves: super::settings::agents::AgentSaves,
     pub(super) project_saves: super::settings::projects::ProjectSaves,
-    /// Lays out again when the appearance settings change.
     _appearance: Subscription,
     _activation: Subscription,
-    /// When crewd was last asked to look at every pull request.
     prs_checked: Option<std::time::Instant>,
-    /// The window's width as last drawn.
     pub(super) window_width: Pixels,
     /// Where the traffic lights were put, to move them only on a change.
     traffic_lights: Option<Point<Pixels>>,
 }
 
-/// A place the palette, and the sidebar, can take you to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
     Thread(ThreadId),
     Channel(ChannelId),
-    /// The agent's profile.
     Agent(AgentId),
-    /// The project's overview.
     Project(ProjectId),
 }
 
-/// The Editor select of General.
 pub(super) type EditorSelect = SelectState<Vec<SharedString>>;
 
 impl Workspace {
@@ -459,13 +360,10 @@ impl Workspace {
         }
     }
 
-    /// The sidebar's width: it grows with bigger text, but never takes more
-    /// than [`SIDEBAR_MAX_SHARE`] of the window.
     pub(super) fn sidebar_width(&self) -> Pixels {
         scale::chrome(SIDEBAR_WIDTH).min((self.window_width * SIDEBAR_MAX_SHARE).floor())
     }
 
-    /// Text sizes changed: the virtual lists measure their rows again.
     fn remeasure_lists(&mut self) {
         self.inspector.list.remeasure();
         self.inspector.term_list.remeasure();
@@ -479,26 +377,21 @@ impl Workspace {
         }
     }
 
-    /// Replaces the folder picker, as tests do.
     #[cfg(test)]
     pub(super) fn set_folder_picker(&mut self, pick: PickFolder) {
         self.pick_folder = pick;
     }
 
-    /// Replaces the setup file picker, as tests do.
     #[cfg(test)]
     pub(super) fn set_file_picker(&mut self, pick: PickFolder) {
         self.pick_file = pick;
     }
 
-    /// Moves focus off any field onto the window, as clicking empty space
-    /// would.
     #[cfg(test)]
     pub(super) fn focus_window(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
     }
 
-    /// What the UI renders from.
     pub fn state(&self) -> &State {
         &self.state
     }
@@ -507,8 +400,6 @@ impl Workspace {
         &mut self.state
     }
 
-    /// Opens the job dialog, New or Edit for `job`, as soon as the state
-    /// is loaded and the job known, as the debug startup hook does.
     #[cfg(test)]
     pub(super) fn open_job_form_when_known(
         &mut self,
@@ -520,8 +411,6 @@ impl Workspace {
         self.open_if_known(window, cx);
     }
 
-    /// Opens `thread` now if it is known, else as soon as it arrives, as
-    /// the debug startup hook does.
     #[cfg(test)]
     pub(super) fn open_when_known(
         &mut self,
@@ -533,7 +422,6 @@ impl Workspace {
         self.open_if_known(window, cx);
     }
 
-    /// Opens `job`'s thread once the job and its thread are known.
     pub(super) fn open_job_thread_when_known(
         &mut self,
         job: crew_core::ids::JobId,
@@ -584,7 +472,6 @@ impl Workspace {
         }
     }
 
-    /// The open thread, if any.
     pub fn open_thread_id(&self) -> Option<ThreadId> {
         self.nav.thread
     }
@@ -593,7 +480,6 @@ impl Workspace {
         self.starting
     }
 
-    /// Applies the client's events as they come, a batch per update.
     fn take_in_events(
         mut events: UnboundedReceiver<ClientEvent>,
         window: &mut Window,
@@ -613,7 +499,6 @@ impl Workspace {
         })
     }
 
-    /// Takes in `events` as if the client had sent them, as tests do.
     #[cfg(test)]
     pub(super) fn take_in(
         &mut self,
@@ -730,10 +615,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Leaves what belonged to removed projects: an open review or terminal
-    /// session closes, an open thread or channel gives way to the first
-    /// channel left (or nothing selected), and the palette searches every
-    /// project.
     fn leave_removed(
         &mut self,
         removed: &[ProjectId],
@@ -795,8 +676,7 @@ impl Workspace {
         }
     }
 
-    /// The name of the agent that ran last in the open thread, if it still
-    /// exists. A reply that mentions no one goes to it.
+    /// A reply that mentions no one goes to it.
     fn last_agent(&self) -> Option<String> {
         let thread = self.nav.thread?;
         let agents = self.state.agents();
@@ -808,8 +688,6 @@ impl Workspace {
             .map(|a| a.spec.name.clone())
     }
 
-    /// Brings the composer, the timer and the scroll position in line
-    /// with what is known and open.
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
         self.save_seen(cx);
         #[cfg(any(feature = "ui-control", test))]
@@ -976,20 +854,16 @@ impl Workspace {
         }
     }
 
-    /// Shows `thread`'s events live: its log fills from crewd's backlog,
-    /// now and after every reconnect.
     pub fn watch_thread(&mut self, thread: ThreadId) {
         self.state.watch(thread);
         self.client.watch_thread(thread);
     }
 
-    /// Stops keeping `thread`'s events.
     pub fn unwatch_thread(&mut self, thread: ThreadId) {
         self.state.unwatch(thread);
         self.client.unwatch_thread(thread);
     }
 
-    /// Shows the channel's threads.
     pub(super) fn select_channel(
         &mut self,
         channel: ChannelId,
@@ -1017,7 +891,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens `thread` and watches it, in place of the open one.
     pub(super) fn open_thread(
         &mut self,
         thread: ThreadId,
@@ -1054,9 +927,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Takes you to `place`, leaving settings, Running now or a review.
-    /// Every way to a thread, channel, agent or project from the palette
-    /// goes through here.
+    /// Every way to a thread, channel, agent or project from the palette goes through here.
     pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_pages(cx);
         match place {
@@ -1075,8 +946,6 @@ impl Workspace {
         }
     }
 
-    /// Closes settings, Running now, Scheduled and the review, which show
-    /// in place of the body.
     pub(super) fn leave_pages(&mut self, cx: &mut Context<Self>) {
         self.flush_agent_save(cx);
         self.flush_project_save(cx);
@@ -1087,10 +956,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Writes the recents to the prefs file, off the UI thread, after any
-    /// write still pending, so none is dropped and the latest lands last.
-    /// Saves when you looked at each channel and thread, if that changed
-    /// since the last save.
+    /// Off the UI thread, after any write still pending, so none is dropped and the latest lands last.
     pub(super) fn save_seen(&mut self, cx: &mut Context<Self>) {
         let mark = seen_mark(&self.nav);
         if mark == self.seen_saved {
@@ -1129,8 +995,6 @@ impl Workspace {
         }));
     }
 
-    /// Starts a new thread in the selected channel: the composer takes its
-    /// first message.
     pub(super) fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav.channel.is_none() {
             return;
@@ -1150,7 +1014,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closes the new thread composer, dropping what you wrote in it.
     pub(super) fn cancel_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.nav.drafting || self.creating.is_some() {
             return;
@@ -1167,8 +1030,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the composer is for, given what is open: a reply, a new
-    /// thread, or the first thread of an empty channel.
     pub(super) fn composer_mode(&self) -> ComposerMode {
         match (self.nav.thread, self.nav.channel) {
             (Some(_), _) => ComposerMode::Reply,
@@ -1178,15 +1039,13 @@ impl Workspace {
         }
     }
 
-    /// Whether `channel` is known and has no threads, archived or not.
+    /// Archived or not.
     pub(super) fn channel_is_empty(&self, channel: ChannelId) -> bool {
         self.state.channel(channel).is_some()
             && self.state.threads_with_archived(channel).is_empty()
     }
 
-    /// Puts the composer in the mode for what is open. A first message
-    /// you were writing in an empty channel that gets a thread meanwhile
-    /// stays, in the new thread composer.
+    /// A first message you were writing in an empty channel that gets a thread meanwhile stays.
     fn sync_composer_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.composer.read(cx).mode();
         let mut mode = self.composer_mode();
@@ -1203,7 +1062,6 @@ impl Workspace {
             .update(cx, |composer, cx| composer.set_mode(mode, window, cx));
     }
 
-    /// Whose text the composer holds now.
     fn draft_key(&self) -> Option<DraftKey> {
         match (self.nav.thread, self.nav.channel) {
             (Some(thread), _) => Some(DraftKey::Thread(thread)),
@@ -1217,10 +1075,8 @@ impl Workspace {
         }
     }
 
-    /// Keeps the composer's text for what is open, before leaving it.
     fn stash_draft(&mut self, cx: &mut Context<Self>) {
         if let Some(key) = self.draft_key() {
-            // A skill picked stays with the draft.
             match self.composer.read(cx).picked() {
                 Some(picked) => self.draft_picks.insert(key, picked),
                 None => self.draft_picks.remove(&key),
@@ -1234,8 +1090,6 @@ impl Workspace {
         }
     }
 
-    /// Puts the text kept for what is now open in the composer, with the
-    /// skill of a message that failed to send there.
     fn load_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.draft_key();
         let text = key
@@ -1261,8 +1115,7 @@ impl Workspace {
         }
     }
 
-    /// Gives `text` back to `key` after a send failed, unless you have
-    /// written something else there since.
+    /// Unless you have written something else there since.
     fn restore_draft(
         &mut self,
         key: DraftKey,
@@ -1279,7 +1132,6 @@ impl Workspace {
                 let picked = self.sent_picks.remove(&key);
                 self.composer.update(cx, |composer, cx| {
                     composer.set_text(&text, window, cx);
-                    // The skill, agent and model go back with the text.
                     if let Some(picked) = picked {
                         composer.restore_pick(picked, window, cx);
                     }
@@ -1293,7 +1145,6 @@ impl Workspace {
         }
     }
 
-    /// Leaves the open thread, draft or channel for a terminal session.
     pub(super) fn leave_for_terminal(&mut self, cx: &mut Context<Self>) {
         self.stash_draft(cx);
         self.close_thread(cx);
@@ -1317,7 +1168,6 @@ impl Workspace {
         }
     }
 
-    /// Marks the channel you leave and the one you go to as seen now.
     fn look_at(&mut self, channel: Option<ChannelId>) {
         let now = super::common::now_ms();
         if let Some(left) = self.nav.channel {
@@ -1329,9 +1179,7 @@ impl Workspace {
         self.nav.channel = channel;
     }
 
-    /// Posts what you wrote: in the open thread, or as the first message
-    /// of a new one titled by its first line. A new thread opens when
-    /// crewd made it, if you are still on its draft.
+    /// A new thread opens when crewd made it, if you are still on its draft.
     fn send(
         &mut self,
         out: super::composer::Outgoing,
@@ -1443,7 +1291,7 @@ impl Workspace {
         self.request(Request::StopRun { run }, window, cx);
     }
 
-    /// Stops every run in every project. Sent once until crewd answers.
+    /// Sent once until crewd answers.
     pub(super) fn stop_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.stopping_all {
             return;
@@ -1462,8 +1310,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks crewd which agent CLIs are ready, now and every
-    /// [`RUNTIMES_EVERY`] after. A new connection starts over.
+    /// A new connection starts over.
     fn watch_runtimes(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self.runtimes_task = Some(cx.spawn(async move |this, cx| {
@@ -1490,13 +1337,10 @@ impl Workspace {
         }));
     }
 
-    /// Gives the workspace itself focus, so its shortcuts work.
     pub(super) fn focus_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
     }
 
-    /// Has crewd look at every thread's pull request now, at most once
-    /// every [`PRS_EVERY`]. What it finds comes as changes.
     fn check_prs(&mut self, cx: &mut Context<Self>) {
         if self.prs_checked.is_some_and(|at| at.elapsed() < PRS_EVERY) {
             return;
@@ -1510,8 +1354,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens the socket the window is driven through while AI control is
-    /// on, and closes it when that is turned off.
     #[cfg(any(feature = "ui-control", test))]
     fn sync_ui_control(&mut self, cx: &mut Context<Self>) {
         let on = self.state.control();
@@ -1528,8 +1370,6 @@ impl Workspace {
         }
     }
 
-    /// The agent a review's first message names: the one that ran last
-    /// in the drafted channel's project, else a read-only one, else any.
     fn reviewing_agent(&self) -> Option<String> {
         let state = &self.state;
         let project = self
@@ -1553,7 +1393,6 @@ impl Workspace {
         })
     }
 
-    /// Asks crewd about the pull request the composer's field names.
     fn look_up_pr(&mut self, pr: String, cx: &mut Context<Self>) {
         let Some(channel) = self.nav.channel else {
             return;
@@ -1572,7 +1411,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Starts a thread that reviews `pr` and opens it.
     fn start_review(
         &mut self,
         pr: String,
@@ -1613,15 +1451,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the composer's Start would start now, for tests.
     #[cfg(test)]
     pub(super) fn composer_can_start(&self, cx: &App) -> bool {
         self.composer.read(cx).can_start(cx)
     }
 
-    /// Settles each thread crewd cleaned up after, once per cleanup:
-    /// also one that happened while the app was closed. Unsettling it
-    /// afterwards sticks.
+    /// Once per cleanup, even one from while the app was closed; unsettling afterwards sticks.
     fn settle_cleaned(&mut self, cx: &mut Context<Self>) {
         let new: Vec<(ThreadId, i64)> = self
             .state
@@ -1635,13 +1470,11 @@ impl Workspace {
         }
     }
 
-    /// Forgets when pull requests were last looked at, for tests.
     #[cfg(test)]
     pub(super) fn forget_pr_check(&mut self) {
         self.prs_checked = None;
     }
 
-    /// Sends `req`, showing its error if it fails.
     pub(super) fn request(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         let answer = self.client.request(req);
         self.spawn_request(window, cx, async move |_, _| {
@@ -1649,8 +1482,7 @@ impl Workspace {
         });
     }
 
-    /// Sends the channel's whole handoff setting. It shows at once and
-    /// stays until crewd reports it, so quick clicks build on each other.
+    /// It shows at once and stays until crewd reports it, so quick clicks build on each other.
     pub(super) fn send_channel_handoff(
         &mut self,
         channel: ChannelId,
@@ -1678,7 +1510,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Sends the thread's whole handoff setting, as for channels.
     pub(super) fn send_thread_handoff(
         &mut self,
         thread: ThreadId,
@@ -1706,8 +1537,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Runs `work`, keeping its task until it ends. An error is shown,
-    /// and its text, if any, goes back to the draft it came from.
+    /// An error is shown, and its text, if any, goes back to the draft it came from.
     pub(super) fn spawn_request(
         &mut self,
         window: &mut Window,
@@ -1736,7 +1566,6 @@ impl Workspace {
         self.requests.insert(id, task);
     }
 
-    /// Shows `error` as a notification.
     pub(super) fn show_error(
         &mut self,
         error: String,
@@ -1748,7 +1577,6 @@ impl Workspace {
     }
 }
 
-/// The thread a message from crewd is about, if any.
 fn touched_thread(msg: &crew_proto::ServerMsg) -> Option<ThreadId> {
     use crew_proto::ServerMsg;
     match msg {
@@ -1777,13 +1605,11 @@ pub fn thread_title(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// Whether a scroll `offset` (negative as content moves up) is within
-/// [`NEAR_BOTTOM`] of its end, `max`.
+/// `offset` is negative as content moves up.
 pub(super) fn near_bottom(offset: f32, max: f32) -> bool {
     -offset >= max - NEAR_BOTTOM
 }
 
-/// What to open at startup: a thread, a review or Running now.
 #[derive(Default)]
 struct StartupHooks {
     open_thread: Option<ThreadId>,
@@ -1822,13 +1648,10 @@ fn dev_hooks() -> StartupHooks {
     }
 }
 
-/// "Replying to Forge. Type @ to bring in someone else, / for a skill."
 fn reply_hint(name: &str) -> String {
     format!("Replying to {name}. Type @ to bring in someone else, / for a skill.")
 }
 
-/// "Forge is working. Replies without @Forge become context for its next
-/// turn."
 fn working_hint(names: &[String]) -> Option<String> {
     match names {
         [] => None,
@@ -1928,7 +1751,6 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    /// The sidebar, the main area and the inspector.
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
@@ -1958,18 +1780,15 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Whether the window is wide enough for the inspector by default.
     pub(super) fn wide(&self) -> bool {
         self.window_width >= scale::chrome(INSPECTOR_MIN_WINDOW)
     }
 
-    /// Shows the inspector if it is hidden, or hides it.
     pub(super) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         self.inspector_open = Some(!self.inspector_shown);
         cx.notify();
     }
 
-    /// Connected, or reconnecting with what was known still shown.
     fn inspector_connected(&self) -> bool {
         matches!(
             self.state.connection(),
@@ -1977,7 +1796,6 @@ impl Workspace {
         )
     }
 
-    /// Leaves settings, Running now and Scheduled for the threads.
     fn show_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_settings(window, cx);
         self.close_running(window, cx);
@@ -1986,7 +1804,6 @@ impl Workspace {
         }
     }
 
-    /// The thread the inspector shows: the open one, while connected.
     fn inspector_thread(&self) -> Option<ThreadId> {
         let shown = self.inspector_connected();
         self.nav
@@ -1996,9 +1813,7 @@ impl Workspace {
 
     fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.state.connection() {
-            // Checking: nothing to show yet.
             None => div().into_any_element(),
-            // Reconnecting keeps what is known on screen.
             Some(ConnectionState::Connected | ConnectionState::Reconnecting) => {
                 if self.terminal.is_some() {
                     return self.render_terminal(cx);
@@ -2043,9 +1858,8 @@ fn render_nothing_selected() -> impl IntoElement {
         )
 }
 
-/// The runtimes a `Runtimes` answer brings, keeping a known version and
-/// sign-in where the answer has neither for an installed CLI. A slow check
-/// answers with only what it found, and its RuntimesChanged may land first.
+/// Keeps a known version and sign-in where the answer has neither for an installed CLI.
+/// A slow check answers with only what it found, and its RuntimesChanged may land first.
 fn merge_runtimes(known: &[RuntimeInfo], answer: Vec<RuntimeInfo>) -> Vec<RuntimeInfo> {
     answer
         .into_iter()
@@ -2081,8 +1895,6 @@ mod tests {
         }
     }
 
-    /// A quick answer that only says what was found doesn't overwrite the
-    /// fuller one a RuntimesChanged already brought.
     #[test]
     fn a_bare_runtimes_answer_keeps_what_is_known() {
         let known = vec![
@@ -2100,7 +1912,6 @@ mod tests {
                 info(Runtime::Codex, Some("0.5.0"), None),
             ]
         );
-        // Not installed any more wins.
         let gone = RuntimeInfo {
             installed: false,
             path: None,
@@ -2236,7 +2047,6 @@ mod gpui_tests {
         assert!(!has(cx, window, "connect-start"));
     }
 
-    /// A project made by another client, so the first launch is skipped.
     fn one_project(home: &std::path::Path) {
         let (other, _events) = client::spawn(ConnectionConfig {
             crew_home: home.to_path_buf(),
@@ -2278,8 +2088,6 @@ mod gpui_tests {
         );
     }
 
-    /// crewd goes away and something on its socket never answers: the
-    /// client keeps trying, and the workspace stays up meanwhile.
     #[gpui_kit::test]
     fn a_lost_connection_keeps_the_workspace_while_reconnecting(cx: &mut TestAppContext) {
         let home = short_home();
@@ -2366,7 +2174,6 @@ mod gpui_tests {
             assert_eq!(ws.palette().unwrap().read(cx).scope(), None, "all projects");
         });
 
-        // With nothing left, nothing is selected.
         ask(Request::RemoveProject { project: kept });
         wait_until(cx, "nothing selected", |cx| {
             ws.read_with(cx, |ws, _| ws.nav.channel.is_none())
@@ -2381,7 +2188,6 @@ mod gpui_tests {
         let (_, ws) = open(cx, home.path());
         wait_connected(cx, &ws);
 
-        // Another app or the CLI, on its own connection.
         let (other, _other_events) = client::spawn(ConnectionConfig {
             crew_home: home.path().to_path_buf(),
         });
@@ -2426,8 +2232,7 @@ mod gpui_tests {
     }
 }
 
-/// Changes whenever a channel or thread is looked at: the times only go
-/// up, so their sum does too.
+/// The times only go up, so their sum does too.
 fn seen_mark(nav: &Nav) -> i64 {
     nav.viewed
         .values()
@@ -2437,7 +2242,6 @@ fn seen_mark(nav: &Nav) -> i64 {
         .wrapping_add(settled_mark(&nav.cleaned))
 }
 
-/// Changes whenever a thread is settled or unsettled.
 pub(super) fn settled_mark(settled: &HashMap<ThreadId, i64>) -> i64 {
     settled.values().fold(settled.len() as i64, |sum, t| {
         sum.wrapping_add(t.rotate_left(1))

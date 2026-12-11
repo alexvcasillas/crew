@@ -1,6 +1,3 @@
-//! Pull requests of threads: finding them through a fake `gh`, opening
-//! them, and cleaning up once they are merged.
-
 use crew_core::store::{Cleanup, PrState, ThreadPr, ThreadWorktree};
 use crew_proto::{
     CheckState, CleanUpAnswer, GhStatus, MergeMethod, PrAction, PrDetails, PrSettings, PrSnapshot,
@@ -9,7 +6,6 @@ use crew_proto::{
 
 use super::*;
 
-/// The fake `gh`, copied into `dir` so its state is this test's own.
 pub(super) fn fake_gh(dir: &Path) -> PathBuf {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake/gh.sh");
     let bin = dir.join("gh.sh");
@@ -31,14 +27,11 @@ struct World {
 }
 
 impl World {
-    /// A repo project with a bare `origin`, and a thread whose worktree
-    /// holds one committed change on its own branch.
     async fn start() -> World {
         Self::start_with(|_| {}).await
     }
 
-    /// Like [`World::start`]; `prepare` sees the fake gh's state folder
-    /// before crewd starts.
+    /// `prepare` sees the fake gh's state folder before crewd starts.
     async fn start_with(prepare: impl FnOnce(&Path)) -> World {
         let scripts = tempfile::tempdir().unwrap();
         let gh = fake_gh(scripts.path());
@@ -108,7 +101,6 @@ impl World {
         git(&self.root, &["rev-parse", &self.wt.branch])
     }
 
-    /// What the fake gh answers for the thread's branch from now on.
     fn set_pr(&self, number: u64, state: &str, base: &str, sha: &str) {
         set_pr_in(
             &self.state(),
@@ -121,8 +113,6 @@ impl World {
         );
     }
 
-    /// Reads on until crewd tells of the thread's pull request with a
-    /// cleanup, and returns it with everything read meanwhile.
     async fn settled(&mut self) -> (ThreadPr, Vec<ServerMsg>) {
         let seen = self
             .c
@@ -134,7 +124,6 @@ impl World {
         }
     }
 
-    /// The pull request is seen open, then merged into `base` at `sha`.
     async fn open_then_merged(&mut self, base: &str, sha: &str) {
         self.set_pr(7, "OPEN", base, sha);
         self.check().await;
@@ -149,7 +138,6 @@ impl World {
         )
     }
 
-    /// How many times gh was asked for a branch's pull requests.
     fn lists(&self) -> usize {
         self.gh_calls()
             .iter()
@@ -157,7 +145,6 @@ impl World {
             .count()
     }
 
-    /// What the fake gh answers for the thread's branch, as written.
     fn set_listed(&self, json: &str) {
         let key = format!("demo__{}", self.wt.branch.replace('/', "_"));
         std::fs::write(self.state().join(format!("{key}.json")), json).unwrap();
@@ -175,7 +162,6 @@ impl World {
         self.c.call(Request::CheckPrs).await.unwrap();
     }
 
-    /// The thread's pull request as crewd last told of it.
     async fn told(&mut self) -> ThreadPr {
         let seen = self
             .c
@@ -187,7 +173,6 @@ impl World {
         }
     }
 
-    /// What a client connecting now is told about pull requests.
     async fn snapshot(&self) -> PrSnapshot {
         let mut c = self.d.client().await;
         c.call(Request::SubscribeAll).await.unwrap();
@@ -272,7 +257,6 @@ async fn without_gh_nothing_is_checked() {
     assert!(snapshot.prs.is_empty());
     assert!(!w.gh_calls().iter().any(|c| c.starts_with("pr list")));
 
-    // Signing in is noticed on the next check.
     std::fs::remove_file(w.state().join("auth")).unwrap();
     w.check().await;
     let seen =
@@ -285,7 +269,6 @@ async fn without_gh_nothing_is_checked() {
             )
         })
         .await;
-    // The first check told it was signed out.
     assert!(seen.iter().any(|m| matches!(
         m,
         ServerMsg::GhStatusChanged {
@@ -326,7 +309,6 @@ async fn a_hanging_gh_times_out() {
     w.set_pr(7, "OPEN", "main", &w.head());
     std::fs::write(w.state().join("delay"), "20").unwrap();
     let started = std::time::Instant::now();
-    // Two clients asking at once make one round.
     let mut other = w.d.client().await;
     let first = w.c.send(Request::CheckPrs).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -343,8 +325,6 @@ async fn a_hanging_gh_times_out() {
     assert!(w.snapshot().await.prs.is_empty());
 }
 
-/// What the fake gh in `state` answers for `branch` of the repo in
-/// `folder` from now on.
 fn set_pr_in(
     state: &Path,
     folder: &str,
@@ -386,7 +366,6 @@ async fn open_pr_commits_pushes_and_opens() {
     assert_eq!(pr.branch, w.wt.branch);
     assert!(pr.seen_open);
     assert_eq!(pr.head_sha, w.head());
-    // What wasn't committed went in under the title, and it is pushed.
     assert_eq!(
         git(&w.origin, &["log", "-1", "--format=%s", &w.wt.branch]),
         "Fix login"
@@ -479,7 +458,6 @@ async fn open_pr_needs_gh_and_something_to_open() {
         w.c.call(open).await,
         Err("GitHub's gh isn't ready.".to_string())
     );
-    // A thread without a worktree has nothing to open one for.
     std::fs::remove_file(w.state().join("auth")).unwrap();
     w.check().await;
     let empty = new_thread(&mut w.c, w.channel, "empty").await;
@@ -529,7 +507,6 @@ async fn a_watched_merge_cleans_up() {
         stored_thread(&mut w.c, w.channel, w.thread).await.worktree,
         None
     );
-    // GitHub's own branch is not Crew's to delete.
     assert_eq!(
         git(&w.origin, &["branch", "--list", &w.wt.branch]),
         w.wt.branch
@@ -638,7 +615,6 @@ async fn extra_local_commits_block() {
 async fn commits_added_on_github_do_not_block() {
     let mut w = World::start().await;
     w.push();
-    // Someone else adds a commit to the branch on the remote.
     let other = w.d.tmp.path().join("other");
     git(
         w.d.tmp.path(),
@@ -752,7 +728,6 @@ async fn a_worktree_removed_by_hand_still_loses_its_branch() {
     w.push();
     let head = w.head();
     w.open_then_merged("development", &head).await;
-    // Discard keeps a branch that has commits.
     w.c.call(Request::Discard {
         thread: w.thread,
         repos: None,
@@ -770,8 +745,6 @@ async fn a_worktree_removed_by_hand_still_loses_its_branch() {
     assert!(system_notes(&seen).iter().any(|n| n == REMOVED));
 }
 
-/// crewd with the fake gh, and `platform/` whose repos `api` and `web`
-/// each have an origin, with one thread.
 struct Folder {
     d: Daemon,
     c: Client,
@@ -850,7 +823,6 @@ async fn open_pr_for_a_folder_leaves_out_a_repo_with_nothing_to_push() {
         ),
         ""
     );
-    // Only repos with nothing: there is nothing to open.
     assert_eq!(
         c.call(Request::OpenPr {
             thread,
@@ -950,7 +922,6 @@ async fn clean_up_needs_a_merged_pr() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn gh_is_left_alone_until_there_is_something_to_ask() {
-    // A thread with a worktree whose branch was never pushed.
     let w = World::start().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(w.gh_calls(), Vec::<String>::new());
@@ -963,7 +934,6 @@ async fn a_slow_check_does_not_hold_the_connection() {
     w.set_pr(7, "OPEN", "main", &w.head());
     std::fs::write(w.state().join("delay"), "20").unwrap();
     let check = w.c.send(Request::CheckPrs).await;
-    // Anything else on the connection is answered meanwhile.
     let settings = PrSettings { auto_cleanup: true };
     w.c.call(Request::SetPrSettings { settings }).await.unwrap();
     let answered =
@@ -984,17 +954,14 @@ async fn a_pr_that_is_not_this_threads_is_ignored() {
             r#"[{{"number":3,"url":"https://github.com/demo/demo/pull/3","state":"MERGED","baseRefName":"main","title":"Old","headRefOid":"{head}",{extra}}}]"#
         )
     };
-    // An older branch of the same name, merged before this thread was.
     w.set_listed(&listed(r#""createdAt":"2020-01-01T00:00:00Z""#));
     w.check().await;
     assert!(w.snapshot().await.prs.is_empty());
-    // A fork's branch of the same name.
     w.set_listed(&listed(r#""isCrossRepository":true"#));
     w.check().await;
     assert!(w.snapshot().await.prs.is_empty());
     assert_eq!(w.lists(), 2);
 
-    // Its own, opened after the thread was.
     let soon = chrono::Utc::now() + chrono::Duration::minutes(1);
     let own = format!(
         r#""isCrossRepository":false,"createdAt":"{}""#,
@@ -1096,7 +1063,6 @@ async fn files_outside_the_repos_block_the_last_cleanup() {
         heads.push(head);
     }
     c.call(Request::CheckPrs).await.unwrap();
-    // The agent's notes, in no repo.
     std::fs::write(wt.path.join("PLAN.md"), "the plan\n").unwrap();
     for (repo, head) in ["api", "web"].iter().zip(&heads) {
         set_pr_in(&state, repo, &wt.branch, 7, "MERGED", "development", head);
@@ -1122,7 +1088,6 @@ async fn files_outside_the_repos_block_the_last_cleanup() {
     );
     assert!(wt.path.join("PLAN.md").exists());
 
-    // Asked for by hand, it says the same, and goes once confirmed.
     let answer: CleanUpAnswer = serde_json::from_value(
         c.call(Request::CleanUp {
             thread,
@@ -1155,7 +1120,6 @@ async fn files_outside_the_repos_block_the_last_cleanup() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pr_details_come_from_github() {
     let mut w = World::start().await;
-    // Nothing to tell of before there is one.
     let details = Request::PrDetails {
         thread: w.thread,
         repo: String::new(),
@@ -1190,7 +1154,6 @@ async fn pr_details_come_from_github() {
         w.gh_calls()
     );
 
-    // What gh says when it fails is passed on.
     std::fs::remove_file(w.state().join("demo__view_7.json")).unwrap();
     assert_eq!(
         w.c.call(details).await.unwrap_err(),
@@ -1201,7 +1164,6 @@ async fn pr_details_come_from_github() {
 #[tokio::test(flavor = "multi_thread")]
 async fn committed_work_is_told_apart_from_uncommitted() {
     let mut w = World::start().await;
-    // The world's one change is committed; another isn't yet.
     std::fs::write(w.wt.path.join("draft.txt"), "draft\n").unwrap();
     let changes: crew_proto::ThreadChanges = serde_json::from_value(
         w.c.call(Request::ThreadDiff { thread: w.thread })
@@ -1217,7 +1179,6 @@ async fn committed_work_is_told_apart_from_uncommitted() {
     assert_eq!(changes.committed[0].added, 1);
 }
 
-/// Sends `action` for the world's thread.
 async fn act(w: &mut World, action: PrAction) -> Result<serde_json::Value, String> {
     let thread = w.thread;
     w.c.call(Request::PrAct {
@@ -1295,7 +1256,6 @@ async fn pr_actions_run_gh() {
     act(&mut w, comment).await.unwrap();
     assert!(said(&w, "pr comment 7 --body Hi"));
 
-    // Nothing to say is caught before GitHub is asked.
     for empty in [
         review(ReviewVerdict::RequestChanges, " "),
         review(ReviewVerdict::Comment, ""),
@@ -1307,7 +1267,6 @@ async fn pr_actions_run_gh() {
         );
     }
 
-    // What GitHub refuses is told as it said it.
     std::fs::write(
         w.state().join("refuse"),
         "Can not approve your own pull request",
@@ -1357,7 +1316,6 @@ async fn failed_checks_are_run_again_by_their_runs() {
         .collect();
     assert_eq!(reruns, ["run rerun 6 --failed", "run rerun 9 --failed"]);
 
-    // The details say who is signed in.
     let details: PrDetails = serde_json::from_value(
         w.c.call(Request::PrDetails {
             thread: w.thread,

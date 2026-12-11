@@ -1,9 +1,3 @@
-//! Turns `codex app-server` messages into Crew [`Event`]s.
-//!
-//! [`CodexTranslator`] is pure: it reads [`Incoming`] messages one by one and
-//! returns the events they stand for. It keeps just enough state to pair
-//! tool results with their calls and to remember the final answer.
-
 use serde_json::{Value, json};
 
 use super::client::Incoming;
@@ -50,7 +44,6 @@ fn breakdown(v: &Value) -> Spend {
     }
 }
 
-/// `a` less `b`, each count stopping at zero.
 fn less(a: &Spend, b: &Spend) -> Spend {
     Spend {
         input_tokens: a.input_tokens.saturating_sub(b.input_tokens),
@@ -61,18 +54,14 @@ fn less(a: &Spend, b: &Spend) -> Spend {
     }
 }
 
-/// Translates one Codex thread's messages. Create one per run.
 #[derive(Debug, Default)]
 pub struct CodexTranslator {
-    /// Items started but not completed: item id and the tool call ids it made.
     open: Vec<(String, Vec<String>)>,
-    /// Text of the last `final_answer` message of the current turn.
     final_answer: Option<String>,
     /// Set once `SessionStarted` was given, so a resume doesn't repeat it.
     session: bool,
     /// The last usage given, so a repeat is not given again.
     usage: Option<(u64, Option<u64>)>,
-    /// What the thread had spent before this run's first request.
     spent_before: Option<Spend>,
     /// The last spend given, so a repeat is not given again.
     spend: Spend,
@@ -83,8 +72,7 @@ impl CodexTranslator {
         Self::default()
     }
 
-    /// Events for one incoming message. Server requests (approvals) are not
-    /// events and give nothing here.
+    /// Server requests (approvals) are not events and give nothing here.
     pub fn on(&mut self, msg: &Incoming) -> Vec<Event> {
         let Incoming::Notification(n) = msg else {
             return vec![];
@@ -115,8 +103,6 @@ impl CodexTranslator {
         }]
     }
 
-    /// Ends every item that was started but never completed, for example
-    /// after an interrupt, with an error result carrying `reason`.
     pub fn close_open(&mut self, reason: &str) -> Vec<Event> {
         std::mem::take(&mut self.open)
             .into_iter()
@@ -289,8 +275,6 @@ impl CodexTranslator {
         Some(Event::Spend { spend })
     }
 
-    /// Records a started item and returns its calls. A repeated start is
-    /// ignored.
     fn open_item(&mut self, id: &str, calls: Vec<Event>) -> Vec<Event> {
         if self.open.iter().any(|(open, _)| open == id) {
             return vec![];
@@ -300,7 +284,6 @@ impl CodexTranslator {
         calls
     }
 
-    /// Calls for an item that completed without an `item/started` first.
     fn ensure_open(&mut self, id: &str, calls: impl FnOnce() -> Vec<Event>) -> Vec<Event> {
         if self.open.iter().any(|(open, _)| open == id) {
             vec![]
@@ -314,7 +297,6 @@ impl CodexTranslator {
     }
 }
 
-/// The reasoning summary parts, joined. The raw `content` is not shown.
 fn reasoning_summary(v: &Value) -> String {
     v.get("summary")
         .and_then(Value::as_array)

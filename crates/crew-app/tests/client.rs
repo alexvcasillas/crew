@@ -1,5 +1,3 @@
-//! The client against a real crewd on a temp home.
-
 #[allow(dead_code)]
 #[path = "../src/test_support.rs"]
 mod test_support;
@@ -30,8 +28,6 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../crew-core/tests/fixtures/claude/read_file.jsonl")
 }
 
-/// A claude that takes `version_secs` to answer `--version` (so the
-/// `Runtimes` request is slow), is signed in, and runs `run` as an agent.
 fn fake_claude(dir: &Path, version_secs: u32, run: &str) -> PathBuf {
     let bin = dir.join("claude.sh");
     let body = format!(
@@ -42,13 +38,10 @@ fn fake_claude(dir: &Path, version_secs: u32, run: &str) -> PathBuf {
     bin
 }
 
-/// A run that prints a recorded session reading a file.
 fn reads_a_file() -> String {
     format!("cat '{}'", fixture().display())
 }
 
-/// A run that says `n` things in a burst, between the recorded session's
-/// first and last lines.
 fn bursts(n: u32) -> String {
     let say = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"tick"}]},"session_id":"00000000-0000-4000-8000-000000000001"}"#;
     format!(
@@ -77,13 +70,11 @@ fn ask<T: DeserializeOwned>(client: &ClientHandle, req: Request) -> T {
     serde_json::from_value(answer).unwrap()
 }
 
-/// Sends `req` and waits for its answer on a thread of its own.
 fn in_background(client: &ClientHandle, req: Request) -> JoinHandle<Result<Value, String>> {
     let answer = client.request(req);
     std::thread::spawn(move || futures::executor::block_on(answer))
 }
 
-/// Feeds what the client reports into a model, keeping a copy.
 struct Watcher {
     events: UnboundedReceiver<ClientEvent>,
     state: State,
@@ -109,7 +100,6 @@ impl Watcher {
         }
     }
 
-    /// Takes in whatever arrives during `time`.
     fn settle(&mut self, time: Duration) {
         let until = Instant::now() + time;
         self.until("nothing", |_| Instant::now() >= until);
@@ -126,7 +116,6 @@ impl Watcher {
         self.state.connection() == Some(&ConnectionState::Connected)
     }
 
-    /// Whether `thread` has Forge's reply and its run ended.
     fn replied(&self, thread: ThreadId) -> bool {
         let replied = self
             .state
@@ -146,7 +135,6 @@ impl Watcher {
     }
 }
 
-/// A client on `home`, after its first snapshot.
 fn connect(home: &Path) -> (ClientHandle, Watcher) {
     let (client, events) = client::spawn(ConnectionConfig {
         crew_home: home.to_path_buf(),
@@ -162,8 +150,6 @@ fn connect(home: &Path) -> (ClientHandle, Watcher) {
     (client, w)
 }
 
-/// A project rooted at `root` with one channel, the Forge agent and one
-/// thread.
 fn setup(client: &ClientHandle, root: &Path) -> ThreadId {
     std::fs::create_dir_all(root).unwrap();
     let project: ProjectId = ask(
@@ -355,7 +341,6 @@ fn a_resync_reopens_only_the_stream() {
     assert!(!slow.is_finished(), "the request was in flight");
     w.until("the run to end", |w| w.replied(thread));
 
-    // The control connection stayed: the request got crewd's answer.
     let runtimes = runtimes(slow.join().unwrap());
     assert_eq!(runtimes[0].version.as_deref(), Some("9.9.9"));
     assert!(
@@ -488,7 +473,6 @@ fn a_watched_terminal_session_is_subscribed_again_after_a_restart() {
         w.state.terminal_items("s1").count() == 2
     });
 
-    // Unwatched, nothing more comes for it.
     w.state.unwatch_terminal("s1");
     client.unwatch_terminal("s1".into());
     w.settle(Duration::from_millis(300));

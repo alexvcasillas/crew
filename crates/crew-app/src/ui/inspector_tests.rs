@@ -1,6 +1,4 @@
-//! End to end: the inspector and the approval cards, with a real crewd on
-//! a temp home and a fake claude. Approvals are asked over a socket of the
-//! test's own, the way crew-mcp asks them.
+//! Approvals are asked over the test's own socket, the way crew-mcp asks them.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -47,7 +45,6 @@ fn prompts(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The newest pending approval of the thread, once there is one.
 pub(super) fn pending(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
@@ -67,7 +64,6 @@ fn status_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, a: ApprovalId) -> 
     ws.read_with(cx, |ws, _| ws.state().approval(a).unwrap().status)
 }
 
-/// The agent's latest run in the thread, once it has reached `status`.
 pub(super) fn run_of(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
@@ -90,7 +86,6 @@ pub(super) fn run_of(
     found.unwrap()
 }
 
-/// Forge working on `body`, and its run.
 pub(super) fn start_forge(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
@@ -109,8 +104,6 @@ pub(super) fn hand_off(w: &World, run: RunId, to: &str, brief: &str) -> String {
     })
 }
 
-/// Asks to use Bash on its own thread, as crew-mcp would. The answer
-/// comes once someone decides.
 pub(super) fn ask_permission(
     w: &World,
     run: RunId,
@@ -197,7 +190,6 @@ fn handoff_card_approves_and_target_runs(cx: &mut TestAppContext) {
         )
     });
     assert!(!has(cx, window, format!("approval-approve-{id}")));
-    // The budget bar follows crewd's count live.
     wait_until(cx, "one handoff used", |cx| {
         label_of(cx, window, "handoffs-used").as_deref() == Some("1 / 3")
     });
@@ -208,7 +200,6 @@ fn handoff_card_approves_and_target_runs(cx: &mut TestAppContext) {
     assert_eq!(sent.len(), 2, "{sent:?}");
     assert!(sent[1].ends_with("check the edit"), "{sent:?}");
     assert_eq!(status_of(cx, &ws, id), ApprovalStatus::Approved);
-    // The inspector follows the newest run, and you can pick either.
     wait_until(cx, "Scout in the inspector", |cx| {
         label_of(cx, window, "inspector-agent").as_deref() == Some("Scout")
     });
@@ -243,7 +234,6 @@ fn edit_brief_changes_the_targets_prompt(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("approval-decline-{id}")));
     press(cx, window, "cmd-a");
     type_text(cx, window, "look at file.txt only");
-    // ⌘↵ in the editor saves and approves, like Save & approve.
     press(cx, window, "cmd-enter");
 
     wait_until(cx, "the card to fold", |cx| {
@@ -289,13 +279,10 @@ fn permission_card_allows_the_command(cx: &mut TestAppContext) {
     click(cx, window, format!("approval-allow-{id}"));
     let got = answer_of(cx, &answer);
     assert!(got.allow, "{got:?}");
-    // An answered ask leaves the thread; its run's step carries it.
     wait_until(cx, "the card to go", |cx| {
         status_of(cx, &ws, id) == ApprovalStatus::Approved && !has(cx, window, card.clone())
     });
 
-    // A long input starts folded. ⌘↵ in the composer leaves it alone;
-    // away from the composer ⌘↵ allows it.
     let fields: serde_json::Map<String, serde_json::Value> = (0..10)
         .map(|i| (format!("key{i}"), serde_json::json!(i)))
         .collect();
@@ -333,7 +320,6 @@ fn permission_card_allows_the_command(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(notifications(cx, window), 0, "approved once");
 
-    // Deny says so to the agent.
     let answer = ask_permission(&w, run, serde_json::json!({"command": "rm -rf build"}));
     let id = pending(cx, &ws, w.thread);
     wait_until(cx, "the third card", |cx| {
@@ -350,8 +336,6 @@ fn permission_card_allows_the_command(cx: &mut TestAppContext) {
     std::fs::write(tmp.path().join("go"), "").unwrap();
 }
 
-/// An ask to run outside Claude Code's sandbox says so, here and in
-/// Running now, and only its button allows it.
 #[gpui_kit::test]
 fn an_ask_outside_the_sandbox_is_flagged(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
@@ -415,7 +399,6 @@ fn a_pending_ask_stands_under_its_runs_card(cx: &mut TestAppContext) {
         "the ask {ask:?} is under the run card {run_card:?}"
     );
 
-    // Once answered, the card goes; the run's card has it now.
     click(cx, window, format!("approval-allow-{id}"));
     assert!(answer_of(cx, &answer).allow);
     wait_until(cx, "the card to go", |cx| !has(cx, window, card.clone()));
@@ -572,8 +555,7 @@ fn quick_handoff_clicks_build_on_each_other(cx: &mut TestAppContext) {
     assert_eq!(label_of(cx, window, "budget-value").as_deref(), Some("5"));
 }
 
-/// A recorded session of `n` Bash calls, each with its output. The first
-/// output has 20 lines.
+/// The first output has 20 lines.
 fn long_session(path: &Path, n: usize) {
     let mut out = String::from(
         r#"{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":["Bash"]}"#,
@@ -645,7 +627,6 @@ fn activity_list_handles_5000_events(cx: &mut TestAppContext) {
         .unwrap();
     let took = started.elapsed();
     assert!(took < Duration::from_secs(2), "a frame took {took:?}");
-    // The list follows the end and draws only what is in view.
     assert!(has(cx, window, ("activity-row", 2500usize)), "the end");
     assert!(
         !has(cx, window, ("activity-row", 100usize)),
@@ -667,7 +648,6 @@ fn activity_list_handles_5000_events(cx: &mut TestAppContext) {
         Some("Run step 1")
     );
 
-    // Long output shows 12 lines until you ask for all of it.
     let output = label_of(cx, window, ("activity-output", 0usize)).unwrap();
     assert_eq!(output.lines().count(), 12);
     click(cx, window, ("activity-show-all", 0usize));
@@ -680,7 +660,6 @@ fn inspector_shows_activity_changes_and_the_working_copy(cx: &mut TestAppContext
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("repo");
     git_repo(&root);
-    // Writes a file in its folder, then reports an edit and a failed test.
     let claude = fake_claude(
         tmp.path(),
         &format!(
@@ -726,8 +705,6 @@ fn inspector_shows_activity_changes_and_the_working_copy(cx: &mut TestAppContext
     });
     assert!(shows(cx, window, "test failed"), "the failed run's output");
 
-    // What the working copy holds, as the review will show it: not the
-    // edit the run reported of a file that isn't there.
     click(cx, window, "inspector-tab-changes");
     assert_eq!(
         label_of(cx, window, ("change-file", 0usize)).as_deref(),
@@ -765,7 +742,6 @@ pub(super) fn git_repo(dir: &Path) {
     }
 }
 
-/// The thread's handoffs used and budget, as the app knows them.
 fn handoffs(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
@@ -810,7 +786,6 @@ fn budget_pause_allows_three_more_then_pauses_again(cx: &mut TestAppContext) {
             == Some("Paused. This thread used its 1 handoffs.")
     });
 
-    // A double click counts once.
     let more = format!("approval-more-{id}");
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -832,7 +807,6 @@ fn budget_pause_allows_three_more_then_pauses_again(cx: &mut TestAppContext) {
     });
     assert_eq!(notifications(cx, window), 0);
 
-    // With the held-back one, three more ran; the next waits again.
     for brief in ["three", "four"] {
         assert_eq!(
             hand_off(&w, run, "Scout", brief),

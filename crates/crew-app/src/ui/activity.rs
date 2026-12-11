@@ -1,6 +1,3 @@
-//! The inspector's Activity tab: one row per thing a run did, in a
-//! virtual list so long runs stay cheap to draw.
-
 use std::collections::HashMap;
 
 use crew_core::claude::parse::classifier_reason;
@@ -20,87 +17,66 @@ use crate::model::{LoggedEvent, PatchMark, patch_marks};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
-/// Output lines a Run row shows until you ask for all of it.
 pub const OUTPUT_LINES: usize = 12;
-/// Diff lines an Edit row shows.
 pub const DIFF_LINES: usize = 12;
-/// Lines of a unified diff an Edit row shows until you ask for all of it.
 pub const PATCH_LINES: usize = 20;
-/// How tall a diff shown in full grows before it scrolls.
 const PATCH_MAX_HEIGHT: f32 = 480.;
 
-/// One line of an edit's mini diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffLine {
     pub added: bool,
     pub text: String,
 }
 
-/// One line of a unified diff, cleaned, with its tint if it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchLine {
     pub text: String,
     pub tint: Option<&'static str>,
 }
 
-/// A tool call and, once it came, its result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolRow {
     pub id: String,
-    /// The tool's own name, such as `Bash`.
     pub name: String,
     pub kind: ToolKind,
-    /// `Read`, `Edit` and so on, or the tool's own name.
     pub verb: String,
     pub target: String,
     pub state: StepState,
     /// Lines added and removed by an edit or a new file.
     pub lines: Option<(u32, u32)>,
-    /// What came back, such as `212 lines` or `2 matches`.
     pub detail: Option<String>,
     pub diff: Vec<DiffLine>,
-    /// A unified diff, as Codex gives an edit in place of its old and new
-    /// text.
+    /// A unified diff: Codex gives an edit as this instead of old and new text.
     pub patch: Option<Vec<PatchLine>>,
-    /// A command's output.
     pub output: Option<String>,
-    /// Why the safety check stopped it, as a sentence, if it did.
     pub reason: Option<String>,
-    /// How you answered the ask to run it, if it asked.
     pub answer: Option<Answer>,
     /// It asked to run outside Claude Code's sandbox.
     pub outside: bool,
 }
 
-/// One row of the Activity tab.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActivityRow {
     Thinking(String),
-    /// What the agent said, with its event's number in the run.
     Said {
         seq: u64,
         text: String,
     },
     Tool(ToolRow),
-    /// A refused call with no row of its own. `reason` is set when the
-    /// safety check stopped it.
+    /// A refused call with no row of its own; `reason` is set when the safety check stopped it.
     Denied {
         tool: String,
         input: String,
         reason: Option<String>,
     },
     Error(String),
-    /// Plain text the CLI printed that wasn't one of its events, such as
-    /// "Error: not logged in", or a warning it sent.
+    /// Plain text the CLI printed that wasn't one of its events, such as a warning.
     Note(String),
-    /// The run's end, with its event's number and the agent's summary.
     Finished {
         ok: bool,
         seq: u64,
         summary: String,
     },
-    /// The skill the run was asked to run, with its file and its size
-    /// when known.
     Skill {
         name: String,
         path: Option<String>,
@@ -114,9 +90,7 @@ pub enum ActivityRow {
     },
 }
 
-/// A slash, for a skill row.
 const SLASH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M10 2.5L6 13.5"/></svg>"#;
-/// A clock, for a model row.
 const CLOCK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>"#;
 
 /// `2.1 KB`, or `512 B` under a kilobyte.
@@ -128,7 +102,6 @@ pub fn file_size(bytes: u64) -> String {
     }
 }
 
-/// `path` with the home folder written as `~`.
 pub fn tilde(path: &str, home: Option<&str>) -> String {
     match home
         .filter(|h| !h.is_empty())
@@ -139,14 +112,12 @@ pub fn tilde(path: &str, home: Option<&str>) -> String {
     }
 }
 
-/// The rows for `run`'s events, in order. A tool's result fills in the
-/// row of its call.
+/// A tool's result fills in the row of its call.
 #[cfg(test)]
 pub fn activity_rows(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
     activity_rows_asked(events, run, &[])
 }
 
-/// Like [`activity_rows`], each call tagged with your answer if it asked.
 pub fn activity_rows_asked(
     events: &[LoggedEvent],
     run: RunId,
@@ -185,7 +156,6 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
         match &logged.event {
             Event::SessionStarted { cwd: dir, .. } => cwd = dir.clone(),
             Event::SkillsListed { .. } => {}
-            // Empty thinking says nothing.
             Event::Thinking { text } if text.trim().is_empty() => {}
             Event::Thinking { text } => rows.push(ActivityRow::Thinking(text.clone())),
             Event::Message { text } => rows.push(ActivityRow::Said {
@@ -248,7 +218,6 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
                 input,
                 reason,
             } => {
-                // A call the safety check stopped shows on its own row.
                 let call = reason.as_ref().and_then(|_| {
                     rows.iter_mut().rev().find_map(|row| match row {
                         ActivityRow::Tool(t)
@@ -273,8 +242,7 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
             Event::Usage { .. } => {}
             // What a run spent shows in today's runs.
             Event::Spend { .. } => {}
-            // Lines the parser didn't know, such as stream-json system
-            // notes, stay in the store but aren't shown. Plain text is.
+            // Lines the parser didn't know stay in the store but aren't shown. Plain text is.
             Event::Raw { line } => {
                 if let Some(note) = raw_note(line) {
                     rows.push(ActivityRow::Note(note));
@@ -290,9 +258,7 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
     rows
 }
 
-/// What a line the parser didn't know shows, if anything. A JSON object
-/// is a note for the CLI itself and stays hidden, unless it is a warning
-/// with a message. Any other text is shown as it came.
+/// A JSON object is a CLI note and stays hidden unless it is a warning with a message.
 pub fn raw_note(line: &str) -> Option<String> {
     let text = line.trim();
     if text.is_empty() {
@@ -318,7 +284,6 @@ pub fn raw_note(line: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Marks a call as stopped by the safety check.
 fn block(row: &mut ToolRow, reason: &str) {
     row.state = StepState::Blocked;
     row.detail = Some("Blocked".into());
@@ -338,7 +303,6 @@ pub(super) fn verb(kind: &ToolKind, name: &str) -> String {
     .to_string()
 }
 
-/// What a finished call reports beside its target.
 fn detail(kind: &ToolKind, output: &str, is_error: bool) -> Option<String> {
     if is_error {
         return Some("failed".into());
@@ -355,7 +319,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// An edit's removed lines, then its added ones, for each change.
 fn mini_diff(kind: &ToolKind, input: &serde_json::Value) -> Vec<DiffLine> {
     if *kind != ToolKind::Edit {
         return Vec::new();
@@ -377,8 +340,7 @@ fn mini_diff(kind: &ToolKind, input: &serde_json::Value) -> Vec<DiffLine> {
     lines
 }
 
-/// An edit's unified diff, if it came as one, cleaned and tinted once
-/// here rather than on every redraw.
+/// Cleaned and tinted once here rather than on every redraw.
 fn patch(kind: &ToolKind, input: &serde_json::Value) -> Option<Vec<PatchLine>> {
     if *kind != ToolKind::Edit {
         return None;
@@ -401,7 +363,6 @@ fn patch(kind: &ToolKind, input: &serde_json::Value) -> Option<Vec<PatchLine>> {
     )
 }
 
-/// The first `n` lines of `text` and how many more there are.
 pub fn first_lines(text: &str, n: usize) -> (String, usize) {
     let lines: Vec<&str> = text.lines().collect();
     let shown = lines.iter().take(n).copied().collect::<Vec<_>>().join("\n");
@@ -409,7 +370,6 @@ pub fn first_lines(text: &str, n: usize) -> (String, usize) {
 }
 
 impl Workspace {
-    /// Row `ix` of the Activity list.
     pub(super) fn render_activity_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.inspector.rows.get(ix) else {
             return div().into_any_element();
@@ -520,7 +480,6 @@ impl Workspace {
         };
         div()
             .id(("activity-row", ix))
-            // Rows and their hairlines span the whole column.
             .w_full()
             .flex()
             .gap(ui_px(8.))
@@ -557,7 +516,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Text an agent wrote, as Markdown parsed once per event.
+    /// Markdown parsed once per event.
     fn render_said(&self, ix: usize, seq: u64, text: &str) -> AnyElement {
         let Some((run, _)) = self.inspector.rows_from else {
             return div().child(text.to_string()).into_any_element();
@@ -578,7 +537,6 @@ impl Workspace {
             .flex_wrap()
             .items_center()
             .gap(ui_px(6.))
-            // A long name is cut short inside the row.
             .child(
                 div()
                     .id(("activity-verb", ix))
@@ -747,9 +705,6 @@ impl Workspace {
             .children(output)
     }
 
-    /// A unified diff: its first [`PATCH_LINES`], added lines green and
-    /// removed ones red, and "Show all" for the rest, which scrolls past
-    /// [`PATCH_MAX_HEIGHT`].
     fn render_patch(
         &self,
         ix: usize,
@@ -829,9 +784,7 @@ impl Workspace {
     }
 }
 
-/// The safety check's reason under a blocked call.
-/// The skill a run was asked to run, or the model it used for its
-/// message: the rows before what it did.
+/// The rows before what the run did: the skill it was asked to run, or the model it used.
 fn render_request_row(ix: usize, row: &ActivityRow) -> AnyElement {
     let base = div()
         .id(("activity-row", ix))
@@ -949,7 +902,6 @@ fn tool_icon(tool: &ToolRow) -> (IconName, &'static str) {
     (icon, token)
 }
 
-/// What a row says, for tests and screen readers.
 pub fn row_label(row: &ActivityRow) -> String {
     match row {
         ActivityRow::Skill { name, size, .. } => match size {
@@ -1006,7 +958,6 @@ fn blocked_label(head: &str, reason: &str) -> String {
     }
 }
 
-/// `head rest`, or just `head` when there is no rest.
 fn join_words(head: &str, rest: &str) -> String {
     if rest.trim().is_empty() {
         head.to_string()
@@ -1015,7 +966,6 @@ fn join_words(head: &str, rest: &str) -> String {
     }
 }
 
-/// Mono text on a chip, for paths and commands.
 fn code(text: String) -> Div {
     div()
         .min_w_0()
@@ -1202,7 +1152,6 @@ mod tests {
             }
         );
 
-        // The result fills in the run row in place.
         let mut events = events;
         events.push(at(run, 10, result("t3", true, "test failed")));
         let rows = activity_rows(&events, run);
@@ -1344,7 +1293,6 @@ mod tests {
                 ("-a", Some("danger-subtle")),
                 ("+b", Some("success-subtle")),
                 ("++c", Some("success-subtle")),
-                // Control and bidi characters never reach the screen.
                 (" same  endx", None),
             ]
         );
@@ -1388,14 +1336,12 @@ mod tests {
             "Run rm -rf build · Blocked · Reason: Destructive or unwanted actions"
         );
 
-        // The refused result alone says as much.
         let rows = activity_rows(&[events[0].clone(), events[2].clone()], run);
         let ActivityRow::Tool(bash) = &rows[0] else {
             panic!("a run row")
         };
         assert_eq!(bash.state, StepState::Blocked);
 
-        // Output that only quotes the refusal is a plain failure.
         let quoted = format!("notes: {refusal}");
         let rows = activity_rows(
             &[events[0].clone(), at(run, 2, result("t1", true, &quoted))],
@@ -1406,7 +1352,6 @@ mod tests {
         };
         assert_eq!(bash.state, StepState::Failed);
 
-        // A denial without its call gets a row of its own.
         let rows = activity_rows(&[events[1].clone()], run);
         assert_eq!(
             super::row_label(&rows[0]),

@@ -1,7 +1,3 @@
-//! The new and edit job form, with a real crewd on a temp home. No
-//! agent CLI is there, so a test run fails, but its job and thread are
-//! made.
-
 use chrono::{FixedOffset, NaiveTime, TimeZone as _, Weekday};
 use crew_core::ids::{AgentId, ChannelId, JobId};
 use crew_core::schedule::{Repeat, WeekdaySet};
@@ -68,7 +64,6 @@ fn open_form(
     assert!(has(cx, window, "job-form"), "the job form");
 }
 
-/// The job as the open form has it.
 fn drafted(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Result<NewJob, String> {
     ws.read_with(cx, |ws, cx| {
         ws.job_form().expect("the job form is open").new_job(cx)
@@ -97,7 +92,6 @@ fn busy(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
     ws.read_with(cx, |ws, _| ws.dialog.as_ref().is_some_and(|d| d.busy))
 }
 
-/// Clicks the field `id` and types `text` into it.
 fn fill(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
     click(cx, window, id);
     press(cx, window, "cmd-a backspace");
@@ -106,7 +100,6 @@ fn fill(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text
     }
 }
 
-/// Opens the menu of the button `id` and picks its item `ix`.
 fn pick(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, ix: usize) {
     click(cx, window, id);
     assert!(has(cx, window, "popup-menu"), "the {id} menu");

@@ -1,11 +1,7 @@
-//! Short, filesystem and branch safe names.
-
-/// Longest slug, suffix included.
 pub const MAX_LEN: usize = 48;
 
-/// Turns `title` into a slug of `[a-z0-9-]`, at most 48 chars. Runs of
-/// other characters become one `-`. If `taken` says the slug is in use,
-/// `-2`, `-3`, ... is appended. An empty result becomes `untitled`.
+/// At most 48 chars of `[a-z0-9-]`; runs of other characters become one `-`.
+/// If `taken` says the slug is in use, `-2`, `-3`, ... is appended. An empty result becomes `untitled`.
 pub fn slugify(title: &str, taken: &dyn Fn(&str) -> bool) -> String {
     let mut base = String::new();
     for c in title.chars() {
@@ -32,12 +28,10 @@ pub fn slugify(title: &str, taken: &dyn Fn(&str) -> bool) -> String {
         .expect("some suffix is free")
 }
 
-/// First `max` bytes of an ASCII slug, without a trailing `-`.
 fn cut(s: &str, max: usize) -> String {
     s[..s.len().min(max)].trim_end_matches('-').to_string()
 }
 
-/// Said when a channel name has anything but `[a-z0-9-]`.
 pub const BAD_CHANNEL_NAME: &str = "Use lowercase letters, numbers and dashes.";
 
 /// A channel name as typed, without spaces around it or a leading `#`.

@@ -1,6 +1,3 @@
-//! The first launch: no projects yet. Add one, check the agent CLIs and
-//! make a starter agent, then land in `#general`.
-
 use std::path::PathBuf;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
@@ -23,7 +20,6 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 pub const STARTER_NAME: &str = "Forge";
 
-/// The starter agent: Claude Code, Sonnet, edits files.
 pub fn starter_spec() -> AgentSpec {
     AgentSpec {
         name: STARTER_NAME.into(),
@@ -34,8 +30,7 @@ pub fn starter_spec() -> AgentSpec {
     }
 }
 
-/// The starter for the CLIs crewd found: Claude Code unless it isn't
-/// installed and Codex is, then Codex on its default model.
+/// Claude Code unless it isn't installed and Codex is.
 pub fn starter_for(runtimes: &[RuntimeInfo]) -> AgentSpec {
     match only_codex(runtimes) {
         Some(true) => AgentSpec {
@@ -49,9 +44,8 @@ pub fn starter_for(runtimes: &[RuntimeInfo]) -> AgentSpec {
 
 pub const CODEX_LOGIN_FIRST: &str = "Run `codex login` in a terminal, then come back.";
 
-/// With Claude Code known to be missing and Codex installed, whether
-/// Codex can run the starter (it isn't known to be signed out). `None`
-/// otherwise.
+/// `None` unless Claude Code is known missing and Codex installed; then whether Codex can run
+/// the starter (it isn't known to be signed out).
 fn only_codex(runtimes: &[RuntimeInfo]) -> Option<bool> {
     let find = |runtime: Runtime| runtimes.iter().find(|r| r.runtime == runtime);
     match (find(Runtime::ClaudeCode), find(Runtime::Codex)) {
@@ -62,12 +56,10 @@ fn only_codex(runtimes: &[RuntimeInfo]) -> Option<bool> {
     }
 }
 
-/// What to do first when the only CLI is a signed-out Codex.
 pub fn starter_note(runtimes: &[RuntimeInfo]) -> Option<&'static str> {
     (only_codex(runtimes) == Some(false)).then_some(CODEX_LOGIN_FIRST)
 }
 
-/// Step 3's line about the starter.
 fn starter_about(spec: &AgentSpec, runtimes: &[RuntimeInfo]) -> String {
     let model = match spec.runtime {
         Runtime::ClaudeCode => "Sonnet".to_string(),
@@ -80,32 +72,25 @@ fn starter_about(spec: &AgentSpec, runtimes: &[RuntimeInfo]) -> String {
     format!("{STARTER_NAME}: {runtime} · {model} · edits files. You can change it in Settings.")
 }
 
-/// Where the first launch is.
 #[derive(Default)]
 pub struct FirstLaunch {
-    /// The project you added, its `#general` and its folder. Set once:
-    /// step 1 is then done.
+    /// Set once: step 1 is then done.
     pub project: Option<ProjectId>,
     pub channel: Option<ChannelId>,
     pub added: Option<AddedFolder>,
     pub error: Option<String>,
-    /// Waiting on crewd.
     pub busy: bool,
 }
 
-/// The folder added in step 1, as step 1 shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AddedFolder {
     pub name: String,
     pub root: PathBuf,
-    /// The checked out branch, for a git repo.
     pub branch: Option<String>,
 }
 
 impl Workspace {
-    /// The Add project dialog added `project`, or opened one that has the
-    /// folder, while the first launch shows: step 1 is done. If step 1
-    /// was done already, the first launch ends and `project` opens.
+    /// If step 1 was done already, the first launch ends and `project` opens.
     pub(super) fn first_launch_added(
         &mut self,
         project: ProjectId,
@@ -133,9 +118,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Makes Forge unless an agent has that name, then opens a new thread
-    /// in the project's `#general` (made with the project, or made now if
-    /// it has no channel).
     fn create_starter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, made_channel)) = self
             .first_launch
@@ -204,7 +186,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// "Set up in Settings instead": Settings › Projects.
     fn skip_first_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.first_launch = None;
         self.open_settings(Page::Projects, window, cx);
@@ -214,8 +195,7 @@ impl Workspace {
         let Some(first) = &self.first_launch else {
             return div().into_any_element();
         };
-        // Done once the project is added, whether or not crewd's notice of
-        // it arrived yet.
+        // Done once the project is added, even if crewd's notice of it hasn't arrived.
         let added = first.added.as_ref().filter(|_| first.project.is_some());
         let step1 = match added {
             Some(added) => {
@@ -503,7 +483,6 @@ mod tests {
         ];
         assert_eq!(starter_for(&neither), starter_spec());
         assert_eq!(starter_note(&neither), None);
-        // A signed-out Codex can't run the starter: say how to sign in.
         let mut signed_out = codex_only.clone();
         signed_out[1].signed_in = Some(false);
         assert_eq!(starter_for(&signed_out), starter_spec());

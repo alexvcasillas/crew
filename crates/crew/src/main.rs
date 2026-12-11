@@ -1,5 +1,3 @@
-//! The `crew` command line client for crewd.
-
 mod client;
 
 use std::collections::{HashMap, HashSet};
@@ -219,12 +217,10 @@ struct StopArgs {
     all: bool,
 }
 
-/// Parses a full id, which is a plain uuid string on the wire.
 fn parse_full<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
-/// Picks the one candidate that starts with `prefix`.
 fn pick<T: Copy + ToString>(prefix: &str, ids: Vec<T>, what: &str, hint: &str) -> Result<T> {
     let valid = prefix.len() >= 4 && prefix.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     if !valid {
@@ -246,7 +242,6 @@ fn pick<T: Copy + ToString>(prefix: &str, ids: Vec<T>, what: &str, hint: &str) -
     }
 }
 
-/// Resolves a full run id or a unique prefix of an active run.
 async fn resolve_run(c: &mut Client, s: &str) -> Result<RunId> {
     if let Some(id) = parse_full(s) {
         return Ok(id);
@@ -256,7 +251,6 @@ async fn resolve_run(c: &mut Client, s: &str) -> Result<RunId> {
     pick(s, active.collect(), "run", "Use the full run id.")
 }
 
-/// Every channel of every project.
 async fn all_channels(c: &mut Client) -> Result<Vec<StoredChannel>> {
     let mut channels = Vec::new();
     let projects: Vec<StoredProject> = c.ask(Request::ListProjects).await?;
@@ -271,7 +265,6 @@ async fn all_channels(c: &mut Client) -> Result<Vec<StoredChannel>> {
     Ok(channels)
 }
 
-/// Resolves a full channel id or a unique prefix of any channel.
 async fn resolve_channel(c: &mut Client, s: &str) -> Result<ChannelId> {
     if let Some(id) = parse_full(s) {
         return Ok(id);
@@ -280,7 +273,6 @@ async fn resolve_channel(c: &mut Client, s: &str) -> Result<ChannelId> {
     pick(s, channels, "channel", "Use the full channel id.")
 }
 
-/// Every thread of every project.
 async fn all_threads(c: &mut Client) -> Result<Vec<StoredThread>> {
     let mut threads = Vec::new();
     for channel in all_channels(c).await? {
@@ -294,7 +286,6 @@ async fn all_threads(c: &mut Client) -> Result<Vec<StoredThread>> {
     Ok(threads)
 }
 
-/// Resolves a full thread id or a unique prefix of any thread.
 async fn resolve_thread(c: &mut Client, s: &str) -> Result<ThreadId> {
     if let Some(id) = parse_full(s) {
         return Ok(id);
@@ -303,7 +294,6 @@ async fn resolve_thread(c: &mut Client, s: &str) -> Result<ThreadId> {
     pick(s, threads, "thread", "Use the full thread id.")
 }
 
-/// Resolves a full approval id or a unique prefix of a pending approval.
 async fn resolve_approval(c: &mut Client, s: &str) -> Result<ApprovalId> {
     if let Some(id) = parse_full(s) {
         return Ok(id);
@@ -332,8 +322,6 @@ fn short(id: impl ToString) -> String {
     id.to_string().chars().take(8).collect()
 }
 
-/// Agent names by id. `include_deleted` also names deleted agents, for
-/// their past messages and runs.
 async fn agent_names(c: &mut Client, include_deleted: bool) -> Result<HashMap<AgentId, String>> {
     let agents: Vec<StoredAgent> = c.ask(Request::ListAgents { include_deleted }).await?;
     Ok(agents.into_iter().map(|a| (a.id, a.spec.name)).collect())
@@ -439,10 +427,8 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
-/// How much of a raw line `watch` prints.
 const RAW_CHARS: usize = 120;
 
-/// The line to print for an event, without the agent prefix.
 fn event_line(event: &Event) -> Option<String> {
     let with_target = |verb: &str, target: &Option<String>| match target {
         Some(t) => format!("{verb} {t}"),
@@ -493,7 +479,6 @@ fn status_line(status: &RunStatus) -> Option<String> {
     }
 }
 
-/// Keeps agent names and failure reasons while watching.
 struct Names {
     agents: HashMap<AgentId, String>,
     runs: HashMap<RunId, AgentId>,
@@ -535,9 +520,8 @@ impl Names {
 /// Fallback so `--until-idle` can't hang if a follow-up message never comes.
 const IDLE_FALLBACK: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Tracks which runs owe the thread a chat message, so `--until-idle` can
-/// wait for them instead of guessing. A run that ends `Done` owes an agent
-/// message, any other run a system message.
+/// Tracks which runs owe the thread a chat message, so `--until-idle` can wait for them. A run that
+/// ends `Done` owes an agent message, any other run a system message.
 #[derive(Default)]
 struct Followups {
     /// Runs that ended, and whether the message is from the agent.
@@ -554,7 +538,6 @@ impl Followups {
     }
 }
 
-/// What an approval asks, as crewd words it in the thread.
 async fn approval_text(
     names: &mut Names,
     ctl: &mut Client,
@@ -588,9 +571,8 @@ async fn approval_text(
     })
 }
 
-/// True when the thread has nothing running and nothing waiting on you.
-/// Asked of crewd, which answers once the run's end is fully recorded, so
-/// a handoff ask made as the run ended is already there.
+/// Asked of crewd, which answers once the run's end is fully recorded, so a handoff ask made as the
+/// run ended is already there.
 async fn settled(ctl: &mut Client, thread: ThreadId) -> Result<bool> {
     let waiting: Vec<StoredApproval> = ctl
         .ask(Request::ListApprovals {
@@ -756,7 +738,6 @@ async fn watch(
     }
 }
 
-/// Starts or cancels the idle countdown after something changed.
 async fn update_idle(
     ctl: &mut Client,
     thread: ThreadId,
@@ -770,13 +751,11 @@ async fn update_idle(
     Ok(())
 }
 
-/// True when the run got as far as starting `claude`.
 async fn started(ctl: &mut Client, run: RunId) -> Result<bool> {
     let runs: Vec<StoredRun> = ctl.ask(Request::ListRuns { status: None }).await?;
     Ok(runs.iter().any(|r| r.id == run && !r.session_id.is_empty()))
 }
 
-/// True when the thread has no queued or working run.
 async fn idle(ctl: &mut Client, thread: ThreadId) -> Result<bool> {
     let runs: Vec<StoredRun> = ctl.ask(Request::ListRuns { status: None }).await?;
     Ok(!runs
@@ -949,11 +928,8 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// How long `agent add` waits for Codex to list its models after crewd's
-/// quick answer.
 const CODEX_MODELS_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
-/// The model a new Codex agent starts on, from the models crewd lists.
 async fn default_codex_model(c: &mut Client) -> Result<crew_proto::ModelInfo> {
     // A slow check is answered with what is on PATH, and the rest comes
     // only to `SubscribeAll` connections.

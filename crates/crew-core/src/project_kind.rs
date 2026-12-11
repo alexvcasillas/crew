@@ -1,36 +1,29 @@
-//! What a project folder holds and how agents work in it.
-
 use std::collections::VecDeque;
 use std::path::{Component, Path};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-/// How deep under a folder git repos are looked for.
 pub const MAX_DEPTH: usize = 3;
 /// Most folders read while looking for repos, so a huge tree stays fast.
 pub const MAX_DIRS: usize = 5_000;
-/// Folders never looked into for repos.
 const SKIPPED: [&str; 2] = ["node_modules", "target"];
 
-/// Said when a folder without git asks for a copy per thread.
 pub const NEEDS_REPO: &str = "Needs at least one git repo in the folder.";
 
-/// What a project folder is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProjectKind {
-    /// The folder is in a git checkout.
     #[default]
     Repo,
-    /// The folder holds git repos, at these paths relative to it.
-    MultiRepo { repos: Vec<String> },
-    /// No git at all.
+    /// Paths relative to the folder.
+    MultiRepo {
+        repos: Vec<String>,
+    },
     Plain,
 }
 
 impl ProjectKind {
-    /// The repos agents' changes live in, relative to the project folder.
     /// A `Repo` is the folder itself, written as an empty path.
     pub fn repos(&self) -> Vec<String> {
         match self {
@@ -40,7 +33,6 @@ impl ProjectKind {
         }
     }
 
-    /// The work mode a new project of this kind starts with.
     pub fn default_mode(&self) -> WorkMode {
         match self {
             ProjectKind::Plain => WorkMode::InPlace,
@@ -48,7 +40,6 @@ impl ProjectKind {
         }
     }
 
-    /// Whether agents can work in `mode` here. A copy per thread needs git.
     pub fn allows(&self, mode: WorkMode) -> Result<(), String> {
         match (self, mode) {
             (ProjectKind::Plain, WorkMode::OwnCopy) => Err(NEEDS_REPO.into()),
@@ -57,22 +48,17 @@ impl ProjectKind {
     }
 }
 
-/// Where agents write.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkMode {
-    /// Each thread gets its own worktree, or a folder of worktrees.
     #[default]
     OwnCopy,
-    /// Agents edit the project folder itself, one writer at a time.
     InPlace,
 }
 
-/// Works out what `path` is. A folder with `.git` is a `Repo`. Otherwise
-/// repos are looked for at most [`MAX_DEPTH`] levels down, never inside
-/// another repo (so submodules and nested repos count with their parent),
-/// hidden folders, `node_modules` or `target`. If none is found but the
-/// folder sits inside a checkout, it is a `Repo` too.
+/// A folder with `.git` is a `Repo`. Otherwise repos are looked for at most [`MAX_DEPTH`] levels down,
+/// never inside another repo (submodules and nested repos count with their parent), hidden folders,
+/// `node_modules` or `target`. If none is found but the folder sits inside a checkout, it is a `Repo` too.
 pub fn detect_kind(path: &Path) -> ProjectKind {
     if !path.is_dir() {
         return ProjectKind::Plain;
@@ -91,8 +77,6 @@ pub fn detect_kind(path: &Path) -> ProjectKind {
     }
 }
 
-/// Repos under `path`, relative to it and sorted, found as
-/// [`detect_kind`] says.
 pub fn find_repos(path: &Path) -> Vec<String> {
     let mut repos: Vec<(bool, String, std::path::PathBuf)> = Vec::new();
     let real_root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -170,9 +154,7 @@ fn inside_checkout(path: &Path) -> bool {
         .is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"true"))
 }
 
-/// The repo of `repos` that holds `path` (relative to the project folder),
-/// and the path inside it. The longest match wins; an empty repo is the
-/// folder itself and holds everything.
+/// The longest match wins; an empty repo is the folder itself and holds everything.
 pub fn repo_of<'a>(repos: &'a [String], path: &'a str) -> Option<(&'a str, &'a str)> {
     repos
         .iter()
@@ -186,9 +168,7 @@ pub fn repo_of<'a>(repos: &'a [String], path: &'a str) -> Option<(&'a str, &'a s
         .max_by_key(|(repo, _)| repo.len())
 }
 
-/// `path` relative to `root` if it lies inside it, with `.` parts dropped.
-/// A relative `path` is taken as relative to `root` already. Paths that
-/// leave `root` give `None`.
+/// A relative `path` is taken as relative to `root` already. Paths that leave `root` give `None`.
 pub fn relative_to(root: &Path, path: &str) -> Option<String> {
     let p = Path::new(path);
     let rel = if p.is_absolute() {
@@ -214,8 +194,7 @@ pub fn relative_to(root: &Path, path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Whether a setup file looks like it holds secrets, so it starts left
-/// out: keys, certificates, and env files for production.
+/// Keys, certificates and production env files start left out.
 pub fn looks_secret(path: &str) -> bool {
     let name = path
         .trim_end_matches('/')
@@ -229,8 +208,7 @@ pub fn looks_secret(path: &str) -> bool {
         || is_live_keys(path)
 }
 
-/// Whether the file's name says it is for production, where the board
-/// says "live keys, left out".
+/// For production, where the board says "live keys, left out".
 pub fn is_live_keys(path: &str) -> bool {
     let name = path
         .trim_end_matches('/')

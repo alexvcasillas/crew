@@ -1,13 +1,10 @@
-//! Schedule math for repeating jobs: next slot, missed slots and display text.
-
 use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Weekday};
 use serde::{Deserialize, Serialize};
 
 const MISSED_CAP: u32 = 10_000;
-/// How many days ahead we search before giving up on an unsatisfiable repeat.
 const SEARCH_DAYS: i64 = 14;
 
-/// A set of weekdays stored as a bitmask (bit 0 = Monday).
+/// Bitmask: bit 0 = Monday.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeekdaySet(u8);
 
@@ -71,7 +68,6 @@ fn in_window(window: Option<(NaiveTime, NaiveTime)>, t: NaiveTime) -> bool {
     }
 }
 
-/// The first slot strictly after `after`.
 pub fn next_after<Tz: TimeZone>(repeat: &Repeat, after: DateTime<Tz>) -> DateTime<Tz> {
     let tz = after.timezone();
     let first = after.date_naive();
@@ -172,7 +168,6 @@ fn plural_day(day: Weekday) -> &'static str {
     }
 }
 
-/// The two lines the page shows for a repeat.
 pub fn describe(repeat: &Repeat) -> (String, String) {
     match *repeat {
         Repeat::Every {
@@ -266,7 +261,6 @@ mod tests {
             next_after(&r, at(2026, 11, 27, 19, 10, 0)),
             at(2026, 11, 30, 9, 0, 0)
         );
-        // The window end is exclusive.
         assert_eq!(
             next_after(&r, at(2026, 11, 27, 18, 30, 0)),
             at(2026, 11, 30, 9, 0, 0)

@@ -8,7 +8,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// Errors from worktree operations.
 #[derive(Debug, thiserror::Error)]
 pub enum WorktreeError {
     #[error("git {} failed: {stderr}", args.join(" "))]
@@ -21,7 +20,6 @@ pub enum WorktreeError {
 
 pub type Result<T> = std::result::Result<T, WorktreeError>;
 
-/// One changed file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
@@ -33,14 +31,12 @@ pub struct FileChange {
     pub removed: u32,
 }
 
-/// Changes in a worktree compared to a commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diff {
     pub files: Vec<FileChange>,
     pub patch: String,
 }
 
-/// Creates `dest` as a worktree on a new `branch` from `main_branch`.
 /// Uncommitted changes in `root` are not carried over. Returns the base sha.
 pub fn create(root: &Path, main_branch: &str, dest: &Path, branch: &str) -> Result<String> {
     if let Some(parent) = dest.parent() {
@@ -61,8 +57,7 @@ pub fn create(root: &Path, main_branch: &str, dest: &Path, branch: &str) -> Resu
     head(dest)
 }
 
-/// Copies files (paths relative to the project) from `root` to `dest`,
-/// creating folders as needed. Returns the paths that did not exist in `root`.
+/// Returns the paths that did not exist in `root`.
 pub fn copy_files(root: &Path, dest: &Path, files: &[String]) -> Result<Vec<String>> {
     if let Some(bad) = files.iter().find(|f| !is_plain_relative(f)) {
         return Err(WorktreeError::BadPath(bad.clone()));
@@ -91,17 +86,14 @@ fn is_plain_relative(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-/// Everything in `dest` that differs from `base`: commits, staged and
-/// unstaged edits, and untracked files that are not ignored. Paths in
-/// `exclude` (relative to `dest`) are left out. The real index is left
-/// untouched.
+/// Commits, staged and unstaged edits, and untracked files that are not ignored. `exclude` is
+/// relative to `dest`. The real index is left untouched.
 pub fn diff(dest: &Path, base: &str, exclude: &[String]) -> Result<Diff> {
     diff_scoped(dest, base, exclude, None, "")
 }
 
-/// Like [`diff`], narrowed to the paths in `only` when set. File paths stay
-/// relative to `dest`; the patch names them under `prefix` (such as
-/// `api/`), so patches of several repos read as one.
+/// File paths stay relative to `dest`; the patch names them under `prefix` (such as `api/`),
+/// so patches of several repos read as one.
 pub fn diff_scoped(
     dest: &Path,
     base: &str,
@@ -188,15 +180,11 @@ fn parse_diff(names: &str, counts: &str, patch: String) -> Diff {
     Diff { files, patch }
 }
 
-/// How much a worktree changed, for a summary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCounts {
-    /// Files that differ from `HEAD`: uncommitted edits and new files.
     pub uncommitted: u32,
-    /// Whether the branch has commits beyond the base.
     pub committed: bool,
-    /// Files that differ from the base, commits and uncommitted edits
-    /// together.
+    /// Commits and uncommitted edits together.
     pub files: u32,
     /// Lines added against the base. Binary files count 0.
     pub added: u32,
@@ -293,9 +281,7 @@ pub fn change_counts(dest: &Path, base: &str, exclude: &[String]) -> Result<Chan
     Ok(counts)
 }
 
-/// Stages everything in `dest` except the paths in `exclude` (relative to
-/// `dest`) and commits it. Uses the repo's git identity, or
-/// `Crew <crew@localhost>` for any part that is not set. Returns the sha.
+/// Uses the repo's git identity, or `Crew <crew@localhost>` for any part that is not set.
 pub fn commit(dest: &Path, message: &str, exclude: &[String]) -> Result<String> {
     git(dest, ["add", "-A"])?;
     let present: Vec<String> = exclude
@@ -319,9 +305,7 @@ pub fn commit(dest: &Path, message: &str, exclude: &[String]) -> Result<String> 
     head(dest)
 }
 
-/// Commits only `paths` (relative to `dest`) on the current branch,
-/// leaving anything else you staged or changed as it was. New files among
-/// them are added. Returns the sha.
+/// Leaves anything else you staged or changed as it was. New files among them are added.
 pub fn commit_only(dest: &Path, message: &str, paths: &[String]) -> Result<String> {
     if paths.is_empty() {
         return Err(WorktreeError::BadPath(String::new()));
@@ -376,18 +360,14 @@ pub fn commit_only(dest: &Path, message: &str, paths: &[String]) -> Result<Strin
     head(dest)
 }
 
-/// What [`restore_tracked`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Restored {
-    /// Put back as they are in `HEAD`.
     pub restored: Vec<String>,
     /// Left alone: not in `HEAD`, so git can't put them back.
     pub kept: Vec<String>,
 }
 
-/// Puts each of `paths` (relative to `dest`) back as it is in `HEAD`, in
-/// the index and on disk. Only files `HEAD` has are touched; new files
-/// are listed as kept and never deleted.
+/// Only files `HEAD` has are touched; new files are listed as kept and never deleted.
 pub fn restore_tracked(dest: &Path, paths: &[String]) -> Result<Restored> {
     if let Some(bad) = paths.iter().find(|f| !is_plain_relative(f)) {
         return Err(WorktreeError::BadPath(bad.clone()));
@@ -420,9 +400,8 @@ pub fn restore_tracked(dest: &Path, paths: &[String]) -> Result<Restored> {
     Ok(out)
 }
 
-/// The blob id of each of `paths` (relative to `dir`) as it is on disk,
-/// `None` for one that is missing. With `write`, the blobs are saved in
-/// the repo, so their content can be put back later.
+/// `None` for a missing file. With `write`, the blobs are saved in the repo, so their content
+/// can be put back later.
 pub fn hash_files(dir: &Path, paths: &[String], write: bool) -> Result<Vec<Option<String>>> {
     let present: Vec<&String> = paths.iter().filter(|p| dir.join(p).is_file()).collect();
     let mut ids = Vec::new();
@@ -465,13 +444,10 @@ pub fn hash_files(dir: &Path, paths: &[String], write: bool) -> Result<Vec<Optio
         .collect())
 }
 
-/// The blob id of `path` (relative to `dir`) in `HEAD`, if it is there.
 pub fn head_blob(dir: &Path, path: &str) -> Option<String> {
     blob_at(dir, "HEAD", path)
 }
 
-/// The blob id of `path` (relative to `dir`) in commit `rev`, if it is
-/// there.
 pub fn blob_at(dir: &Path, rev: &str, path: &str) -> Option<String> {
     let spec = format!("{rev}:./{path}");
     git(dir, ["rev-parse", "-q", "--verify", spec.as_str()])
@@ -480,8 +456,7 @@ pub fn blob_at(dir: &Path, rev: &str, path: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Puts `path` (relative to `dir`) back as `HEAD` has it on disk, and
-/// unstages it.
+/// Also unstages it.
 pub fn restore_from_head(dir: &Path, path: &str) -> Result<()> {
     if !is_plain_relative(path) {
         return Err(WorktreeError::BadPath(path.to_string()));
@@ -501,8 +476,7 @@ pub fn restore_from_head(dir: &Path, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Files in the checkout at `dir` that differ from `HEAD`, relative to
-/// `dir`, new files one by one.
+/// New files are listed one by one.
 pub fn changed_files(dir: &Path) -> Result<Vec<String>> {
     let prefix = show_prefix(dir)?;
     Ok(changed_paths(dir)?
@@ -511,7 +485,6 @@ pub fn changed_files(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Whether git ignores `path` (relative to `dir`).
 pub fn is_ignored(dir: &Path, path: &str) -> bool {
     command(dir)
         .args(["check-ignore", "-q", "--", path])
@@ -519,8 +492,6 @@ pub fn is_ignored(dir: &Path, path: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Files in the checkout at `dir` that git doesn't track and doesn't
-/// ignore, relative to `dir`.
 pub fn untracked_files(dir: &Path) -> Result<Vec<String>> {
     let prefix = show_prefix(dir)?;
     let status = git(
@@ -542,7 +513,7 @@ pub fn untracked_files(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The checked out branch, or `None` if detached or not a checkout.
+/// `None` if detached or not a checkout.
 pub fn current_branch(dir: &Path) -> Option<String> {
     git(dir, ["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()
@@ -550,13 +521,11 @@ pub fn current_branch(dir: &Path) -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
-/// The sha `HEAD` points at.
 pub fn head_sha(dir: &Path) -> Result<String> {
     head(dir)
 }
 
-/// Files and folders right inside `dir` that git ignores, folders with a
-/// trailing `/`. Nothing deeper is read.
+/// Folders have a trailing `/`. Nothing deeper is read.
 pub fn ignored_top_level(dir: &Path) -> Result<Vec<String>> {
     let out = git(
         dir,
@@ -599,8 +568,7 @@ pub fn ignored_top_level(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Removes the worktree at `dest`, discarding its changes, and optionally
-/// deletes `branch`. A `dest` that is already gone is pruned instead.
+/// A `dest` that is already gone is pruned instead.
 pub fn remove(root: &Path, dest: &Path, branch: &str, delete_branch: bool) -> Result<()> {
     if dest.exists() {
         git(
@@ -621,14 +589,12 @@ pub fn remove(root: &Path, dest: &Path, branch: &str, delete_branch: bool) -> Re
     Ok(())
 }
 
-/// Whether `branch` has commits that `base` doesn't.
 pub fn has_commits_beyond(root: &Path, branch: &str, base: &str) -> Result<bool> {
     let range = format!("{base}..refs/heads/{branch}");
     let count = git(root, ["rev-list", "--count", range.as_str()])?;
     Ok(count.trim() != "0")
 }
 
-/// Whether the repo at `root` has a local branch named `branch`.
 pub fn branch_exists(root: &Path, branch: &str) -> Result<bool> {
     let refname = format!("refs/heads/{branch}");
     let args = ["show-ref", "--verify", "--quiet", refname.as_str()];
@@ -640,20 +606,14 @@ pub fn branch_exists(root: &Path, branch: &str) -> Result<bool> {
     }
 }
 
-/// The files git knows in a checkout, for finding them by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileList {
-    /// Tracked files and untracked ones that are not ignored, relative to
-    /// the checkout.
     pub files: Vec<String>,
-    /// Those that differ from `HEAD`: staged, edited, deleted or new.
     pub changed: std::collections::HashSet<String>,
 }
 
-/// Lists the files of the checkout at `dir` with `git ls-files`, so
-/// ignored folders such as `node_modules` are never read. `dir` may be a
-/// folder inside a repo: only its files are listed, relative to it. Fails
-/// if `dir` is not in a git checkout.
+/// Uses `git ls-files`, so ignored folders such as `node_modules` are never read. `dir` may be a
+/// folder inside a repo: only its files are listed, relative to it.
 pub fn list_files(dir: &Path) -> Result<FileList> {
     let prefix = show_prefix(dir)?;
     let all = git(
@@ -686,8 +646,7 @@ fn show_prefix(dir: &Path) -> Result<String> {
     Ok(git(dir, ["rev-parse", "--show-prefix"])?.trim().to_string())
 }
 
-/// Paths under `dir` that differ from `HEAD`, relative to the repo's top,
-/// new files one by one.
+/// Relative to the repo's top, new files one by one.
 fn changed_paths(dir: &Path) -> Result<Vec<String>> {
     let status = git(
         dir,
@@ -708,7 +667,6 @@ fn changed_paths(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// What a project's own checkout looks like.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RootInfo {
@@ -719,10 +677,8 @@ pub struct RootInfo {
     pub is_repo: bool,
     /// The checked out branch. `None` if detached.
     pub branch: Option<String>,
-    /// Files under the folder with uncommitted changes, each new file
-    /// counted.
+    /// Each new file is counted.
     pub uncommitted: u32,
-    /// Where `origin` points, if there is one.
     pub remote_url: Option<String>,
 }
 
@@ -730,8 +686,7 @@ fn yes() -> bool {
     true
 }
 
-/// Reads the root's branch, uncommitted files and `origin`. Git failures
-/// leave those parts empty.
+/// Git failures leave those parts empty.
 pub fn root_info(root: &Path) -> RootInfo {
     if !root.is_dir() {
         return RootInfo::default();
@@ -761,7 +716,6 @@ fn head(dir: &Path) -> Result<String> {
     Ok(git(dir, ["rev-parse", "HEAD"])?.trim().to_string())
 }
 
-/// A git config value, or `None` when it is not set.
 fn config(dir: &Path, key: &str) -> Result<Option<String>> {
     let out = command(dir).args(["config", "--get", key]).output()?;
     match out.status.code() {
@@ -1094,7 +1048,6 @@ where
     }
 }
 
-/// A throwaway copy of a worktree's index, removed on drop.
 struct TempIndex {
     dir: PathBuf,
     path: PathBuf,

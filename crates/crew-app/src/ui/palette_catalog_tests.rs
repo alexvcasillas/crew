@@ -1,7 +1,3 @@
-//! The palette's catalog of commands and settings: every field a settings
-//! page draws has an entry, the commands are the shortcuts list, and a
-//! setting's current value reads from the page's state.
-
 use std::collections::BTreeSet;
 
 use crew_core::agent::{AgentSpec, PermissionMode};
@@ -19,7 +15,6 @@ use super::thread_tests::{agent, world};
 use crate::app::bindings;
 use crate::test_support::{Daemon, fake_claude, short_home};
 
-/// The ids of the `field-` rows on screen.
 fn field_ids(cx: &mut TestAppContext, window: AnyWindowHandle) -> BTreeSet<String> {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -174,13 +169,11 @@ fn current_value_reads_the_page_state(cx: &mut TestAppContext) {
         Some("Read only")
     );
 
-    // Free text has no value to show.
     assert_eq!(
         value(cx, "field-project-setup", Some(Item::Project(w.project))),
         None
     );
     assert_eq!(value(cx, "field-agent-instructions", anvil), None);
-    // A scoped field without its item has nothing to read.
     assert_eq!(value(cx, "field-agent-permission", None), None);
 
     assert_eq!(

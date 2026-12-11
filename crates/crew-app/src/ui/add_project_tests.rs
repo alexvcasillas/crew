@@ -1,6 +1,3 @@
-//! End to end: the Add project dialog, with a real crewd on a temp home,
-//! temp folders and a folder picker that answers a fixed path.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -36,7 +33,6 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
-/// A git repository at `dir` on branch `main`.
 fn git_repo(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -68,7 +64,6 @@ fn wait_closed(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Wor
     });
 }
 
-/// Opens Add project from the sidebar's +.
 fn open_dialog(cx: &mut TestAppContext, window: AnyWindowHandle) {
     click(cx, window, "sidebar-projects-add");
     wait_until(cx, "the dialog", |cx| dialog_open(cx, window));
@@ -88,7 +83,6 @@ fn project_at(
     })
 }
 
-/// Waits for the project at `root` and for #general to be open in it.
 fn wait_in_general(cx: &mut TestAppContext, ws: &Entity<Workspace>, root: &Path) -> StoredProject {
     wait_until(cx, "#general of the new project", |cx| {
         ws.read_with(cx, |ws, _| {
@@ -106,7 +100,7 @@ fn wait_in_general(cx: &mut TestAppContext, ws: &Entity<Workspace>, root: &Path)
     project_at(cx, ws, root).unwrap()
 }
 
-/// The app with one project, so the first launch is skipped.
+/// One project, so the first launch is skipped.
 fn app_with_a_project(
     cx: &mut TestAppContext,
     home: &Path,
@@ -118,7 +112,6 @@ fn app_with_a_project(
     wait_until(cx, "the project", |cx| {
         ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
     });
-    // The root as the project has it.
     (window, ws, demo)
 }
 
@@ -152,7 +145,6 @@ fn picking_a_repo_fills_the_dialog_and_add_opens_general(cx: &mut TestAppContext
         !shows_within(cx, window, "add-project", "Recent folders"),
         "nothing picked yet"
     );
-    // Add project stays off until a folder is picked.
     click(cx, window, "dialog-confirm");
     assert!(dialog_open(cx, window));
 
@@ -197,14 +189,12 @@ fn picking_a_repo_fills_the_dialog_and_add_opens_general(cx: &mut TestAppContext
     ));
     assert!(shows(cx, window, "Crew creates #general for you."));
 
-    // Leave local/ out, add a file by hand, and give a setup command.
     click(cx, window, ("add-project-file", 2usize));
     assert!(shows(cx, window, "local/ 1 file"));
     std::fs::write(api.join("seed.sql"), "select 1;\n").unwrap();
     picks_file(cx, &ws, &api.join("seed.sql"));
     click(cx, window, "add-project-add-file");
     wait_to_show(cx, window, "seed.sql 10 B (checked)");
-    // A file outside the folder is refused.
     let outside = tmp.path().join("outside.txt");
     std::fs::write(&outside, "x").unwrap();
     picks_file(cx, &ws, &outside);
@@ -227,7 +217,6 @@ fn picking_a_repo_fills_the_dialog_and_add_opens_general(cx: &mut TestAppContext
     assert_eq!(project.copy_files, [".env", "seed.sql"]);
     assert_eq!(project.setup_command.as_deref(), Some("pnpm install"));
 
-    // It is a recent folder now, kept in the prefs file.
     wait_until(cx, "the recent folder on disk", |_| {
         Recents::load(home.path())
             .folders
@@ -259,7 +248,6 @@ fn a_plain_folder_works_in_place_only(cx: &mut TestAppContext) {
     ));
     assert!(shows(cx, window, "Own copy per thread (disabled)"));
     assert!(shows(cx, window, NEEDS_REPO));
-    // In the folder comes first.
     let in_place = bounds_of(cx, window, "add-project-mode-in-place").unwrap();
     let own_copy = bounds_of(cx, window, "add-project-mode-own-copy").unwrap();
     assert!(in_place.origin.y < own_copy.origin.y);
@@ -323,7 +311,6 @@ fn a_folder_of_repos_lists_them_and_can_work_in_place(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "add-project-warning"));
     assert!(has(cx, window, "add-project-setup"));
 
-    // In place: the warning shows and the worktree fields go.
     click(cx, window, "add-project-mode-in-place");
     assert!(shows(cx, window, "In the folder itself (selected)"));
     assert!(has(cx, window, "add-project-warning"));
@@ -347,7 +334,6 @@ fn a_folder_already_added_offers_to_open_it(cx: &mut TestAppContext) {
     let other = git_repo(&tmp.path().join("other"));
     let (window, ws, demo) = app_with_a_project(cx, home.path(), tmp.path());
 
-    // From Settings › Projects, which keeps no add form of its own.
     press(cx, window, "cmd-,");
     click(cx, window, "settings-nav-projects");
     click(cx, window, "settings-add-project");
@@ -360,7 +346,6 @@ fn a_folder_already_added_offers_to_open_it(cx: &mut TestAppContext) {
     click(cx, window, "dialog-confirm");
     assert!(dialog_open(cx, window), "Add project is off");
 
-    // Change to another folder, then back through Recent folders.
     picks(cx, &ws, &other);
     click(cx, window, "add-project-change");
     wait_to_show(cx, window, "Git repo on main");
@@ -379,7 +364,6 @@ fn a_folder_already_added_offers_to_open_it(cx: &mut TestAppContext) {
 
     click(cx, window, "add-project-open");
     wait_closed(cx, window, &ws);
-    // The project it already is opens on its overview.
     wait_until(cx, "the overview", |cx| {
         ws.read_with(cx, |ws, _| {
             ws.settings.is_none()
@@ -391,7 +375,6 @@ fn a_folder_already_added_offers_to_open_it(cx: &mut TestAppContext) {
     });
 }
 
-/// Drags `path` in from outside the window and drops it at `position`.
 fn drop_path(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -401,8 +384,7 @@ fn drop_path(
     let path = path.to_path_buf();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        // The pointer comes in from outside: the dialog may have been
-        // reached by keys.
+        // Comes in from outside: the dialog may have been reached by keys.
         window.dispatch_event(
             MouseMoveEvent {
                 position,
@@ -439,13 +421,11 @@ fn dropping_a_folder_on_the_dialog_picks_it(cx: &mut TestAppContext) {
     std::fs::write(&notes, "# Notes\n").unwrap();
     let (window, ws, _) = app_with_a_project(cx, home.path(), tmp.path());
 
-    // From the palette's Add project…, the last row.
     press(cx, window, "cmd-k");
     wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
     press(cx, window, "up enter");
     wait_until(cx, "the dialog", |cx| dialog_open(cx, window));
 
-    // A file is not a folder: the error shows and Add stays off.
     let zone = bounds_of(cx, window, "add-project-drop").unwrap();
     drop_path(cx, window, &notes, zone.center());
     wait_to_show(cx, window, NOT_A_FOLDER);
@@ -453,7 +433,6 @@ fn dropping_a_folder_on_the_dialog_picks_it(cx: &mut TestAppContext) {
     assert!(dialog_open(cx, window), "Add project is off");
     assert!(!ws.read_with(cx, |ws, _| ws.add_project_ready()));
 
-    // The whole dialog takes a drop, the footer beside Cancel too.
     let cancel = bounds_of(cx, window, "dialog-cancel").unwrap();
     let footer = point(cancel.origin.x - px(60.), cancel.center().y);
     drop_path(cx, window, &shop, footer);
@@ -497,7 +476,6 @@ fn a_folder_inside_a_repo_adds_the_whole_repo(cx: &mut TestAppContext) {
     let project = wait_in_general(cx, &ws, &api);
     assert_eq!(project.kind, ProjectKind::Repo);
 
-    // Another folder inside it is the same repo, added already.
     open_dialog(cx, window);
     picks(cx, &ws, &api.join("src"));
     click(cx, window, "add-project-choose");
@@ -520,7 +498,6 @@ fn a_late_answer_for_an_earlier_folder_is_dropped(cx: &mut TestAppContext) {
     click(cx, window, "add-project-choose");
     wait_to_show(cx, window, "Git repo on main");
 
-    // A second ask clears what showed: Add is off while crewd reads.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.add_project_inspect(second.clone(), window, cx)
@@ -533,7 +510,6 @@ fn a_late_answer_for_an_earlier_folder_is_dropped(cx: &mut TestAppContext) {
     wait_to_show(cx, window, "Plain folder, no git");
     assert!(!shows(cx, window, "Reading folder…"));
 
-    // An answer for the first ask, landing late, changes nothing.
     let stale = ws.read_with(cx, |ws, _| ws.add_project_seq()) - 1;
     let info = FolderInfo {
         exists: true,
@@ -565,7 +541,6 @@ fn the_first_launch_adds_its_project_through_the_dialog(cx: &mut TestAppContext)
     let (window, ws) = open_tall(cx, home.path());
     wait_to_show(cx, window, "Welcome to Crew");
 
-    // The picker opens with the dialog.
     picks(cx, &ws, &notes);
     click(cx, window, "first-launch-pick");
     wait_to_show(cx, window, "Plain folder, no git");

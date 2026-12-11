@@ -1,6 +1,3 @@
-//! Open PR: a title, the branch to merge into and, for a folder of
-//! repos, which repos. crewd commits, pushes and opens it.
-
 use crew_core::ids::ThreadId;
 use crew_proto::Request;
 use gpui_kit::component::checkbox::Checkbox;
@@ -13,12 +10,9 @@ use super::super::workspace::Workspace;
 use super::{DialogKind, field_label, heading, hint};
 use crate::theme::scale::ui_px;
 
-/// What the dialog says crewd does.
 const NOTE: &str = "Crew commits what isn't committed yet under this title, pushes the branch and opens the pull request on GitHub.";
-/// Under a folder's repos.
 const REPOS_NOTE: &str = "A repo with nothing to push is left out.";
 
-/// The request the dialog sends, or what is missing.
 pub(super) fn checked(
     thread: ThreadId,
     title: &str,
@@ -49,7 +43,6 @@ pub(super) fn checked(
 }
 
 impl Workspace {
-    /// Asks what to call `thread`'s pull request and where it merges.
     pub(crate) fn open_pr_dialog(
         &mut self,
         thread: ThreadId,
@@ -69,7 +62,6 @@ impl Workspace {
             .and_then(|c| state.project(c.project))
             .map(|p| p.main_branch.clone())
             .unwrap_or_default();
-        // A folder's repos that have no open pull request yet.
         let repos = match worktree.repos.is_empty() {
             true => Vec::new(),
             false => without_open_pr(worktree, state.thread_prs(thread))

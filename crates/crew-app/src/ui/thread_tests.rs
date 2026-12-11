@@ -1,6 +1,3 @@
-//! End to end: a real crewd on a temp home with a fake claude, the window
-//! connected over the socket, driven by clicks and keys.
-
 use std::path::Path;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
@@ -23,7 +20,6 @@ use crate::connection::ConnectionConfig;
 use crate::model::ThreadStatus;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
-/// What the test sets up through a client of its own, as the CLI would.
 pub(super) struct World {
     pub(super) client: ClientHandle,
     _events: UnboundedReceiver<ClientEvent>,
@@ -68,13 +64,10 @@ pub(super) fn agent(name: &str, role: &str) -> AgentSpec {
     }
 }
 
-/// A project rooted at `root` with `#general`, the named agents and one
-/// thread.
 pub(super) fn world(home: &Path, root: &Path, agents: &[&str]) -> World {
     world_named(home, root, "demo", None, agents)
 }
 
-/// Like [`world`], with the project's name and how agents work there.
 pub(super) fn world_named(
     home: &Path,
     root: &Path,
@@ -140,8 +133,6 @@ pub(super) fn world_named(
     }
 }
 
-/// Opens the window and goes to the world's thread through the sidebar
-/// and the channel's thread list.
 pub(super) fn open_thread(
     cx: &mut TestAppContext,
     home: &Path,
@@ -153,7 +144,6 @@ pub(super) fn open_thread(
     (window, ws)
 }
 
-/// Clicks the channel in the sidebar, then the thread in its list.
 pub(super) fn go_to(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -186,7 +176,6 @@ fn menu_open(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
     ws.read_with(cx, |ws, cx| ws.composer.read(cx).menu_open())
 }
 
-/// The first live run of `thread`, once there is one.
 pub(super) fn live_run(cx: &mut TestAppContext, ws: &Entity<Workspace>, thread: ThreadId) -> RunId {
     let mut run = None;
     wait_until(cx, "a live run", |cx| {
@@ -252,7 +241,6 @@ fn posting_a_mention_runs_the_agent_and_shows_its_reply(cx: &mut TestAppContext)
     wait_until(cx, "the run to end", |cx| {
         ws.read_with(cx, |ws, _| ws.state().live_runs(w.thread).is_empty())
     });
-    // A reply without a mention now goes to Forge, and the hint says so.
     wait_to_show(
         cx,
         window,
@@ -357,7 +345,6 @@ fn agent_replies_render_markdown_here_and_in_the_activity(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn run_card_shows_steps_live_and_stop_stops_it(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
-    // Edits a file, starts the tests, then hangs until stopped.
     let claude = fake_claude(
         tmp.path(),
         &format!(
@@ -491,7 +478,6 @@ fn empty_agents_mention_menu_points_to_settings(cx: &mut TestAppContext) {
     assert!(menu_open(cx, &ws));
     assert!(shows_within(cx, window, "mention-menu", NO_AGENTS));
     assert!(has(cx, window, "mention-settings"), "the Settings link");
-    // Enter with nothing to pick closes the menu without sending.
     press(cx, window, "enter");
     assert!(!menu_open(cx, &ws));
     assert_eq!(composer_text(cx, &ws), "@");
@@ -536,7 +522,6 @@ fn sidebar_shows_working_dot_while_a_run_is_live(cx: &mut TestAppContext) {
 
     let run = live_run(cx, &ws, w.thread);
     let () = w.ask(Request::StopRun { run });
-    // The dot goes; "Forge stopped." is one message you haven't seen.
     wait_until(cx, "the unread count", |cx| {
         label_of(cx, window, unread.clone()).as_deref() == Some("1 unread")
     });
@@ -560,7 +545,6 @@ fn what_you_read_stays_read_after_a_restart(cx: &mut TestAppContext) {
     wait_until(cx, "the unread count", |cx| {
         label_of(cx, window, status.clone()).as_deref() == Some("1 unread")
     });
-    // Read it and its thread, then leave.
     super::test_ui::open_channel(cx, window, w.channel);
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
@@ -576,7 +560,6 @@ fn what_you_read_stays_read_after_a_restart(cx: &mut TestAppContext) {
     let scheduled = ws.read_with(cx, |ws, _| ws.scheduled_counts());
     cx.run_until_parked();
 
-    // Crew opens again: still read.
     let (again, ws) = open(cx, home.path());
     wait_until(cx, "the project", |cx| has(cx, again, card.clone()));
     assert!(!has(cx, again, status));
@@ -810,7 +793,6 @@ fn a_queued_agent_shows_queued_not_working(cx: &mut TestAppContext) {
     }
 }
 
-/// What the app knows of `agent`'s status.
 fn agent_status(cx: &mut TestAppContext, ws: &Entity<Workspace>, agent: AgentId) -> ThreadStatus {
     ws.read_with(cx, |ws, _| ws.state().agent_status(agent))
 }

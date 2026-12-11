@@ -1,11 +1,6 @@
-//! Running crewd under launchd when Crew runs from its app bundle: a
-//! LaunchAgent at `~/Library/LaunchAgents/dev.crew.crewd.plist` that
-//! starts the bundled crewd at login and again if it crashes.
-//!
-//! [`Launchd::plan`] only looks; [`Launchd::apply`] writes the plist and
-//! reloads it together, so a plist is never left written but not loaded.
-//! Everything here blocks (it runs `launchctl` and a login shell), so call
-//! it off the UI thread.
+//! `plan` only looks; `apply` writes the plist and reloads it together, so a plist is
+//! never left written but not loaded. Everything here blocks (`launchctl`, a login
+//! shell): call it off the UI thread.
 
 use std::fmt;
 use std::io::{self, Read as _};
@@ -15,19 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The LaunchAgent's label.
 pub const LABEL: &str = "dev.crew.crewd";
-/// How long the login shell gets to print its `PATH`.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
-/// Where `claude` and `codex` usually live. Added to the login shell's
-/// `PATH` when missing, and all of it when the shell doesn't answer.
+/// Added to the login shell's `PATH` when missing, and all of it when the shell doesn't answer.
 const FALLBACK_PATH: &str = "/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin";
-/// How many times `bootstrap` is tried while a booted-out job winds down.
 const BOOTSTRAP_TRIES: usize = 5;
 /// `launchctl print`'s exit code for a job that isn't loaded.
 const NOT_LOADED: i32 = 113;
 
-/// Why launchd couldn't be set up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(String);
 
@@ -47,9 +37,7 @@ impl From<io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// The crewd inside the app bundle that `exe` runs from, or `None` when
-/// the app doesn't run from a bundle (a dev build in `target/`) or the
-/// bundle has no crewd.
+/// `None` when the app doesn't run from a bundle (a dev build in `target/`) or the bundle has no crewd.
 pub fn bundled_crewd(exe: &Path) -> Option<PathBuf> {
     exe.to_str()?
         .contains(".app/Contents/MacOS/")
@@ -57,19 +45,15 @@ pub fn bundled_crewd(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join("crewd")).filter(|crewd| crewd.is_file())
 }
 
-/// What [`apply`] would do for `crewd` on `crew_home`. `fresh_path` asks
-/// the login shell for `PATH` again instead of keeping the plist's.
+/// `fresh_path` asks the login shell for `PATH` again instead of keeping the plist's.
 pub fn plan(crewd: &Path, crew_home: &Path, fresh_path: bool) -> Result<Plan> {
     Launchd::system()?.plan(crewd, crew_home, fresh_path)
 }
 
-/// Writes and loads the plist `plan` holds, then starts crewd, or
-/// restarts it if `restart`.
 pub fn apply(plan: &Plan, restart: bool) -> Result<()> {
     Launchd::system()?.apply(plan, restart)
 }
 
-/// What a command printed and how it exited.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
     pub success: bool,
@@ -78,9 +62,7 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Runs commands, so tests can stand in for `launchctl`.
 pub trait Runner {
-    /// Runs `program` with `args`, killed after `timeout` if one is given.
     fn run(&self, program: &str, args: &[String], timeout: Option<Duration>) -> io::Result<Output>;
 }
 
@@ -134,7 +116,6 @@ impl Runner for SystemRunner {
     }
 }
 
-/// What the LaunchAgent says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentPlist {
     pub crewd: PathBuf,
@@ -191,7 +172,6 @@ impl AgentPlist {
     }
 }
 
-/// The `PATH` a plist written by [`AgentPlist::render`] gives crewd.
 fn plist_path(plist: &str) -> Option<String> {
     let rest = &plist[plist.find("<key>PATH</key>")?..];
     let start = rest.find("<string>")? + "<string>".len();
@@ -215,14 +195,12 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The `PATH` from what a login shell printed. Shell startup files may
-/// print lines of their own first, so only the last line counts.
+/// Only the last line counts: shell startup files may print their own first.
 fn parse_shell_path(printed: &str) -> Option<String> {
     let path = printed.rsplit('\n').next()?.trim();
     path.contains('/').then(|| path.to_string())
 }
 
-/// `path` with each of `fallback`'s dirs it lacks added at the end.
 fn with_fallback(path: &str, fallback: &str) -> String {
     let mut dirs: Vec<&str> = path.split(':').filter(|d| !d.is_empty()).collect();
     for dir in fallback.split(':') {
@@ -233,29 +211,22 @@ fn with_fallback(path: &str, fallback: &str) -> String {
     dirs.join(":")
 }
 
-/// What [`Launchd::apply`] will do, found by [`Launchd::plan`] without
-/// changing anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     file: PathBuf,
     crew_home: PathBuf,
     plist: String,
-    /// The plist on disk is missing or different.
     pub changed: bool,
-    /// launchd has the job.
     pub loaded: bool,
-    /// The pid of the crewd launchd runs, if it runs.
     pub job_pid: Option<u32>,
 }
 
 impl Plan {
-    /// Applying reloads the job, which restarts its crewd.
     pub fn reloads(&self) -> bool {
         self.loaded && self.changed
     }
 }
 
-/// launchd's view of the job.
 enum Job {
     NotLoaded,
     Loaded { pid: Option<u32> },
@@ -269,15 +240,11 @@ fn job_pid(printed: &str) -> Option<u32> {
         .and_then(|pid| pid.trim().parse().ok())
 }
 
-/// launchd for one user.
 pub struct Launchd<R> {
     runner: R,
-    /// The user's home, holding `Library/LaunchAgents`.
     home: PathBuf,
     uid: u32,
-    /// The user's login shell.
     shell: Option<String>,
-    /// The pause between `bootstrap` tries.
     retry_pause: Duration,
 }
 
@@ -321,9 +288,7 @@ impl<R: Runner> Launchd<R> {
         format!("gui/{}/{LABEL}", self.uid)
     }
 
-    /// The `PATH` an interactive login shell sets, so what you set up in
-    /// `.zshrc` counts too, with the usual dirs added. Just the usual dirs
-    /// if the shell doesn't answer.
+    /// An interactive login shell's `PATH`, so `.zshrc` counts, plus the usual dirs; just the usual dirs if the shell doesn't answer.
     fn login_path(&self) -> String {
         let fallback = FALLBACK_PATH.replace("$HOME", &self.home.to_string_lossy());
         let printed = self.shell.as_ref().and_then(|shell| {
@@ -337,8 +302,7 @@ impl<R: Runner> Launchd<R> {
         }
     }
 
-    /// The plist for `crewd` on `crew_home`. Keeps the `PATH` of a plist
-    /// already there, so it is captured once.
+    /// Keeps the `PATH` of a plist already there, so it is captured once.
     pub fn plist(&self, crewd: &Path, crew_home: &Path, existing: Option<&str>) -> AgentPlist {
         let default_home = self.home.join(".crew");
         AgentPlist {
@@ -368,7 +332,6 @@ impl<R: Runner> Launchd<R> {
         Error(format!("launchctl {} failed: {said}", args[0]))
     }
 
-    /// Runs `launchctl args`, failing with what it printed.
     fn launchctl_ok(&self, args: &[&str]) -> Result<()> {
         let out = self.launchctl(args)?;
         if out.success {
@@ -396,8 +359,7 @@ impl<R: Runner> Launchd<R> {
         }
     }
 
-    /// Bootstraps the plist, trying again while an old job winds down
-    /// (error 5).
+    /// Retries while an old job winds down (error 5).
     fn bootstrap(&self, file: &str) -> Result<()> {
         let args = ["bootstrap", &self.domain(), file];
         let mut tries = 0;
@@ -415,7 +377,6 @@ impl<R: Runner> Launchd<R> {
         }
     }
 
-    /// Finds what [`Launchd::apply`] would do. Changes nothing.
     pub fn plan(&self, crewd: &Path, crew_home: &Path, fresh_path: bool) -> Result<Plan> {
         let file = self.plist_file();
         let existing = std::fs::read_to_string(&file).ok();
@@ -435,9 +396,7 @@ impl<R: Runner> Launchd<R> {
         })
     }
 
-    /// Writes the plist if it changed and reloads a loaded job in the
-    /// same go, then starts crewd. `restart` restarts a running one, which
-    /// a reload already does.
+    /// `restart` restarts a running crewd; a reload already does.
     pub fn apply(&self, plan: &Plan, restart: bool) -> Result<()> {
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -473,10 +432,9 @@ mod tests {
 
     use super::*;
 
-    /// Records each command. `launchctl print` finds the job when
-    /// `job` is set (with its pid), else says it isn't loaded, or fails
-    /// some other way with `print_fails`. `bootstrap` fails with error 5
-    /// `bootstrap_busy` times first. The shell prints `shell_out`.
+    /// Records each command. `job` (with its pid) is what `launchctl print` finds; `print_fails`
+    /// makes it fail, and `bootstrap` fails with error 5 `bootstrap_busy` times first. The
+    /// shell prints `shell_out`.
     #[derive(Default)]
     struct Fake {
         calls: RefCell<Vec<String>>,
@@ -554,7 +512,6 @@ mod tests {
         }
     }
 
-    /// A home whose plist was written for `crewd` with `PATH=/usr/bin`.
     fn installed(crewd: &str) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         let first = Fake {

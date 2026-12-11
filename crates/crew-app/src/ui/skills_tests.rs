@@ -1,6 +1,3 @@
-//! End to end: the `/` menu, picking a skill and who runs it, against a
-//! real crewd with a fake claude and skill folders on disk.
-
 use std::path::Path;
 
 use crew_core::agent::{AgentSpec, Runtime};
@@ -17,7 +14,6 @@ use super::thread_tests::{World, agent, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
-/// A skill file with a name and a description.
 fn skill_file(dir: &Path, name: &str, description: &str) {
     let dir = dir.join(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -103,7 +99,6 @@ fn composer_skill(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<Str
     ws.read_with(cx, |ws, cx| ws.composer.read(cx).skill().map(String::from))
 }
 
-/// Replaces the composer's text, as coming back to a draft does.
 fn set_text(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>, text: &str) {
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
@@ -122,7 +117,6 @@ fn in_menu(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> boo
     shows_within(cx, window, "slash-menu", label)
 }
 
-/// The thread's ended runs, once `n` have ended.
 fn ended_runs(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,

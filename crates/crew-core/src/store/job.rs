@@ -1,6 +1,3 @@
-//! Scheduled jobs: what a job is, and how the store keeps jobs and the
-//! runs they start.
-
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -11,38 +8,29 @@ use super::{
 use crate::ids::{AgentId, ChannelId, JobId, RunId, ThreadId};
 use crate::schedule::Repeat;
 
-/// How much of a run's reply stands in for a missing summary.
 const REPLY_START_CHARS: usize = 300;
 
-/// When a job tells you about a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tell {
-    /// Only runs that found something.
     Changes,
     EveryRun,
 }
 
-/// What a job's run does when its agent asks for permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnAsk {
-    /// Wait for you to answer.
     Wait,
-    /// Refuse and carry on.
     Deny,
 }
 
-/// What a job does with slots that came due while the Mac was asleep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missed {
-    /// Run once when it wakes.
     OnceOnWake,
     Skip,
 }
 
-/// A scheduled job as saved in the store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredJob {
     pub id: JobId,
@@ -52,27 +40,23 @@ pub struct StoredJob {
     pub model_override: Option<String>,
     pub agent: AgentId,
     pub channel: ChannelId,
-    /// The thread its messages and runs live in.
     pub thread: ThreadId,
     pub repeat: Repeat,
     pub tell: Tell,
     pub on_ask: OnAsk,
     pub missed: Missed,
     pub enabled: bool,
-    /// Why crewd turned the job off by itself, if it did.
     pub paused_reason: Option<String>,
     /// Unix milliseconds of when the job was last turned off, while off.
     #[serde(default)]
     pub paused_at: Option<i64>,
     /// Unix milliseconds of the next run. `None` when the job is off.
     pub next_due: Option<i64>,
-    /// Slots skipped since you last looked.
     pub skipped: u32,
     /// Unix milliseconds.
     pub created_at: i64,
 }
 
-/// What it takes to create a job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewJob {
     pub name: String,
@@ -169,9 +153,7 @@ fn read_job(r: &Row) -> rusqlite::Result<Result<StoredJob>> {
 }
 
 impl Store {
-    /// Creates a job, its thread (titled with the job's name) and the
-    /// first message, which holds the instructions. `next_due` starts
-    /// unset: crewd works it out.
+    /// `next_due` starts unset: crewd works it out.
     pub fn create_job(&self, new: &NewJob) -> Result<JobId> {
         self.in_transaction(|s| {
             let thread = s.create_thread_titled(new.channel, &new.name, true)?;
@@ -216,7 +198,6 @@ impl Store {
         row.ok_or(StoreError::NotFound("job"))?
     }
 
-    /// Every job, oldest first.
     pub fn jobs(&self) -> Result<Vec<StoredJob>> {
         let mut stmt = self
             .conn
@@ -225,7 +206,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// The jobs an agent runs, oldest first.
     pub fn jobs_for_agent(&self, agent: AgentId) -> Result<Vec<StoredJob>> {
         let mut stmt = self.conn.prepare(&format!(
             "{JOB_COLUMNS} WHERE agent_id = ?1 ORDER BY created_at, rowid"
@@ -234,7 +214,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// The job whose thread this is, if any.
     pub fn job_for_thread(&self, thread: ThreadId) -> Result<Option<StoredJob>> {
         self.conn
             .query_row(
@@ -246,8 +225,7 @@ impl Store {
             .transpose()
     }
 
-    /// Applies the fields set in `patch`. A new name renames the job's
-    /// thread too.
+    /// A new name renames the job's thread too.
     pub fn update_job(&self, id: JobId, patch: &JobPatch) -> Result<()> {
         self.in_transaction(|s| s.update_job_now(id, patch))
     }
@@ -277,8 +255,7 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes a job. Its thread, messages and runs stay; the runs no
-    /// longer point at a job.
+    /// Its thread, messages and runs stay; the runs no longer point at a job.
     pub fn delete_job(&self, id: JobId) -> Result<()> {
         self.in_transaction(|s| {
             s.conn.execute(
@@ -299,10 +276,8 @@ impl Store {
         self.set_job_column(id, "next_due", next_due)
     }
 
-    /// Turns a job on or off. Turning it off notes when, unless it was
-    /// off already; turning it on clears that.
+    /// Turning it off notes when, unless it was off already; turning it on clears that.
     pub fn set_job_enabled(&self, id: JobId, enabled: bool) -> Result<()> {
-        // Turning off a job that's already off keeps when it went off.
         let changed = self.conn.execute(
             "UPDATE jobs SET enabled = ?2,
                  paused_at = CASE WHEN ?2 THEN NULL ELSE COALESCE(paused_at, ?3) END
@@ -319,7 +294,6 @@ impl Store {
         self.set_job_column(id, "skipped", skipped)
     }
 
-    /// Sets or clears why the job was turned off.
     pub fn set_job_paused(&self, id: JobId, reason: Option<&str>) -> Result<()> {
         self.set_job_column(id, "paused_reason", reason)
     }
@@ -335,8 +309,7 @@ impl Store {
         Ok(())
     }
 
-    /// Adds a run of a job in the `Queued` state. `missed` is how many
-    /// due slots it stands for.
+    /// `missed` is how many due slots it stands for.
     pub fn create_job_run(
         &self,
         thread: ThreadId,
@@ -363,8 +336,6 @@ impl Store {
         Ok(id)
     }
 
-    /// Saves what a job's run reported: whether it found anything, and a
-    /// line about it.
     pub fn set_run_report(&self, run: RunId, found: bool, summary: Option<&str>) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE runs SET found = ?2, summary = ?3 WHERE id = ?1",
@@ -376,7 +347,6 @@ impl Store {
         Ok(())
     }
 
-    /// The job's newest `n` runs, newest first.
     pub fn job_runs(&self, job: JobId, n: u32) -> Result<Vec<StoredRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "{RUN_COLUMNS} WHERE job_id = ?1 ORDER BY ord DESC LIMIT ?2"
@@ -385,10 +355,8 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// What the job's newest `n` runs that found something said, newest
-    /// first: when the run ended (when it started, if it never ended) in
-    /// Unix ms, and its summary, else the start of its reply. For a job
-    /// that tells of every run, a run that ended Done found something too.
+    /// When the run ended (started, if it never ended) in Unix ms, and its summary, else the start
+    /// of its reply. For a job that tells of every run, a run that ended Done found something too.
     pub fn recent_found(&self, job: JobId, n: u32) -> Result<Vec<(i64, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT COALESCE(ended_at, started_at), summary,

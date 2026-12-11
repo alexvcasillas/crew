@@ -1,10 +1,7 @@
-//! Decides which queued agent runs may start.
-
 use std::collections::HashSet;
 
 use crate::ids::{AgentId, RunId, ThreadId};
 
-/// A queued agent run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     pub run: RunId,
@@ -23,7 +20,6 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// Creates a scheduler that allows at most `cap` active runs.
     pub fn new(cap: usize) -> Self {
         Self {
             cap,
@@ -33,18 +29,16 @@ impl Scheduler {
         }
     }
 
-    /// Adds a job to the queue.
     pub fn enqueue(&mut self, job: Job) {
         self.queue.push(job);
     }
 
-    /// Changes the cap. Active runs above a lowered cap keep going; new
-    /// ones wait until fewer than `cap` are active.
+    /// Active runs above a lowered cap keep going.
     pub fn set_cap(&mut self, cap: usize) {
         self.cap = cap;
     }
 
-    /// While paused nothing new starts. Queued jobs keep their order.
+    /// Queued jobs keep their order.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
     }
@@ -53,23 +47,19 @@ impl Scheduler {
         self.paused
     }
 
-    /// The queued jobs, first in first.
     pub fn queued(&self) -> &[Job] {
         &self.queue
     }
 
-    /// How many jobs wait in the queue.
     pub fn queued_len(&self) -> usize {
         self.queue.len()
     }
 
-    /// Takes the next job that may start and marks its thread active.
     pub fn next_ready(&mut self) -> Option<Job> {
         self.next_ready_where(|_| true)
     }
 
-    /// Like [`Scheduler::next_ready`], skipping jobs `may_start` says no to.
-    /// They keep their place in the queue.
+    /// Skipped jobs keep their place in the queue.
     pub fn next_ready_where(&mut self, mut may_start: impl FnMut(&Job) -> bool) -> Option<Job> {
         if self.paused || self.active.len() >= self.cap {
             return None;
@@ -89,23 +79,19 @@ impl Scheduler {
         self.active.insert(thread)
     }
 
-    /// Whether `thread` has an active run or is claimed.
     pub fn is_active(&self, thread: ThreadId) -> bool {
         self.active.contains(&thread)
     }
 
-    /// Frees the slot of `thread`. Does nothing if it has no active run.
     pub fn finished(&mut self, thread: ThreadId) {
         self.active.remove(&thread);
     }
 
-    /// Takes the queued job of `run` out of the queue, if it is there.
     pub fn remove(&mut self, run: RunId) -> Option<Job> {
         let pos = self.queue.iter().position(|j| j.run == run)?;
         Some(self.queue.remove(pos))
     }
 
-    /// Drops all queued jobs and returns them in enqueue order.
     /// Active runs are not touched.
     pub fn clear(&mut self) -> Vec<Job> {
         std::mem::take(&mut self.queue)

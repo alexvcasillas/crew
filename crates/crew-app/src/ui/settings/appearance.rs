@@ -1,7 +1,3 @@
-//! Settings › Appearance: text sizes, fonts, line height, bolder text,
-//! density, the sidebar's mode and zoom. Each change applies at once to
-//! the whole app, and the preview beside the form shows it.
-
 use crew_core::agent::Runtime;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
@@ -26,15 +22,12 @@ use crate::ui::sidebar::{channel_row, project_row};
 use crate::ui::thread_view::message_row;
 use crate::ui::workspace::Workspace;
 
-/// The font select item that opens the list of every installed font.
 pub const OTHER_FONT: &str = "Other installed font…";
 const UI_PRESETS: [&str; 2] = [DEFAULT_UI_FONT, SF_PRO];
 const CODE_PRESETS: [&str; 3] = [DEFAULT_CODE_FONT, SF_MONO, "Menlo"];
 
 const BOLDER_HELP: &str = "Heavier strokes, easier to read on external displays.";
-/// The preview column.
 const PREVIEW_WIDTH: f32 = 440.;
-/// How wide the form gets.
 const FORM_WIDTH: f32 = 720.;
 /// The form column's width before the preview wraps under it.
 const FORM_BASIS: f32 = 560.;
@@ -42,10 +35,8 @@ const SELECT_WIDTH: f32 = 200.;
 const FONT_LIST_HEIGHT: f32 = 320.;
 const FONT_PICKER_WIDTH: f32 = 420.;
 
-/// A font select: its labels.
 pub type FontSelect = SelectState<Vec<SharedString>>;
 
-/// Which font a select or the font list sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontSlot {
     Interface,
@@ -75,15 +66,12 @@ impl FontSlot {
     }
 }
 
-/// The page's own controls, made when it first opens.
 pub struct AppearancePage {
     pub ui_font: Entity<FontSelect>,
     pub code_font: Entity<FontSelect>,
     _events: [Subscription; 2],
 }
 
-/// A font select's labels: the presets, a font of your own (saying so
-/// when it is missing), then Other. Also which one is shown.
 pub fn font_items(
     slot: FontSlot,
     chosen: &str,
@@ -110,7 +98,6 @@ pub fn font_items(
     (labels, ix)
 }
 
-/// Applies `change` to the settings in use, if it changes anything.
 fn change(cx: &mut App, change: impl FnOnce(&mut Appearance)) {
     let before = scale::appearance(cx);
     let mut after = before.clone();
@@ -131,7 +118,6 @@ pub fn preview_caption(a: &Appearance) -> String {
 }
 
 impl Workspace {
-    /// Makes the font selects the first time the page opens.
     pub(super) fn appearance_page_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.settings.as_ref() else {
             return;
@@ -166,12 +152,10 @@ impl Workspace {
         }
     }
 
-    /// The appearance page's controls, once it has opened.
     pub(crate) fn appearance_page(&self) -> Option<&AppearancePage> {
         self.settings.as_ref()?.appearance.as_ref()
     }
 
-    /// Shows the fonts in use in the selects, after any change.
     pub(crate) fn sync_font_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.appearance_page() else {
             return;
@@ -191,8 +175,6 @@ impl Workspace {
         }
     }
 
-    /// A font select's item was picked: a preset applies, Other opens the
-    /// list of installed fonts.
     pub(crate) fn pick_font(
         &mut self,
         slot: FontSlot,
@@ -364,9 +346,8 @@ impl Workspace {
                 Some("Scales the whole window."),
                 zoom(a.zoom),
             ));
-        // As on the board, the preview drops under the form once the form
-        // would be narrower than its basis. Both are at least as tall as
-        // the page and grow with what they hold; the page scrolls them.
+        // As on the board, the preview drops under the form once the form would be narrower than
+        // its basis; the page scrolls both.
         div()
             .id("appearance-layout")
             .flex()
@@ -409,8 +390,6 @@ impl Workspace {
     }
 }
 
-/// A form row of the page, labelled so tests can find it. The board's
-/// rows have a rule above each one.
 fn row(
     jump: &Jump,
     key: &'static str,
@@ -431,7 +410,7 @@ fn row(
         .test_support()
 }
 
-/// One option of the page's segmented controls: 12 px, at least 36 wide.
+/// 12 px, at least 36 wide.
 fn option(id: String, label: &str, selected: bool) -> Stateful<Div> {
     segment(id, label, selected)
         .flex_none()
@@ -440,7 +419,6 @@ fn option(id: String, label: &str, selected: bool) -> Stateful<Div> {
         .font_weight(weight(FontWeight::MEDIUM))
 }
 
-/// A segmented control of sizes, with the default beside it.
 fn sizes(
     id: &'static str,
     offered: &[u8],
@@ -471,7 +449,6 @@ fn sizes(
         )
 }
 
-/// A segmented control of named choices.
 fn choices<T: Copy + PartialEq + 'static>(
     id: &'static str,
     offered: &[(T, &'static str, &'static str)],
@@ -490,7 +467,6 @@ fn choices<T: Copy + PartialEq + 'static>(
     div().flex().child(segmented(options))
 }
 
-/// Projects or Threads: the sidebar's form.
 fn sidebar_modes(current: SidebarMode) -> impl IntoElement {
     choices(
         "appearance-sidebar",
@@ -503,7 +479,6 @@ fn sidebar_modes(current: SidebarMode) -> impl IntoElement {
     )
 }
 
-/// Standard or Bolder text, as a card with a radio.
 fn rendering_card(
     bolder: bool,
     title: &'static str,
@@ -563,7 +538,6 @@ fn rendering_card(
         .test_support()
 }
 
-/// A font select under its small label.
 fn font_select(id: &'static str, label: &'static str, state: &Entity<FontSelect>) -> Div {
     div()
         .flex()
@@ -582,7 +556,6 @@ fn font_select(id: &'static str, label: &'static str, state: &Entity<FontSelect>
         ))
 }
 
-/// The − {n}% + stepper and the shortcut hints.
 fn zoom(current: u16) -> impl IntoElement {
     let step = |id: &'static str, label: &'static str, sign: &'static str, direction: i8| {
         div()
@@ -672,8 +645,6 @@ const PREVIEW_CODE: [&str; 4] = [
     "    }",
 ];
 
-/// The Preview column: a bit of the sidebar, a message and a code block,
-/// drawn by the app's own views with the settings in use.
 fn preview(a: &Appearance) -> impl IntoElement {
     let caption = preview_caption(a);
     let chip = "claude · opus".to_string();
@@ -788,23 +759,11 @@ fn preview(a: &Appearance) -> impl IntoElement {
         .test_support()
 }
 
-actions!(
-    font_picker,
-    [
-        /// The font above.
-        FontUp,
-        /// The font below.
-        FontDown,
-        /// Uses the highlighted font.
-        FontPick,
-    ]
-);
+actions!(font_picker, [FontUp, FontDown, FontPick,]);
 
-/// The font list's key context.
 const PICKER_CONTEXT: &str = "FontPicker";
 const LOADING_FONTS: &str = "Loading fonts…";
 
-/// ↑ ↓ and ↵ in the font list's search field.
 pub fn bindings() -> Vec<KeyBinding> {
     let field = Some("FontPicker > Input");
     vec![
@@ -814,7 +773,6 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// The list of every installed font, searchable.
 pub struct FontPicker {
     slot: FontSlot,
     search: Entity<InputState>,
@@ -873,7 +831,6 @@ impl FontPicker {
     }
 }
 
-/// Applies the font picked from the list and closes it.
 fn use_font(slot: FontSlot, name: String, window: &mut Window, cx: &mut App) {
     change(cx, |a| slot.set(a, name));
     window.close_dialog(cx);

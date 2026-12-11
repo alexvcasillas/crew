@@ -1,6 +1,3 @@
-//! Search, the project overview, the agent profile and project rename
-//! and removal, through a real crewd and fake CLIs.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,7 +49,6 @@ fn writing_claude(dir: &Path) -> PathBuf {
     )
 }
 
-/// A fake claude that starts a session, then waits until it is stopped.
 fn sleeping_claude(dir: &Path) -> PathBuf {
     script(
         &dir.join("claude-sleeps.sh"),
@@ -274,7 +270,6 @@ impl Client {
         .await
     }
 
-    /// Waits for a run of `thread` to reach `status`.
     async fn run_reaches(&mut self, thread: ThreadId, status: RunStatus) -> RunId {
         let mut run = None;
         self.until(|m| match m {

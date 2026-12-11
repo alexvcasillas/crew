@@ -1,6 +1,3 @@
-//! The card under a run's message: its last steps, time and file counts
-//! while it works, and what it changed once it is done.
-
 use std::collections::HashMap;
 
 use crew_core::claude::parse::classifier_reason;
@@ -21,9 +18,7 @@ use crate::model::LoggedEvent;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// How many of the latest steps a card lists.
 const STEPS_SHOWN: usize = 6;
-/// Longest step target before it is cut short.
 const TARGET_MAX: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,33 +26,23 @@ pub enum StepState {
     Done,
     Running,
     Failed,
-    /// Claude Code's auto mode safety check stopped it.
     Blocked,
 }
 
-/// One tool call of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub state: StepState,
     pub verb: String,
     pub target: String,
-    /// Lines added and removed, for edits and new files.
     pub lines: Option<(u32, u32)>,
-    /// Why the safety check stopped it, as a sentence, if it did.
     pub reason: Option<String>,
-    /// The tool's own name, when [`tool_label`] reads it another way.
     pub raw: Option<String>,
-    /// How you answered the ask to run it, if it asked.
     pub answer: Option<Answer>,
-    /// It asked to run outside Claude Code's sandbox.
     pub outside: bool,
 }
 
-/// The tag on a step or Activity row that ran outside Claude Code's
-/// sandbox.
 pub const OUTSIDE_TAG: &str = "outside sandbox";
 
-/// How you answered a permission ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Allowed,
@@ -73,7 +58,6 @@ impl Answer {
     }
 }
 
-/// A permission ask you answered, to tag the call it was about.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecidedAsk {
     pub tool_use_id: Option<String>,
@@ -82,8 +66,7 @@ pub struct DecidedAsk {
     pub answer: Answer,
 }
 
-/// `run`'s permission asks that you allowed or denied, oldest first, from
-/// a thread's approvals in that order. One no longer needed tags nothing.
+/// An answer no longer needed tags nothing.
 pub fn decided_asks(approvals: &[&StoredApproval], run: RunId) -> Vec<DecidedAsk> {
     approvals
         .iter()
@@ -112,9 +95,7 @@ pub fn decided_asks(approvals: &[&StoredApproval], run: RunId) -> Vec<DecidedAsk
         .collect()
 }
 
-/// For each of a run's calls, as id, tool and input in order, the answer
-/// of the ask about it. An ask finds its call by tool use id, else it
-/// takes the first call not yet matched with the same tool and input,
+/// An ask finds its call by tool use id, else the first unmatched call with the same tool and input,
 /// else the first with the same tool.
 pub fn match_asks(
     calls: &[(&str, &str, &serde_json::Value)],
@@ -146,7 +127,6 @@ pub fn match_asks(
 }
 
 impl Step {
-    /// What the step reads as, such as `Edited src/lib.rs`.
     pub fn text(&self) -> String {
         if self.target.trim().is_empty() {
             self.verb.clone()
@@ -156,7 +136,6 @@ impl Step {
     }
 }
 
-/// A file the run edited or created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,
@@ -164,12 +143,10 @@ pub struct FileChange {
     pub removed: u32,
 }
 
-/// What a run did, from its events.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RunSummary {
-    /// The latest steps, oldest first.
+    /// Oldest first.
     pub steps: Vec<Step>,
-    /// In the order first touched.
     pub files: Vec<FileChange>,
 }
 
@@ -192,7 +169,6 @@ impl RunSummary {
     }
 }
 
-/// A tool call as first seen.
 struct Call {
     id: String,
     input: serde_json::Value,
@@ -204,12 +180,10 @@ struct Call {
     lines: Option<(u32, u32)>,
 }
 
-/// Sums up `run`'s events among a thread's.
 pub fn summarize(events: &[LoggedEvent], run: RunId) -> RunSummary {
     summarize_asked(events, run, &[])
 }
 
-/// Like [`summarize`], each step tagged with your answer if it asked.
 pub fn summarize_asked(events: &[LoggedEvent], run: RunId, asks: &[DecidedAsk]) -> RunSummary {
     let mut cwd = String::new();
     let mut calls: Vec<Call> = Vec::new();
@@ -322,7 +296,6 @@ pub fn summarize_asked(events: &[LoggedEvent], run: RunId, asks: &[DecidedAsk]) 
     RunSummary { steps, files }
 }
 
-/// The verb for a tool call, ongoing or finished.
 pub(super) fn verb(kind: &ToolKind, name: &str, ongoing: bool) -> String {
     let (now, then) = match kind {
         ToolKind::Read => ("Reading", "Read"),
@@ -335,12 +308,10 @@ pub(super) fn verb(kind: &ToolKind, name: &str, ongoing: bool) -> String {
     if ongoing { now } else { then }.to_string()
 }
 
-/// `name` when [`tool_label`] shows it another way, for a tooltip.
 pub(super) fn raw_name(name: &str) -> Option<String> {
     (tool_label(name) != name).then(|| name.to_string())
 }
 
-/// `path` relative to the run's folder, if it is inside it.
 pub(super) fn relative(path: &str, cwd: &str) -> String {
     if cwd.is_empty() {
         return path.to_string();
@@ -362,7 +333,6 @@ pub(super) fn shorten(text: &str) -> String {
 }
 
 impl Workspace {
-    /// The live card of a queued or working run.
     pub(super) fn render_live_card(
         &self,
         run: &StoredRun,
@@ -454,7 +424,6 @@ impl Workspace {
             .test_support()
     }
 
-    /// The card of a finished run that changed files.
     pub(super) fn render_done_card(
         &self,
         run: RunId,
@@ -516,7 +485,6 @@ impl Workspace {
                     .flex_col()
                     .px(ui_px(12.))
                     .pb(scale::row(8.))
-                    // A skill run lists its steps, as its live card did.
                     .when(skill, |body| {
                         body.children(loaded)
                             .children(summary.steps.iter().enumerate().map(step_row))
@@ -566,9 +534,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// `/unslop · claude · sonnet · Forge` in a skill run's card header,
-    /// then `· 1 file · +9 −24` in the same quiet text when `summary`
-    /// changed files.
+    /// `/unslop · claude · sonnet · Forge`, then `· 1 file · +9 −24` when `summary` changed files.
     fn render_skill_header(
         &self,
         run: &StoredRun,
@@ -615,8 +581,6 @@ impl Workspace {
         )
     }
 
-    /// "Loaded skill unslop", tagged with where it comes from: a skill
-    /// run's first step.
     fn render_loaded_skill(&self, run: &StoredRun) -> Option<AnyElement> {
         let name = run.skill.clone()?;
         let source = self.run_skill_source(run);

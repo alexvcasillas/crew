@@ -1,6 +1,3 @@
-//! End to end: the channel view, with a real crewd on a temp home and a
-//! fake claude, the window connected over the socket.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,8 +19,6 @@ use crate::client::{self, ClientHandle};
 use crate::connection::ConnectionConfig;
 use crate::test_support::{Daemon, failing_overview_proxy, fake_claude, fixture, short_home};
 
-/// A claude that edits a file, starts the tests, then works until it is
-/// stopped.
 fn busy_claude(dir: &Path) -> PathBuf {
     fake_claude(
         dir,
@@ -42,7 +37,6 @@ fn wait_label(cx: &mut TestAppContext, window: AnyWindowHandle, id: String, want
     });
 }
 
-/// Clicks the channel in the sidebar and waits for its view.
 fn go_to_channel(cx: &mut TestAppContext, window: AnyWindowHandle, channel: ChannelId) {
     super::test_ui::open_channel(cx, window, channel);
 }
@@ -161,7 +155,6 @@ fn cards_show_title_status_counts_and_branch(cx: &mut TestAppContext) {
         Some("just now")
     );
 
-    // A thread nobody worked in yet.
     assert_eq!(
         label_of(cx, window, format!("thread-status-{quiet}")).as_deref(),
         Some("Idle")
@@ -176,7 +169,6 @@ fn cards_show_title_status_counts_and_branch(cx: &mut TestAppContext) {
         Some("0 messages · 0 runs · 0 handoffs · 0 files · 0s agent time")
     );
 
-    // The stats sum up the channel.
     assert_eq!(
         label_of(cx, window, "channel-stat-threads").as_deref(),
         Some("Threads 2 · 2 this week")
@@ -190,7 +182,6 @@ fn cards_show_title_status_counts_and_branch(cx: &mut TestAppContext) {
         Some("Needs you 0")
     );
 
-    // Hovering shows the actions; Review changes only with changes.
     hover(cx, window, card(t));
     assert!(has(cx, window, format!("thread-open-{t}")));
     assert!(has(cx, window, format!("thread-review-{t}")));
@@ -213,13 +204,11 @@ fn cards_show_title_status_counts_and_branch(cx: &mut TestAppContext) {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(t))
     });
 
-    // Back in the channel, the thread you had open is the selected card.
     go_to_channel(cx, window, w.channel);
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.channel_view.selected, Some(t));
     });
 
-    // Once everything is committed there is nothing to review.
     let _: serde_json::Value = w.ask(Request::Commit {
         thread: t,
         repo: None,
@@ -240,8 +229,6 @@ fn cards_show_title_status_counts_and_branch(cx: &mut TestAppContext) {
     assert!(!has(cx, window, format!("thread-review-{t}")));
 }
 
-/// A project with four threads: one waiting on you, one working, one
-/// quiet and one last touched a month ago.
 struct Busy {
     _tmp: tempfile::TempDir,
     _home: tempfile::TempDir,
@@ -273,7 +260,6 @@ fn busy(cx: &mut TestAppContext) -> (Busy, AnyWindowHandle, Entity<Workspace>) {
     drop(w);
     drop(daemon);
 
-    // Last touched a month ago.
     let db = rusqlite::Connection::open(home.path().join("crew.db")).unwrap();
     let month_ago = super::common::now_ms() - MONTH_MS;
     db.execute(
@@ -303,7 +289,6 @@ fn busy(cx: &mut TestAppContext) -> (Busy, AnyWindowHandle, Entity<Workspace>) {
             first_line: false,
         },
     );
-    // Tall enough to show every section.
     let (window, ws) = open_tall(cx, home.path());
     let _: MessageId = ask(
         &client,
@@ -347,8 +332,7 @@ fn busy(cx: &mut TestAppContext) -> (Busy, AnyWindowHandle, Entity<Workspace>) {
     (busy, window, ws)
 }
 
-/// Asks to use Bash in `run`, as crew-mcp would, without waiting for
-/// the answer.
+/// Asks as crew-mcp would, without waiting for the answer.
 fn ask_in_background(client: &ClientHandle, run: RunId) {
     let client = client.clone();
     std::thread::spawn(move || {
@@ -453,7 +437,6 @@ fn search_narrows_the_cards(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sort_by_created_puts_the_newest_thread_first(cx: &mut TestAppContext) {
     let (b, window, _ws) = busy(cx);
-    // Newer than the quiet thread, but with no activity since.
     let newer: ThreadId = ask(
         &b.client,
         Request::CreateThread {
@@ -462,8 +445,7 @@ fn sort_by_created_puts_the_newest_thread_first(cx: &mut TestAppContext) {
             first_line: false,
         },
     );
-    // Something happens in the older one, a moment later so the times
-    // can't tie.
+    // Sleep so the times can't tie.
     std::thread::sleep(Duration::from_millis(20));
     let _: MessageId = ask(
         &b.client,
@@ -591,8 +573,7 @@ fn counts_crewd_finishes_later_land_on_the_card(cx: &mut TestAppContext) {
     w.post("@Forge fix it");
     run_of(cx, &ws, w.thread, forge, RunStatus::Done);
     let started = std::time::Instant::now();
-    // Straight to the channel: through the project's overview, crewd
-    // would finish counting before the channel first asks.
+    // Straight to the channel: through the project's overview crewd would finish counting first.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_place(super::workspace::Place::Channel(w.channel), window, cx)
@@ -605,14 +586,12 @@ fn counts_crewd_finishes_later_land_on_the_card(cx: &mut TestAppContext) {
     let has_counts = |cx: &mut TestAppContext| {
         label_of(cx, window, counts.clone()).is_some_and(|l| l.contains(" · 2 files +3 −1 · "))
     };
-    // The first answer comes while crewd is still counting.
     wait_until(cx, "the first overview", |cx| {
         label_of(cx, window, counts.clone()).is_some()
     });
     assert!(!has_counts(cx));
-    // Time in the view stands still until crewd had real time to finish
-    // and say so. Then one refetch delay is enough: the 3 s fallback
-    // never comes into it.
+    // Time stands still until crewd has had real time to finish; then one refetch delay is enough
+    // (the 3 s fallback never comes into it).
     let mut stepped = Duration::ZERO;
     wait_until(cx, "the counts crewd worked out", |cx| {
         if started.elapsed() > Duration::from_millis(3000) {
@@ -680,7 +659,6 @@ fn a_failed_overview_says_so_and_backs_off(cx: &mut TestAppContext) {
         "Threads 1 · 1 this week",
     );
 
-    // A change asks again, and that fails.
     failing.store(true, Ordering::SeqCst);
     w.post("a note");
     let error = "Couldn't load this channel. crewd is having a bad day.";
@@ -688,19 +666,16 @@ fn a_failed_overview_says_so_and_backs_off(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_millis(600));
         label_of(cx, window, "channel-error").as_deref() == Some(error)
     });
-    // The last good overview stays.
     assert_eq!(
         label_of(cx, window, "channel-stat-threads").as_deref(),
         Some("Threads 1 · 1 this week")
     );
-    // No asking again in a loop.
     let after_error = asked.load(Ordering::SeqCst);
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(asked.load(Ordering::SeqCst), after_error);
-    // 2 s later it asks once more.
     cx.executor().advance_clock(Duration::from_millis(2100));
     // The retry has to fail before the next one is timed, or the 5 s
     // would start after the clock moved on.
@@ -708,7 +683,6 @@ fn a_failed_overview_says_so_and_backs_off(cx: &mut TestAppContext) {
         asked.load(Ordering::SeqCst) == after_error + 1
             && ws.read_with(cx, |ws, _| ws.channel_view.failures >= 2)
     });
-    // Then 5 s; this time crewd answers and the error goes.
     failing.store(false, Ordering::SeqCst);
     cx.executor().advance_clock(Duration::from_millis(4000));
     cx.run_until_parked();

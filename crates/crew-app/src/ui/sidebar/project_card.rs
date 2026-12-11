@@ -1,6 +1,3 @@
-//! What a project's card in the projects sidebar shows, worked out from
-//! what the client already knows.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -9,15 +6,12 @@ use crew_core::ids::{ProjectId, ThreadId};
 
 use crate::model::{State, ThreadFacts, ThreadStatus};
 
-/// A project at a glance.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProjectCard {
-    /// Its folder, with the home folder as `~`.
     pub(crate) folder: String,
     /// Its main branch; `None` when it follows the repo's current one.
     pub(crate) branch: Option<String>,
     pub(crate) channels: usize,
-    /// Its threads, archived ones left out.
     pub(crate) threads: usize,
     pub(crate) needs_you: usize,
     pub(crate) working: usize,
@@ -95,7 +89,6 @@ pub(crate) fn project_cards(
     cards
 }
 
-/// `root` with `home` as `~`, when it is inside it.
 pub(crate) fn short_folder(root: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| root.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),

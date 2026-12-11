@@ -1,8 +1,3 @@
-//! Clean up: remove a thread's worktree and branch once its pull request
-//! is merged. crewd does it by itself unless work would be lost or the
-//! setting is off; then the thread offers it, and asks before losing
-//! anything.
-
 use crew_core::ids::ThreadId;
 use crew_proto::{CleanUpAnswer, Request};
 use gpui_kit::component::button::Button;
@@ -12,7 +7,6 @@ use gpui_kit::*;
 use super::super::workspace::Workspace;
 use super::{DialogKind, heading};
 
-/// What the dialog asks, for work crewd says would be lost.
 pub(super) fn body(blocked: &str) -> AnyElement {
     let text = format!("This removes {blocked}. It can't be recovered.");
     heading(
@@ -24,7 +18,6 @@ pub(super) fn body(blocked: &str) -> AnyElement {
 }
 
 impl Workspace {
-    /// The Clean up button of `thread`, as `id`.
     pub(crate) fn render_clean_up(
         &self,
         id: SharedString,
@@ -44,9 +37,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Removes the worktree and branch of `thread`'s merged pull request.
-    /// crewd refuses when work would be lost: then a dialog says what and
-    /// asks.
     pub(crate) fn clean_up(
         &mut self,
         thread: ThreadId,

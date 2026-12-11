@@ -1,15 +1,12 @@
-//! Whether the Mac is fully awake. In a dark wake macOS wakes for a few
-//! seconds with the screen off, as Power Nap does to sync mail with the
-//! lid closed, and sleeps again. The power manager's system capabilities
-//! say which: graphics is on only in a full wake.
+//! In a dark wake macOS wakes for a few seconds with the screen off (Power Nap) and sleeps again;
+//! graphics capability is on only in a full wake.
 
 use std::process::Command;
 
 /// `kIOPMSystemCapabilityGraphics`.
 const GRAPHICS: u64 = 0x2;
 
-/// Whether the Mac is fully awake. Says yes when it can't tell, so jobs
-/// never stop for good over a missing answer.
+/// Says yes when it can't tell, so jobs never stop for good over a missing answer.
 pub(crate) fn fully_awake() -> bool {
     let out = Command::new("/usr/sbin/ioreg")
         .args([

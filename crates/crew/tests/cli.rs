@@ -9,7 +9,6 @@ fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// A fake claude that replays the edit_and_test fixture.
 fn replay_script(dir: &Path) -> PathBuf {
     let fake = manifest_dir().join("../crewd/tests/fake/claude_ok.sh");
     let fixture = manifest_dir().join("../crew-core/tests/fixtures/claude/edit_and_test.jsonl");
@@ -27,12 +26,10 @@ fn replay_script(dir: &Path) -> PathBuf {
     path
 }
 
-/// Runs crewd on its own runtime in a background thread until the test ends.
 fn start_crewd(home: &Path, claude_bin: PathBuf) {
     start_crewd_with(home, claude_bin, None);
 }
 
-/// Like [`start_crewd`], with `codex_bin` as `codex`.
 fn start_crewd_with(home: &Path, claude_bin: PathBuf, codex_bin: Option<PathBuf>) {
     let serve_home = home.to_path_buf();
     std::thread::spawn(move || {
@@ -90,7 +87,6 @@ fn say_then_watch_prints_events_and_reply() {
         "init-demo should print only the thread id"
     );
 
-    // Running init-demo again reuses the agent.
     stdout_of(crew(&home, &project).arg("init-demo"));
 
     stdout_of(crew(&home, &project).args(["say", &thread, "@Scout", "fix", "it"]));
@@ -243,7 +239,6 @@ fn status_lists_queued_runs() {
         manifest_dir().join("../crewd/tests/fake/claude_sleeps.sh"),
     );
     let (thread, _) = start_sleeping_run(&home, tmp.path());
-    // One run per thread: the second one waits.
     stdout_of(crew(&home, tmp.path()).args(["say", &thread, "@Scout next"]));
 
     let status = stdout_of(crew(&home, tmp.path()).arg("status"));
@@ -303,8 +298,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A crew home, a git project with a demo thread, and agents Forge (edits)
-/// and Sentinel (read-only).
 struct Setup {
     _tmp: tempfile::TempDir,
     home: PathBuf,
@@ -349,7 +342,6 @@ impl Setup {
         crew(&self.home, &self.project)
     }
 
-    /// Asks Forge to work and waits until its handoff to Sentinel is pending.
     /// Returns the approval's short id.
     fn forge_asks(&self) -> String {
         stdout_of(self.crew().args(["say", &self.thread, "@Forge", "go"]));
@@ -374,7 +366,6 @@ impl Setup {
     }
 }
 
-/// Sends one request straight to crewd and decodes the answer.
 fn ask<T: serde::de::DeserializeOwned>(home: &Path, req: crew_proto::Request) -> T {
     use crew_proto::{ClientMsg, PROTO_VERSION, Request, ServerMsg};
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -434,7 +425,6 @@ fn approve_runs_the_handoff_and_watch_shows_the_decision() {
     let s = setup();
     stdout_of(s.crew().args(["say", &s.thread, "@Forge", "go"]));
 
-    /// Kills the child when the test ends, however it ends.
     struct Kill(std::process::Child);
     impl Drop for Kill {
         fn drop(&mut self) {
@@ -488,7 +478,6 @@ fn approve_runs_the_handoff_and_watch_shows_the_decision() {
     assert!(listed.contains("Forge wants to bring in Sentinel."));
 
     stdout_of(s.crew().args(["approve", &id8]));
-    // Watch exits by itself once the thread is idle, which ends the stream.
     while let Ok(line) = rx.recv_timeout(Duration::from_secs(20)) {
         seen.push(line);
     }
@@ -554,7 +543,6 @@ fn diff_commit_and_discard_work_on_the_thread_worktree() {
         "No changes."
     );
 
-    // Discard asks for confirmation first.
     let refused = s.crew().args(["discard", &s.thread]).assert().code(1);
     let err = String::from_utf8(refused.get_output().stderr.clone()).unwrap();
     assert!(err.contains("--yes"), "got {err}");
@@ -670,12 +658,10 @@ fn agent_add_checks_budget_and_minutes() {
     ]));
 }
 
-/// A signed-in `codex` whose app-server lists two models, Luna second.
 fn fake_codex(dir: &Path) -> PathBuf {
     fake_codex_after(dir, 0.0)
 }
 
-/// Like [`fake_codex`], listing the models only after `delay` seconds.
 fn fake_codex_after(dir: &Path, delay: f64) -> PathBuf {
     let fake = manifest_dir().join("../crew-core/tests/fake/codex_app_server.py");
     let models = dir.join("models.json");
@@ -806,7 +792,6 @@ fn commit_takes_a_repo_in_a_folder_of_repos() {
         git(&dir, &["add", "a.txt"]);
         git(&dir, &["commit", "-q", "-m", "init"]);
     }
-    // Forge writes a file in each repo of its thread folder.
     let script = tmp.path().join("claude-repos.sh");
     std::fs::write(
         &script,

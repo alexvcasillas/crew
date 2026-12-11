@@ -1,14 +1,3 @@
-//! Projects that aren't one git repo, and agents that work in the project
-//! folder itself.
-//!
-//! A thread's changes are grouped per repo. In a copy per thread they are
-//! whatever differs in each repo's worktree. In place, review shows every
-//! change git sees in the repos and marks those the thread's runs didn't
-//! touch (by their tool calls); commit and discard only take the touched
-//! ones. Discard puts each file back as it was before the run that changed
-//! it, from a snapshot, and only while it still is what that run left, so
-//! your own edits survive.
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -25,8 +14,7 @@ use crew_proto::{FolderInfo, OutsideFile, RepoChanges, SetupFile, SetupFileSize,
 
 use crate::service::{Db, Reply, Service, State, blocking, json, log, same_folder};
 
-/// Ignored folders never offered as setup files: they are built or
-/// downloaded, not set up by hand.
+/// Ignored folders never offered as setup files: built or downloaded, not set up by hand.
 const NOT_SETUP: [&str; 14] = [
     "node_modules/",
     "target/",
@@ -43,16 +31,11 @@ const NOT_SETUP: [&str; 14] = [
     "venv/",
     ".DS_Store",
 ];
-/// An ignored folder with more files than this isn't offered either.
 const MAX_SETUP_FOLDER_FILES: u32 = 50;
 
-/// Where a thread's changes live.
 pub(crate) enum Work {
-    /// Nothing to review yet.
     None,
-    /// A worktree of one repo, or a folder of repo worktrees.
     Copy(ThreadWorktree),
-    /// The project folder itself.
     InPlace,
 }
 
@@ -65,7 +48,6 @@ fn prefix(repo: &str) -> String {
     }
 }
 
-/// Copied files that belong to `repo`, relative to it.
 pub(crate) fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
     if repo.is_empty() {
         return copied.to_vec();
@@ -77,7 +59,6 @@ pub(crate) fn copied_in(copied: &[String], repo: &str) -> Vec<String> {
         .collect()
 }
 
-/// Adds one repo's changes to the whole.
 pub(crate) fn push_repo(
     out: &mut ThreadChanges,
     repo: &str,
@@ -100,9 +81,6 @@ pub(crate) fn push_repo(
     });
 }
 
-/// A repo's changes in place: what the thread's runs touched and git
-/// sees as changed, and the other changed files. Paths relative to the
-/// repo.
 pub(crate) struct RepoWork {
     pub(crate) repo: String,
     pub(crate) touched: Vec<String>,
@@ -116,8 +94,7 @@ pub(crate) struct InPlace {
     pub(crate) outside: Vec<String>,
 }
 
-/// Sorts the folder-relative `edits` into the folder's repos next to
-/// what git sees as changed there. Reads git, so off the async threads.
+/// Reads git, so off the async threads.
 pub(crate) fn in_place_changes(root: &Path, kind: &ProjectKind, edits: &[String]) -> InPlace {
     let repos = kind.repos();
     let mut by_repo: HashMap<String, Vec<String>> = HashMap::new();
@@ -175,10 +152,7 @@ pub(crate) fn in_place_changes(root: &Path, kind: &ProjectKind, edits: &[String]
     }
 }
 
-/// Removes the repo worktrees `repos` of a thread folder, and each branch
-/// unless it has commits beyond its base and `delete_branch` is off.
-/// Returns the repos removed, those whose branch was kept, and the error
-/// that stopped it, if any.
+/// Returns the repos removed, those whose branch was kept, and the error that stopped it.
 fn remove_repo_worktrees(
     root: &Path,
     own: &Path,
@@ -246,8 +220,6 @@ fn remove_repo_worktrees(
     (removed, kept, None)
 }
 
-/// Whether the worktree at `dest` belongs to the repo at `src`: both
-/// share one git folder.
 fn same_repo(src: &Path, dest: &Path) -> bool {
     let common = |dir: &Path| {
         let out = std::process::Command::new("git")
@@ -262,15 +234,12 @@ fn same_repo(src: &Path, dest: &Path) -> bool {
     };
     match (common(src), common(dest)) {
         (Some(a), Some(b)) => a == b,
-        // A copy git can't read any more is not the repo's.
         (Some(_), None) => false,
         _ => true,
     }
 }
 
-/// Makes a thread folder at `path` with a worktree of each of `repos` on
-/// `branch`, from each repo's checked out commit. Nothing is left behind
-/// if one fails.
+/// Nothing is left behind if one fails.
 pub(crate) fn make_repo_worktrees(
     root: &Path,
     repos: &[String],
@@ -304,7 +273,6 @@ pub(crate) fn make_repo_worktrees(
     })
 }
 
-/// The change counts of a thread's worktree, every repo's added up.
 pub(crate) fn thread_counts(
     wt: &ThreadWorktree,
     copied: &[String],
@@ -328,8 +296,6 @@ pub(crate) fn thread_counts(
     Ok(total)
 }
 
-/// The checkouts whose files search lists, each with the prefix its
-/// paths get: one per repo of the folder.
 pub(crate) fn project_checkouts(project: &StoredProject) -> Vec<(PathBuf, String)> {
     project
         .kind
@@ -339,7 +305,6 @@ pub(crate) fn project_checkouts(project: &StoredProject) -> Vec<(PathBuf, String
         .collect()
 }
 
-/// The same for a thread's worktree.
 pub(crate) fn worktree_checkouts(wt: &ThreadWorktree) -> Vec<(PathBuf, String)> {
     if wt.repos.is_empty() {
         return vec![(wt.path.clone(), String::new())];
@@ -372,7 +337,6 @@ fn count_files_upto(dir: &Path, cap: u32) -> u32 {
     n
 }
 
-/// The ignored files at the top of each repo, as setup files.
 fn setup_candidates(root: &Path, kind: &ProjectKind) -> Vec<SetupFile> {
     let mut out = Vec::new();
     for repo in kind.repos() {
@@ -410,7 +374,6 @@ fn setup_candidates(root: &Path, kind: &ProjectKind) -> Vec<SetupFile> {
     out
 }
 
-/// A note naming files, `as it is` for one and `as they are` for more.
 fn left_note(paths: &[String]) -> String {
     let what = if paths.len() == 1 {
         "as it is"
@@ -423,7 +386,6 @@ fn left_note(paths: &[String]) -> String {
     )
 }
 
-/// The top folder of the git checkout `dir` is in.
 fn repo_toplevel(dir: &Path) -> Option<PathBuf> {
     let out = std::process::Command::new("git")
         .arg("-C")
@@ -438,7 +400,6 @@ fn repo_toplevel(dir: &Path) -> Option<PathBuf> {
 }
 
 impl Service {
-    /// Answers `InspectFolder`, off the async threads.
     pub(crate) async fn inspect_folder(&self, path: String) -> Reply {
         let projects = self.db().store.projects().map_err(|e| e.to_string())?;
         let info = blocking(move || {
@@ -504,7 +465,6 @@ impl Service {
         Some(kind)
     }
 
-    /// Refreshes what each project's folder holds. Run once at start.
     pub fn refresh_kinds(&self) {
         let projects = self.db().store.projects().unwrap_or_default();
         for p in projects {
@@ -512,8 +472,6 @@ impl Service {
         }
     }
 
-    /// The folder-relative files each run of the thread edited or wrote,
-    /// oldest run first.
     fn run_edits(
         &self,
         thread: ThreadId,
@@ -552,8 +510,6 @@ impl Service {
             .collect())
     }
 
-    /// The folder-relative files the thread's runs edited or wrote, in
-    /// the order first touched.
     pub(crate) fn thread_edits(
         &self,
         thread: ThreadId,
@@ -570,8 +526,6 @@ impl Service {
         Ok(out)
     }
 
-    /// Where the thread's changes live, given its worktree, with its
-    /// project.
     fn work_of(
         &self,
         thread: ThreadId,
@@ -593,8 +547,6 @@ impl Service {
         Ok((project, work))
     }
 
-    /// Answers `ThreadDiff`: the thread's uncommitted changes per repo.
-    /// Files copied in from the project folder are left out.
     pub(crate) async fn thread_changes(&self, thread: ThreadId) -> Reply {
         let review = self
             .db()
@@ -670,8 +622,6 @@ impl Service {
         json(changes)
     }
 
-    /// Holds the project folder for a commit or discard in place: no
-    /// agent writes there meanwhile. Refused while one does.
     fn claim_folder(&self, project: ProjectId) -> Result<(), String> {
         let mut state = self.state();
         if let Some(run) = state.writers.get(&project).copied() {
@@ -688,9 +638,6 @@ impl Service {
         Ok(())
     }
 
-    /// Takes the thread, and for work in place its project folder, so
-    /// nothing runs there while its changes are committed or dropped.
-    /// Returns the project and where the thread's changes live.
     pub(crate) fn claim_work(
         &self,
         thread: ThreadId,
@@ -709,8 +656,6 @@ impl Service {
         found
     }
 
-    /// Lets runs start in the thread and its folder again after a commit
-    /// or discard, and drops what may have changed.
     pub(crate) fn after_change(&self, thread: ThreadId, project: &StoredProject, work: &Work) {
         self.changes_may_differ(thread);
         if matches!(work, Work::InPlace) {
@@ -720,7 +665,6 @@ impl Service {
         self.release_change(thread);
     }
 
-    /// Answers `Commit`: commits the thread's changes in one repo.
     pub(crate) async fn commit_in(
         &self,
         thread: ThreadId,
@@ -826,7 +770,6 @@ impl Service {
         .await
     }
 
-    /// Answers `Discard`.
     pub(crate) async fn discard_in(
         &self,
         thread: ThreadId,
@@ -851,8 +794,6 @@ impl Service {
         result.map(|()| serde_json::Value::Null)
     }
 
-    /// Removes the chosen repo worktrees of a thread folder, and the
-    /// folder once none is left.
     pub(crate) async fn discard_repos(
         &self,
         thread: ThreadId,
@@ -872,7 +813,6 @@ impl Service {
             let (removed, kept, failed) =
                 remove_repo_worktrees(&root, &own, &held, &chosen, delete_branch);
             let left = held.repos.iter().any(|r| !removed.contains(&r.repo));
-            // The thread folder is Crew's own; it goes once empty of repos.
             let mut gone = false;
             if !left && held.path.starts_with(&own) {
                 if held.path.exists()
@@ -1065,7 +1005,6 @@ impl Service {
         }
     }
 
-    /// Where run snapshots are kept: next to the worktrees.
     pub(crate) fn snapshots_dir(&self) -> PathBuf {
         let worktrees = self.worktrees();
         worktrees.parent().unwrap_or(worktrees).join(SNAPSHOTS_DIR)
@@ -1111,9 +1050,6 @@ impl Service {
         }
     }
 
-    /// Notes what an in-place run left in each file it touched. Does
-    /// nothing for a run without a snapshot. Then lists the folder's files
-    /// again for search.
     pub(crate) async fn record_end(&self, thread: ThreadId, run: RunId) {
         let dir = self.snapshots_dir();
         if !snapshot_path(&dir, run).exists() {
@@ -1153,7 +1089,6 @@ impl Service {
                 end.push((path.clone(), blob));
             }
             if end.is_empty() {
-                // Nothing of the run to undo.
                 forget_run(&dir, run);
             } else {
                 snap.end = Some(end);
@@ -1180,15 +1115,11 @@ impl Service {
         self.project_files_may_differ(&project);
     }
 
-    /// Deletes run records older than [`SNAPSHOT_DAYS`] and copies no
-    /// record points to. Run once at start, before any run.
     pub fn clean_snapshots(&self) {
         let max = std::time::Duration::from_secs(SNAPSHOT_DAYS * 24 * 60 * 60);
         gc_snapshots(&self.snapshots_dir(), max);
     }
 
-    /// Drops the run records of a thread: nothing of it is left to undo,
-    /// as when it is archived.
     pub(crate) fn forget_thread_snapshots(&self, thread: ThreadId) {
         let runs = self.db().store.runs(RunFilter {
             status: None,
@@ -1200,8 +1131,6 @@ impl Service {
         }
     }
 
-    /// The project whose folder `job` would write in, if its agent may
-    /// write and works in place there.
     pub(crate) fn in_place_writer(&self, db: &Db, job: &Job) -> Option<ProjectId> {
         let writes = db
             .store
@@ -1219,8 +1148,6 @@ impl Service {
         (project.work_mode == WorkMode::InPlace).then_some(project.id)
     }
 
-    /// The writing run `job` has to wait for, if any: in place, one agent
-    /// writes in a folder at a time.
     pub(crate) fn lock_holder(
         &self,
         db: &Db,
@@ -1231,8 +1158,6 @@ impl Service {
         writers.get(&project).copied().filter(|r| *r != job.run)
     }
 
-    /// Whether `job` may start now: it doesn't write in place, or its
-    /// folder has no other writer and no commit or discard under way.
     pub(crate) fn may_write(
         &self,
         db: &Db,
@@ -1248,8 +1173,6 @@ impl Service {
         }
     }
 
-    /// Saves which run each queued run waits for, telling the thread when
-    /// that changed.
     pub(crate) fn update_waiting(&self, state: &State) {
         let mut db = self.db();
         for job in state.scheduler.queued() {
@@ -1277,17 +1200,13 @@ impl Service {
     }
 }
 
-/// Folder in the crew home that holds run snapshots.
 const SNAPSHOTS_DIR: &str = "snapshots";
-/// Days a run snapshot is kept.
 const SNAPSHOT_DAYS: u64 = 30;
 
-/// Where copies are kept, by blob id, shared by all runs.
 fn blob_store(dir: &Path) -> PathBuf {
     dir.join("blobs")
 }
 
-/// Where run records are kept.
 fn runs_dir(dir: &Path) -> PathBuf {
     dir.join("runs")
 }
@@ -1393,8 +1312,6 @@ pub(crate) fn gc_snapshots(dir: &Path, max: std::time::Duration) {
     }
 }
 
-/// Whether the folder-relative `path`, outside every repo, leads into a
-/// repo of the folder that is reached through a link.
 fn through_link(root: &Path, repos: &[String], path: &str) -> bool {
     let Ok(real) = root.join(path).canonicalize() else {
         return false;
@@ -1464,8 +1381,6 @@ pub(crate) fn put_back(
     Ok(written?)
 }
 
-/// Drops `paths` (folder-relative) from the end records of the runs in
-/// `edits`, so they are no longer the runs' to undo.
 fn forget_in_snapshots(dir: &Path, edits: &[(RunId, Vec<String>)], paths: &[String]) {
     if paths.is_empty() {
         return;
@@ -1490,8 +1405,6 @@ fn forget_in_snapshots(dir: &Path, edits: &[(RunId, Vec<String>)], paths: &[Stri
     }
 }
 
-/// What the thread's runs changed in place, counted for a channel
-/// overview: the touched files git sees as changed.
 pub(crate) fn in_place_counts(
     root: &Path,
     kind: &ProjectKind,
@@ -1536,10 +1449,8 @@ mod tests {
         let copy = tmp.path().join("copy");
         std::fs::write(&copy, "kept\n").unwrap();
         std::fs::write(outside.join("x.txt"), "yours\n").unwrap();
-        // The file is a link now.
         std::os::unix::fs::symlink(outside.join("x.txt"), repo.join("x.txt")).unwrap();
         assert!(put_back(&repo, "x.txt", &copy, None).is_err());
-        // Its folder is a link now.
         std::os::unix::fs::symlink(&outside, repo.join("sub")).unwrap();
         assert!(put_back(&repo, "sub/x.txt", &copy, None).is_err());
         assert!(put_back(&repo, "sub/new/y.txt", &copy, None).is_err());
@@ -1549,7 +1460,6 @@ mod tests {
         );
         assert!(!outside.join("new").exists());
 
-        // A plain file comes back with the mode it had.
         put_back(&repo, "bin/run.sh", &copy, Some(0o755)).unwrap();
         assert_eq!(
             std::fs::read_to_string(repo.join("bin/run.sh")).unwrap(),
@@ -1579,7 +1489,6 @@ mod tests {
         ]}]});
         std::fs::write(runs.join("r1.json"), record.to_string()).unwrap();
         std::fs::write(runs.join("broken.json"), "{").unwrap();
-        // An older layout's folder.
         std::fs::create_dir_all(dir.join("0000/files")).unwrap();
         std::fs::write(dir.join("0000/snapshot.json"), "{}").unwrap();
         // Things Crew never makes stay, wherever they are.
@@ -1605,7 +1514,6 @@ mod tests {
         assert!(dir.join("notes.txt").exists());
         assert!(runs.join("notes.txt").exists() && runs.join("keep").is_dir());
 
-        // Past the age limit the record goes, then its copies.
         gc_snapshots(&dir, Duration::ZERO);
         assert!(!runs.join("r1.json").exists());
         assert!(!blobs.join(&used).exists());

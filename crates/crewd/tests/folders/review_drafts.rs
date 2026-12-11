@@ -1,5 +1,3 @@
-//! A review's drafts: adding, changing, approving and who may approve.
-
 use crew_core::ids::DraftId;
 use crew_proto::{ReviewDraft, ReviewVerdict, Side};
 use serde_json::json;
@@ -7,7 +5,6 @@ use serde_json::json;
 use super::review::Rv;
 use super::*;
 
-/// A review of #1766, which adds `sync.txt` with one line.
 async fn reviewing() -> (Rv, ThreadId) {
     let mut w = Rv::start().await;
     w.open_pr(1766, "sync.txt");
@@ -15,7 +12,6 @@ async fn reviewing() -> (Rv, ThreadId) {
     (w, thread)
 }
 
-/// What a client connecting now is told about pull requests.
 async fn pulls(d: &Daemon) -> crew_proto::PrSnapshot {
     let mut c = d.client().await;
     c.call(Request::SubscribeAll).await.unwrap();
@@ -69,7 +65,6 @@ async fn drafts_are_added_edited_and_dropped() {
     .await
     .unwrap();
     assert!(drafts(&mut w, thread).await[0].approved);
-    // Changed after approving: a draft again.
     w.c.call(Request::EditDraft {
         draft: id,
         body: "Why that?".into(),
@@ -83,7 +78,6 @@ async fn drafts_are_added_edited_and_dropped() {
 
     w.c.call(Request::DropDraft { draft: id }).await.unwrap();
     assert!(drafts(&mut w, thread).await.is_empty());
-    // It stays known after a restart of the app.
     w.c.call(add(thread, 1, "Again")).await.unwrap();
     drafts(&mut w, thread).await;
     let pulls = pulls(&w.d).await;
@@ -101,7 +95,6 @@ async fn a_draft_must_be_on_a_changed_line() {
         w.c.call(add(thread, 1, "   ")).await.unwrap_err(),
         "Write the comment first."
     );
-    // A reply goes to its thread on GitHub, wherever that is.
     w.c.call(Request::AddDraft {
         thread,
         repo: String::new(),
@@ -113,7 +106,6 @@ async fn a_draft_must_be_on_a_changed_line() {
     })
     .await
     .unwrap();
-    // Not a review thread: no drafts.
     let channel = w.channel;
     let task = new_thread(&mut w.c, channel, "a task").await;
     assert_eq!(
@@ -145,7 +137,6 @@ async fn the_verdict_and_summary_are_approved_apart() {
     let seen = w.c.until(|m| verdict(m).is_some_and(|v| v.approved)).await;
     let v = verdict(seen.last().unwrap()).unwrap();
     assert_eq!(v.verdict, ReviewVerdict::RequestChanges);
-    // Changing it takes the approval back.
     w.c.call(Request::SetReviewVerdict {
         thread,
         verdict: ReviewVerdict::RequestChanges,
@@ -165,7 +156,6 @@ async fn approving_is_yours_unless_ai_may() {
     let id: DraftId =
         serde_json::from_value(w.c.call(add(thread, 1, "Hm")).await.unwrap()).unwrap();
     w.c.call(Request::SetControl { on: true }).await.unwrap();
-    // An AI tool connected through Crew's MCP server.
     let mut ai = w.d.client().await;
     ai.call(Request::ControlHello).await.unwrap();
     let approve = Request::ApproveDraft {
@@ -186,16 +176,13 @@ async fn approving_is_yours_unless_ai_may() {
         .unwrap_err(),
         "Only you can approve, in Crew."
     );
-    // It may draft, all the same.
     ai.call(add(thread, 1, "Also")).await.unwrap();
-    // Nor can it let itself.
     assert_eq!(
         ai.call(Request::SetAiApproval { on: true })
             .await
             .unwrap_err(),
         "Only you can let AI approve, in Crew."
     );
-    // You can.
     w.c.call(Request::SetAiApproval { on: true }).await.unwrap();
     w.c.until(|m| matches!(m, ServerMsg::AiApprovalChanged { on: true }))
         .await;
@@ -212,7 +199,6 @@ async fn ai_approval_is_off_until_turned_on_in_crew() {
     assert!(pulls(&w.d).await.ai_approval);
 }
 
-/// A draft on line 1 of sync.txt, approved.
 async fn approved(w: &mut Rv, thread: ThreadId, body: &str) -> DraftId {
     let id: DraftId =
         serde_json::from_value(w.c.call(add(thread, 1, body)).await.unwrap()).unwrap();
@@ -242,7 +228,6 @@ async fn verdict(w: &mut Rv, thread: ThreadId, verdict: ReviewVerdict, summary: 
     .unwrap();
 }
 
-/// The GraphQL operations the fake gh was asked, in order.
 fn ops(w: &Rv) -> Vec<String> {
     let calls = std::fs::read_to_string(w.state().join("calls")).unwrap_or_default();
     calls
@@ -284,7 +269,6 @@ async fn a_review_is_sent_whole() {
     })
     .await
     .unwrap();
-    // Not approved: stays in Crew.
     w.c.call(add(thread, 1, "Not this one")).await.unwrap();
     verdict(&mut w, thread, ReviewVerdict::RequestChanges, "Two things.").await;
 
@@ -311,7 +295,6 @@ async fn a_review_is_sent_whole() {
     assert!(calls.contains(r#""pullRequestReviewThreadId":"T9""#));
     assert!(calls.contains(r#""event":"REQUEST_CHANGES""#));
     assert!(calls.contains("Two things."));
-    // What went is gone from Crew; what didn't stays.
     let left = pulls(&w.d).await.drafts;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].body, "Not this one");
@@ -364,7 +347,6 @@ async fn a_pending_review_on_github_is_left_alone() {
 async fn new_commits_stop_the_send() {
     let (mut w, thread) = reviewing().await;
     approved(&mut w, thread, "Why this?").await;
-    // Nick pushes again.
     w.open_pr(1766, "more.txt");
     assert_eq!(
         w.c.call(Request::SendReview { thread }).await.unwrap_err(),
@@ -438,7 +420,6 @@ async fn your_own_pr_takes_a_comment_only() {
     );
 }
 
-/// What `run` is answered when it calls review `tool` with `args`.
 async fn tool(
     w: &mut Rv,
     run: crew_core::ids::RunId,
@@ -473,7 +454,6 @@ async fn an_agent_drafts_through_its_run() {
     assert!(said.starts_with("Drafted "), "{said}");
     let d = drafts(&mut w, thread).await.remove(0);
     assert_eq!(d.agent.as_deref(), Some("Sleeper"));
-    // A line outside the changes is refused, as for you.
     assert_eq!(
         tool(
             &mut w,
@@ -485,7 +465,6 @@ async fn an_agent_drafts_through_its_run() {
         .unwrap_err(),
         "That line isn't part of #1766's changes."
     );
-    // You approve; the agent changes it: back to a draft, and it says who.
     w.c.call(Request::ApproveDraft {
         draft: d.id,
         approved: true,
@@ -512,7 +491,6 @@ async fn an_agent_drafts_through_its_run() {
     assert!(list[0].changed_by_agent);
     let listed = tool(&mut w, run, "drafts", json!({})).await.unwrap();
     assert!(listed.contains("Why not?"), "{listed}");
-    // Approving is yours.
     assert_eq!(
         tool(
             &mut w,
@@ -524,7 +502,6 @@ async fn an_agent_drafts_through_its_run() {
         .unwrap_err(),
         "Only you can approve, in Crew."
     );
-    // Not another run's thread.
     let channel = w.channel;
     let task = new_thread(&mut w.c, channel, "a task").await;
     post(&mut w.c, task, "@Sleeper wait").await;
@@ -559,7 +536,6 @@ async fn a_review_run_is_told_what_it_reviews() {
 async fn a_draft_from_an_older_commit_isnt_sent_after_update() {
     let (mut w, thread) = reviewing().await;
     approved(&mut w, thread, "Why this?").await;
-    // Nick pushes again, and you update.
     w.open_pr(1766, "more.txt");
     w.c.call(Request::UpdateReview { thread }).await.unwrap();
     let all = pulls(&w.d).await.drafts;
@@ -569,7 +545,6 @@ async fn a_draft_from_an_older_commit_isnt_sent_after_update() {
         "1 draft was written on an older commit of #1766. Read it again and save it, or drop it."
     );
     assert!(!ops(&w).iter().any(|o| o.starts_with("add")));
-    // Saving it again puts it on the new commit, and it waits for approval.
     w.c.call(Request::EditDraft {
         draft: all[0].id,
         body: "Why this, still?".into(),
@@ -583,7 +558,6 @@ async fn a_draft_from_an_older_commit_isnt_sent_after_update() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_diff_stays_on_the_commit_under_review() {
     let (mut w, thread) = reviewing().await;
-    // Nick pushes again; crewd notices, and you haven't updated.
     w.open_pr(1766, "more.txt");
     w.check().await;
     let changes: crew_proto::ThreadChanges = w.c.ok(Request::ThreadDiff { thread }).await;
@@ -597,7 +571,6 @@ async fn approving_names_the_version_you_saw() {
     let id: DraftId =
         serde_json::from_value(w.c.call(add(thread, 1, "Why?")).await.unwrap()).unwrap();
     let seen = drafts(&mut w, thread).await[0].updated_at;
-    // Changed after you looked.
     std::thread::sleep(Duration::from_millis(5));
     w.c.call(Request::EditDraft {
         draft: id,

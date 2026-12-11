@@ -1,7 +1,4 @@
-//! The pull request a review thread reviews, and the read-only checkout
-//! of its code the thread's runs work in. Apart from a thread's own pull
-//! request (`thread_prs`): nothing here is ever cleaned up as a thread's
-//! own work.
+//! A review thread's pull request and its read-only checkout, never cleaned up as the thread's own work.
 
 use std::path::PathBuf;
 
@@ -11,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use super::{PrState, Result, Store, enum_text, parse_enum, uuid_col};
 use crate::ids::ThreadId;
 
-/// The pull request a thread reviews.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadReview {
     pub thread: ThreadId,
@@ -22,22 +18,16 @@ pub struct ThreadReview {
     pub url: String,
     pub title: String,
     pub author: String,
-    /// The branch it merges into.
     pub base: String,
-    /// The branch it comes from, as GitHub names it.
     pub head_ref: String,
-    /// The commit checked out.
     pub head_sha: String,
     /// The newest head GitHub knows, when it differs from `head_sha`.
     #[serde(default)]
     pub latest_sha: Option<String>,
-    /// How many commits `latest_sha` has that `head_sha` doesn't.
     #[serde(default)]
     pub new_commits: u32,
     pub state: PrState,
-    /// The checkout's folder.
     pub path: PathBuf,
-    /// Whether `path` holds the checkout now.
     pub checked_out: bool,
     /// When GitHub was last asked about it, in Unix milliseconds.
     pub checked_at: i64,
@@ -72,7 +62,6 @@ fn finish((mut review, state): (ThreadReview, String)) -> Result<ThreadReview> {
 }
 
 impl Store {
-    /// Saves what a thread reviews, replacing what was saved.
     pub fn upsert_thread_review(&self, r: &ThreadReview) -> Result<()> {
         self.conn.execute(
             &format!(
@@ -107,7 +96,6 @@ impl Store {
         Ok(())
     }
 
-    /// What `thread` reviews, if it is a review thread.
     pub fn thread_review(&self, thread: ThreadId) -> Result<Option<ThreadReview>> {
         let found = self
             .conn
@@ -120,7 +108,6 @@ impl Store {
         found.map(finish).transpose()
     }
 
-    /// What every review thread reviews.
     pub fn thread_reviews(&self) -> Result<Vec<ThreadReview>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM thread_reviews ORDER BY thread_id"

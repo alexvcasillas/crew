@@ -1,5 +1,3 @@
-//! Helpers shared by the git test binaries.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,7 +19,6 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A repo on `main` with one commit holding `a.txt` ("one\ntwo\n") and `b.txt`.
 pub fn repo(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -34,7 +31,7 @@ pub fn repo(dir: &Path) {
     git(dir, &["commit", "-q", "-m", "init"]);
 }
 
-/// Root repo plus a fresh worktree for `crew/t`. Returns (root, dest, base).
+/// Returns (root, dest, base).
 #[allow(dead_code)]
 pub fn setup(tmp: &Path) -> (PathBuf, PathBuf, String) {
     let root = tmp.join("root");

@@ -1,5 +1,3 @@
-//! Skills: discovery for both CLIs and running a message with one.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,15 +18,12 @@ use tokio::time::timeout;
 
 /// Generous, for a loaded CI runner.
 const WAIT: Duration = Duration::from_secs(30);
-/// The Codex thread the fake starts.
 const TID: &str = "00000000-0000-7000-8000-000000000001";
 
 fn fake_app_server() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crew-core/tests/fake/codex_app_server.py")
 }
 
-/// A `codex` that logs its arguments to `args.log`, answers `login status`
-/// with `login_exit` and runs `scenario-<n>.json` for its n-th app-server.
 fn codex_script(dir: &Path, login_exit: i32) -> PathBuf {
     let path = dir.join("codex");
     let d = dir.display();
@@ -50,15 +45,12 @@ fn codex_script(dir: &Path, login_exit: i32) -> PathBuf {
     path
 }
 
-/// Writes the n-th app-server's scenario. Every client message it reads
-/// goes to `messages-<n>.log`.
 fn scenario(dir: &Path, n: u32, steps: Vec<Value>) {
     let log = dir.join(format!("messages-{n}.log"));
     let body = json!({"log": log, "steps": steps});
     std::fs::write(dir.join(format!("scenario-{n}.json")), body.to_string()).unwrap();
 }
 
-/// The client messages the n-th app-server read.
 fn messages(dir: &Path, n: u32) -> Vec<Value> {
     std::fs::read_to_string(dir.join(format!("messages-{n}.log")))
         .unwrap_or_default()
@@ -77,8 +69,6 @@ fn args_log(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("args.log")).unwrap_or_default()
 }
 
-/// A `claude` that logs each argument on its own line to `args.log`, prints
-/// an init line that lists skills, then answers.
 fn claude_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude");
     let d = dir.display();
@@ -93,7 +83,6 @@ fn claude_script(dir: &Path) -> PathBuf {
     path
 }
 
-/// The arguments the fake claude was started with.
 fn claude_args(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("args.log"))
         .unwrap_or_default()
@@ -204,7 +193,6 @@ impl Client {
         }
     }
 
-    /// Reads until `run` ends and returns everything seen.
     async fn until_ended(&mut self, run: RunId) -> Vec<ServerMsg> {
         self.until(|m| {
             matches!(m, ServerMsg::RunStatus { run: r, status, .. }
@@ -242,7 +230,6 @@ fn git_repo(dir: &Path) {
     }
 }
 
-/// Handshake and turn start. `opening` is `thread/start` or `thread/resume`.
 fn opening(opening: &str, matching: Value) -> Vec<Value> {
     vec![
         json!({"expect": "initialize", "as": "init"}),
@@ -271,7 +258,6 @@ fn item(method: &str, item: Value) -> Value {
     )
 }
 
-/// A final answer, then the end of the turn.
 fn finish(text: &str) -> Vec<Value> {
     vec![
         item(
@@ -316,8 +302,7 @@ struct World {
     thread: ThreadId,
 }
 
-/// A project with a Claude agent "Ada" (haiku) and a Codex agent "Cody",
-/// and a thread. `login_exit` is what `codex login status` exits with.
+/// `login_exit` is what `codex login status` exits with.
 async fn world(login_exit: i32) -> World {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path().to_path_buf();
@@ -482,7 +467,6 @@ async fn lists_both_runtimes_with_sources_and_the_show_toggle() {
     assert_eq!(params["cwds"], json!([w.root.to_string_lossy()]));
     assert_eq!(params["forceReload"], json!(false));
 
-    // Hidden skills are still returned.
     let _: Value =
         w.c.ok(Request::SetSkillShown {
             runtime: claude.clone(),
@@ -492,7 +476,6 @@ async fn lists_both_runtimes_with_sources_and_the_show_toggle() {
             project: None,
         })
         .await;
-    // A project's own skill is hidden in one project, named.
     let refused =
         w.c.call(Request::SetSkillShown {
             runtime: claude.clone(),
@@ -622,7 +605,6 @@ async fn a_claude_skill_run_starts_with_the_skill_and_the_override_model() {
             _ => None,
         })
         .unwrap();
-    // The run card knows the skill from the first status on.
     assert_eq!(details.skill.as_deref(), Some("lint"));
     let args = claude_args(&w.dir);
     let at = args.iter().position(|a| a == "--model").unwrap();
@@ -634,7 +616,6 @@ async fn a_claude_skill_run_starts_with_the_skill_and_the_override_model() {
             .starts_with("/lint @Ada the whole crate"),
         "{args:?}"
     );
-    // The agent keeps its own model.
     let agents: Vec<StoredAgent> =
         w.c.ok(Request::ListAgents {
             include_deleted: false,
@@ -645,7 +626,6 @@ async fn a_claude_skill_run_starts_with_the_skill_and_the_override_model() {
     let runs: Vec<StoredRun> = w.c.ok(Request::ListRuns { status: None }).await;
     assert_eq!(runs[0].skill.as_deref(), Some("lint"));
 
-    // The next message, with no skill and no override, is plain.
     let run = post(&mut w, "@Ada hello", None, None).await;
     w.c.until_ended(run).await;
     let args = claude_args(&w.dir);
@@ -722,7 +702,6 @@ async fn a_skill_needs_an_agent_of_its_runtime() {
         .await
         .unwrap_err();
     assert!(nobody.contains("Mention an agent"), "{nobody}");
-    // Nothing was queued or saved.
     let runs: Vec<StoredRun> = w.c.ok(Request::ListRuns { status: None }).await;
     assert!(runs.is_empty());
 }
@@ -752,11 +731,9 @@ async fn an_odd_model_override_is_refused_and_nothing_is_saved() {
     }
     let runs: Vec<StoredRun> = w.c.ok(Request::ListRuns { status: None }).await;
     assert!(runs.is_empty());
-    // A fresh subscription holds no message and no run.
     w.c.call(Request::Subscribe { thread: w.thread })
         .await
         .unwrap();
-    // The next good message is the first the thread has.
     let run = post(&mut w, "@Ada fine", None, Some("opus")).await;
     let runs: Vec<StoredRun> = w.c.ok(Request::ListRuns { status: None }).await;
     assert_eq!(runs.len(), 1);
@@ -815,7 +792,6 @@ async fn a_failed_codex_listing_is_tried_again() {
         &w.claude_home.join("skills/unslop/SKILL.md"),
         "---\nname: unslop\n---\n",
     );
-    // The first app-server dies before it answers.
     scenario(&w.dir, 1, vec![json!({"exit": 1})]);
     let ask = |project| Request::Skills {
         project,
@@ -835,7 +811,6 @@ async fn a_failed_codex_listing_is_tried_again() {
     let list: Vec<SkillInfo> = w.c.ok(ask(w.project)).await;
     assert_eq!(names(&list).len(), 2);
     assert!(list.iter().any(|s| s.runtime == Runtime::Codex));
-    // A good listing is kept.
     let _: Vec<SkillInfo> = w.c.ok(ask(w.project)).await;
     assert_eq!(args_log(&w.dir).matches("app-server").count(), 2);
 }
@@ -888,7 +863,6 @@ async fn a_skill_picked_for_one_agent_runs_with_it_alone() {
     assert_eq!(runs[0].model_override.as_deref(), Some("opus"));
     assert_eq!(runs[0].message, Some(asked));
 
-    // A plain message keeps who asked and no override.
     let run = post(&mut w, "@Ada hello", None, None).await;
     w.c.until_ended(run).await;
     let runs: Vec<StoredRun> = w.c.ok(Request::ListRuns { status: None }).await;

@@ -1,5 +1,3 @@
-//! Wire protocol between crewd and its clients.
-//!
 //! Each frame is a big-endian `u32` length followed by that many bytes of JSON.
 
 use std::io;
@@ -23,28 +21,24 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Version both sides must agree on in `Hello`.
 pub const PROTO_VERSION: u32 = 16;
-/// Largest frame body accepted, in bytes.
+/// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
-/// A message from a client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
     Request { id: u64, req: Request },
 }
 
-/// What a client asks crewd to do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Hello {
         version: u32,
     },
-    /// Answered with the project's id. Refused if another project uses
-    /// the folder; a removed one with the folder comes back instead. Any
-    /// folder works. `main_branch` empty means the repo's current branch;
+    /// Answered with the project's id. Refused if another project uses the folder; a removed one
+    /// with the folder comes back instead. `main_branch` empty means the repo's current branch;
     /// `work_mode` unset means the default for what the folder holds.
     CreateProject {
         name: String,
@@ -58,8 +52,7 @@ pub enum Request {
         #[serde(default)]
         setup_command: Option<String>,
     },
-    /// Answered with a [`FolderInfo`]: what the folder holds, for the Add
-    /// project dialog. Reads the folder, never changes it.
+    /// Answered with a [`FolderInfo`] for the Add project dialog. Never changes the folder.
     InspectFolder {
         path: String,
     },
@@ -70,7 +63,6 @@ pub enum Request {
     CreateAgent {
         spec: AgentSpec,
     },
-    /// Replaces the agent's spec. Its next run uses it.
     UpdateAgent {
         agent: AgentId,
         spec: AgentSpec,
@@ -80,11 +72,9 @@ pub enum Request {
     DeleteAgent {
         agent: AgentId,
     },
-    /// A `title` you chose is never replaced. With `first_line`, it is the
-    /// first line of the message the thread starts with: when titles are
-    /// generated, a short run replaces it after that first message. The
-    /// thread's `title_source` reads `generating` meanwhile, and a
-    /// [`ServerMsg::ThreadChanged`] tells each step.
+    /// A `title` you chose is never replaced. With `first_line`, it is the first line of the message
+    /// the thread starts with: when titles are generated, a short run replaces it after that message;
+    /// `title_source` reads `generating` meanwhile and a [`ServerMsg::ThreadChanged`] tells each step.
     CreateThread {
         channel: ChannelId,
         title: String,
@@ -96,23 +86,20 @@ pub enum Request {
         thread: ThreadId,
         title: String,
     },
-    /// Archives the thread or brings it back. Its worktree and any live
-    /// run are left alone. Answered with null; every client gets a
+    /// Its worktree and any live run are left alone. Answered with null; every client gets a
     /// [`ServerMsg::ThreadChanged`].
     ArchiveThread {
         thread: ThreadId,
         archived: bool,
     },
-    /// Renames the channel and sets its description. The name is
-    /// lowercase letters, numbers and dashes, and new in its project.
-    /// Answered with null; every client gets a [`ServerMsg::ChannelChanged`].
+    /// The name is lowercase letters, numbers and dashes, and new in its project. Answered with
+    /// null; every client gets a [`ServerMsg::ChannelChanged`].
     UpdateChannel {
         channel: ChannelId,
         name: String,
         description: String,
     },
-    /// Answered with a [`ChannelOverview`]: stats and one summary per
-    /// thread, archived ones included.
+    /// Answered with a [`ChannelOverview`]: stats and one summary per thread, archived ones included.
     ChannelOverview {
         channel: ChannelId,
     },
@@ -249,7 +236,6 @@ pub enum Request {
     DropDraft {
         draft: DraftId,
     },
-    /// Approves a draft to be sent, or takes the approval back.
     ApproveDraft {
         draft: DraftId,
         approved: bool,
@@ -266,12 +252,10 @@ pub enum Request {
         #[serde(default)]
         summary: String,
     },
-    /// Approves the verdict and summary, or takes that back.
     ApproveReview {
         thread: ThreadId,
         approved: bool,
     },
-    /// Whether the review goes by itself once everything is approved.
     SetAutoSend {
         thread: ThreadId,
         on: bool,
@@ -403,7 +387,6 @@ pub enum Request {
         job: JobId,
         enabled: bool,
     },
-    /// Starts a run of the job now, outside its schedule.
     RunJobNow {
         job: JobId,
     },
@@ -493,7 +476,6 @@ pub enum Request {
     SubscribeTerminal {
         session: String,
     },
-    /// Stops the items of a terminal session.
     UnsubscribeTerminal {
         session: String,
     },
@@ -558,14 +540,11 @@ fn default_search_limit() -> u32 {
     50
 }
 
-/// Where a thread stands, for a row or a status pill.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ThreadState {
-    /// No runs yet.
     #[default]
     Idle,
-    /// An approval waits for you.
     NeedsYou,
     Working {
         agent: AgentId,
@@ -573,13 +552,11 @@ pub enum ThreadState {
     Queued {
         agent: AgentId,
     },
-    /// The last run ended like this.
     Done,
     Stopped,
     Failed,
 }
 
-/// The answer to [`Request::Search`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchResults {
@@ -597,7 +574,6 @@ pub struct SearchResults {
     pub totals: SearchTotals,
 }
 
-/// Matches per section of [`SearchResults`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchTotals {
@@ -628,14 +604,12 @@ pub struct FileHit {
     pub changed: bool,
 }
 
-/// The answer to [`Request::ProjectOverview`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectOverview {
     /// The project's own folder. When it no longer exists, only `exists`
     /// is set.
     pub root: RootInfo,
-    /// Worktrees of its threads that are on disk.
     pub worktrees: u32,
     /// One per channel, in sidebar order.
     pub channels: Vec<ChannelRow>,
@@ -686,16 +660,13 @@ pub struct SetupFile {
     pub path: String,
     #[serde(default)]
     pub size: SetupFileSize,
-    /// Git ignores it.
     #[serde(default)]
     pub ignored: bool,
-    /// It looks like it holds secrets, such as keys or production env
-    /// files, so it starts left out.
+    /// Looks like it holds secrets, so it starts left out.
     #[serde(default)]
     pub looks_secret: bool,
 }
 
-/// The answer to [`Request::InspectFolder`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FolderInfo {
@@ -705,7 +676,6 @@ pub struct FolderInfo {
     /// folder inside a repo, else the path itself.
     pub root: String,
     pub kind: ProjectKind,
-    /// The folder's name.
     pub name_suggestion: String,
     /// For a repo: its checked out branch and where `origin` points.
     pub branch: Option<String>,
@@ -713,15 +683,11 @@ pub struct FolderInfo {
     /// Files and folders git ignores at the top of each repo, which a
     /// copy per thread would miss.
     pub setup_files: Vec<SetupFile>,
-    /// The project that already uses this folder.
     pub already_added: Option<ProjectId>,
 }
 
-/// The answer to [`Request::ThreadDiff`].
-///
-/// `files` and `patch` cover every repo, paths relative to the project
-/// (or thread) folder, so a client that knows one repo reads them as
-/// before. `repos` splits them per repo.
+/// `files` and `patch` cover every repo, paths relative to the project (or thread) folder, so a
+/// client that knows one repo reads them as before. `repos` splits them per repo.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThreadChanges {
@@ -740,7 +706,6 @@ pub struct ThreadChanges {
     pub review: Option<u64>,
 }
 
-/// One repo's part of [`ThreadChanges`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoChanges {
@@ -760,14 +725,12 @@ pub struct RepoChanges {
 pub struct OutsideFile {
     /// Relative to the project folder.
     pub path: String,
-    /// Whether the file is still there.
     pub exists: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SetupFileSize {
-    /// Not in the project folder.
     #[default]
     Missing,
     File {
@@ -794,7 +757,7 @@ pub struct AgentProfile {
     pub threads: Vec<ThreadId>,
 }
 
-/// Numbers of an agent's profile. Runs count once they started.
+/// Runs count once they started.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentStats {
@@ -815,7 +778,6 @@ pub struct AgentStats {
     pub handoffs_received_week: u32,
 }
 
-/// One run in an agent's profile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunRow {
     pub run: StoredRun,
@@ -830,7 +792,6 @@ pub struct RunRow {
     pub added: u32,
     #[serde(default)]
     pub removed: u32,
-    /// An approval of this run waits for you.
     #[serde(default)]
     pub waiting: bool,
     /// For a run in a removed project, where it ran, which clients no
@@ -839,7 +800,6 @@ pub struct RunRow {
     pub removed_project: Option<RunPlace>,
 }
 
-/// Where a run in a removed project ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunPlace {
@@ -848,14 +808,11 @@ pub struct RunPlace {
     pub thread_title: String,
 }
 
-/// A Claude Code session someone runs in their own terminal, inside one of
-/// the projects. Crew only reads it.
+/// Run in their own terminal; Crew only reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalSession {
-    /// Claude Code's session id.
     pub id: String,
     pub project: ProjectId,
-    /// Where it runs.
     pub cwd: String,
     /// The first line of the first prompt, at most 80 characters. Empty
     /// until there is one.
@@ -864,11 +821,9 @@ pub struct TerminalSession {
     pub started_at: i64,
     /// Unix milliseconds of the last write to its file.
     pub last_active_at: i64,
-    /// Whether Claude Code is working in it now.
     pub live: bool,
 }
 
-/// The answer to [`Request::ChannelOverview`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChannelOverview {
@@ -883,11 +838,8 @@ pub struct ChannelOverview {
 #[serde(default)]
 pub struct ChannelStats {
     pub threads: u32,
-    /// Threads created this week.
     pub threads_week: u32,
-    /// Threads with a queued or working run.
     pub active: u32,
-    /// Threads with an approval waiting for you.
     pub needs_you: u32,
     /// Time of runs that ended this week or are working, in ms.
     pub agent_ms_week: i64,
@@ -898,8 +850,6 @@ pub struct ChannelStats {
     pub removed_week: u32,
 }
 
-/// What a thread card shows.
-///
 /// `files`, `added` and `removed` are the thread's whole work: its
 /// worktree against the base it started from, commits included. Review
 /// changes (`ThreadDiff`) shows only what isn't committed yet, so after a
@@ -943,7 +893,6 @@ pub struct ThreadSummary {
     pub counting: bool,
 }
 
-/// One run in a thread card's strip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunBar {
     pub status: RunStatus,
@@ -956,18 +905,15 @@ pub struct RunBar {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum WorktreeState {
-    /// The thread has no worktree.
     #[default]
     None,
     Clean,
-    /// Everything is committed on the branch.
     Committed,
     Uncommitted {
         files: u32,
     },
 }
 
-/// Whether crewd can use GitHub's `gh` for pull requests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GhStatus {
@@ -975,13 +921,10 @@ pub enum GhStatus {
     #[default]
     Unknown,
     Ready,
-    /// `gh` isn't installed.
     Missing,
-    /// `gh` is there and nobody is signed in.
     SignedOut,
 }
 
-/// What you set about pull requests in the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSettings {
     /// A thread is cleaned up by itself once its pull request is merged.
@@ -994,36 +937,28 @@ impl Default for PrSettings {
     }
 }
 
-/// What a snapshot says about pull requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSnapshot {
-    /// Every thread's pull request crewd knows.
     #[serde(default)]
     pub prs: Vec<ThreadPr>,
     #[serde(default)]
     pub pr_settings: PrSettings,
-    /// Whether crewd can use `gh`.
     #[serde(default)]
     pub gh: GhStatus,
     /// Whether AI tools may control Crew through its MCP server. Not
     /// about pull requests: it rides here to keep the snapshot small.
     #[serde(default)]
     pub control: bool,
-    /// What each review thread reviews.
     #[serde(default)]
     pub reviews: Vec<ThreadReview>,
-    /// Every review thread's drafts.
     #[serde(default)]
     pub drafts: Vec<ReviewDraft>,
-    /// Every review thread's verdict and summary.
     #[serde(default)]
     pub verdicts: Vec<ReviewVerdictDraft>,
-    /// Whether AI may approve review drafts.
     #[serde(default)]
     pub ai_approval: bool,
 }
 
-/// The answer to [`Request::LookUpPr`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrLookup {
@@ -1046,7 +981,6 @@ pub struct PrLookup {
     pub checks: String,
 }
 
-/// What [`Request::PrAct`] does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum PrAction {
@@ -1060,14 +994,11 @@ pub enum PrAction {
         #[serde(default)]
         head: String,
     },
-    /// Brings the branch up to date with the one it merges into.
     UpdateBranch {
         #[serde(default)]
         rebase: bool,
     },
-    /// Marks a draft as ready for review.
     Ready,
-    /// Turns it back into a draft.
     Draft,
     /// Leaves a review. Requesting changes and commenting need `body`.
     Review {
@@ -1075,19 +1006,17 @@ pub enum PrAction {
         #[serde(default)]
         body: String,
     },
-    /// Adds a comment.
-    Comment { body: String },
-    /// Runs the failed checks again.
+    Comment {
+        body: String,
+    },
     RerunFailed,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MergeMethod {
-    /// One commit with all of it.
     #[default]
     Squash,
-    /// A merge commit.
     Merge,
     Rebase,
 }
@@ -1103,13 +1032,9 @@ pub struct PrDetails {
     /// `open`, `merged` or `closed`.
     pub state: String,
     pub draft: bool,
-    /// The login of who opened it.
     pub author: String,
-    /// The branch it merges into.
     pub base: String,
-    /// The branch it comes from.
     pub head: String,
-    /// Its description, as Markdown.
     pub body: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -1228,9 +1153,7 @@ pub enum Mergeable {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrThread {
-    /// GitHub's id of the thread, to reply to it.
     pub id: String,
-    /// Path in the repo.
     pub path: String,
     /// The line it is on; when outdated, the line it was on. None when
     /// GitHub knows no line.
@@ -1254,7 +1177,6 @@ pub struct PrComment {
     pub url: String,
 }
 
-/// The answer to [`Request::CleanUp`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanUpAnswer {
     /// What would be lost, when nothing was removed because of it.
@@ -1273,7 +1195,6 @@ pub struct RuntimeInfo {
     /// From the CLI's own status command. `None` if it has none or it
     /// couldn't tell.
     pub signed_in: Option<bool>,
-    /// Where the binary is.
     pub path: Option<String>,
     /// Models an agent of this runtime can use. Fixed for Claude Code,
     /// asked of the CLI for Codex. Empty if unknown.
@@ -1281,15 +1202,11 @@ pub struct RuntimeInfo {
     pub models: Vec<ModelInfo>,
 }
 
-/// Where a skill comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillSource {
-    /// The project's own folder.
     Project,
-    /// The user's folder for the CLI.
     Global,
-    /// An enabled plugin, by name.
     Plugin(String),
 }
 
@@ -1304,8 +1221,6 @@ impl SkillSource {
     }
 }
 
-/// A skill the "/" menu can offer. The answer to [`Request::Skills`] is a
-/// `Vec` of these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillInfo {
     pub runtime: Runtime,
@@ -1313,13 +1228,10 @@ pub struct SkillInfo {
     /// Empty if the skill file has none or can't be read.
     pub description: String,
     pub source: SkillSource,
-    /// The skill's file.
     pub path: String,
-    /// Whether the "/" menu lists it.
     pub shown: bool,
 }
 
-/// The skill a message runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkillRef {
     pub runtime: Runtime,
@@ -1354,12 +1266,10 @@ pub fn skill_key(
     }
 }
 
-/// A model an agent can be set to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelInfo {
     /// What the agent's `model` is set to.
     pub id: String,
-    /// The name to show.
     pub label: String,
 }
 
@@ -1372,7 +1282,6 @@ pub fn default_codex_model(models: &[ModelInfo]) -> Option<&ModelInfo> {
         .or(models.first())
 }
 
-/// The answer to [`Request::PermissionAsk`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionAnswer {
     pub allow: bool,
@@ -1380,7 +1289,6 @@ pub struct PermissionAnswer {
     pub message: Option<String>,
 }
 
-/// How many of each job's latest runs a snapshot carries.
 pub const SNAPSHOT_JOB_RUNS: u32 = 24;
 
 /// What a snapshot carries about jobs' past runs, which the last hour of
@@ -1390,15 +1298,12 @@ pub const SNAPSHOT_JOB_RUNS: u32 = 24;
 pub struct JobHistory {
     /// Each job's last [`SNAPSHOT_JOB_RUNS`] runs, newest first.
     pub job_runs: Vec<StoredRun>,
-    /// crewd's notes about those runs, such as why one failed.
     pub job_notes: Vec<StoredMessage>,
 }
 
-/// A message from crewd.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    /// Answer to the request with the same id.
     Response {
         id: u64,
         result: Result<serde_json::Value, String>,
@@ -1410,20 +1315,16 @@ pub enum ServerMsg {
         seq: u64,
         event: Event,
     },
-    /// A run changed state.
     RunStatus {
         thread: ThreadId,
         run: RunId,
         status: RunStatus,
-        /// The run as saved after the change.
         details: Box<StoredRun>,
     },
-    /// A message was added to a thread.
     Message {
         thread: ThreadId,
         message: StoredMessage,
     },
-    /// An approval was asked for or decided.
     Approval {
         thread: ThreadId,
         approval: StoredApproval,
@@ -1443,13 +1344,10 @@ pub enum ServerMsg {
         /// days, most recent first.
         #[serde(default)]
         terminal_sessions: Vec<TerminalSession>,
-        /// The global limits.
         #[serde(default)]
         limits: Limits,
-        /// How new threads get their titles.
         #[serde(default)]
         titles: TitleSettings,
-        /// Every scheduled job.
         #[serde(default)]
         jobs: Vec<StoredJob>,
         /// Pull requests, as the `prs`, `pr_settings` and `gh` fields.
@@ -1461,23 +1359,34 @@ pub enum ServerMsg {
         #[serde(flatten)]
         job_history: Box<JobHistory>,
     },
-    /// A scheduled job was created or changed.
-    JobChanged { job: Box<StoredJob> },
-    /// A scheduled job was deleted.
-    JobRemoved { job: JobId },
-    /// The global limits were saved.
-    LimitsChanged { limits: Limits },
-    /// How new threads get their titles was saved.
-    TitleSettingsChanged { titles: TitleSettings },
+    JobChanged {
+        job: Box<StoredJob>,
+    },
+    JobRemoved {
+        job: JobId,
+    },
+    LimitsChanged {
+        limits: Limits,
+    },
+    TitleSettingsChanged {
+        titles: TitleSettings,
+    },
     /// A thread's pull request was found or changed, or what it left on
     /// disk was cleaned up.
-    ThreadPrChanged { pr: Box<ThreadPr> },
-    /// The pull request settings were saved.
-    PrSettingsChanged { settings: PrSettings },
+    ThreadPrChanged {
+        pr: Box<ThreadPr>,
+    },
+    PrSettingsChanged {
+        settings: PrSettings,
+    },
     /// Whether AI tools may control Crew through its MCP server changed.
-    ControlChanged { on: bool },
+    ControlChanged {
+        on: bool,
+    },
     /// What a review thread reviews was saved or changed.
-    ThreadReviewChanged { review: Box<ThreadReview> },
+    ThreadReviewChanged {
+        review: Box<ThreadReview>,
+    },
     /// A review thread's drafts, verdict and summary as they are now.
     DraftsChanged {
         thread: ThreadId,
@@ -1485,17 +1394,25 @@ pub enum ServerMsg {
         verdict: Option<ReviewVerdictDraft>,
     },
     /// Whether AI may approve review drafts changed.
-    AiApprovalChanged { on: bool },
-    /// Whether crewd can use `gh` changed.
-    GhStatusChanged { status: GhStatus },
-    /// A terminal session appeared or changed.
-    TerminalSessionChanged { session: TerminalSession },
+    AiApprovalChanged {
+        on: bool,
+    },
+    GhStatusChanged {
+        status: GhStatus,
+    },
+    TerminalSessionChanged {
+        session: TerminalSession,
+    },
     /// A terminal session's file was deleted, or it was not used for 14
     /// days.
-    TerminalSessionRemoved { id: String },
+    TerminalSessionRemoved {
+        id: String,
+    },
     /// A subscribed terminal session's file was cut short or replaced.
     /// Drop its items and send `SubscribeTerminal` again for the new ones.
-    TerminalSessionReset { session: String },
+    TerminalSessionReset {
+        session: String,
+    },
     /// One item of a subscribed terminal session, with its sequence number
     /// in that session.
     TerminalEvent {
@@ -1503,36 +1420,46 @@ pub enum ServerMsg {
         seq: u64,
         item: TranscriptItem,
     },
-    /// A project was created or its settings changed.
-    ProjectChanged { project: StoredProject },
+    ProjectChanged {
+        project: StoredProject,
+    },
     /// A project was removed from Crew: drop it with its channels and
     /// threads.
-    ProjectRemoved { project: ProjectId },
-    /// A channel was created or its settings changed.
-    ChannelChanged { channel: StoredChannel },
-    /// A thread was created.
+    ProjectRemoved {
+        project: ProjectId,
+    },
+    ChannelChanged {
+        channel: StoredChannel,
+    },
     ThreadCreated {
         channel: ChannelId,
         thread: StoredThread,
     },
     /// A thread was renamed, got a generated title or its settings
     /// changed.
-    ThreadChanged { thread: StoredThread },
+    ThreadChanged {
+        thread: StoredThread,
+    },
     /// Change counts in the channel's overview were worked out or may
     /// have changed: ask for it again if it is shown.
-    ChannelOverviewStale { channel: ChannelId },
+    ChannelOverviewStale {
+        channel: ChannelId,
+    },
     /// An agent was created, changed or deleted. Deleted agents have
     /// `deleted_at` set.
-    AgentChanged { agent: StoredAgent },
+    AgentChanged {
+        agent: StoredAgent,
+    },
     /// What crewd found about the agent CLIs, once a slow `Runtimes`
     /// check finished after its early answer.
-    RuntimesChanged { runtimes: Vec<RuntimeInfo> },
+    RuntimesChanged {
+        runtimes: Vec<RuntimeInfo>,
+    },
     /// This connection fell behind and missed notifications. crewd closes
     /// it next; connect and subscribe again to catch up.
     Resync,
 }
 
-/// Writes one frame and flushes.
 pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> io::Result<()> {
     let body = serde_json::to_vec(v)?;
     let len = u32::try_from(body.len())
@@ -1544,7 +1471,6 @@ pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) 
     w.flush().await
 }
 
-/// Reads one frame. Returns `None` on a clean end of input before a frame.
 pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
     r: &mut R,
 ) -> io::Result<Option<T>> {
@@ -1780,7 +1706,6 @@ mod tests {
             serde_json::from_value::<SearchResults>(json).unwrap(),
             results
         );
-        // A search without a project searches them all.
         let req: Request =
             serde_json::from_str(r#"{"type":"search","query":"x","limit":3}"#).unwrap();
         assert!(matches!(req, Request::Search { project: None, .. }));
@@ -2366,7 +2291,6 @@ mod tests {
             .unwrap();
         assert!(got.is_none());
 
-        // A cut-off length is an error, not a clean end.
         let partial: &[u8] = &[0, 0];
         let err = read_frame::<_, serde_json::Value>(&mut &*partial)
             .await

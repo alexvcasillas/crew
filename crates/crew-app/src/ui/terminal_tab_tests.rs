@@ -1,6 +1,3 @@
-//! End to end: the inspector's Terminal tab, with a real crewd on a temp
-//! home and a fake claude that replays recorded sessions.
-
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,8 +10,6 @@ use super::test_ui::{WAIT, click, has, label_of, shows, wait_until};
 use super::thread_tests::{go_to, open_thread, world};
 use crate::test_support::{Daemon, fake_claude, short_home};
 
-/// A recorded session of `n` Bash calls named `step {i}`. Call 0 prints
-/// 30 lines, the rest one line.
 fn session(path: &Path, n: usize) {
     let mut out = String::from(
         r#"{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":["Bash"]}"#,
@@ -107,7 +102,6 @@ fn the_terminal_tab_lists_the_commands_with_their_output(cx: &mut TestAppContext
         label_of(cx, window, ("terminal-command", 1usize)).as_deref(),
         Some("$ step 1")
     );
-    // Output ends at its last 20 lines until you ask for all of it.
     let out = label_of(cx, window, ("terminal-output", 0usize)).unwrap();
     assert_eq!(out.lines().count(), 20);
     assert!(out.starts_with("line 11") && out.ends_with("line 30"));
@@ -239,7 +233,6 @@ fn the_tab_catches_up_and_follows_a_live_run(cx: &mut TestAppContext) {
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let (window, ws) = open_thread(cx, home.path(), &w);
     w.post("@Forge go");
-    // Events arrive while another tab is shown.
     wait_until(cx, "the first command's events", |cx| {
         ws.read_with(cx, |ws, _| ws.state().events(w.thread).len() >= 3)
     });

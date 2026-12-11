@@ -1,6 +1,3 @@
-//! End to end: the project overview and the agent profile, with a real
-//! crewd on a temp home and a fake claude.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,7 +19,6 @@ use crate::test_support::{
     Daemon, OverviewHold, fake_claude, fixture, holding_overview_proxy, short_home,
 };
 
-/// A claude that edits a file and runs the tests, then ends.
 fn editing_claude(dir: &Path) -> PathBuf {
     fake_claude(
         dir,
@@ -30,8 +26,7 @@ fn editing_claude(dir: &Path) -> PathBuf {
     )
 }
 
-/// A claude that edits a file, starts the tests, then works until it is
-/// stopped.
+/// Works until stopped.
 fn busy_claude(dir: &Path) -> PathBuf {
     fake_claude(
         dir,
@@ -135,7 +130,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
     );
     assert!(!has(cx, window, "title-channel"));
 
-    // The channels table, this week.
     let general = w.channel;
     assert_eq!(
         label_of(cx, window, format!("overview-channel-{general}")).as_deref(),
@@ -160,7 +154,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
         Some("0")
     );
 
-    // Recent threads and the agents used here.
     let t = w.thread;
     assert_eq!(
         label_of(cx, window, format!("overview-thread-{t}")).as_deref(),
@@ -198,7 +191,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
         "Removes it from Crew. Your folder, branches and worktrees stay on disk."
     ));
 
-    // Its card is the selected one.
     let selected = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -211,7 +203,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
         "no channel rows"
     );
 
-    // Each row goes where it says.
     click(cx, window, format!("overview-thread-{t}"));
     wait_until(cx, "the thread", |cx| {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(t))
@@ -233,7 +224,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
     click(cx, window, format!("overview-agent-{forge}"));
     wait_until(cx, "the profile", |cx| has(cx, window, "agent-page"));
 
-    // Reveal in Finder and New channel.
     go(cx, window, &ws, Place::Project(w.project));
     wait_until(cx, "the overview", |cx| has(cx, window, "overview-page"));
     let opened = record_opens(cx, &ws);
@@ -249,7 +239,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
     });
     press(cx, window, "escape");
 
-    // "All channels" lists the project's threads in the threads sidebar.
     wait_until(cx, "the recent threads", |cx| {
         has(cx, window, "overview-all-channels")
     });
@@ -266,7 +255,6 @@ fn clicking_a_project_opens_its_overview(cx: &mut TestAppContext) {
         );
         assert_eq!(ws.sidebar.threads.project, Some(w.project));
     });
-    // Switching goes back to projects, still nothing saved.
     click(cx, window, "sidebar-switch");
     ws.read_with(cx, |_, cx| {
         assert_eq!(
@@ -291,7 +279,6 @@ fn setup_files_are_added_and_removed_from_the_overview(cx: &mut TestAppContext) 
         has(cx, window, format!("project-{}", w.project))
     });
 
-    // Setup files… opens the overview at its setup files.
     let row = format!("project-{}", w.project);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -308,7 +295,6 @@ fn setup_files_are_added_and_removed_from_the_overview(cx: &mut TestAppContext) 
     assert!(ws.read_with(cx, |ws, _| ws.settings.is_none()));
     assert!(!has(cx, window, "overview-setup-file-0"));
 
-    // A file outside the folder is refused.
     let outside = tmp.path().join("outside.txt");
     ws.update(cx, |ws, _| {
         ws.set_file_picker(Rc::new(move |_| Task::ready(Some(outside.clone()))));
@@ -337,7 +323,6 @@ fn setup_files_are_added_and_removed_from_the_overview(cx: &mut TestAppContext) 
     };
     assert_eq!(copied(cx), [".env"]);
 
-    // The remove button shows on hover.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.hover("overview-setup-file-0", cx);
@@ -438,7 +423,6 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
         Some("Forge")
     );
 
-    // This week.
     wait_label(
         cx,
         window,
@@ -462,7 +446,6 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
         Some("Handoffs 0 sent · 0 received")
     );
 
-    // Recent runs.
     let r = run.id;
     assert_eq!(
         label_of(cx, window, "agent-runs-strip").as_deref(),
@@ -485,7 +468,6 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
             .is_some_and(|l| l.starts_with('+') && l.contains(" −"))
     );
 
-    // Permissions and limits, and the threads it's in.
     assert_eq!(
         label_of(cx, window, "agent-limit-mode").as_deref(),
         Some("Read only (plan)")
@@ -508,13 +490,11 @@ fn clicking_an_agent_opens_its_profile(cx: &mut TestAppContext) {
         Some("fix the login")
     );
 
-    // A run opens its thread.
     click(cx, window, format!("agent-run-{r}"));
     wait_until(cx, "the thread", |cx| {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(w.thread))
     });
 
-    // Edit agent and Change open Settings › Agents on it.
     go(cx, window, &ws, Place::Agent(forge));
     wait_until(cx, "the profile", |cx| has(cx, window, "agent-edit"));
     click(cx, window, "agent-edit");
@@ -707,7 +687,6 @@ fn a_thread_with_a_worktree_opens_it_in_terminal(cx: &mut TestAppContext) {
 
     right_click(cx, card);
     assert!(shows(cx, window, "Open worktree in terminal"));
-    // Open, a separator, Rename, Copy branch name, then this.
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.within("popup-menu").click(4usize, cx);
@@ -752,7 +731,6 @@ fn a_missing_folder_says_so_and_can_still_be_removed(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "overview-page"));
 }
 
-/// The overview's skeleton parts.
 const SKELETONS: [&str; 5] = [
     "overview-skeleton-git",
     "overview-skeleton-channels",
@@ -761,8 +739,6 @@ const SKELETONS: [&str; 5] = [
     "overview-skeleton-setup",
 ];
 
-/// A crewd behind a proxy that can hold project overviews back, its
-/// world, and the app's home.
 fn held_world(
     root: &Path,
 ) -> (
@@ -819,7 +795,6 @@ fn a_project_overview_shows_skeletons_until_it_loads(cx: &mut TestAppContext) {
     for id in SKELETONS {
         assert!(!has(cx, window, id), "{id} gone once loaded");
     }
-    // The first ask skips the folder, the next looks at it.
     let lights = held.lights.lock().unwrap()[preloads..].to_vec();
     assert_eq!(lights.first(), Some(&true), "{lights:?}");
     assert!(lights.contains(&false), "{lights:?}");
@@ -942,7 +917,6 @@ fn a_failed_full_overview_says_so(cx: &mut TestAppContext) {
         "no setup files it never saw"
     );
 
-    // It asks again a little later, and that loads.
     held.fail_full.store(false, Ordering::SeqCst);
     wait_until(cx, "the retry", |cx| {
         cx.executor()
@@ -961,7 +935,6 @@ fn projects_are_preloaded_after_launch(cx: &mut TestAppContext) {
     repo_with_readme(&root);
     let (_daemon, _crewd_home, home, w, held) = held_world(&root);
     let (window, ws) = open_tall(cx, home.path());
-    // Nothing opened: a little after launch its overview is fetched.
     wait_until(cx, "the project", |cx| {
         ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
     });
@@ -980,7 +953,6 @@ fn projects_are_preloaded_after_launch(cx: &mut TestAppContext) {
         "a full one"
     );
 
-    // Opening it shows that at once, before crewd answers again.
     held.hold.store(true, Ordering::SeqCst);
     go(cx, window, &ws, Place::Project(w.project));
     assert_eq!(
@@ -1010,7 +982,6 @@ fn hovering_a_project_preloads_its_overview(cx: &mut TestAppContext) {
     wait_until(cx, "the preload", |cx| {
         ws.read_with(cx, |ws, _| ws.overviews.contains_key(&w.project))
     });
-    // A project added after launch isn't fetched until asked for.
     let other: ProjectId = w.ask(Request::CreateProject {
         name: "other".into(),
         root: other_root.to_string_lossy().into_owned(),
@@ -1032,7 +1003,6 @@ fn hovering_a_project_preloads_its_overview(cx: &mut TestAppContext) {
     wait_until(cx, "the hover preload", |cx| {
         ws.read_with(cx, |ws, _| ws.overviews.contains_key(&other))
     });
-    // Hovering again asks nothing more.
     cx.update_window(window, |_, window, cx| {
         window.hover(format!("project-{}", w.project), cx);
         window.hover(row.clone(), cx);

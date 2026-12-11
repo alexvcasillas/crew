@@ -1,6 +1,3 @@
-//! What a job's runs look like, shared by the Scheduled page and a job's
-//! thread: the strip's ticks and the local times runs are told in.
-
 use chrono::{Local, TimeZone as _};
 use crew_core::event::RunStatus;
 use crew_core::store::{ApprovalKind, StoredJob, StoredRun};
@@ -13,7 +10,6 @@ use crate::theme::scale::ui_px;
 /// How many days back a time's day reads as a weekday.
 const WEEKDAY_DAYS: i64 = 6;
 
-/// One run in the strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tick {
     Quiet,
@@ -45,7 +41,6 @@ impl Tick {
     }
 }
 
-/// The strip's tick for `run` of `job`.
 pub(super) fn tick(state: &State, job: &StoredJob, run: &StoredRun) -> Tick {
     match run.status {
         RunStatus::Queued | RunStatus::Working => {
@@ -65,7 +60,6 @@ pub(super) fn tick(state: &State, job: &StoredJob, run: &StoredRun) -> Tick {
     }
 }
 
-/// What an ended job run comes to, in words, and whether they read green.
 /// A job that tells after every run marks each done run found, so its
 /// tick is green, but only a run that said it found something says so.
 pub(super) fn ended_words(job: &StoredJob, run: &StoredRun) -> (&'static str, bool) {
@@ -78,7 +72,6 @@ pub(super) fn ended_words(job: &StoredJob, run: &StoredRun) -> (&'static str, bo
     }
 }
 
-/// One run in the strip, 3 by 12.
 pub(super) fn tick_mark(tick: Tick) -> Div {
     div()
         .flex_none()
@@ -88,7 +81,6 @@ pub(super) fn tick_mark(tick: Tick) -> Div {
         .bg(color(tick.token()))
 }
 
-/// How many local days `ms` is after the day holding `now`.
 pub(super) fn days_after(ms: i64, now: i64) -> i64 {
     let day = |t: i64| {
         Local
@@ -109,7 +101,6 @@ pub(super) fn local_format(ms: i64, format: &str) -> String {
         .map_or_else(String::new, |t| t.format(format).to_string())
 }
 
-/// The first line of `body` with text on it.
 pub(super) fn first_line(body: &str) -> String {
     body.lines()
         .map(str::trim)
@@ -125,7 +116,6 @@ pub(super) fn day_time(ms: i64, now: i64) -> String {
     format!("{} {}", day_word(ms, now), local_format(ms, "%H:%M"))
 }
 
-/// The day of `ms` as [`day_time`] names it.
 pub(super) fn day_word(ms: i64, now: i64) -> String {
     match days_after(ms, now) {
         0 => "today".into(),
@@ -136,7 +126,6 @@ pub(super) fn day_word(ms: i64, now: i64) -> String {
     }
 }
 
-/// Whether `ms` falls on the same local day as `other`.
 pub(super) fn same_day(ms: i64, other: i64) -> bool {
     days_after(ms, other) == 0
 }

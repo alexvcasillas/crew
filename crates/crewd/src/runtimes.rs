@@ -1,8 +1,5 @@
-//! Finds the agent CLIs on this machine.
-//!
-//! Only runs each CLI's `--version`, its own sign-in status command and,
-//! for Codex, `model/list` on a short-lived `codex app-server`. Never reads
-//! a CLI's credentials or config.
+//! Never reads a CLI's credentials or config: only runs `--version`, the sign-in status command
+//! and, for Codex, `model/list` on a short-lived `codex app-server`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,20 +18,15 @@ use tokio::process::Command;
 use crate::runner::signal_group;
 use crate::service::{CliBins, log};
 
-/// How long one CLI command may take.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The models a Claude Code agent can pick. Claude Code takes these
-/// aliases and maps them to the latest model of each family.
+/// Claude Code takes these aliases and maps them to the latest model of each family.
 const CLAUDE_MODELS: [(&str, &str); 3] =
     [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 
-/// How Crew asks a CLI whether it is signed in.
 #[derive(Clone, Copy)]
 enum SignIn {
-    /// `claude auth status`.
     Claude,
-    /// `codex login status`.
     Codex,
 }
 
@@ -49,7 +41,6 @@ pub async fn detect(bins: &CliBins) -> Vec<RuntimeInfo> {
     vec![claude, codex]
 }
 
-/// The `claude` and `codex` commands to look for.
 fn names(bins: &CliBins) -> (PathBuf, PathBuf) {
     let claude = bins
         .claude
@@ -58,20 +49,17 @@ fn names(bins: &CliBins) -> (PathBuf, PathBuf) {
     (claude, codex_bin(bins))
 }
 
-/// The `claude` command runs use.
 pub(crate) fn claude_bin(bins: &CliBins) -> PathBuf {
     names(bins).0
 }
 
-/// Whether Claude Code is signed in, from `claude auth status`. `None`
-/// if it couldn't tell.
+/// `None` if it couldn't tell.
 pub(crate) async fn claude_signed_in(bin: &Path) -> Option<bool> {
     run(bin, &["auth", "status"], false)
         .await
         .and_then(signed_in)
 }
 
-/// The `codex` command runs and checks use.
 pub(crate) fn codex_bin(bins: &CliBins) -> PathBuf {
     bins.codex.clone().unwrap_or_else(|| PathBuf::from("codex"))
 }
@@ -86,8 +74,7 @@ fn claude_models() -> Vec<ModelInfo> {
         .collect()
 }
 
-/// Which CLIs are on `PATH`, without running them: no version, sign-in
-/// or Codex models.
+/// Without running them: no version, sign-in or Codex models.
 pub fn found(bins: &CliBins) -> Vec<RuntimeInfo> {
     let (claude, codex) = names(bins);
     [(Runtime::ClaudeCode, claude), (Runtime::Codex, codex)]
@@ -176,7 +163,6 @@ pub(crate) async fn codex_models(bin: &Path) -> Vec<ModelInfo> {
     }
 }
 
-/// Output of a command that finished in time.
 struct Ran {
     ok: bool,
     stdout: String,
@@ -284,8 +270,6 @@ fn parse_version(stdout: &str) -> Option<String> {
     Some(word.unwrap_or(line).to_string()).filter(|v| !v.is_empty())
 }
 
-/// The binary a command name runs: itself if it is a path, else the first
-/// match on `PATH`.
 fn find(bin: &Path) -> Option<PathBuf> {
     if bin.components().count() > 1 {
         return bin.is_file().then(|| bin.to_path_buf());
@@ -296,7 +280,6 @@ fn find(bin: &Path) -> Option<PathBuf> {
         .find(|p| is_executable(p))
 }
 
-/// [`find`], for the rest of the crate.
 pub(crate) fn find_bin(bin: &Path) -> Option<PathBuf> {
     find(bin)
 }

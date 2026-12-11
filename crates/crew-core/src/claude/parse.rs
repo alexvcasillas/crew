@@ -5,10 +5,8 @@ use serde_json::Value;
 
 const MAX_OUTPUT_BYTES: usize = 8192;
 
-/// What the auto mode safety check's refusal says in its tool result.
 pub const CLASSIFIER_DENIAL: &str = "denied by the Claude Code auto mode classifier";
 
-/// How the safety check's refusal starts.
 const CLASSIFIER_SENTENCE: &str =
     "Permission for this action has been denied by the Claude Code auto mode classifier";
 
@@ -38,7 +36,6 @@ fn bracketed_reason(text: &str) -> Option<String> {
     Some(category.trim().to_string())
 }
 
-/// The reason a `permission_denied` line gives, if any.
 fn line_reason(v: &Value) -> Option<String> {
     for key in ["reason", "decision_reason", "message", "error"] {
         let Some(text) = v.get(key).and_then(Value::as_str) else {
@@ -66,17 +63,13 @@ fn line_reason(v: &Value) -> Option<String> {
 #[derive(Debug, Default)]
 pub struct StreamParser {
     denied: Vec<(Option<String>, String, Value)>,
-    /// Tool calls by id: name and input.
     calls: HashMap<String, (String, Value)>,
-    /// Denials by tool use id that wait for their tool result.
     held: Vec<(String, String, Value)>,
     /// Failed results that quote the safety check's refusal without
     /// starting with it, by tool use id, with the reason they give. One
     /// is a refusal only if the result's denial list names it too.
     quoted: HashMap<String, String>,
-    /// The model of the session, from its `init` line.
     model: String,
-    /// The main agent's last reported context size.
     last_tokens: Option<u64>,
 }
 
@@ -92,7 +85,6 @@ impl StreamParser {
         })
     }
 
-    /// Turns one stdout line into events.
     pub fn parse(&mut self, line: &str) -> Vec<Event> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return parse_line(line);
@@ -193,8 +185,6 @@ impl StreamParser {
         })
     }
 
-    /// The `Usage` a `result` line gives: the last context size with the
-    /// window of the main model, the one that started the session.
     fn result_usage(&self, v: &Value) -> Option<Event> {
         let models = v.get("modelUsage")?.as_object()?;
         let model = self.model.as_str();
@@ -209,8 +199,7 @@ impl StreamParser {
         })
     }
 
-    /// The denial a tool result reports: one held for its call, or a
-    /// refusal by the safety check. Nothing if it was reported already.
+    /// Nothing if it was reported already.
     fn denial_for_result(&mut self, id: &str, is_error: bool, output: &str) -> Option<Event> {
         let held = self.held.iter().position(|(held, ..)| held == id);
         // A denial line for the call vouches for a refusal quoted anywhere.
@@ -244,8 +233,7 @@ impl StreamParser {
     }
 }
 
-/// Turns one stdout line of `claude -p --output-format stream-json --verbose`
-/// into events. A line can carry several content blocks.
+/// A line can carry several content blocks.
 pub fn parse_line(line: &str) -> Vec<Event> {
     let raw = || {
         vec![Event::Raw {
@@ -423,7 +411,6 @@ fn context_tokens(usage: &Value) -> Option<u64> {
     Some(total)
 }
 
-/// Tool use id (when present), tool name and input of one denial.
 fn denial_key(v: &Value) -> (Option<String>, String, Value) {
     let id = Some(str_at(v, "tool_use_id")).filter(|id| !id.is_empty());
     (

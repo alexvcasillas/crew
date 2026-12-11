@@ -1,5 +1,3 @@
-//! The `@` menu above the composer: agents matching what follows the `@`.
-
 use crew_core::agent::Runtime;
 use crew_core::ids::AgentId;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,13 +11,9 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 pub const MENU_WIDTH: f32 = 420.;
 pub const NO_AGENTS: &str = "No agents yet. Add one in Settings.";
-/// Space between the menu and the composer.
 const MENU_GAP: f32 = 6.;
-/// One agent's row.
 const ROW_HEIGHT: f32 = 44.;
 
-/// About how tall the menu is with `rows` agents listed, or with none
-/// to list when `any_agents` is false.
 pub fn menu_height(rows: usize, any_agents: bool) -> f32 {
     // Padding and border, then the caption and key hints.
     let frame = 14.;
@@ -30,15 +24,12 @@ pub fn menu_height(rows: usize, any_agents: bool) -> f32 {
     frame + 24. + 29. + ROW_HEIGHT * rows.max(1) as f32
 }
 
-/// Whether the menu opens below a composer whose top is at `top` (window
-/// px): when above it would run under the title bar. `height` is in
-/// window px too.
+/// Opens below when above it would run under the title bar; `top` and `height` are in window px.
 pub fn opens_below(top: f32, height: f32) -> bool {
     top - f32::from(ui_px(MENU_GAP)) - height
         < f32::from(scale::chrome(super::title_bar::TITLE_BAR_HEIGHT))
 }
 
-/// An agent as the menu shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MentionAgent {
     pub id: AgentId,
@@ -46,15 +37,12 @@ pub struct MentionAgent {
     pub role: String,
     /// `claude · haiku`.
     pub chip: String,
-    /// The agent's own model, as its spec names it.
     pub model: String,
-    /// The runtime behind `chip`, for its provider mark.
     pub runtime: Runtime,
     pub status: ThreadStatus,
 }
 
-/// The `@` being typed at `cursor`: its byte offset and the name so far.
-/// `None` if the cursor isn't in a mention.
+/// Byte offset of the `@` and the name so far; `None` if the cursor isn't in a mention.
 pub fn mention_at(text: &str, cursor: usize) -> Option<(usize, &str)> {
     let before = text.get(..cursor)?;
     let at = before.rfind('@')?;
@@ -69,8 +57,7 @@ pub fn mention_at(text: &str, cursor: usize) -> Option<(usize, &str)> {
     (word && starts).then_some((at, query))
 }
 
-/// Agents whose name holds `query`, ignoring case. Names that start with
-/// it come first.
+/// Names that start with `query` come first.
 pub fn matching<'a>(agents: &'a [MentionAgent], query: &str) -> Vec<&'a MentionAgent> {
     let query = query.to_lowercase();
     let mut found: Vec<&MentionAgent> = agents
@@ -82,8 +69,6 @@ pub fn matching<'a>(agents: &'a [MentionAgent], query: &str) -> Vec<&'a MentionA
 }
 
 impl Composer {
-    /// The open menu, drawn above the composer, or below it when there
-    /// isn't room above.
     pub(super) fn render_mention_menu(
         &self,
         query: &str,
@@ -221,7 +206,6 @@ fn render_option(ix: usize, agent: &MentionAgent, selected: bool) -> Stateful<Di
         )
 }
 
-/// "No agents yet. Add one in Settings." The link opens Settings › Agents.
 fn render_no_agents(cx: &mut Context<Composer>) -> impl IntoElement {
     div()
         .id("mention-empty")

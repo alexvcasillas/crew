@@ -1,5 +1,3 @@
-//! One thread's card, its actions and its menus.
-
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ThreadId};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,13 +19,9 @@ use super::{
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// The selected card's outline, between border-200 and the text.
 const SELECTED_BORDER: u32 = 0x3a3a3a;
-/// The run strip's width.
 const STRIP_WIDTH: f32 = 112.;
-/// The space between a run strip's segments.
 const STRIP_GAP: f32 = 2.;
-/// Most runtime chips a card shows.
 const CHIPS_MAX: usize = 2;
 
 fn pill(thread: ThreadId, status: CardStatus) -> impl IntoElement {
@@ -70,22 +64,17 @@ fn pill(thread: ThreadId, status: CardStatus) -> impl IntoElement {
         .test_support()
 }
 
-/// What a thread's menus need to know.
 #[derive(Clone)]
 pub(in crate::ui) struct MenuFor {
     pub(in crate::ui) thread: ThreadId,
     pub(in crate::ui) archived: bool,
     pub(in crate::ui) branch: Option<String>,
     pub(in crate::ui) has_worktree: bool,
-    /// The thread's worktree folder, when it has one.
     pub(in crate::ui) worktree: Option<std::path::PathBuf>,
-    /// "Stop {Agent}" or "Stop all in thread", while agents work.
     pub(in crate::ui) stop: Option<String>,
-    /// Offer "Settle" (true) or "Unsettle" (false), or neither.
     pub(in crate::ui) settle: Option<bool>,
 }
 
-/// A menu row with its shortcut on the right.
 fn menu_row(label: &'static str, keys: Option<&'static str>, danger: bool) -> PopupMenuItem {
     PopupMenuItem::element(move |_, _| {
         div()
@@ -105,8 +94,7 @@ fn menu_row(label: &'static str, keys: Option<&'static str>, danger: bool) -> Po
     })
 }
 
-/// The overflow menu's items, after "Open" and "Stop {Agent}" in the
-/// right-click menu.
+/// After "Open" and "Stop {Agent}" in the right-click menu.
 pub(in crate::ui) fn thread_menu(
     menu: PopupMenu,
     this: WeakEntity<Workspace>,
@@ -191,7 +179,6 @@ pub(in crate::ui) fn thread_menu(
 }
 
 impl Workspace {
-    /// Opens Terminal in the thread's worktree.
     fn open_worktree_in_terminal(
         &mut self,
         thread: ThreadId,
@@ -211,7 +198,6 @@ impl Workspace {
         self.run_open(args, failed, window, cx);
     }
 
-    /// Stops the agents working in `thread`.
     pub(in crate::ui) fn stop_thread(
         &mut self,
         thread: ThreadId,
@@ -230,7 +216,6 @@ impl Workspace {
         }
     }
 
-    /// Brings an archived thread back.
     pub(crate) fn unarchive_thread(
         &mut self,
         thread: ThreadId,
@@ -288,7 +273,6 @@ impl Workspace {
         };
         let running = working.map(|r| elapsed(now - r.started_at));
         let counts = counts_line(summary, running.as_deref());
-        // Review changes shows only what isn't committed yet.
         let has_changes = matches!(
             summary.worktree,
             crew_proto::WorktreeState::Uncommitted { .. }
@@ -431,8 +415,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Open, Review changes (with changes), Stop (while working) and the
-    /// overflow menu, shown in place of the time while hovered.
     fn render_card_actions(
         &self,
         card: &Card,
@@ -532,8 +514,6 @@ impl Workspace {
             )
     }
 
-    /// You and the agents that ran here, then their runtimes, the branch
-    /// and where its worktree stands.
     fn render_card_people(&self, card: &Card, working: Option<AgentId>) -> impl IntoElement {
         let state = self.state();
         let id = card.thread;
@@ -630,8 +610,6 @@ impl Workspace {
             )
     }
 
-    /// One segment per run, as wide as its share of the busiest thread's
-    /// agent time, coloured by how it ended.
     fn render_strip(&self, card: &Card) -> impl IntoElement {
         let state = self.state();
         let id = card.thread;
@@ -699,8 +677,6 @@ impl Workspace {
     }
 }
 
-/// The counts row, with numbers bright, lines in green and red, and the
-/// running time in blue.
 fn render_counts(card: &Card, running: Option<String>) -> impl IntoElement {
     let s = &card.summary;
     let runs = u32::try_from(s.runs.len()).unwrap_or(u32::MAX);

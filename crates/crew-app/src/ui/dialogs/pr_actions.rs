@@ -1,6 +1,3 @@
-//! Merge and Review: the two things done to a pull request that ask
-//! first. crewd runs `gh` for them, as whoever is signed in to it.
-
 use crew_core::ids::ThreadId;
 use crew_proto::{MergeMethod, PrAction, Request, ReviewVerdict};
 use gpui_kit::component::checkbox::Checkbox;
@@ -13,13 +10,10 @@ use super::super::workspace::Workspace;
 use super::{DialogKind, field_label, heading, hint};
 use crate::theme::scale::ui_px;
 
-/// Under the merge methods.
 const AUTO_NOTE: &str = "GitHub merges it by itself once its checks pass and its reviews are in.";
-/// Why a pull request of your own offers a comment only.
 const OWN_NOTE: &str =
     "You opened this pull request, so GitHub won't let you approve it or request changes.";
 
-/// What the Merge dialog's button says.
 pub(super) fn merge_label(method: MergeMethod, auto: bool) -> &'static str {
     match (auto, method) {
         (true, _) => "Merge when ready",
@@ -29,7 +23,6 @@ pub(super) fn merge_label(method: MergeMethod, auto: bool) -> &'static str {
     }
 }
 
-/// What the Review dialog's button says.
 pub(super) fn review_label(verdict: ReviewVerdict) -> &'static str {
     match verdict {
         ReviewVerdict::Approve => "Approve",
@@ -38,7 +31,6 @@ pub(super) fn review_label(verdict: ReviewVerdict) -> &'static str {
     }
 }
 
-/// The review the dialog sends, or what is missing.
 pub(super) fn checked_review(
     thread: ThreadId,
     repo: &str,
@@ -63,9 +55,6 @@ pub(super) fn checked_review(
 }
 
 impl Workspace {
-    /// Asks how to merge pull request `number` of `thread` in `repo`,
-    /// as it stands at the commit `head`. `ready` says it can merge now;
-    /// else merging once it can is offered.
     pub(crate) fn merge_pr_dialog(
         &mut self,
         thread: ThreadId,
@@ -87,8 +76,6 @@ impl Workspace {
         self.show_dialog(kind, window, cx);
     }
 
-    /// Asks what to say about the pull request of `thread` in `repo`.
-    /// `own` is whether you opened it.
     pub(crate) fn review_pr_dialog(
         &mut self,
         thread: ThreadId,

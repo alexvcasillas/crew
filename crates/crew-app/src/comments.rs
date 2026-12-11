@@ -1,6 +1,3 @@
-//! Review comments: findings from reviewer replies, and where each one
-//! goes in the diff.
-
 use std::collections::HashMap;
 
 use crew_core::agent::PermissionMode;
@@ -11,10 +8,8 @@ use crew_core::store::{Author, StoredMessage};
 use crate::diff_parse::{FileDiff, FileKind, LineKind};
 use crate::model::State;
 
-/// A finding from a reviewer's reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comment {
-    /// The reviewer's name.
     pub agent: String,
     pub path: String,
     pub line: u32,
@@ -24,18 +19,14 @@ pub struct Comment {
 /// A diff line by its file, hunk and line index.
 pub type LineKey = (usize, usize, usize);
 
-/// Where each comment, by index, is drawn.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
-    /// Comments under a drawn line, in reply order.
     pub under: HashMap<LineKey, Vec<usize>>,
     /// Comments whose file isn't in the diff or whose line isn't drawn.
     pub outside: Vec<usize>,
 }
 
-/// Places `comments` on the lines of `files`. `drawn` says whether a
-/// file's lines are shown. A comment names a line of the new file, or of
-/// the old one for a deleted file.
+/// A comment names a line of the new file, or of the old one for a deleted file.
 pub fn place(files: &[FileDiff], drawn: impl Fn(usize) -> bool, comments: &[Comment]) -> Placement {
     let mut placement = Placement::default();
     for (c, comment) in comments.iter().enumerate() {
@@ -52,7 +43,6 @@ pub fn place(files: &[FileDiff], drawn: impl Fn(usize) -> bool, comments: &[Comm
     placement
 }
 
-/// The hunk and line index of line `n` of `file`.
 fn line_of(file: &FileDiff, n: u32) -> Option<(usize, usize)> {
     let deleted = file.kind == FileKind::Deleted;
     file.hunks.iter().enumerate().find_map(|(h, hunk)| {
@@ -94,7 +84,6 @@ pub fn reviewer_replies(state: &State, thread: ThreadId) -> Vec<(AgentId, &Store
     replies
 }
 
-/// The findings in `replies`, with paths relative to `root`.
 pub fn comments(state: &State, replies: &[(AgentId, &StoredMessage)], root: &str) -> Vec<Comment> {
     replies
         .iter()

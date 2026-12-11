@@ -1,10 +1,6 @@
-//! Parsing of the session files Claude Code writes under
-//! `~/.claude/projects`, for a read-only view of terminal sessions.
-//!
-//! Unlike `claude -p` output, these files have no `init` or `result` line,
-//! carry the typed prompt as a plain string, put one content block on each
-//! assistant line and hold many line types that are not part of the
-//! conversation. Those give nothing.
+//! Unlike `claude -p` output, these files have no `init` or `result` line, carry the typed prompt
+//! as a plain string, put one content block on each assistant line and hold many line types that
+//! are not part of the conversation.
 
 use std::collections::VecDeque;
 
@@ -17,28 +13,22 @@ use crate::event::Event;
 /// Longest title, in characters.
 const TITLE_MAX: usize = 80;
 
-/// One thing shown in a terminal session's transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptItem {
-    /// What the person typed.
     UserPrompt(String),
-    /// What the agent did or said.
     Event(Event),
 }
 
-/// Keys read from any line, shown or not.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LineInfo {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     /// Unix milliseconds.
     pub timestamp: Option<i64>,
-    /// How the CLI was started, such as `cli` or `sdk-cli`.
     pub entrypoint: Option<String>,
 }
 
-/// One parsed line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ParsedLine {
     pub info: LineInfo,
@@ -49,11 +39,9 @@ pub struct ParsedLine {
     pub queued: bool,
 }
 
-/// How many queued prompts are remembered for [`Prompts`].
 const QUEUED_KEPT: usize = 16;
 
-/// How long, in milliseconds, a queued prompt waits for Claude Code to
-/// write it again as sent.
+/// In milliseconds: how long a queued prompt waits for Claude Code to write it again as sent.
 const QUEUED_FOR: i64 = 2 * 60 * 1000;
 
 /// Reads a session's lines in order, showing a queued prompt once: when
@@ -66,7 +54,6 @@ pub struct Prompts {
 }
 
 impl Prompts {
-    /// The items of `line` to show.
     pub fn take(&mut self, line: ParsedLine) -> Vec<TranscriptItem> {
         let now = line.info.timestamp;
         if let Some(now) = now {
@@ -105,12 +92,10 @@ impl Prompts {
     }
 }
 
-/// Turns one line of a session file into its items.
 pub fn parse_line(line: &str) -> Vec<TranscriptItem> {
     parse(line).items
 }
 
-/// Turns one line of a session file into its keys and items.
 pub fn parse(line: &str) -> ParsedLine {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return ParsedLine::default();
@@ -145,8 +130,6 @@ fn queued_prompt(v: &Value) -> Vec<TranscriptItem> {
         .collect()
 }
 
-/// Words in an `origin` kind or `promptSource` that say a program, not the
-/// person, wrote the line.
 const NOT_TYPED: &[&str] = &[
     "agent",
     "background",
@@ -354,7 +337,6 @@ fn strip_escapes(text: &str) -> String {
     out
 }
 
-/// Tabs become spaces; hidden characters go; the ends are trimmed.
 fn clean(line: &str) -> String {
     crate::text::clean_line(line).trim().to_string()
 }

@@ -27,7 +27,6 @@ fn sleeping_script(dir: &Path, pid_file: &Path) -> PathBuf {
     path
 }
 
-/// A client that only sends requests and skips notifications.
 struct Client {
     stream: UnixStream,
     next_id: u64,
@@ -108,8 +107,6 @@ fn git_repo(dir: &Path) {
     }
 }
 
-/// Creates a project in a new repo under `dir`, the Forge agent and a
-/// thread, then asks Forge to work.
 async fn start_long_run(c: &mut Client, dir: &Path) -> ThreadId {
     let root = dir.join("root");
     git_repo(&root);
@@ -163,7 +160,6 @@ async fn start_long_run(c: &mut Client, dir: &Path) -> ThreadId {
     thread
 }
 
-/// Waits until the fake claude has written its pid.
 async fn agent_pid(pid_file: &Path) -> Pid {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -178,7 +174,6 @@ async fn agent_pid(pid_file: &Path) -> Pid {
     }
 }
 
-/// Asserts that the agent's process group is gone, then cleans up if not.
 async fn assert_group_gone(pgid: Pid) {
     // Killed children are reaped by init, which can take a moment.
     let deadline = Instant::now() + Duration::from_secs(2);

@@ -1,5 +1,3 @@
-//! What a run spent is kept and shows in today's usage.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,7 +16,6 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// A fake claude that answers at once and says what it spent.
 fn fake_claude(dir: &Path) -> PathBuf {
     let path = dir.join("claude-fake.sh");
     let script = String::from(
@@ -170,7 +167,6 @@ fn git_repo(dir: &Path) {
     }
 }
 
-/// A thread with Forge and Scout. The client subscribes to it.
 async fn setup(d: &Daemon, c: &mut Client) -> ThreadId {
     let root = d.dir().join("repo");
     git_repo(&root);
@@ -205,7 +201,6 @@ async fn setup(d: &Daemon, c: &mut Client) -> ThreadId {
     thread
 }
 
-/// Posts `body` and waits for the run it starts to end, the `n`th.
 async fn post(c: &mut Client, thread: ThreadId, body: &str, n: usize) {
     c.call(Request::PostMessage {
         thread,

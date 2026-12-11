@@ -95,7 +95,6 @@ fn line_keys_are_read_from_every_line() {
     // 2026-11-20T10:00:01Z in Unix milliseconds.
     assert_eq!(ask.info.timestamp, Some(1_795_168_801_000));
 
-    // Hidden lines still tell where and when the session is.
     let meta = parse(lines[2]);
     assert!(meta.items.is_empty());
     assert_eq!(meta.info.cwd.as_deref(), Some("/work/demo"));
@@ -153,9 +152,7 @@ fn titles_take_the_first_line_clean_and_short() {
     assert_eq!(title.chars().count(), 80);
     assert!(title.ends_with('…'));
     assert_eq!(title_from(" \n \u{7}\n"), None);
-    // Local command echoes are not what the person asked.
     assert_eq!(title_from("<command-name>/clear</command-name>"), None);
-    // Terminal escapes go whole: colours, titles and links.
     assert_eq!(
         title_from(
             "\u{1b}[1;32mGreen\u{1b}[0m and \u{1b}]0;window\u{7}bold\u{1b}]8;;http://x\u{1b}\\ link"
@@ -163,7 +160,6 @@ fn titles_take_the_first_line_clean_and_short() {
         .as_deref(),
         Some("Green and bold link")
     );
-    // A lone escape at the end does not eat the title.
     assert_eq!(title_from("ok \u{1b}").as_deref(), Some("ok"));
 }
 
@@ -181,7 +177,6 @@ fn local_command_echoes_are_not_prompts() {
         let line = serde_json::json!({"type": "user", "message": {"content": [{"type": "text", "text": text}]}}).to_string();
         assert!(parse_line(&line).is_empty(), "{text}");
     }
-    // Ordinary text that mentions a tag is still a prompt.
     let line = serde_json::json!({"type": "user", "message": {"content": "why does <command-name> show?"}}).to_string();
     assert_eq!(parse_line(&line).len(), 1);
 }
@@ -198,16 +193,13 @@ fn only_what_the_person_typed_is_a_prompt() {
     assert_eq!(
         items,
         vec![
-            // Text next to a tool result is not a prompt; the result is kept.
             event(Event::ToolResult {
                 id: "toolu_09".into(),
                 is_error: false,
                 output: "ok".into(),
             }),
             prompt("Typed with a source."),
-            // Queued while the agent was busy, shown once.
             prompt("Also add a test"),
-            // Queued input shows whatever its origin says.
             prompt("Message from a teammate"),
             prompt("Typed after"),
         ]
@@ -226,12 +218,10 @@ fn wrapped_text_is_never_a_title() {
     ] {
         assert_eq!(title_from(text), None, "{text}");
     }
-    // A shell command typed with `!` is still shown as the person's.
     let line =
         serde_json::json!({"type": "user", "message": {"content": "<bash-input>ls</bash-input>"}})
             .to_string();
     assert_eq!(parse_line(&line).len(), 1);
-    // Text that only looks like a tag stays a prompt.
     for text in ["<3 thanks", "<Foo> is the type", "a <b>bold</b> ask"] {
         assert_eq!(title_from(text).as_deref(), Some(text), "{text}");
     }
@@ -247,7 +237,6 @@ fn queued_prompts_are_not_dropped_by_other_text() {
     assert_eq!(prompts.take(parse(&queued)), vec![prompt("Run it")]);
     assert_eq!(prompts.take(parse(&typed("Other"))), vec![prompt("Other")]);
     assert!(prompts.take(parse(&typed("Run it"))).is_empty());
-    // Typed again later, it shows.
     assert_eq!(
         prompts.take(parse(&typed("Run it"))),
         vec![prompt("Run it")]
@@ -269,12 +258,9 @@ fn queued_prompts_match_once_and_expire() {
     };
     let mut prompts = Prompts::default();
     assert_eq!(prompts.take(parse(&queued(0))), vec![prompt("Run it")]);
-    // The first copy within two minutes is the same prompt being sent.
     assert!(prompts.take(parse(&typed(30))).is_empty());
-    // Consumed: the next one is typed again.
     assert_eq!(prompts.take(parse(&typed(40))), vec![prompt("Run it")]);
 
-    // After two minutes the queued entry is gone.
     let mut prompts = Prompts::default();
     prompts.take(parse(&queued(0)));
     assert_eq!(prompts.take(parse(&typed(121))), vec![prompt("Run it")]);

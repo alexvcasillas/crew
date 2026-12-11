@@ -1,7 +1,3 @@
-//! Review changes: an agent's uncommitted work in the thread's worktree
-//! as a diff, and what to do with it: commit, ask for changes or discard.
-//! It takes the place of the sidebar, the main area and the inspector.
-
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -43,17 +39,11 @@ use folder_review::{FolderReview, RepoGroup, group_files, in_repo};
 actions!(
     review,
     [
-        /// Leave the review for the thread.
         CloseReview,
-        /// Leave the commit message for the review.
         LeaveMessage,
-        /// Scroll to the next hunk.
         NextChange,
-        /// Scroll to the hunk before.
         PreviousChange,
-        /// Go to the field that filters the files.
         FilterFiles,
-        /// Empty that field and leave it.
         LeaveFilter,
     ]
 );
@@ -61,13 +51,9 @@ actions!(
 const REVIEW_CONTEXT: &str = "Review";
 const MESSAGE_CONTEXT: &str = "ReviewMessage";
 const FILTER_CONTEXT: &str = "ReviewFilter";
-/// How many file types get a chip.
 const TYPE_CHIPS: usize = 4;
-/// Files with more lines than this wait for "Show diff".
 pub const LARGE_FILE_LINES: usize = 2000;
-/// The longest first line a drafted commit message keeps.
 const SUBJECT_MAX: usize = 72;
-/// The most body lines a drafted commit message keeps.
 const BODY_MAX_LINES: usize = 20;
 pub(super) const GUTTER: f32 = 44.;
 const LINE_HEIGHT: f32 = 20.;
@@ -91,7 +77,6 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// A commit message kept while its thread's review is closed.
 pub(super) struct SavedMessage {
     text: String,
     /// The draft it started from: if `text` is still that, a newer draft
@@ -99,33 +84,21 @@ pub(super) struct SavedMessage {
     draft: String,
 }
 
-/// One row of the diff list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     File(usize),
     Hunk(usize, usize),
     Line(usize, usize, usize),
-    /// A split row: the hunk's line on the left, by index, and the one on
-    /// the right. Context is on both sides.
     Pair(usize, usize, Option<usize>, Option<usize>),
-    /// The file's one-line note, such as for a binary file.
     Note(usize),
-    /// A large file waiting for "Show diff".
     Folded(usize),
-    /// The title above comments that aren't on a shown line.
     OutsideTitle,
-    /// A review comment, by its index, under the row before it.
     Comment(usize),
-    /// A comment thread on GitHub, by its index in the review's threads.
     Thread(usize),
-    /// A draft of your review, by its index in the review's drafts.
     Draft(usize),
-    /// The editor of a new or changed draft.
     Editor,
 }
 
-/// Where the draft editor is open: under a line of the new code, or
-/// under a GitHub thread to reply; and the draft it changes, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DraftSpot {
     pub(super) path: String,
@@ -134,81 +107,48 @@ pub(super) struct DraftSpot {
     pub(super) editing: Option<crew_core::ids::DraftId>,
 }
 
-/// The open review of a thread's changes.
 pub(super) struct Review {
     pub(super) thread: ThreadId,
-    /// Whether a diff was read yet.
     loaded: bool,
     /// Parsed from the last diff read. The one source of file counts.
     files: Vec<FileDiff>,
-    /// Lines side by side, as chosen with Unified / Split.
     pub(super) split: bool,
     rows: Vec<Row>,
-    /// Each file's header row.
     file_rows: Vec<usize>,
     list: ListState,
-    /// Large files you asked to see, by path.
     shown: HashSet<String>,
-    /// Findings from the reviewers' latest replies.
     comments: Vec<Comment>,
-    /// GitHub's comment threads, for a review thread's pull request.
     pub(super) threads: Vec<crew_proto::PrThread>,
-    /// Your review's drafts, as crewd last said.
     pub(super) drafts: Vec<ReviewDraft>,
     /// What the diff puts before the reviewed repo's paths: `<repo>/` in
     /// a folder of repos, else nothing.
     pub(super) prefix: String,
-    /// Where the draft editor is open.
     pub(super) spot: Option<DraftSpot>,
-    /// The draft editor's text.
     pub(super) draft_input: Entity<TextareaState>,
-    /// The review's summary.
     pub(super) summary: Entity<TextareaState>,
-    /// The summary crewd held when the box last took it.
     pub(super) summary_synced: String,
-    /// Why the last change to a draft was refused.
     pub(super) draft_error: Option<String>,
-    /// The latest reviewer and how many comments its reply left.
     left: Option<(String, usize)>,
     message: Entity<TextareaState>,
-    /// The draft from the agent's latest reply, empty if none.
     draft: String,
     _message_events: Subscription,
-    /// A commit or discard was sent and has not been answered.
     busy: bool,
-    /// Why the last read failed, shown in place of the diff.
     failed: Option<String>,
-    /// The file you last picked in the list, by path.
     current_file: Option<String>,
-    /// A file to scroll to once the diff is read.
     reveal_file: Option<String>,
-    /// The checks the agent ran, read again when the thread's activity
-    /// changes.
     checks: Vec<Check>,
-    /// What the comments and checks were read from.
     synced: Option<(usize, usize, usize, usize)>,
-    /// Why Open in editor failed, shown above the diff.
     open_error: Option<String>,
     focus: FocusHandle,
-    /// Set for a folder project: the files by repo, a commit per repo
-    /// and the files git can't see.
     folder: Option<FolderReview>,
-    /// The hunk header j or k last went to, by row.
     change_row: Option<usize>,
-    /// The "Filter files" field.
     filter: Entity<InputState>,
     _filter_events: Subscription,
-    /// What the field and the chips ask for.
     find: FileFilter,
-    /// The files that leaves out, by index.
     hidden: HashSet<usize>,
-    /// The window it shows in, to make each repo's message in once the
-    /// changes are read.
     window: AnyWindowHandle,
 }
 
-/// The row j (`forward`) or k goes to from `top`: the next or previous
-/// hunk's header.
 fn next_hunk(rows: &[Row], top: usize, forward: bool) -> Option<usize> {
     let hunk = |ix: &usize| matches!(rows[*ix], Row::Hunk(..));
     if forward {
@@ -219,20 +159,15 @@ fn next_hunk(rows: &[Row], top: usize, forward: bool) -> Option<usize> {
 }
 
 impl Review {
-    /// Whether its changes are still being read for the first time.
     fn reading(&self) -> bool {
         !self.loaded && self.failed.is_none()
     }
 
-    /// Measures every row again, as after a text size change.
     pub(super) fn remeasure(&self) {
         self.list.remeasure();
     }
 }
 
-/// A commit message from an agent's reply: its first line, at most
-/// [`SUBJECT_MAX`] characters, then a blank line and at most
-/// [`BODY_MAX_LINES`] lines of the rest.
 pub fn draft_commit_message(reply: &str) -> String {
     let mut lines = reply.lines().skip_while(|l| l.trim().is_empty());
     let subject: String = lines
@@ -258,8 +193,6 @@ pub fn draft_commit_message(reply: &str) -> String {
     }
 }
 
-/// Whether a file's lines are drawn: it has no note and is small or
-/// asked for.
 fn lines_drawn(file: &FileDiff, shown: &HashSet<String>) -> bool {
     file.note.is_none() && (file.line_count() <= LARGE_FILE_LINES || shown.contains(&file.path))
 }
@@ -299,18 +232,14 @@ fn thread_spots(threads: &[crew_proto::PrThread], prefix: &str) -> Vec<Comment> 
         .collect()
 }
 
-/// What a review thread adds to the diff: GitHub's threads, your
-/// drafts and the open editor.
 #[derive(Default, Clone, Copy)]
 struct Extras<'a> {
     threads: &'a [crew_proto::PrThread],
     drafts: &'a [ReviewDraft],
     editor: Option<&'a DraftSpot>,
-    /// What a folder's diff puts before the repo's paths, `<repo>/`.
     prefix: &'a str,
 }
 
-/// [`diff_rows`] with GitHub's comment threads, drafts and the editor.
 fn diff_rows_with(
     files: &[FileDiff],
     shown: &HashSet<String>,
@@ -330,7 +259,6 @@ fn diff_rows_with(
     let drawn = |f: usize| !hidden.contains(&f) && lines_drawn(&files[f], shown);
     let placement = place(files, drawn, comments);
     let on_github = place(files, drawn, &thread_spots(threads, prefix));
-    // A draft being edited shows as the editor, in its place.
     let editing = editor.and_then(|e| e.editing);
     let line_drafts: Vec<usize> = (0..drafts.len())
         .filter(|&d| drafts[d].reply_to.is_none() && Some(drafts[d].id) != editing)
@@ -452,7 +380,6 @@ fn diff_rows_with(
                         if let Some(l) = left {
                             under(&mut rows, l);
                         }
-                        // Context is the same line on both sides.
                         if let Some(l) = right.filter(|&r| Some(r) != left) {
                             under(&mut rows, l);
                         }
@@ -469,11 +396,8 @@ fn diff_rows_with(
     (rows, starts)
 }
 
-/// Something a row stands for that survives a rebuild: a file by its
-/// path, then what is in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Anchor {
-    /// The comments listed above the first file.
     Outside,
     File(String),
     Hunk(String, usize),
@@ -483,7 +407,6 @@ enum Anchor {
 }
 
 impl Anchor {
-    /// What to look for when this is gone.
     fn parent(&self) -> Option<Anchor> {
         match self {
             Anchor::Line(path, h, _) => Some(Anchor::Hunk(path.clone(), *h)),
@@ -523,7 +446,6 @@ fn anchor_at(rows: &[Row], files: &[FileDiff], ix: usize) -> Option<Anchor> {
     }
 }
 
-/// The row that stands for `anchor`, else for what it was part of.
 fn find_anchor(rows: &[Row], files: &[FileDiff], anchor: &Anchor) -> Option<usize> {
     let mut anchor = Some(anchor.clone());
     while let Some(a) = anchor {
@@ -552,17 +474,13 @@ fn find_anchor(rows: &[Row], files: &[FileDiff], anchor: &Anchor) -> Option<usiz
     None
 }
 
-/// The row at the top of the list, to come back to after a rebuild.
 struct Kept {
     anchor: Option<Anchor>,
-    /// How far into that row the list was scrolled. Zero for a card, whose
-    /// height can change.
+    /// Zero for a card, whose height can change.
     offset: Pixels,
-    /// Its place before, for when nothing matches.
     ix: usize,
 }
 
-/// `M`, `A`, `D`, `R` and their colour tokens.
 fn letter_colour(kind: &FileKind) -> &'static str {
     match kind {
         FileKind::Modified => "warning",
@@ -577,7 +495,6 @@ fn files_word(n: usize) -> &'static str {
 }
 
 impl Workspace {
-    /// Shows the thread's changes in place of the body.
     pub(super) fn open_review(
         &mut self,
         thread: ThreadId,
@@ -712,14 +629,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The files of the open review once they are read, by path.
     #[cfg(test)]
     pub(super) fn review_files(&self) -> Option<Vec<String>> {
         let review = self.review.as_ref().filter(|r| r.loaded)?;
         Some(review.files.iter().map(|f| f.path.clone()).collect())
     }
 
-    /// Shows the thread's changes, scrolled to `file` once they are read.
     pub(super) fn open_review_at(
         &mut self,
         thread: ThreadId,
@@ -733,13 +648,11 @@ impl Workspace {
         }
     }
 
-    /// The file the review is on, by path.
     #[cfg(test)]
     pub(super) fn review_file(&self) -> Option<String> {
         self.review.as_ref().and_then(|r| r.current_file.clone())
     }
 
-    /// Goes back to the thread.
     pub(super) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.drop_review(cx) {
             self.composer
@@ -748,8 +661,6 @@ impl Workspace {
         }
     }
 
-    /// Closes the review, keeping its message for next time. Whether one
-    /// was open.
     pub(super) fn drop_review(&mut self, cx: &App) -> bool {
         let Some(review) = self.review.take() else {
             return false;
@@ -774,8 +685,6 @@ impl Workspace {
         true
     }
 
-    /// The commit message drafted from the reply of the run that made the
-    /// changes, else from the thread's latest agent reply.
     fn current_draft(&self, thread: ThreadId) -> String {
         let state = self.state();
         let run = state.editing_run(thread).map(|r| r.id);
@@ -792,7 +701,6 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Puts a newer draft in the message, unless you wrote your own.
     pub(super) fn sync_review_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
             return;
@@ -821,8 +729,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reads the reviewers' comments afresh, and redraws the rows when
-    /// they changed.
     pub(super) fn sync_review_comments(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
             return;
@@ -883,8 +789,6 @@ impl Workspace {
         }
     }
 
-    /// Shows GitHub's threads as last read for `thread`, if its review
-    /// is open.
     pub(super) fn review_threads_read(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         let threads = self
             .inspector
@@ -901,7 +805,6 @@ impl Workspace {
         }
     }
 
-    /// Draws the review's rows again, after the drafts or editor moved.
     pub(super) fn rebuild_review_rows(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.review.as_mut() {
             rebuild_rows(review);
@@ -909,7 +812,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Scrolls the review to draft `d`'s card.
     pub(super) fn reveal_draft(&mut self, d: usize, cx: &mut Context<Self>) {
         if let Some(review) = &self.review
             && let Some(ix) = review.rows.iter().position(|r| *r == Row::Draft(d))
@@ -922,7 +824,6 @@ impl Workspace {
         }
     }
 
-    /// The row of the diff line whose new number is `line`.
     #[cfg(test)]
     pub(super) fn review_line_row(&self, line: u32) -> Option<usize> {
         let review = self.review.as_ref()?;
@@ -932,8 +833,6 @@ impl Workspace {
         })
     }
 
-    /// Each comment pinned under a line: the file, the line's new
-    /// number and the card's header.
     #[cfg(test)]
     pub(super) fn pinned_comments(&self) -> Vec<(String, Option<u32>, String)> {
         let Some(review) = &self.review else {
@@ -977,7 +876,6 @@ impl Workspace {
         pinned
     }
 
-    /// The list's top row.
     #[cfg(test)]
     pub(super) fn review_top(&self) -> Option<usize> {
         self.review
@@ -985,7 +883,6 @@ impl Workspace {
             .map(|r| r.list.logical_scroll_top().item_ix)
     }
 
-    /// Scrolls the list so row `ix` is at the top.
     #[cfg(test)]
     pub(super) fn scroll_review_to(&self, ix: usize) {
         if let Some(review) = &self.review {
@@ -996,7 +893,6 @@ impl Workspace {
         }
     }
 
-    /// The headers of the comments listed outside the diff.
     #[cfg(test)]
     pub(super) fn outside_comments(&self) -> Vec<String> {
         let Some(review) = &self.review else {
@@ -1053,8 +949,6 @@ impl Workspace {
         checks(state.events(thread), &runs, &live)
     }
 
-    /// Goes back to the thread with the inspector's Terminal tab on the
-    /// command that ran a check.
     fn open_check(&mut self, check: &Check, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
             return;
@@ -1063,15 +957,12 @@ impl Workspace {
         self.show_run_command(thread, check.run, check.call.clone(), window, cx);
     }
 
-    /// Reads the open thread's uncommitted changes, for the inspector and
-    /// the review. Only the latest read lands, and a failed read keeps
-    /// what was shown.
+    /// Only the latest read lands, and a failed read keeps what was shown.
     pub(super) fn load_thread_diff(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         self.diff_seq += 1;
         let seq = self.diff_seq;
         let answer = self.client.request(Request::ThreadDiff { thread });
         let background = cx.background_executor().clone();
-        // Whether to parse the patch, and whether by repo.
         let parse_it = self
             .review
             .as_ref()
@@ -1138,15 +1029,13 @@ impl Workspace {
         }));
     }
 
-    /// Reads the review's changes afresh.
     fn load_review(&mut self, cx: &mut Context<Self>) {
         if let Some(thread) = self.review.as_ref().map(|r| r.thread) {
             self.load_thread_diff(thread, cx);
         }
     }
 
-    /// Shows the lines side by side or one after the other, for the rest of
-    /// the session.
+    /// Kept for the rest of the session.
     fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
         self.diff_split = split;
         if let Some(review) = &mut self.review
@@ -1181,8 +1070,6 @@ impl Workspace {
         }
     }
 
-    /// Changes what the review's files are narrowed down to, and draws
-    /// those that are left from the top.
     fn change_review_filter(
         &mut self,
         change: impl FnOnce(&mut FileFilter),
@@ -1202,7 +1089,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Empties the "Filter files" field; the chips stay.
     fn clear_review_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(review) = &self.review {
             let filter = review.filter.clone();
@@ -1211,7 +1097,6 @@ impl Workspace {
         self.change_review_filter(|find| *find = find.with_query(""), cx);
     }
 
-    /// The files whose diff is drawn, in order.
     #[cfg(test)]
     pub(super) fn review_drawn_files(&self) -> Vec<String> {
         let Some(review) = &self.review else {
@@ -1251,7 +1136,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Files you marked as viewed in `thread`, sorted.
     #[cfg(test)]
     pub(super) fn viewed_files(&self, thread: ThreadId) -> Vec<String> {
         let mut files: Vec<String> = self
@@ -1263,13 +1147,11 @@ impl Workspace {
         files
     }
 
-    /// How many files the open thread's working copy changes, once known.
     #[cfg(test)]
     pub(super) fn thread_change_count(&self) -> Option<usize> {
         self.inspector.diff.as_ref().map(|d| d.files.len())
     }
 
-    /// The commit message, while the review is open.
     #[cfg(test)]
     pub(super) fn review_message(&self, cx: &App) -> Option<String> {
         self.review
@@ -1277,16 +1159,12 @@ impl Workspace {
             .map(|r| r.message.read(cx).value().to_string())
     }
 
-    /// Whether Commit can be pressed: there are changes, a message, and
-    /// nothing else is being sent.
     pub(super) fn review_can_commit(&self, cx: &App) -> bool {
         self.review.as_ref().is_some_and(|r| {
             !r.busy && !r.files.is_empty() && !r.message.read(cx).value().trim().is_empty()
         })
     }
 
-    /// Whether the open thread has a worktree, or works in place, with
-    /// changes to review.
     pub(super) fn can_review(&self, thread: ThreadId) -> bool {
         let state = self.state();
         let has_worktree = state.thread(thread).is_some_and(|t| t.worktree.is_some())
@@ -1301,7 +1179,6 @@ impl Workspace {
                 .is_some_and(|d| !d.files.is_empty() || !d.outside_git.is_empty())
     }
 
-    /// Files viewed and files to review, for the footer.
     pub(super) fn review_viewed(&self) -> Option<(usize, usize)> {
         let review = self.review.as_ref()?;
         let viewed = self.viewed.get(&review.thread);
@@ -1313,7 +1190,6 @@ impl Workspace {
         Some((seen, review.files.len()))
     }
 
-    /// j and k: the next or previous hunk at the top of the list.
     fn step_change(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(review) = &mut self.review else {
             return;
@@ -1342,13 +1218,11 @@ impl Workspace {
         }
     }
 
-    /// The header row of file `ix` in the diff list.
     #[cfg(test)]
     pub(super) fn review_file_row(&self, ix: usize) -> usize {
         self.review.as_ref().map_or(0, |r| r.file_rows[ix])
     }
 
-    /// The hunk header row j or k last went to.
     #[cfg(test)]
     pub(super) fn review_change(&self) -> Option<usize> {
         self.review.as_ref().and_then(|r| r.change_row)
@@ -1501,8 +1375,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Back to the thread with `@Agent ` in front of its draft, ready to
-    /// type.
     fn ask_for_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = &self.review else {
             return;
@@ -1524,8 +1396,6 @@ impl Workspace {
         });
     }
 
-    /// After a commit or discard: Viewed marks go, and the message
-    /// empties so the next reply can draft a new one.
     fn forget_review_marks(
         &mut self,
         thread: ThreadId,
@@ -1541,9 +1411,6 @@ impl Workspace {
         }
     }
 
-    /// Opens the worktree in your editor, or in Finder. With a file
-    /// picked in the list, an editor gets that file too. Failing says so
-    /// under the title of the diff.
     fn open_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
             return;
@@ -1580,8 +1447,6 @@ impl Workspace {
         });
     }
 
-    /// The folder the review's paths are relative to: the thread's
-    /// worktree, or the project folder for a thread working in place.
     fn review_root(&self, thread: ThreadId) -> Option<std::path::PathBuf> {
         let state = self.state();
         if let Some(path) = state
@@ -1615,7 +1480,6 @@ impl Workspace {
                     .as_ref()
                     .and_then(|d| d.groups.iter().find(|g| g.files.contains(&f)));
                 let outside = group.is_some_and(|g| g.outside.contains(&file.path));
-                // A folder review names the repo on a chip, then the path in it.
                 let repo = group.filter(|g| !g.repo.is_empty()).map(|g| g.repo.clone());
                 let shown_path = match group {
                     Some(g) => in_repo(&g.repo, &file.path).to_string(),
@@ -1728,7 +1592,6 @@ impl Workspace {
                         .text_color(color("text-gutter"))
                         .children(n.map(|n| n.to_string()))
                 };
-                // In a review thread, a line of the new code takes a comment.
                 let commentable = self
                     .state()
                     .thread_review(review.thread)
@@ -1945,7 +1808,6 @@ impl Workspace {
                 let comment = &review.comments[c];
                 let header = comment_header(comment);
                 let doc = crate::markdown::parse(&comment.body);
-                // In split view the card spans both columns.
                 let gutters = if review.split { 1. } else { 2. };
                 div()
                     .id(("diff-row", ix))
@@ -2021,7 +1883,6 @@ impl Workspace {
         }
     }
 
-    /// The title bar's content while reviewing.
     pub(super) fn render_review_title(
         &self,
         cx: &mut Context<Self>,
@@ -2135,7 +1996,6 @@ impl Workspace {
         Some((left, right))
     }
 
-    /// The review in place of the body row.
     pub(super) fn render_review(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(review) = &self.review else {
             return div().into_any_element();
@@ -2167,8 +2027,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// "Filter files" and its chips: status, the common types and Hide
-    /// viewed. `None` while there are no files to find.
+    /// `None` while there are no files to find.
     fn render_review_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let review = self.review.as_ref()?;
         if review.files.is_empty() {
@@ -2328,7 +2187,6 @@ impl Workspace {
         let removed: u32 = left.clone().map(|(_, f)| f.3).sum();
         let n = files.len();
         let shown = left.count();
-        // Narrowed down, it says how many of them are left.
         let headline = if find.is_on() {
             format!("{shown} of {n} {}", files_word(n))
         } else {
@@ -2890,8 +2748,6 @@ pub(super) fn without_open_pr(worktree: &ThreadWorktree, prs: &[ThreadPr]) -> Ve
 }
 
 impl Workspace {
-    /// The bar over the diff: the shown file's repo on a chip (in a
-    /// folder of repos), its folder and name, and Viewed.
     fn render_file_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let review = self.review.as_ref()?;
         let ix = shown_file(review)?;
@@ -2965,7 +2821,6 @@ impl Workspace {
     }
 }
 
-/// The file a diff row belongs to.
 fn row_file(row: Row) -> Option<usize> {
     match row {
         Row::File(f)
@@ -2998,7 +2853,6 @@ fn shown_file(review: &Review) -> Option<usize> {
     Some(picked.filter(|&p| p > at).unwrap_or(at))
 }
 
-/// Puts `item` in `list`, or takes it out if it is there.
 fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) {
     match list.iter().position(|x| *x == item) {
         Some(at) => {
@@ -3008,11 +2862,8 @@ fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
-/// What the review says while its changes are read.
 const READING: &str = "Reading the changes…";
 
-/// The file list's place while the changes are read: a summary line
-/// and a few file rows.
 fn files_skeleton() -> impl IntoElement {
     let row = |ix: usize| {
         div()
@@ -3054,8 +2905,6 @@ fn files_skeleton() -> impl IntoElement {
         .test_support()
 }
 
-/// The diff's place while the changes are read: a file's bar and lines
-/// of code.
 fn diff_skeleton() -> impl IntoElement {
     let line = |ix: usize| {
         div()
@@ -3102,10 +2951,8 @@ fn diff_skeleton() -> impl IntoElement {
         .test_support()
 }
 
-/// A review's files, and their groups when read by repo.
 type Parsed = (Vec<FileDiff>, Option<Vec<RepoGroup>>);
 
-/// The files of `changes`, and their groups when read by repo.
 fn parse_changes(changes: &ThreadChanges, by_repo: bool) -> Parsed {
     if by_repo {
         let (files, groups) = group_files(changes);
@@ -3115,7 +2962,6 @@ fn parse_changes(changes: &ThreadChanges, by_repo: bool) -> Parsed {
     }
 }
 
-/// Puts what was read into the review, keeping its place.
 fn fill_review(
     review: &mut Review,
     changes: &ThreadChanges,
@@ -3144,7 +2990,6 @@ fn fill_review(
     rebuild_rows_from(review, kept);
 }
 
-/// The files `find` leaves out, by index.
 fn hidden_files(
     files: &[FileDiff],
     find: &FileFilter,
@@ -3164,7 +3009,6 @@ fn hidden_files(
         .collect()
 }
 
-/// Notes where the list is scrolled, before its rows or files change.
 fn keep_scroll(review: &Review) -> Kept {
     let top = review.list.logical_scroll_top();
     let on_card = matches!(
@@ -3182,13 +3026,11 @@ fn keep_scroll(review: &Review) -> Kept {
     }
 }
 
-/// Draws the rows again, keeping the list on the row it was on.
 fn rebuild_rows(review: &mut Review) {
     let kept = keep_scroll(review);
     rebuild_rows_from(review, kept);
 }
 
-/// [`rebuild_rows`] for a change that already replaced the files.
 fn rebuild_rows_from(review: &mut Review, kept: Kept) {
     let (rows, starts) = diff_rows_with(
         &review.files,
@@ -3224,8 +3066,6 @@ fn rebuild_rows_from(review: &mut Review, kept: Kept) {
     review.file_rows = starts;
 }
 
-/// A split side's number, sign and text, as it is read back. Empty for
-/// no line.
 fn side_label(line: Option<&Line>, left: bool) -> String {
     let Some(line) = line else {
         return String::new();
@@ -3246,8 +3086,6 @@ fn side_label(line: Option<&Line>, left: bool) -> String {
     )
 }
 
-/// One column of a split row: its own number gutter, the sign and the
-/// text. No line leaves it empty.
 fn split_side(id: (&'static str, usize), line: Option<&Line>, left: bool) -> impl IntoElement {
     let (tint, sign, sign_colour) = match line.map(|l| l.kind) {
         Some(LineKind::Added) => (Some("success-subtle"), "+", "success"),
@@ -3305,8 +3143,6 @@ fn comment_header(comment: &Comment) -> String {
     format!("{} · {}:{}", comment.agent, comment.path, comment.line)
 }
 
-/// A GitHub thread card's header: who started it, where, how many
-/// replies, and whether it is outdated or resolved.
 fn thread_header(thread: &crew_proto::PrThread) -> String {
     let who = thread
         .comments

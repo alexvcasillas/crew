@@ -1,9 +1,5 @@
-//! Finds @mentions of agents in a message body.
-
-/// Returns `(known, unknown)` mentions in order of first appearance.
-///
-/// Known names use the casing from `agent_names`. Unknown names keep the
-/// casing as typed. Duplicates are dropped.
+/// `(known, unknown)` in order of first appearance. Known names use the casing from `agent_names`,
+/// unknown ones keep it as typed. Duplicates are dropped.
 pub fn parse_mentions(body: &str, agent_names: &[&str]) -> (Vec<String>, Vec<String>) {
     let mut known: Vec<String> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();

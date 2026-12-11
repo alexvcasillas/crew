@@ -1,6 +1,3 @@
-//! A channel with no threads: how threads start, the composer, and the
-//! agents you can bring in.
-
 use gpui_kit::*;
 
 use super::super::common::{monogram, runtime_badge};
@@ -8,7 +5,6 @@ use super::super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 
-/// The empty state's column.
 const COLUMN_MAX: f32 = 680.;
 
 impl Workspace {

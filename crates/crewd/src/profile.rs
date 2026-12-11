@@ -1,5 +1,3 @@
-//! A project at a glance and an agent's profile.
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -17,13 +15,9 @@ use crew_proto::{
 use crate::overview::{WEEK_MS, ran_since, run_ms};
 use crate::service::{Reply, Service, blocking, json, now_ms};
 
-/// Threads in a project overview's recent list.
 const RECENT_THREADS: usize = 10;
-/// Runs in an agent profile's recent list.
 const RECENT_RUNS: usize = 20;
 
-/// Where a thread stands, from its runs in order and whether an approval
-/// waits for you there.
 pub(crate) fn thread_state(runs: &[StoredRun], needs_you: bool) -> ThreadState {
     if needs_you {
         return ThreadState::NeedsYou;
@@ -42,7 +36,6 @@ pub(crate) fn thread_state(runs: &[StoredRun], needs_you: bool) -> ThreadState {
     }
 }
 
-/// How big a setup file is in the project folder.
 fn setup_size(root: &Path, path: &str) -> SetupFileSize {
     let full = root.join(path);
     match std::fs::metadata(&full) {
@@ -54,7 +47,7 @@ fn setup_size(root: &Path, path: &str) -> SetupFileSize {
     }
 }
 
-/// Files under `dir`, links not followed.
+/// Links are not followed.
 fn count_files(dir: &Path) -> u32 {
     let mut n = 0u32;
     let mut todo = vec![dir.to_path_buf()];
@@ -74,9 +67,8 @@ fn count_files(dir: &Path) -> u32 {
 }
 
 impl Service {
-    /// Answers `ProjectOverview`. Channel stats come from the channel
-    /// overviews, so they share their cached change counts. `light` leaves
-    /// the folder alone: no rescan, no git and no setup file checks.
+    /// Channel stats come from the channel overviews, so they share their cached change counts.
+    /// `light` leaves the folder alone: no rescan, no git and no setup file checks.
     pub(crate) async fn project_overview(&self, project: ProjectId, light: bool) -> Reply {
         // On the read-only connection, so writers don't wait for it.
         let (stored, channels, threads, runs, waiting) = self.with_reader(|store| {
@@ -202,8 +194,7 @@ impl Service {
         json(out)
     }
 
-    /// Answers `AgentProfile`, off the async threads: it reads the events
-    /// of this week's and the recent runs.
+    /// Off the async threads.
     pub(crate) async fn agent_profile(&self, agent: AgentId) -> Reply {
         let svc = self.clone();
         json(blocking(move || svc.agent_profile_now(agent)).await?)
@@ -289,7 +280,6 @@ impl Service {
             })
             .collect();
 
-        // Threads it is in, by its latest run there.
         let mut latest: HashMap<ThreadId, i64> = HashMap::new();
         for r in &runs {
             let at = r.ended_at.unwrap_or(r.started_at);

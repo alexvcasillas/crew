@@ -1,7 +1,3 @@
-//! The status bar: the connection when it isn't up, who is working, what
-//! waits on you, live terminal sessions, which agent CLIs are ready, and
-//! Stop all. On Running now it explains Stop and links to the run cap.
-
 use crew_core::agent::Runtime;
 use crew_proto::RuntimeInfo;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,10 +14,8 @@ use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
 pub const STATUS_BAR_HEIGHT: f32 = 28.;
-/// Names the status bar lists before "+N more".
 const NAMES_SHOWN: usize = 3;
 
-/// The connection item while not connected: its dot token and words.
 fn connection_line(state: Option<&ConnectionState>) -> Option<(&'static str, &'static str)> {
     match state {
         None => Some(("text-tertiary", "Connecting…")),
@@ -172,8 +166,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Running now's status bar: what Stop does, and the run cap with a
-    /// link to change it.
     fn render_running_status(
         &self,
         connection: Option<(&'static str, &'static str)>,
@@ -225,9 +217,6 @@ impl Workspace {
     }
 }
 
-/// The bar itself, before its items.
-/// Review changes' status bar: how many files you viewed and the keys
-/// that step through the changes.
 fn render_review_status(
     connection: Option<(&'static str, &'static str)>,
     seen: usize,
@@ -286,7 +275,6 @@ fn status_frame() -> Stateful<Div> {
         .text_color(color("text-secondary"))
 }
 
-/// A dot and words, labelled with the words.
 fn item(id: &'static str, token: &str, text: String) -> impl IntoElement {
     div()
         .id(id)

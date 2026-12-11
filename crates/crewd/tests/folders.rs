@@ -1,6 +1,3 @@
-//! Projects that aren't one git repo: folders of repos and plain folders,
-//! with agents in their own copy per thread or in the folder itself.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,10 +27,8 @@ fn fixture(name: &str) -> PathBuf {
 
 const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 
-/// A fake claude. It logs its folder and arguments to `calls.log`. An
-/// agent named Sleeper starts a session and waits to be stopped. Any
-/// other agent that may edit writes each `path|content` line of `edits`
-/// (relative to its folder) with a Write call, then answers.
+/// Logs its folder and arguments to `calls.log`. Sleeper starts a session and waits to be stopped; any other
+/// agent that may edit writes each `path|content` line of `edits` (relative to its folder) with a Write call.
 fn fake_claude(dir: &Path) -> PathBuf {
     let path = dir.join("claude.sh");
     let d = dir.display();
@@ -87,13 +82,11 @@ printf '%s
     path
 }
 
-/// Sets what the fake claude writes on its next runs.
 fn set_edits(dir: &Path, edits: &[(&str, &str)]) {
     let lines: Vec<String> = edits.iter().map(|(p, c)| format!("{p}|{c}")).collect();
     std::fs::write(dir.join("edits"), lines.join("\n") + "\n").unwrap();
 }
 
-/// The folders and argument lists of every fake claude call so far.
 fn calls(dir: &Path) -> Vec<(String, Vec<String>)> {
     let log = std::fs::read_to_string(dir.join("calls.log")).unwrap_or_default();
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
@@ -126,7 +119,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-/// A repo on `main` with one commit holding `a.txt`.
 fn repo(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q", "-b", "main"]);
@@ -150,7 +142,6 @@ impl Daemon {
         Self::start_in(tmp, home, claude_bin).await
     }
 
-    /// Starts crewd on `home`, inside `tmp`.
     async fn start_in(tmp: TempDir, home: PathBuf, claude_bin: PathBuf) -> Daemon {
         let opts = ServeOptions {
             no_title_runs: true,
@@ -161,7 +152,6 @@ impl Daemon {
         Self::start_opts(tmp, home, opts).await
     }
 
-    /// Starts crewd on `home`, inside `tmp`, with `opts`.
     async fn start_opts(tmp: TempDir, home: PathBuf, opts: ServeOptions) -> Daemon {
         let path = home.clone();
         tokio::spawn(async move {
@@ -218,7 +208,6 @@ impl Client {
         self.response(id).await
     }
 
-    /// Reads until the response to request `id`, keeping other frames.
     async fn response(&mut self, id: u64) -> Result<serde_json::Value, String> {
         if let Some(pos) = self
             .pending
@@ -258,7 +247,6 @@ impl Client {
             .expect("connection closed")
     }
 
-    /// Reads notifications until a run of `thread` reaches `want`.
     async fn until_status_in(&mut self, thread: ThreadId, want: RunStatus) -> Vec<ServerMsg> {
         self.until(|m| {
             matches!(m, ServerMsg::RunStatus { thread: t, status, .. }
@@ -267,7 +255,6 @@ impl Client {
         .await
     }
 
-    /// Reads notifications until `done` returns true, and returns them all.
     async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
         let mut seen = Vec::new();
         loop {
@@ -359,7 +346,6 @@ async fn post(c: &mut Client, thread: ThreadId, body: &str) {
     .unwrap();
 }
 
-/// Waits for a run of `thread` to reach `want`, and returns it.
 async fn until_run(c: &mut Client, thread: ThreadId, want: RunStatus) -> StoredRun {
     let seen = c
         .until(|m| {
@@ -409,7 +395,6 @@ async fn inspect_folder_says_what_a_folder_holds() {
     let d = Daemon::start(fake_claude(scripts.path())).await;
     let mut c = d.client().await;
 
-    // A repo with ignored setup files.
     let api = d.tmp.path().join("api");
     repo(&api);
     git(
@@ -464,7 +449,6 @@ async fn inspect_folder_says_what_a_folder_holds() {
     assert_eq!(info.setup_files[2].size, SetupFileSize::Folder { files: 2 });
     assert_eq!(info.root, api.to_string_lossy());
 
-    // A folder inside the repo is the whole repo.
     std::fs::create_dir_all(api.join("src/parse")).unwrap();
     let inside: FolderInfo = c
         .ok(Request::InspectFolder {
@@ -486,7 +470,6 @@ async fn inspect_folder_says_what_a_folder_holds() {
         .await;
     assert_eq!(inside.already_added, Some(api_project));
 
-    // A folder of repos lists each repo's files under it.
     let root = platform(d.tmp.path());
     std::fs::write(root.join("api/.gitignore"), ".env\n").unwrap();
     std::fs::write(root.join("api/.env"), "A=1\n").unwrap();
@@ -505,7 +488,6 @@ async fn inspect_folder_says_what_a_folder_holds() {
     let paths: Vec<&str> = info.setup_files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["api/.env"]);
 
-    // A plain folder, and one already added.
     let notes = d.tmp.path().join("notes");
     std::fs::create_dir_all(&notes).unwrap();
     let (project, _) = add_project(&mut c, &notes, None).await;
@@ -572,7 +554,6 @@ async fn any_folder_can_be_a_project() {
     assert_eq!(p.copy_files, ["api/.env"]);
     assert_eq!(p.setup_command.as_deref(), Some("true"));
 
-    // A repo on another branch gets that branch as its main one.
     let api = d.tmp.path().join("api");
     repo(&api);
     git(&api, &["checkout", "-q", "-b", "develop"]);
@@ -616,16 +597,13 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
             "crew/fix-login"
         );
     }
-    // Plain files at the top are not copied.
     assert!(!folder.join("README.md").exists());
-    // The originals are untouched.
     assert_eq!(
         std::fs::read_to_string(root.join("api/a.txt")).unwrap(),
         "one\n"
     );
     assert!(!root.join("web/new.txt").exists());
 
-    // The agent ran in the thread folder and could read the original.
     let (cwd, args) = calls(scripts.path()).pop().unwrap();
     assert_eq!(PathBuf::from(cwd), real(&folder));
     let at = args.iter().position(|a| a == "--add-dir").unwrap();
@@ -655,11 +633,9 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
     assert!(changes.patch.contains("diff --git a/api/a.txt b/api/a.txt"));
     assert!(changes.outside_git.is_empty());
 
-    // The channel counts both repos.
     let overview: ChannelOverview = c.ok(Request::ChannelOverview { channel }).await;
     assert_eq!(overview.threads[0].files, 2);
 
-    // A commit lands in one repo only.
     let refused = c
         .call(Request::Commit {
             thread,
@@ -684,7 +660,6 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
     let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["web/new.txt"]);
 
-    // Discarding web leaves api and its commit.
     c.call(Request::Discard {
         thread,
         repos: Some(vec!["web".into()]),
@@ -703,7 +678,6 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
     let web_branches = git(&root.join("web"), &["branch", "--list", "crew/*"]);
     assert_eq!(web_branches, "");
 
-    // Discarding the rest keeps api's branch, which has a commit.
     c.call(Request::Discard {
         thread,
         repos: None,
@@ -729,7 +703,6 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
         git(&root.join("api"), &["branch", "--list", "crew/*"]),
         "crew/fix-login"
     );
-    // The originals never changed.
     assert_eq!(git(&root.join("api"), &["status", "--porcelain"]), "");
     assert!(root.join("README.md").exists());
 }
@@ -794,7 +767,6 @@ async fn in_place_review_commit_and_discard_touch_only_the_runs_files() {
     );
     post(&mut c, thread, "@Forge tidy").await;
     until_run(&mut c, thread, RunStatus::Done).await;
-    // The agent worked in the folder itself; no worktree was made.
     let (cwd, args) = calls(scripts.path()).pop().unwrap();
     assert_eq!(PathBuf::from(cwd), real(&root));
     assert!(!args.iter().any(|a| a == "--add-dir"));
@@ -806,11 +778,9 @@ async fn in_place_review_commit_and_discard_touch_only_the_runs_files() {
     );
     assert!(!d.home.join("worktrees/platform").exists());
 
-    // You change files of your own meanwhile.
     std::fs::write(root.join("api/user.txt"), "mine\n").unwrap();
     std::fs::write(root.join("web/a.txt"), "my edit\n").unwrap();
 
-    // Review shows every change, yours marked as outside this thread.
     let changes: ThreadChanges = c.ok(Request::ThreadDiff { thread }).await;
     let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(
@@ -835,7 +805,6 @@ async fn in_place_review_commit_and_discard_touch_only_the_runs_files() {
             ("web", Some("main"), vec!["a.txt"])
         ]
     );
-    // The channel counts only the thread's own changes.
     let overview: ChannelOverview = c.ok(Request::ChannelOverview { channel }).await;
     assert_eq!(overview.threads[0].files, 2);
     let outside: Vec<&str> = changes
@@ -845,7 +814,6 @@ async fn in_place_review_commit_and_discard_touch_only_the_runs_files() {
         .collect();
     assert_eq!(outside, ["notes.md"]);
 
-    // A commit takes only the run's file, on the repo's own branch.
     let sha: String = c
         .ok(Request::Commit {
             thread,
@@ -861,7 +829,6 @@ async fn in_place_review_commit_and_discard_touch_only_the_runs_files() {
     );
     assert_eq!(git(&web, &["status", "--porcelain"]), "M a.txt");
 
-    // A second run edits api/a.txt again and makes a file; you edit too.
     set_edits(
         scripts.path(),
         &[("api/a.txt", "agent again"), ("api/made.txt", "agent made")],
@@ -886,12 +853,10 @@ async fn in_place_review_commit_and_discard_touch_only_the_runs_files() {
         system_notes(&seen).last().unwrap(),
         "Left api/made.txt as it is: git has no earlier version to put back."
     );
-    // The run's tracked file is back as git has it.
     assert_eq!(
         std::fs::read_to_string(root.join("api/a.txt")).unwrap(),
         "one\n"
     );
-    // Your files, git's untracked ones and the notes outside git survive.
     assert_eq!(
         std::fs::read_to_string(root.join("api/user.txt")).unwrap(),
         "mine\n"
@@ -935,7 +900,6 @@ async fn a_plain_folder_works_in_place() {
         .map(|f| f.path.as_str())
         .collect();
     assert_eq!(outside, ["index.md"]);
-    // Nothing in git, so nothing to commit or put back.
     assert!(
         c.call(Request::Commit {
             thread,
@@ -992,14 +956,12 @@ async fn in_place_lets_one_agent_write_at_a_time() {
     assert_eq!(details.waiting_for, Some(writer.id));
     let queued: RunId = details.id;
 
-    // A read-only agent runs alongside.
     post(&mut c, r, "@Scout look").await;
     until_run(&mut c, r, RunStatus::Done).await;
     let runs: Vec<StoredRun> = c.ok(Request::ListRuns { status: None }).await;
     let quill = runs.iter().find(|x| x.id == queued).unwrap();
     assert_eq!(quill.status, RunStatus::Queued);
 
-    // Stopping the writer starts the next one.
     c.call(Request::StopRun { run: writer.id }).await.unwrap();
     let started = until_run(&mut c, b, RunStatus::Working).await;
     assert_eq!(started.id, queued);
@@ -1038,7 +1000,6 @@ async fn two_writers_mentioned_at_once_take_turns_in_place() {
     assert_eq!(next.id, details.id);
 }
 
-/// `api` as a project worked on in place, with Forge and friends.
 async fn in_place_api(d: &Daemon, c: &mut Client) -> (PathBuf, ChannelId, ThreadId) {
     agents(c).await;
     let root = d.tmp.path().join("api");
@@ -1067,8 +1028,6 @@ async fn in_place_discard_keeps_your_edits_in_files_the_run_touched() {
     let d = Daemon::start(fake_claude(scripts.path())).await;
     let mut c = d.client().await;
     let (root, _, thread) = in_place_api(&d, &mut c).await;
-    // Your work before the run: a staged version and a newer one on disk
-    // in a.txt, and a staged edit in b.txt.
     std::fs::write(root.join("a.txt"), "staged\n").unwrap();
     git(&root, &["add", "a.txt"]);
     std::fs::write(root.join("a.txt"), "mine\n").unwrap();
@@ -1098,10 +1057,7 @@ async fn in_place_discard_keeps_your_edits_in_files_the_run_touched() {
         assert_eq!(mode(&copy), 0o600);
     }
     discard_all(&mut c, thread).await;
-    // Nothing of the run is left to undo, so its record goes.
     assert!(list(&snaps.join("runs")).is_empty());
-    // Only the run's change is undone; what you had on disk and staged
-    // is back as it was.
     assert_eq!(
         std::fs::read_to_string(root.join("a.txt")).unwrap(),
         "mine\n"
@@ -1149,8 +1105,6 @@ fn list(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Runs Forge over your own edit in a.txt, then hands `spoil` the copy
-/// store and discards. Returns the notes seen.
 async fn discard_with_store(spoil: impl FnOnce(&Path)) -> (Vec<String>, PathBuf) {
     let scripts = tempfile::tempdir().unwrap();
     let d = Daemon::start(fake_claude(scripts.path())).await;
@@ -1215,7 +1169,6 @@ async fn files_left_out_of_a_snapshot_are_named_in_the_thread() {
     );
     let blobs = list(&d.home.join("snapshots/blobs"));
     assert!(blobs.is_empty(), "{blobs:?}");
-    // Archiving the thread drops its record.
     assert_eq!(list(&d.home.join("snapshots/runs")).len(), 1);
     c.call(Request::ArchiveThread {
         thread,
@@ -1264,7 +1217,6 @@ async fn in_place_discard_skips_files_changed_after_the_run() {
     set_edits(scripts.path(), &[("a.txt", "agent"), ("b.txt", "agent b")]);
     post(&mut c, thread, "@Forge edit").await;
     until_run(&mut c, thread, RunStatus::Done).await;
-    // You change a.txt after the run.
     std::fs::write(root.join("a.txt"), "agent, then you\n").unwrap();
 
     discard_all(&mut c, thread).await;
@@ -1279,7 +1231,6 @@ async fn in_place_discard_skips_files_changed_after_the_run() {
         std::fs::read_to_string(root.join("a.txt")).unwrap(),
         "agent, then you\n"
     );
-    // b.txt was clean before the run, so it is back as git has it.
     assert_eq!(
         std::fs::read_to_string(root.join("b.txt")).unwrap(),
         "bee\n"
@@ -1345,7 +1296,6 @@ async fn a_repo_gone_from_the_folder_still_lets_a_thread_be_discarded() {
     assert!(folder.join("web").exists());
 
     std::fs::remove_dir_all(root.join("web")).unwrap();
-    // Opening the project sees the folder as it is now.
     let _: serde_json::Value = c
         .ok(Request::ProjectOverview {
             project,
@@ -1358,7 +1308,6 @@ async fn a_repo_gone_from_the_folder_still_lets_a_thread_be_discarded() {
             repos: vec!["api".into()]
         }
     );
-    // The old thread keeps its worktrees, and review skips the lost repo.
     let wt = stored_thread(&mut c, channel, thread)
         .await
         .worktree
@@ -1406,7 +1355,6 @@ async fn a_repo_replaced_by_another_clone_still_lets_a_thread_be_discarded() {
             .worktree
             .is_none()
     );
-    // The new clone is untouched and knows no stale worktree.
     assert_eq!(
         std::fs::read_to_string(root.join("web/mine.txt")).unwrap(),
         "mine\n"

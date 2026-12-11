@@ -1,10 +1,7 @@
-//! What agents changed, worked out from their tool calls.
-
 use std::collections::{HashMap, HashSet};
 
 use crate::event::{Event, ToolKind};
 
-/// Lines an edit or a new file adds and removes.
 pub fn changed_lines(kind: &ToolKind, input: &serde_json::Value) -> Option<(u32, u32)> {
     let lines = |v: &serde_json::Value| {
         v.as_str()
@@ -33,12 +30,10 @@ pub fn changed_lines(kind: &ToolKind, input: &serde_json::Value) -> Option<(u32,
     }
 }
 
-/// What a unified diff line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchMark {
     Added,
     Removed,
-    /// File headers, hunk heads and context.
     Plain,
 }
 
@@ -64,7 +59,6 @@ pub fn patch_marks(diff: &str) -> impl Iterator<Item = (&str, PatchMark)> {
     })
 }
 
-/// Lines a unified diff adds and removes.
 pub fn patch_lines(diff: &str) -> (u32, u32) {
     let (mut added, mut removed) = (0u32, 0u32);
     for (_, mark) in patch_marks(diff) {
@@ -87,7 +81,6 @@ pub struct EditCounts {
     pub removed: u32,
 }
 
-/// Adds up the edit and write calls among `events`, one run's in order.
 pub fn run_edits<'a>(events: impl IntoIterator<Item = &'a Event>) -> EditCounts {
     let mut calls: HashMap<&str, (Option<String>, (u32, u32))> = HashMap::new();
     let mut order: Vec<&str> = Vec::new();

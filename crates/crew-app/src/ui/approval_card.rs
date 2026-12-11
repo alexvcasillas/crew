@@ -1,7 +1,3 @@
-//! Cards for what waits on you in a thread: a handoff to approve, a tool
-//! to allow, a call the safety check stopped, or a used-up handoff
-//! budget. Once decided, a card folds into one line.
-
 use crew_core::agent::PermissionMode;
 use crew_core::claude::{NO_EXACT_RULE, retry_rule};
 use crew_core::event::{humanize_reason, tool_label};
@@ -21,21 +17,16 @@ use super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// Input lines a permission card shows until you ask for all of it.
 const INPUT_LINES: usize = 6;
-/// Lines of the full command under a labelled ask.
 const COMMAND_LINES: usize = 4;
-/// How many more handoffs "Allow 3 more" lets run.
 pub const MORE_HANDOFFS: u32 = 3;
 
-/// A handoff brief being edited before approving.
 pub(super) struct BriefEditor {
     pub(super) approval: ApprovalId,
     pub(super) input: Entity<TextareaState>,
 }
 
-/// The text a tool's input shows as: the files of a change list, else
-/// crewd's label, else its command, else its JSON, pretty.
+/// Change-list files, else crewd's label, else the command, else pretty JSON.
 pub fn input_text(input: &serde_json::Value) -> String {
     clean_lines(&raw_input_text(input))
 }
@@ -60,18 +51,13 @@ fn raw_input_text(input: &serde_json::Value) -> String {
     }
 }
 
-/// What a card says under a command that asks to run outside the CLI's
-/// sandbox.
 pub const OUTSIDE_SANDBOX: &str =
     "Runs outside Claude Code's sandbox. Network and files beyond the project are open.";
 
-/// Whether a call's input asks Claude Code to run it outside its sandbox.
 pub fn outside_sandbox(input: &serde_json::Value) -> bool {
     input.get("dangerouslyDisableSandbox") == Some(&serde_json::Value::Bool(true))
 }
 
-/// The warning line a card or row shows for a call that runs outside the
-/// sandbox.
 pub fn outside_sandbox_line(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
@@ -98,8 +84,7 @@ pub fn outside_sandbox_line(id: impl Into<ElementId>) -> Stateful<Div> {
         )
 }
 
-/// The full command behind a labelled ask, when the label shows less:
-/// cleaned, and at most [`COMMAND_LINES`] lines, "…" marking a cut.
+/// Shown when the label shows less.
 pub fn full_command(input: &serde_json::Value) -> Option<String> {
     let label = text_field(input, "label")?;
     let command = text_field(input, "command").filter(|c| *c != label)?;
@@ -123,8 +108,7 @@ fn text_field<'a>(input: &'a serde_json::Value, key: &str) -> Option<&'a str> {
         .filter(|v| !v.trim().is_empty())
 }
 
-/// The one-line summary of a decided approval, such as `Handoff to Scout
-/// approved by you · 10:05`.
+/// Such as `Handoff to Scout approved by you · 10:05`.
 pub fn decided_text(approval: &StoredApproval, name_of: impl Fn(AgentId) -> String) -> String {
     let time = approval.decided_at.map(clock).unwrap_or_default();
     let what = match (&approval.kind, approval.status) {
@@ -168,7 +152,6 @@ impl Workspace {
             .map_or_else(|| "An agent".to_string(), |a| a.spec.name.clone())
     }
 
-    /// Approves or declines, with `brief` replacing a handoff's brief.
     /// Each approval is sent once; if crewd refuses, you can try again.
     pub(super) fn decide(
         &mut self,
@@ -204,13 +187,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Approves the brief you are editing, else the newest pending
-    /// handoff or permission ask in the open thread (⌘↵). ⌘↵ is bound for
-    /// the whole window, so text fields don't take it. From the composer
-    /// it approves handoffs only: a permission ask is never allowed by a
-    /// reflex meant to send. A call the safety check stopped is only ever
-    /// retried by its own button, and one that would run outside Claude
-    /// Code's sandbox only by its Allow button.
+    /// ⌘↵ is bound window-wide, so text fields don't take it. From the composer it approves
+    /// handoffs only: a permission ask is never allowed by a reflex meant to send.
     pub(super) fn approve_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.nav.thread else {
             return;
@@ -267,7 +245,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// An approval's card while pending, or its one line once decided.
     pub(super) fn render_approval(
         &self,
         approval: &StoredApproval,
@@ -298,8 +275,7 @@ impl Workspace {
         }
     }
 
-    /// A call Claude's safety check stopped. The run went on without it;
-    /// "Allow and retry" starts a run that may make it once.
+    /// The run went on without it; "Allow and retry" starts a run that may make it once.
     fn render_blocked(
         &self,
         approval: &StoredApproval,
@@ -659,9 +635,8 @@ impl Workspace {
                                     if this.deciding.contains(&id) {
                                         return;
                                     }
-                                    // Approving the held-back handoff raises
-                                    // the budget by one more, so it is the
-                                    // first of the three.
+                                    // Approving the held-back handoff raises the budget by one more,
+                                    // so it is the first of the three.
                                     this.request(
                                         Request::AllowMoreHandoffs {
                                             thread,
@@ -703,8 +678,6 @@ fn decline(id: ApprovalId, label: &'static str, cx: &mut Context<Workspace>) -> 
         }))
 }
 
-/// The amber frame and "Needs you · …" heading every pending card has.
-/// `wants` is its label, `shown` what it reads.
 fn needs_you_card(id: ApprovalId, wants: &str, shown: &str) -> Stateful<Div> {
     let label = format!("Needs you · {wants}");
     div()
@@ -721,8 +694,6 @@ fn needs_you_card(id: ApprovalId, wants: &str, shown: &str) -> Stateful<Div> {
         .bg(color("warning-subtle"))
         .aria_label(label)
         .child(
-            // A long tool name wraps inside the card rather than running
-            // past its edge.
             div()
                 .id(format!("approval-title-{id}"))
                 .flex()

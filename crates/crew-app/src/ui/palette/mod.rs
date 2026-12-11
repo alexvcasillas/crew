@@ -1,9 +1,3 @@
-//! The ⌘K palette: recent places and actions at once, and as you type,
-//! threads, channels, agents, worktree files, commands and settings.
-//! Everything but threads and files comes from what the app knows; those
-//! two from crewd, asked once typing pauses. Only the answer to the latest
-//! query shows.
-
 pub mod catalog;
 mod rows;
 
@@ -47,32 +41,23 @@ actions!(
     ]
 );
 
-/// The palette's key context.
 const CONTEXT: &str = "Palette";
-/// How long typing must pause before crewd is asked.
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(120);
-/// Most results crewd sends per section.
 const SEARCH_LIMIT: u32 = 200;
 const WIDTH: f32 = 600.;
 const TOP: f32 = 72.;
 const ROW_H: f32 = 36.;
 const LIST_MAX_H: f32 = 480.;
-/// Alpha of the match tint.
 const MATCH_ALPHA: f32 = 0.2;
-/// Under the local rows when crewd couldn't search.
 const SEARCH_DOWN: &str = "Search isn't available right now.";
 const PLACEHOLDER: &str = "Search threads, channels, agents, files…";
-/// The board's marks for the zoom commands and setting rows.
 const ZOOM_IN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4M7 5v4"/></svg>"#;
 const ZOOM_OUT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/></svg>"#;
 const FIND_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>"#;
 const GEAR_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>"#;
-/// Shown when nothing matches.
 const NO_RESULTS: &str = "No results.";
-/// The board's pulse mark for Running now.
 const PULSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg>"#;
 
-/// Bindings that beat the search field's own.
 pub fn bindings() -> Vec<KeyBinding> {
     let field = Some("Palette > Input");
     vec![
@@ -90,26 +75,19 @@ pub(super) struct Palette {
     client: ClientHandle,
     input: Entity<InputState>,
     query: String,
-    /// The project of what was open, searched until you press tab.
+    /// Searched until you press tab.
     home: Option<ProjectId>,
     all_projects: bool,
-    /// The highlighted row, counted over every section.
     selected: usize,
     expanded: HashSet<SectionKind>,
-    /// What [`Target::Command`] indexes.
     commands: Vec<CommandEntry>,
-    /// crewd's answer to the latest search that came back.
     remote: Option<Remote>,
     /// Numbers the searches, so only the latest one's answer lands.
     seq: u64,
-    /// Waits out the debounce, then asks crewd.
     search: Option<Task<()>>,
-    /// The latest search failed, so threads and files may be missing.
     failed: bool,
-    /// Searches sent to crewd since the palette opened.
     sent: u64,
     scroll: ScrollHandle,
-    /// Scroll the highlighted row into view on the next draw.
     reveal: bool,
     pointer: Option<Point<Pixels>>,
     _input_events: Subscription,
@@ -152,12 +130,11 @@ impl Palette {
         }
     }
 
-    /// The project searched, `None` for all.
+    /// `None` searches all projects.
     pub(super) fn scope(&self) -> Option<ProjectId> {
         if self.all_projects { None } else { self.home }
     }
 
-    /// The project searched was removed: search all of them instead.
     pub(super) fn project_removed(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         if self.home != Some(project) {
             return;
@@ -168,7 +145,6 @@ impl Palette {
         cx.notify();
     }
 
-    /// Types `query` into the field, as the debug startup hook does.
     pub(super) fn type_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| {
             input.set_value(query.to_string(), window, cx)
@@ -188,8 +164,7 @@ impl Palette {
         cx.notify();
     }
 
-    /// Asks crewd for threads and files once typing pauses for
-    /// [`DEBOUNCE`]. A newer query drops the older one's wait and answer.
+    /// A newer query drops the older one's wait and answer.
     fn schedule_search(&mut self, cx: &mut Context<Self>) {
         self.seq += 1;
         self.failed = false;
@@ -227,7 +202,6 @@ impl Palette {
                     };
                     this.update(cx, |this, cx| this.land(seq, remote, cx)).ok();
                 }
-                // The local rows stay, with a line saying search is down.
                 Err(e) => {
                     eprintln!("crew: search failed: {e}");
                     this.update(cx, |this, cx| this.fail(seq, cx)).ok();
@@ -236,8 +210,7 @@ impl Palette {
         }));
     }
 
-    /// Takes in crewd's answer to search `seq`, unless a newer one was
-    /// sent since.
+    /// Ignored if a newer search was sent since.
     pub(super) fn land(&mut self, seq: u64, remote: Remote, cx: &mut Context<Self>) {
         if seq != self.seq {
             return;
@@ -247,7 +220,7 @@ impl Palette {
         cx.notify();
     }
 
-    /// Notes that search `seq` failed, unless a newer one was sent since.
+    /// Ignored if a newer search was sent since.
     fn fail(&mut self, seq: u64, cx: &mut Context<Self>) {
         if seq != self.seq {
             return;
@@ -257,19 +230,16 @@ impl Palette {
         cx.notify();
     }
 
-    /// Whether the search field has focus.
     #[cfg(test)]
     pub(super) fn field_focused(&self, window: &Window, cx: &App) -> bool {
         self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// How many searches went to crewd.
     #[cfg(test)]
     pub(super) fn sent(&self) -> u64 {
         self.sent
     }
 
-    /// The number of the latest search.
     #[cfg(test)]
     pub(super) fn seq(&self) -> u64 {
         self.seq
@@ -296,7 +266,7 @@ impl Palette {
         cx.notify();
     }
 
-    /// The sections as they are now. Empty once the workspace is gone.
+    /// Empty once the workspace is gone.
     fn sections(&self, cx: &App) -> Vec<Section> {
         let Some(ws) = self.ws.upgrade() else {
             return Vec::new();
@@ -340,8 +310,7 @@ impl Palette {
         }
     }
 
-    /// Does what the row is for. Everything but "Show all" closes the
-    /// palette first, which gives focus back to where it was.
+    /// Closes the palette first (not for "Show all"), which gives focus back to where it was.
     fn perform(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         if let Target::ShowAll(kind) = target {
             self.expanded.insert(kind);
@@ -524,7 +493,6 @@ impl Palette {
     }
 }
 
-/// The label, then grey text after it.
 fn row_text(row: &Row) -> Vec<AnyElement> {
     let label = div()
         .flex_none()
@@ -550,7 +518,6 @@ fn row_text(row: &Row) -> Vec<AnyElement> {
     vec![label.into_any_element(), sub.into_any_element()]
 }
 
-/// A setting's path with its `›` dimmed, and its value on the right.
 fn setting_text(row: &Row) -> Vec<AnyElement> {
     let path = div()
         .flex_initial()
@@ -569,7 +536,6 @@ fn setting_text(row: &Row) -> Vec<AnyElement> {
     vec![path.into_any_element(), value.into_any_element()]
 }
 
-/// A row's grey text, its match tinted and its " · has" part dimmer.
 fn sub_text(row: &Row) -> StyledText {
     let dim = HighlightStyle {
         color: Some(color("text-gutter")),
@@ -584,15 +550,13 @@ fn sub_text(row: &Row) -> StyledText {
     StyledText::new(row.sub.clone()).with_highlights(spans)
 }
 
-/// How a stretch of a row's grey text is styled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Span {
     Dim,
     Match,
 }
 
-/// The styled stretches of grey text `len` bytes long: dim from
-/// `dim_from` to the end, with the match over it. Sorted, no overlaps.
+/// Sorted, no overlaps.
 fn sub_spans(
     len: usize,
     dim_from: Option<usize>,
@@ -617,7 +581,6 @@ fn sub_spans(
     spans
 }
 
-/// "Page › Field" with each `›` dimmed and the match tinted.
 fn path_text(path: &str, range: Option<std::ops::Range<usize>>) -> StyledText {
     let dim = HighlightStyle {
         color: Some(color("text-disabled")),
@@ -655,8 +618,7 @@ fn icon(name: IconName) -> AnyElement {
         .into_any_element()
 }
 
-/// The board's `kbd` chip. After a setting's value it keeps a gap
-/// instead of pushing right.
+/// After a setting's value it keeps a gap instead of pushing right.
 fn key_chip(pos: usize, keys: String, setting: bool) -> AnyElement {
     div()
         .id(("palette-keys", pos))
@@ -676,7 +638,6 @@ fn key_chip(pos: usize, keys: String, setting: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The match tint.
 fn match_style() -> HighlightStyle {
     HighlightStyle {
         color: Some(color("text-primary")),
@@ -685,13 +646,10 @@ fn match_style() -> HighlightStyle {
     }
 }
 
-/// `label` with `range` on a blue tint.
 pub(super) fn highlighted(label: &str, range: Option<std::ops::Range<usize>>) -> StyledText {
     StyledText::new(label.to_string()).with_highlights(range.map(|r| (r, match_style())))
 }
 
-/// "↑↓ move", "↵ open", "tab all projects", "esc close", and on a file
-/// row "⌘C copy path". With no rows, only "esc close".
 fn footer(file: bool, empty: bool) -> impl IntoElement {
     let hint = |keys: &'static str, text: &'static str| {
         div()
@@ -841,7 +799,6 @@ impl Render for Palette {
 }
 
 impl Workspace {
-    /// Opens the palette, or puts the cursor back in it if it is open.
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(palette) = &self.palette {
             let input = palette.read(cx).input.clone();
@@ -887,13 +844,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The open palette, if any.
     #[cfg(test)]
     pub(super) fn palette(&self) -> Option<&Entity<Palette>> {
         self.palette.as_ref()
     }
 
-    /// The project of what is open: the palette searches it first.
     fn palette_project(&self) -> Option<ProjectId> {
         let state = self.state();
         self.nav
@@ -920,12 +875,10 @@ impl Workspace {
             })
     }
 
-    /// Where a file the search found is on disk.
     fn file_path(&self, hit: &FileHit) -> Option<PathBuf> {
         self.file_base(hit).map(|base| base.join(&hit.path))
     }
 
-    /// The worktree or project folder holding the file.
     fn file_base(&self, hit: &FileHit) -> Option<PathBuf> {
         let state = self.state();
         match hit.thread {
@@ -937,7 +890,6 @@ impl Workspace {
         }
     }
 
-    /// Does what a palette row is for.
     fn palette_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Target::Thread(t) => self.open_place(Place::Thread(t), window, cx),

@@ -1,6 +1,3 @@
-//! The popover beside a hovered row of the threads sidebar: the thread
-//! at a glance, with Open and Review changes.
-
 use std::time::Duration;
 
 use crew_core::event::RunStatus;
@@ -19,12 +16,10 @@ use super::threads::{plural, span, wants};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// How long the popover stays once the pointer leaves its row.
 pub(super) const POPOVER_LINGER: Duration = Duration::from_millis(150);
 /// How far above its row's top the popover starts, from the board: level
 /// with the group heading over the first row.
 pub(super) const POPOVER_ABOVE: f32 = 27.;
-/// The popover's width, from the board.
 pub(super) const POPOVER_WIDTH: f32 = 300.;
 
 impl Workspace {
@@ -49,8 +44,6 @@ impl Workspace {
         }
     }
 
-    /// Closes the popover after [`POPOVER_LINGER`], unless the pointer
-    /// went into it or onto another row.
     pub(super) fn close_popover_later(&mut self, cx: &mut Context<Self>) {
         let shown = self.sidebar.threads.hovered;
         self.sidebar.threads.linger = Some(cx.spawn(async move |this, cx| {
@@ -67,7 +60,6 @@ impl Workspace {
         }));
     }
 
-    /// The hovered thread at a glance, beside its row.
     pub(super) fn render_thread_popover(
         &self,
         thread: ThreadId,
@@ -409,7 +401,7 @@ fn changes_value(files: u32, added: u32, removed: u32, tree: WorktreeState) -> D
         .children(word.map(|w| format!("· {w}")))
 }
 
-/// The popover's 24 px button, outlined or ghost.
+/// 24 px, outlined or ghost.
 pub(super) fn small_button(id: &'static str, label: &'static str, ghost: bool) -> Stateful<Div> {
     div()
         .id(id)

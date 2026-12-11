@@ -1,11 +1,5 @@
-//! Search for the palette: threads, channels, agents and files.
-//!
-//! Files come from git (`ls-files` and `status`), never from walking
-//! folders, so ignored ones such as `node_modules` cost nothing. Each
-//! checkout's list is cached. A thread's list is dropped and worked out
-//! again in the background whenever its change counts may have changed:
-//! a run ended, a commit, a discard or a worktree setup. A list older than
-//! [`STALE`] is still used, and worked out again in the background.
+//! Files come from git (`ls-files` and `status`), never from walking folders, so ignored ones such as
+//! `node_modules` cost nothing. A list older than [`STALE`] is still used, and worked out again in the background.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,16 +15,11 @@ use crate::folders::{project_checkouts, worktree_checkouts};
 use crate::profile::thread_state;
 use crate::service::{Reply, Service, blocking, json, log};
 
-/// How old a cached file list may get before it is worked out again.
 const STALE: Duration = Duration::from_secs(30);
-/// Checkouts listed at once when a search finds them missing.
 const LIST_AT_ONCE: usize = 8;
-/// Newest messages read when matching message text.
 const MESSAGE_CAP: u32 = 20_000;
-/// Most results per section.
 const MAX_LIMIT: u32 = 200;
 
-/// One file of a checkout, ready to match.
 struct Listed {
     path: String,
     lower: String,
@@ -39,7 +28,6 @@ struct Listed {
     changed: bool,
 }
 
-/// The files of one checkout.
 pub(crate) struct Listing {
     files: Vec<Listed>,
 }
@@ -78,14 +66,12 @@ struct Slot {
     refreshing: bool,
 }
 
-/// Cached file lists, by checkout folder.
 #[derive(Default)]
 pub(crate) struct FileIndex {
     slots: HashMap<PathBuf, Slot>,
 }
 
 impl FileIndex {
-    /// Drops the folder's list: it may have changed.
     pub(crate) fn invalidate(&mut self, dir: &Path) {
         if let Some(slot) = self.slots.get_mut(dir) {
             slot.generation += 1;
@@ -94,7 +80,6 @@ impl FileIndex {
         }
     }
 
-    /// Forgets the folder altogether.
     pub(crate) fn forget(&mut self, dir: &Path) {
         self.slots.remove(dir);
     }
@@ -103,8 +88,7 @@ impl FileIndex {
         self.slots.get(dir).map_or(0, |s| s.generation)
     }
 
-    /// Saves a list worked out at `generation`, unless the folder changed
-    /// since. A background refresh ends either way.
+    /// Saves a list worked out at `generation`, unless the folder changed since.
     fn save(&mut self, dir: &Path, generation: u64, list: Arc<Listing>) {
         let slot = self.slots.entry(dir.to_path_buf()).or_default();
         slot.refreshing = false;
@@ -138,7 +122,6 @@ pub(crate) fn rank(text: &str, needle: &str) -> Option<u8> {
     best
 }
 
-/// A file matches by its name first, else anywhere in its path.
 fn file_rank(file: &Listed, needle: &str) -> Option<u8> {
     rank(&file.lower[file.name_at..], needle).or_else(|| rank(&file.lower, needle).map(|r| r + 3))
 }
@@ -156,8 +139,6 @@ fn list(dir: &Path) -> Listing {
     }
 }
 
-/// One checkout to search: a repo of a project folder or of a thread's
-/// worktree.
 struct Checkout {
     project: ProjectId,
     thread: Option<ThreadId>,
@@ -169,7 +150,6 @@ struct Checkout {
 }
 
 impl Service {
-    /// Answers `Search`, off the async threads.
     pub(crate) async fn search(
         &self,
         query: String,
@@ -202,7 +182,6 @@ impl Service {
                 None => store.projects().map_err(err)?,
             };
 
-            // Threads: title matches, then message matches.
             let threads = store.open_threads(project).map_err(err)?;
             let mut hits: Vec<(u8, i64, usize)> = threads
                 .iter()
@@ -250,7 +229,6 @@ impl Service {
                 });
             }
 
-            // Channels of the projects searched.
             let mut channels = Vec::new();
             let mut project_of = HashMap::new();
             for p in &projects {
@@ -269,7 +247,6 @@ impl Service {
                 .map(|(.., id)| id)
                 .collect();
 
-            // Agents that aren't deleted, wherever they work.
             let mut agents: Vec<_> = store
                 .agents()
                 .map_err(err)?
@@ -358,9 +335,7 @@ impl Service {
         Ok(out)
     }
 
-    /// The file list of each checkout, from the cache where it has one.
-    /// Missing ones are listed now, a few at a time; old ones are used and
-    /// listed again in the background.
+    /// Old lists are used and worked out again in the background; missing ones are listed now, a few at a time.
     fn file_lists(&self, checkouts: &[Checkout]) -> Vec<Arc<Listing>> {
         let mut out: Vec<Option<Arc<Listing>>> = vec![None; checkouts.len()];
         let mut missing: Vec<(usize, u64)> = Vec::new();
@@ -410,9 +385,7 @@ impl Service {
             .collect()
     }
 
-    /// Lists the folder again off the async threads and saves the list
-    /// unless the folder changed meanwhile. Without a runtime it is left
-    /// for the next search.
+    /// Saved unless the folder changed meanwhile; without a runtime it is left for the next search.
     fn relist_in_background(&self, dir: PathBuf, generation: u64) {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
@@ -428,8 +401,6 @@ impl Service {
         });
     }
 
-    /// Drops the cached file lists of the thread's worktree and lists
-    /// them again in the background.
     pub(crate) fn files_may_differ(&self, thread: ThreadId) {
         let wt = match self.db().store.thread(thread) {
             Ok(t) => t.worktree,
@@ -441,16 +412,12 @@ impl Service {
         }
     }
 
-    /// Drops the cached file lists of the project folder's repos, which
-    /// agents working in place change.
     pub(crate) fn project_files_may_differ(&self, project: &StoredProject) {
         for (dir, _) in project_checkouts(project) {
             self.relist(dir);
         }
     }
 
-    /// Drops the folder's cached list and lists it again in the
-    /// background, if it was listed before.
     fn relist(&self, dir: PathBuf) {
         let generation = {
             let mut index = self.files();

@@ -1,6 +1,3 @@
-//! The project menu's dialogs: a new channel, a new name, and removing
-//! the project from Crew.
-
 use crew_core::ids::ProjectId;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
@@ -10,15 +7,12 @@ use super::{DialogKind, field_label, heading, hint};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
-/// The help under a new channel's name.
 pub const CHANNEL_HELP: &str = "Lowercase, no spaces. Agents see the channel name in their brief.";
 
-/// What removing a project does, and doesn't.
 pub const REMOVE_BODY: &str =
     "Removes it from Crew. Your folder, branches and worktrees stay on disk.";
 
 impl Workspace {
-    /// Asks for a new channel's name and description in `project`.
     pub(crate) fn open_new_channel_dialog(
         &mut self,
         project: ProjectId,
@@ -44,7 +38,6 @@ impl Workspace {
         });
     }
 
-    /// Asks for the project's new name.
     pub(crate) fn open_rename_project_dialog(
         &mut self,
         project: ProjectId,
@@ -71,7 +64,6 @@ impl Workspace {
         });
     }
 
-    /// Asks before removing the project from Crew.
     pub(crate) fn open_remove_project_dialog(
         &mut self,
         project: ProjectId,

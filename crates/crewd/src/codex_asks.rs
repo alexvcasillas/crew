@@ -1,5 +1,3 @@
-//! What crewd does with each request a `codex app-server` sends: answer
-//! it at once, refuse it, or put it to you as a Crew permission approval.
 //! Pure, so the mapping is tested on its own.
 
 use std::collections::HashMap;
@@ -12,33 +10,24 @@ use crew_core::codex::proto::{
 use crew_core::store::OUTSIDE_SANDBOX;
 use serde_json::{Value, json};
 
-/// The MCP server crew-mcp is registered as.
 pub(crate) const CREW_SERVER: &str = crew_core::claude::command::MCP_SERVER;
 
-/// What to do with one server request.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Mapped {
-    /// Answer at once with this result.
     Reply(Value),
-    /// Answer with a "method not found" error carrying this message.
     Refuse(String),
-    /// Ask you first.
     Ask(AskFor),
-    /// Answer at once with this result and tell the thread `note`.
     Declined { reply: Value, note: String },
 }
 
-/// A request that becomes a Crew permission approval.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AskFor {
     pub(crate) kind: ReplyKind,
     pub(crate) tool: String,
     pub(crate) input: Value,
-    /// The Codex item it is about.
     pub(crate) item: Option<String>,
 }
 
-/// How the answer to a request is shaped.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ReplyKind {
     /// `{"decision": ...}` for a command or file change.
@@ -54,7 +43,6 @@ pub(crate) enum ReplyKind {
 pub(crate) enum Answer {
     Yes,
     No,
-    /// The run is stopping.
     Cancel,
 }
 
@@ -85,9 +73,7 @@ impl ReplyKind {
     }
 }
 
-/// What a request is mapped against.
 pub(crate) struct Scope<'a> {
-    /// The changes of started file change items.
     pub(crate) files: &'a HashMap<String, Vec<FileChange>>,
     /// Whether the `crew_run` MCP server is Crew's own.
     pub(crate) crew_wired: bool,
@@ -95,11 +81,9 @@ pub(crate) struct Scope<'a> {
     pub(crate) cwd: &'a Path,
     /// A `ReadOnly` agent: it is never granted writes.
     pub(crate) read_only: bool,
-    /// The agent's name, for notes.
     pub(crate) agent: &'a str,
 }
 
-/// Maps a request.
 pub(crate) fn map_request(method: &str, params: &Value, scope: &Scope) -> Mapped {
     let crew_wired = scope.crew_wired;
     let read_only_note = || format!("{} is read-only.", scope.agent);
@@ -187,7 +171,6 @@ pub(crate) fn map_request(method: &str, params: &Value, scope: &Scope) -> Mapped
     }
 }
 
-/// Whether an access ask wants to write anywhere.
 fn writes_asked(asked: &Value) -> bool {
     let fs = &asked["fileSystem"];
     !strings(&fs["write"]).is_empty()
@@ -198,8 +181,7 @@ fn writes_asked(asked: &Value) -> bool {
             .any(|e| e["access"] == "write")
 }
 
-/// The command without its shell wrapper (`/bin/zsh -lc '...'`), if it
-/// has one Crew can read.
+/// Strips a shell wrapper (`/bin/zsh -lc '...'`) if Crew can read it.
 fn inner_command(command: &str) -> Option<String> {
     let words = shlex::split(command)?;
     match words.as_slice() {
@@ -213,8 +195,7 @@ fn inner_command(command: &str) -> Option<String> {
     }
 }
 
-/// A short label for a command ask: its actions, when they are the whole
-/// command, else the actions marked "(+ more)". `None` without actions.
+/// Its actions when they are the whole command, else marked "(+ more)". `None` without actions.
 fn command_label(command: &str, actions: &[&str]) -> Option<String> {
     if actions.is_empty() {
         return None;
@@ -265,16 +246,13 @@ fn elicited_tool(p: &ElicitationParams) -> String {
     }
 }
 
-/// Said in the thread when an access ask is declined without asking you.
 const OUTSIDE_WORKTREE: &str = "Declined access outside the worktree.";
-/// Paths shown in an access ask before "+N more".
 const SHOWN_PATHS: usize = 3;
 /// Longest path shown in an access ask; longer ones are cut in the middle.
 const SHOWN_PATH_CHARS: usize = 40;
 /// Longest reason shown in an access ask, which always comes last.
 const SHOWN_REASON_CHARS: usize = 80;
 
-/// The real folder of a run: links resolved, if it exists.
 fn real_cwd(cwd: &Path) -> PathBuf {
     std::fs::canonicalize(cwd).unwrap_or_else(|_| lexical(cwd, ""))
 }
@@ -295,9 +273,8 @@ fn lexical(cwd: &Path, path: &str) -> PathBuf {
     out
 }
 
-/// Where `path` really is: the deepest part of it that exists with its
-/// links resolved, then the rest. `None` for a link that can't be
-/// resolved, such as one to a missing place, as it could point anywhere.
+/// The deepest part that exists with its links resolved, then the rest. `None` for a link that
+/// can't be resolved, as it could point anywhere.
 fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
     let abs = lexical(cwd, path);
     let existing = abs.ancestors().find(|a| a.symlink_metadata().is_ok())?;
@@ -306,7 +283,6 @@ fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
     Some(real.join(rest))
 }
 
-/// `path` resolved, if that is inside `cwd`, a real folder.
 fn inside(path: &str, cwd: &Path) -> Option<PathBuf> {
     resolve(path, cwd).filter(|real| real.starts_with(cwd))
 }
@@ -317,7 +293,6 @@ fn clean(text: &str) -> String {
     crew_core::text::strip_hidden(text)
 }
 
-/// `text` cut to `max` characters, keeping its start and end.
 fn middle_cut(text: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max {
@@ -329,8 +304,6 @@ fn middle_cut(text: &str, max: usize) -> String {
     format!("{head}...{tail}")
 }
 
-/// A path as shown: where it really is, relative to `cwd` when inside it,
-/// cleaned and cut to length.
 fn shown(path: &str, cwd: &Path) -> String {
     let real = resolve(path, cwd).unwrap_or_else(|| lexical(cwd, path));
     let text = match real.strip_prefix(cwd) {
@@ -347,7 +320,6 @@ fn strings(v: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// A sandbox entry's path as shown: a path, a glob or a special place.
 fn entry_shown(entry: &Value, cwd: &Path) -> String {
     let path = &entry["path"];
     match path["type"].as_str() {
@@ -369,16 +341,12 @@ fn network_asked(asked: &Value) -> bool {
     asked["network"]["enabled"] == json!(true)
 }
 
-/// Marks what an access ask wants but can't be granted.
 const NOT_GRANTED: &str = "(outside the worktree, not granted)";
 
-/// What an access ask wants, such as `network, write gen, /`, then the
-/// agent's reason. Network and what may be granted come first, then what
-/// can't be, marked so; paths are short, so nothing that matters is ever
-/// cut off.
+/// Network and what may be granted come first, then what can't be, marked so; paths are short,
+/// so nothing that matters is ever cut off.
 fn describe(asked: &Value, reason: Option<&str>, cwd: &Path) -> String {
     let fs = &asked["fileSystem"];
-    // (shown, granted) for each access.
     let mut write: Vec<(String, bool)> = Vec::new();
     let mut read: Vec<(String, bool)> = Vec::new();
     for (key, list) in [("write", &mut write), ("read", &mut read)] {
@@ -444,12 +412,9 @@ fn describe(asked: &Value, reason: Option<&str>, cwd: &Path) -> String {
     label
 }
 
-/// What may be granted of `asked`: write and read access only to paths
-/// that really are inside `cwd` (links resolved), as those resolved
-/// absolute paths, and network only if asked for. Reads are held to the
-/// same folder: the sandbox reads it already, and anything else would need
-/// its own ruling. Globs and special places can't be checked, so they are
-/// never granted. Empty if nothing remains.
+/// Only paths that really are inside `cwd` (links resolved), as absolute paths, and network only if
+/// asked for. Reads are held to the same folder: the sandbox reads it already. Globs and special
+/// places can't be checked, so they are never granted. Empty if nothing remains.
 fn clamp(asked: &Value, cwd: &Path) -> Value {
     let fs = &asked["fileSystem"];
     let keep = |list: &Value| -> Vec<String> {
@@ -625,13 +590,11 @@ mod tests {
                 declined(json!({"permissions": {}, "scope": "turn"})),
             );
         }
-        // Network or reads in the worktree still ask.
         let a = asked(read_only(
             "item/permissions/requestApproval",
             json!({"itemId": "i1", "permissions": {"network": {"enabled": true}}}),
         ));
         assert_eq!(a.input["label"], "network");
-        // Commands still ask, saying where they would run.
         let a = asked(read_only(
             "item/commandExecution/requestApproval",
             command("/bin/zsh -lc 'mkdir sub'", &["mkdir sub"]),
@@ -648,7 +611,6 @@ mod tests {
             a.input["label"],
             "/bin/zsh -lc 'mkdir sub' (runs outside the sandbox, in your folder)"
         );
-        // An edit agent's commands carry no such note.
         let a = asked(map(
             "item/commandExecution/requestApproval",
             command("/bin/zsh -lc 'mkdir sub'", &["mkdir sub"]),
@@ -816,7 +778,6 @@ mod tests {
                 {"path": {"type": "path", "path": "/work/demo/out"}, "access": "write"}
             ]}})
         );
-        // Entries are granted as clean absolute paths, like the lists.
         let a = asked(permissions(
             json!({"fileSystem": {"entries": [
                 {"path": {"type": "path", "path": "sub/../out2"}, "access": "write"}
@@ -839,7 +800,6 @@ mod tests {
             a.input["label"],
             "network, write genx · line oneline twoend"
         );
-        // Each path is cut in the middle, the list never as a whole.
         let long = format!("/work/demo/{}/end", "d".repeat(100));
         let a = asked(permissions(
             json!({"network": {"enabled": true}, "fileSystem": {"write": [long, long, long, long]}}),

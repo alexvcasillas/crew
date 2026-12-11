@@ -1,6 +1,3 @@
-//! The title bar: the app name, the search button, run counts and
-//! settings.
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{IconName, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,20 +15,15 @@ use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
 pub const TITLE_BAR_HEIGHT: f32 = 48.;
 /// The Kit title bar's left padding for the traffic lights on macOS.
 const TRAFFIC_LIGHTS_INSET: f32 = 80.;
-/// The breadcrumb separators, dimmer than any text token.
 const SLASH: u32 = 0x3a3a3a;
 const SEARCH_WIDTH: f32 = 320.;
-/// Narrowest the search button gets in a crowded title bar.
 const SEARCH_MIN_WIDTH: f32 = 120.;
-/// Widest the project path chip gets before its start is cut.
 const PATH_MAX_WIDTH: f32 = 220.;
-/// The path chip's padding and border, left and right.
 const CHIP_INSET: f32 = 14.;
 const PATH_FONT_SIZE: f32 = 11.;
 const SEARCH_PLACEHOLDER: &str = "Search threads, agents, files…";
 
 impl Workspace {
-    /// The title bar of a window `width` wide.
     pub(super) fn render_title_bar(
         &self,
         width: Pixels,
@@ -118,9 +110,6 @@ impl Workspace {
             )
     }
 
-    /// "● N running · ● M need you", or "Nothing running", and the
-    /// settings button. Every view's title bar ends with them. The first
-    /// opens Running now.
     pub(super) fn render_title_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (running, needs) = self.run_counts();
         let live = running + needs > 0;
@@ -180,8 +169,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// `/ project / #channel` and the project's folder, for the selected
-    /// channel.
     fn render_breadcrumb(&self, cx: &App) -> Vec<AnyElement> {
         let state = self.state();
         let slash = || div().flex_none().text_color(rgb(SLASH)).child("/");
@@ -202,7 +189,6 @@ impl Workspace {
                 crumb("title-scheduled", "Scheduled".into()),
             ];
         }
-        // A page shows where it is: `/ project` or `/ Agents / Name`.
         if let Some(project) = self.page_project().and_then(|p| state.project(p)) {
             return vec![
                 slash().into_any_element(),
@@ -273,8 +259,7 @@ impl Workspace {
     }
 }
 
-/// `path` cut from its start until `width` says it fits in `max`,
-/// keeping whole trailing folders where it can: `…/demo/repo`.
+/// Keeps whole trailing folders where it can: `…/demo/repo`.
 pub(super) fn cut_start(path: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     if width(path) <= max {
         return path.to_string();
@@ -288,7 +273,6 @@ pub(super) fn cut_start(path: &str, max: f32, width: impl Fn(&str) -> f32) -> St
         .unwrap_or_else(|| "…".to_string())
 }
 
-/// `path` with the home folder written as `~`.
 pub(super) fn home_relative(path: &Path) -> String {
     match std::env::var_os("HOME").map(PathBuf::from) {
         Some(home) if !home.as_os_str().is_empty() => match path.strip_prefix(&home) {
@@ -299,7 +283,6 @@ pub(super) fn home_relative(path: &Path) -> String {
     }
 }
 
-/// How wide "Crew" is drawn in the title bar.
 fn app_name_width(cx: &App) -> Pixels {
     let text = cx.text_system();
     let mut name = font(ui_family());
@@ -314,8 +297,7 @@ fn app_name_width(cx: &App) -> Pixels {
         .ceil()
 }
 
-/// The search button's width in a window `window` wide: its full width
-/// unless big text or zoom leave too little room beside it.
+/// Its full width unless big text or zoom leave too little room beside it.
 fn search_width(window: Pixels) -> Pixels {
     // The room the rest of the title bar gets in the smallest window at
     // the default look, grown with the zoom and with bigger text.
@@ -324,7 +306,6 @@ fn search_width(window: Pixels) -> Pixels {
     (window - rest).clamp(ui_px(SEARCH_MIN_WIDTH), ui_px(SEARCH_WIDTH))
 }
 
-/// "Search threads, agents, files… ⌘K": opens the palette.
 fn render_search_button(width: Pixels, cx: &mut Context<Workspace>) -> impl IntoElement {
     div()
         .id("title-search")

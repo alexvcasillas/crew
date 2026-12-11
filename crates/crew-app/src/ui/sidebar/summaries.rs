@@ -1,7 +1,3 @@
-//! What crewd says about each thread (changes, runs, activity), kept for
-//! the threads sidebar. Everything is asked for once, then only the
-//! channels crewd reported changes in, after changes pause.
-
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -14,32 +10,23 @@ use super::super::workspace::Workspace;
 use super::threads::sidebar_mode;
 use crate::prefs::SidebarMode;
 
-/// How long changes must pause before their channels are asked for.
 pub(crate) const SETTLE: Duration = Duration::from_millis(500);
-/// The longest changes wait while they keep coming.
 pub(crate) const MAX_WAIT: Duration = Duration::from_secs(2);
 /// Asks again if crewd never says counts it was working out are done.
 const COUNTING_FALLBACK: Duration = Duration::from_secs(3);
 
-/// The summaries and how they are kept up to date.
 pub(crate) struct Summaries {
     pub(super) by_thread: HashMap<ThreadId, ThreadSummary>,
     /// Moves whenever `by_thread` changes.
     pub(super) generation: u64,
     fetch: Option<Task<()>>,
-    /// Waits for changes to pause.
     refetch: Option<Task<()>>,
     fallback: Option<Task<()>>,
     retry: Option<Task<()>>,
     failures: u32,
-    /// Every channel is asked for next: at first, after a reconnect or a
-    /// resync.
     full: bool,
-    /// Channels with changes not asked for yet.
     dirty: HashSet<ChannelId>,
-    /// When the oldest of those changes came.
     dirty_since: Option<Instant>,
-    /// Ask at once, as when the list shows again.
     urgent: bool,
 }
 
@@ -62,8 +49,6 @@ impl Default for Summaries {
 }
 
 impl Summaries {
-    /// The list shows again: changes made meanwhile are asked for at
-    /// once.
     pub(super) fn shown_again(&mut self) {
         self.urgent = true;
     }
@@ -73,18 +58,14 @@ impl Summaries {
     }
 }
 
-/// How long to wait before asking, the first change having come at
-/// `since` and the latest at `now`: [`SETTLE`] after the latest, but no
-/// later than [`MAX_WAIT`] after the first.
+/// [`SETTLE`] after the latest change, but no later than [`MAX_WAIT`] after the first.
 pub(crate) fn settle_wait(since: Instant, now: Instant) -> Duration {
     let left = MAX_WAIT.saturating_sub(now.saturating_duration_since(since));
     SETTLE.min(left)
 }
 
 impl Workspace {
-    /// Notes what crewd reported: the channels of `threads` and the
-    /// `stale` ones are asked for again once changes pause; `full` (a
-    /// snapshot) asks for everything.
+    /// `full` (a snapshot) asks for everything.
     pub(crate) fn threads_touched(
         &mut self,
         threads: &[ThreadId],
@@ -113,8 +94,6 @@ impl Workspace {
         }
     }
 
-    /// Asks once changes pause for [`SETTLE`], each change pushing the
-    /// wait back, but no more than [`MAX_WAIT`] after the first.
     fn schedule_summaries(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let s = &mut self.sidebar.threads.summaries;
@@ -132,8 +111,6 @@ impl Workspace {
         }));
     }
 
-    /// Asks for what is wanted when the threads sidebar shows: everything
-    /// the first time, at once what changed while it was hidden.
     pub(crate) fn sync_thread_summaries(&mut self, cx: &mut Context<Self>) {
         if sidebar_mode(cx) != SidebarMode::Threads {
             return;
@@ -150,8 +127,6 @@ impl Workspace {
         }
     }
 
-    /// Asks crewd for everything, or for the changed channels only, and
-    /// merges the answer in.
     fn fetch_thread_summaries(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.sidebar.threads.summaries;
         let channels: Option<Vec<ChannelId>> =
@@ -201,7 +176,7 @@ impl Workspace {
         }));
     }
 
-    /// Takes in crewd's answer for `channels` (all when `None`).
+    /// `None` for `channels` means all.
     fn take_summaries(
         &mut self,
         channels: Option<Vec<ChannelId>>,

@@ -1,5 +1,4 @@
-//! End to end: settings and the first launch, with a real crewd on a temp
-//! home. The folder picker is replaced by one that answers a fixed path.
+//! End to end, with a real crewd on a temp home; the folder picker answers a fixed path.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,7 +26,6 @@ use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, recording_proxy, short_home};
 use crew_proto::Request;
 
-/// A git repository at `dir` on branch `main`.
 fn git_repo(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let ok = Command::new("git")
@@ -41,7 +39,6 @@ fn git_repo(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap()
 }
 
-/// The next folder picked is `dir`.
 fn picks(cx: &mut TestAppContext, ws: &Entity<Workspace>, dir: &Path) {
     let dir = dir.to_path_buf();
     ws.update(cx, |ws, _| {
@@ -64,7 +61,6 @@ fn composer_focused(
     .unwrap()
 }
 
-/// Selects all of the focused field's text and types `text` over it.
 fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, field: &str, text: &str) {
     click(cx, window, field.to_string());
     press(cx, window, "cmd-a backspace");
@@ -90,7 +86,6 @@ fn first_launch_creates_project_agent_and_lands_in_general(cx: &mut TestAppConte
     let word = ws.read_with(cx, |ws, _| runtime_state(&ws.runtimes[0]).0);
     assert!(shows(cx, window, &format!("Claude Code 9.9.9 {word}")));
 
-    // Step 1 adds the project through the Add project dialog.
     picks(cx, &ws, &plain);
     click(cx, window, "first-launch-pick");
     wait_to_show(cx, window, "Plain folder, no git");
@@ -393,7 +388,6 @@ fn agent_form_checks_names_and_duplicates(cx: &mut TestAppContext) {
         })
     });
 
-    // Delete Scout, after confirming.
     click(cx, window, format!("settings-agent-{scout}"));
     click(cx, window, "agent-delete");
     assert!(has(cx, window, "delete-agent-ask"));
@@ -435,7 +429,6 @@ fn deleting_a_busy_agent_shows_crewds_reason(cx: &mut TestAppContext) {
     press(cx, window, "cmd-shift-.");
 }
 
-/// Waits until the open project form is saved with nothing pending.
 fn wait_project_saved(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
     wait_until(cx, "the project saved", |cx| {
         ws.read_with(cx, |ws, _| {
@@ -509,7 +502,6 @@ fn a_project_saves_typing_after_a_pause_and_before_you_leave(cx: &mut TestAppCon
         setup_of(cx, &ws, w.project).as_deref() == Some("npm ci --quiet")
     });
 
-    // Leaving settings saves too.
     click(cx, window, format!("settings-project-{other}"));
     click(cx, window, "project-setup");
     type_text(cx, window, "make");
@@ -540,7 +532,6 @@ fn a_reopened_project_shows_a_change_made_elsewhere(cx: &mut TestAppContext) {
     });
     click(cx, window, "settings-back");
 
-    // Another client changes it.
     let _: serde_json::Value = w.ask(Request::UpdateProject {
         project: w.project,
         setup_command: Some("make".into()),
@@ -602,7 +593,6 @@ fn project_setup_command_is_saved(cx: &mut TestAppContext) {
     // crewd's answer and its project update arrive apart.
     wait_project_saved(cx, &ws);
 
-    // Channels: add one, and set #general's handoffs.
     click(cx, window, "project-new-channel");
     type_text(cx, window, "#bugs");
     click(cx, window, "project-add-channel");
@@ -684,8 +674,7 @@ fn settings_open_from_the_title_bar_and_list_shortcuts(cx: &mut TestAppContext) 
     assert_eq!(page(cx, &ws), None);
 }
 
-/// A picker that waits until the test answers, counting how often it was
-/// opened.
+/// A picker that waits until the test answers, counting its opens.
 struct SlowPicker {
     opened: Rc<std::cell::Cell<usize>>,
     answer: Rc<std::cell::RefCell<Option<futures::channel::oneshot::Sender<PathBuf>>>>,
@@ -716,7 +705,6 @@ fn choosing_a_folder_twice_adds_one_project(cx: &mut TestAppContext) {
     wait_to_show(cx, window, "Welcome to Crew");
     let picker = slow_picker(cx, &ws);
 
-    // The first launch opens the picker with the dialog.
     click(cx, window, "first-launch-pick");
     click(cx, window, "add-project-choose");
     assert_eq!(picker.opened.get(), 1, "one picker at a time");
@@ -728,7 +716,6 @@ fn choosing_a_folder_twice_adds_one_project(cx: &mut TestAppContext) {
         .send(repo.clone())
         .unwrap();
     wait_to_show(cx, window, "Git repo on main");
-    // Two quick clicks on Add project add one project.
     click_quickly(
         cx,
         window,
@@ -742,7 +729,6 @@ fn choosing_a_folder_twice_adds_one_project(cx: &mut TestAppContext) {
     ws.read_with(cx, |ws, _| assert_eq!(ws.state().projects().len(), 1));
     assert!(!has(cx, window, "first-launch-pick"));
 
-    // A picker closed without a folder leaves the dialog as it was.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_add_project(window, cx))
     })
@@ -813,7 +799,6 @@ fn duplicate_copies_what_you_typed_and_permission_changes(cx: &mut TestAppContex
     click(cx, window, "settings-nav-agents");
     assert!(shows(cx, window, "Read only (plan)"));
 
-    // The permission dropdown.
     click(cx, window, "agent-permission");
     assert!(
         shows(cx, window, "Edit files, ask before commands"),
@@ -831,7 +816,6 @@ fn duplicate_copies_what_you_typed_and_permission_changes(cx: &mut TestAppContex
         assert_eq!(form.permission, PermissionMode::EditFiles);
     });
 
-    // The longest run is copied as picked.
     pick_limit(cx, window, "30 min");
     click(cx, window, "agent-duplicate");
     assert_eq!(
@@ -884,7 +868,6 @@ fn slow_runtimes_fill_in_later(cx: &mut TestAppContext) {
     });
 }
 
-/// Opens the longest run menu and picks `label`.
 fn pick_limit(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     use super::settings::agents::{RUN_LIMITS, run_limit_label};
     let ix = RUN_LIMITS
@@ -953,7 +936,6 @@ impl LimitsWatch {
     }
 }
 
-/// Opens the menu of the control `id` and picks its `ix`th item.
 fn pick_menu(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str, ix: usize) {
     click(cx, window, id.to_string());
     assert!(has(cx, window, "popup-menu"), "the {id} menu");
@@ -981,7 +963,6 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     click(cx, window, "settings-nav-limits");
     assert_eq!(page(cx, &ws), Some(Page::Limits));
 
-    // The four rows with crewd's values.
     for label in [
         "Agents at once",
         "New runs",
@@ -1001,7 +982,6 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
         Some("3")
     );
 
-    // Under Ask first the budget can't be picked.
     click(cx, window, "limits-budget");
     assert!(!has(cx, window, "popup-menu"), "no budget menu");
 
@@ -1065,13 +1045,11 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
             .latest()
             .is_some_and(|l| l.handoff_policy == HandoffPolicy::Budget && l.handoff_budget == 5)
     });
-    // What crewd reports back stays shown.
     wait_until(cx, "the app to hear back", |cx| {
         ws.read_with(cx, |ws, _| ws.state().limits().handoff_budget == 5)
     });
     assert!(!has(cx, window, "limits-error"));
 
-    // A change crewd can't take goes back and says why on the page.
     drop(daemon);
     wait_until(cx, "the lost connection", |cx| {
         ws.read_with(cx, |ws, _| !ws.connected())
@@ -1083,7 +1061,6 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     assert_eq!(notifications(cx, window), notes, "shown on the page only");
 }
 
-/// Opens ⌘K, types `query` and waits for the row `label`.
 fn palette_search(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str, label: &str) {
     press(cx, window, "cmd-k");
     wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
@@ -1093,14 +1070,12 @@ fn palette_search(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str,
     wait_until(cx, label, |cx| palette_row(cx, window, label).is_some());
 }
 
-/// Where the palette row `label` is, top to bottom.
 fn palette_row(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> Option<usize> {
     (0..60usize)
         .map_while(|i| label_of(cx, window, ("palette-row", i)))
         .position(|l| l == label)
 }
 
-/// Searches ⌘K for `query` and presses ↵ on the row `label`.
 fn jump(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str, label: &str) {
     palette_search(cx, window, query, label);
     let at = palette_row(cx, window, label).unwrap();

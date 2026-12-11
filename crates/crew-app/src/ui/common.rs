@@ -1,6 +1,3 @@
-//! Small pieces several views draw: monograms, chips, status words and
-//! times.
-
 use std::f32::consts::TAU;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,15 +11,13 @@ use crate::model::ThreadStatus;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-/// Now, in Unix milliseconds like crewd's timestamps.
+/// Unix ms, like crewd's timestamps.
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// `claude · haiku` or `codex · luna`: the runtime and the short model
-/// name.
 pub fn runtime_chip(spec: &AgentSpec) -> String {
     match spec.runtime {
         Runtime::ClaudeCode => format!("claude · {}", short_model(&spec.model)),
@@ -35,8 +30,6 @@ const CLAUDE_SVG: &[u8] = include_bytes!("../../assets/icons/claude.svg");
 /// The OpenAI mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
 const OPENAI_SVG: &[u8] = include_bytes!("../../assets/icons/openai.svg");
 
-/// The mark of the company behind a runtime's CLI, `size` px, tinted in
-/// its colour. Queryable as `provider-claude` or `provider-openai`.
 pub fn provider_icon(runtime: &Runtime, size: f32) -> impl IntoElement + use<> {
     let (id, label, svg, token) = match runtime {
         Runtime::ClaudeCode => ("provider-claude", "Claude mark", CLAUDE_SVG, "brand-claude"),
@@ -59,13 +52,10 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> impl IntoElement + use<> {
         .test_support()
 }
 
-/// A runtime chip with its provider's mark before the text, which reads
-/// as [`runtime_chip`].
 pub fn runtime_badge(spec: &AgentSpec) -> Div {
     runtime_badge_for(&spec.runtime, runtime_chip(spec))
 }
 
-/// Like [`runtime_badge`] for a chip text already made.
 pub fn runtime_badge_for(runtime: &Runtime, text: String) -> Div {
     chip_frame()
         .flex()
@@ -75,12 +65,9 @@ pub fn runtime_badge_for(runtime: &Runtime, text: String) -> Div {
         .child(text)
 }
 
-/// The Codex model families a chip names on their own.
 const CODEX_FAMILIES: [&str; 4] = ["luna", "sol", "terra", "astra"];
 
-/// A Codex model as a chip names it: the family its label (or else its
-/// id) ends with, such as `luna` for `gpt-6-luna`, else the id. An empty
-/// id is Codex's own default.
+/// `luna` for `gpt-6-luna`; an empty id is Codex's own default.
 pub fn codex_short(id: &str, label: Option<&str>) -> String {
     if id.trim().is_empty() {
         return "default".into();
@@ -104,15 +91,11 @@ pub fn short_model(model: &str) -> &str {
     }
 }
 
-/// One line of text an agent or CLI wrote, safe to draw: tabs and
-/// carriage returns become spaces, and other control, bidi and
-/// zero-width characters are dropped, so they can't hide or reorder what
-/// you read.
+/// Tabs and CRs become spaces; control, bidi and zero-width characters are dropped, so they cannot hide or reorder what you read.
 pub fn clean_line(text: &str) -> String {
     crew_core::text::clean_line(text)
 }
 
-/// Like [`clean_line`] for each line of `text`.
 pub fn clean_lines(text: &str) -> String {
     text.lines().map(clean_line).collect::<Vec<_>>().join("\n")
 }
@@ -162,7 +145,6 @@ pub fn clock(ms: i64) -> String {
         .map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
-/// The word and colour token for a status.
 pub fn status_word(status: ThreadStatus) -> (&'static str, &'static str) {
     match status {
         ThreadStatus::Working => ("Working", "accent-blue"),
@@ -173,14 +155,11 @@ pub fn status_word(status: ThreadStatus) -> (&'static str, &'static str) {
 }
 
 thread_local! {
-    /// The letters of each agent's monogram, by name, as last worked out.
     static LETTERS: std::cell::RefCell<std::collections::HashMap<String, String>> =
         std::cell::RefCell::default();
 }
 
-/// Each name's monogram letters, names in the order the agents were made:
-/// the first letter, or the first two once an earlier name took that
-/// letter, as Scout then Sentinel read `S` and `Se`.
+/// First letter, or the first two once an earlier name took it: Scout then Sentinel read `S` and `Se`.
 pub fn monogram_letters(names: &[&str]) -> Vec<String> {
     let first = |name: &str| name.chars().next().map(|c| c.to_lowercase().to_string());
     names
@@ -201,7 +180,6 @@ pub fn monogram_letters(names: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// Sets the agents' names, oldest first, that monograms tell apart.
 pub fn set_agent_names(names: &[&str]) {
     let letters = monogram_letters(names);
     LETTERS.with(|l| {
@@ -211,8 +189,6 @@ pub fn set_agent_names(names: &[&str]) {
     });
 }
 
-/// A grey square with the name's letters: the first, or two when another
-/// agent's name starts the same.
 pub fn monogram(name: &str, size: f32) -> Div {
     let letter: String = LETTERS
         .with(|l| l.borrow().get(name).cloned())
@@ -238,7 +214,6 @@ pub fn monogram(name: &str, size: f32) -> Div {
         .child(letter)
 }
 
-/// Mono text on a chip, for runtimes and paths.
 pub fn chip(text: impl IntoElement) -> Div {
     chip_frame().child(text)
 }
@@ -248,7 +223,6 @@ pub fn pr_label(pr: &ThreadPr) -> String {
     format!("#{} → {}", pr.number, pr.base)
 }
 
-/// How a pull request's state reads.
 pub fn pr_state_word(state: PrState) -> &'static str {
     match state {
         PrState::Open => "open",
@@ -257,8 +231,6 @@ pub fn pr_state_word(state: PrState) -> &'static str {
     }
 }
 
-/// A thread's pull request on a chip, coloured by its state. A click
-/// opens it on GitHub.
 pub fn pr_chip(id: SharedString, pr: &ThreadPr) -> impl IntoElement + use<> {
     let label = pr_label(pr);
     let token = match pr.state {
@@ -284,8 +256,6 @@ pub fn pr_chip(id: SharedString, pr: &ThreadPr) -> impl IntoElement + use<> {
         .test_support()
 }
 
-/// The id of a pull request's chip: `base`, with the repo after it for a
-/// folder of repos.
 pub fn pr_chip_id(base: &str, pr: &ThreadPr) -> SharedString {
     match pr.repo.as_str() {
         "" => SharedString::from(base.to_string()),
@@ -305,19 +275,12 @@ fn chip_frame() -> Div {
         .text_color(color("text-secondary"))
 }
 
-/// How long the band takes to cross a title being generated.
 const TITLE_SWEEP: Duration = Duration::from_millis(1200);
-/// How long a generated title takes to fade in.
 const TITLE_FADE: Duration = Duration::from_millis(150);
-/// The light band of a title being generated.
 const TITLE_BAND: u32 = 0xcfcfcf;
 
-/// A thread's title, inside an element that sets its size and cuts it.
-/// While a title is generated, the first line shows with a light band
-/// sweeping left to right (static under Reduce motion); the element gives
-/// it [`generating_title`]'s weight and colour. When a generated title has
-/// just `replaced` the first line, the two cross-fade: the first line on
-/// top fades out as the title under it fades in, both cut the same way.
+/// While a title is generated the first line shows with a sweeping band (static under Reduce motion).
+/// When a generated title just `replaced` the first line, the two cross-fade.
 pub fn thread_title_text(
     id: impl Into<SharedString>,
     title: &str,
@@ -365,14 +328,11 @@ pub fn thread_title_text(
         .into_any_element()
 }
 
-/// A title being generated reads in medium tertiary grey.
 pub fn generating_title<E: Styled>(el: E) -> E {
     el.font_weight(weight(FontWeight::MEDIUM))
         .text_color(color("text-tertiary"))
 }
 
-/// The boards' small switch, 28 by 16. Off, its knob is grey on the
-/// border colour.
 pub fn switch(on: bool) -> Div {
     div()
         .flex()
@@ -391,8 +351,6 @@ pub fn switch(on: bool) -> Div {
         })))
 }
 
-/// The clock a scheduled job's thread shows wherever threads are
-/// listed, 12 px, queryable as `id`.
 pub fn job_clock(id: String) -> impl IntoElement {
     div()
         .id(SharedString::from(id))
@@ -406,7 +364,6 @@ pub fn job_clock(id: String) -> impl IntoElement {
         .test_support()
 }
 
-/// A small round dot in the colour token `token`.
 pub fn dot(token: &str) -> Div {
     div()
         .flex_none()
@@ -415,15 +372,11 @@ pub fn dot(token: &str) -> Div {
         .bg(color(token))
 }
 
-/// One turn of a spinner.
 const SPIN: Duration = Duration::from_millis(800);
-/// How long a changed digit takes to roll in.
 const ROLL: Duration = Duration::from_millis(220);
-/// One pulse of the live avatar ring.
 const PULSE: Duration = Duration::from_millis(1600);
 
-/// A loader that turns once every 0.8 s, `size` px in the colour token
-/// `token`. `id` keeps its turn going across redraws.
+/// `id` keeps its turn going across redraws.
 pub fn spinner(id: impl Into<ElementId>, size: f32, token: &str) -> impl IntoElement {
     Icon::new(IconName::LoaderCircle)
         .size(ui_px(size))
@@ -433,7 +386,6 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, token: &str) -> impl IntoEle
         })
 }
 
-/// A grey bar where text will be once it loads, `w` wide and `h` tall.
 pub fn skeleton(id: impl Into<SharedString>, w: impl Into<Length>, h: Pixels) -> Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))
@@ -451,7 +403,6 @@ pub fn pulse_opacity(phase: f32) -> f32 {
     0.7 + 0.3 * (phase * TAU).cos()
 }
 
-/// `element` fading from full to 0.4 and back every 1.6 s.
 pub fn pulsing<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,
     element: E,
@@ -461,8 +412,7 @@ pub fn pulsing<E: Styled + IntoElement + 'static>(
     })
 }
 
-/// Which characters of `cur` differ from `prev`, by position. When the
-/// length changed, as from `59s` to `1m 0s`, every one did.
+/// When the length changed, as from `59s` to `1m 0s`, every position did.
 pub fn changed_positions(prev: &str, cur: &str) -> Vec<usize> {
     let (a, b): (Vec<char>, Vec<char>) = (prev.chars().collect(), cur.chars().collect());
     if a.len() != b.len() {
@@ -471,12 +421,8 @@ pub fn changed_positions(prev: &str, cur: &str) -> Vec<usize> {
     (0..b.len()).filter(|&i| a[i] != b[i]).collect()
 }
 
-/// Height of one line of rolling text.
 pub const ROLL_LINE: f32 = 16.;
 
-/// `cur` drawn so each character that changed from `prev` rolls up into
-/// place like an odometer. Unchanged characters stay still. When the
-/// length changed the whole text rolls as one.
 pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful<Div> {
     let row = div()
         .id(id)
@@ -503,9 +449,7 @@ pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful
     }))
 }
 
-/// One rolling place: `from` above `to`, moving up one line. The
-/// animation is named after the whole text `cur` so each change starts a
-/// fresh roll.
+/// Named after the whole text `cur` so each change starts a fresh roll.
 fn rolling_slot(ix: usize, from: String, to: String, cur: &str) -> impl IntoElement {
     div()
         .flex_none()
@@ -657,9 +601,6 @@ mod tests {
     }
 }
 
-/// Adds a probe that records the text size and weight `el` draws with
-/// under `key`, in tests only, so they can check what the appearance
-/// settings did.
 pub fn with_font_probe<E: ParentElement>(el: E, key: impl FnOnce() -> String) -> E {
     #[cfg(test)]
     {
@@ -697,12 +638,10 @@ pub mod font_probe {
         DRAWN.with(|s| s.borrow_mut().insert(key, (size, style.font_weight)));
     }
 
-    /// The text size the element probed as `key` last drew at.
     pub fn size_of(key: &str) -> Option<Pixels> {
         DRAWN.with(|s| s.borrow().get(key).map(|d| d.0))
     }
 
-    /// The weight the element probed as `key` last drew its text with.
     pub fn weight_of(key: &str) -> Option<FontWeight> {
         DRAWN.with(|s| s.borrow().get(key).map(|d| d.1))
     }

@@ -1,6 +1,3 @@
-//! End to end: Codex agents, with a real crewd on a temp home running the
-//! scripted app-server stand-in as `codex`.
-
 use std::path::Path;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
@@ -20,10 +17,8 @@ use super::test_ui::{
 use super::thread_tests::{go_to, world};
 use crate::test_support::{Daemon, fake_claude, fake_codex, short_home};
 
-/// The Codex thread the fake starts.
 const TID: &str = "00000000-0000-7000-8000-000000000001";
 
-/// crewd's model listing: two models, Luna second.
 fn models(dir: &Path) {
     list_models(
         dir,
@@ -31,7 +26,6 @@ fn models(dir: &Path) {
     );
 }
 
-/// crewd's model listing: these `(id, label)` models.
 fn list_models(dir: &Path, models: &[(&str, &str)]) {
     let data: Vec<Value> = models
         .iter()
@@ -58,7 +52,6 @@ fn command(status: &str) -> Value {
            "exitCode": if status == "completed" { json!(0) } else { Value::Null }})
 }
 
-/// A unified diff of `n` changed lines.
 fn long_diff(n: usize) -> String {
     let mut diff = format!("--- a/notes.md\n+++ b/notes.md\n@@ -1,{n} +1,{n} @@\n");
     for i in 0..n {
@@ -67,7 +60,6 @@ fn long_diff(n: usize) -> String {
     diff
 }
 
-/// The first run: a command that asks first, then a file change.
 fn run_scenario(dir: &Path, diff: &str) {
     let file = |status: &str| {
         json!({"type": "fileChange", "id": "exec-2", "status": status,
@@ -166,7 +158,6 @@ fn a_codex_agent_is_made_in_settings(cx: &mut TestAppContext) {
             == Some("codex · luna")
     });
 
-    // Back to Claude Code: its models again, Sonnet first.
     click(cx, window, "runtime-claude");
     assert!(shows(cx, window, "Sonnet (selected)"));
     assert!(has(cx, window, "agent-tools"));
@@ -212,7 +203,6 @@ fn a_signed_out_codex_cant_be_saved(cx: &mut TestAppContext) {
         );
     });
 
-    // Claude Code is fine, so a Claude agent saves.
     click(cx, window, "runtime-claude");
     click(cx, window, "agent-save");
     wait_saved(cx, &ws);
@@ -299,7 +289,6 @@ fn a_codex_run_shows_its_steps_and_asks_before_a_command(cx: &mut TestAppContext
         .map(|ix| label_of(cx, window, ("activity-row", ix)))
         .collect();
     assert!(
-        // The answered ask tags its row.
         rows.iter()
             .any(|r| r.as_deref() == Some("Run mkdir sub · allowed by you")),
         "{rows:?}"

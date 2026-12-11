@@ -1,7 +1,3 @@
-//! A review's drafts: comments and replies on a reviewed pull request,
-//! its verdict and summary, approved one by one before they go to GitHub
-//! as one review.
-
 use std::collections::HashSet;
 
 use crew_core::ids::{DraftId, RunId, ThreadId};
@@ -10,13 +6,9 @@ use crew_proto::{Request, ServerMsg};
 
 use crate::service::{Reply, Service, json, now_ms};
 
-/// What an AI tool or an agent is told when it tries to approve.
 pub(crate) const ONLY_YOU_APPROVE: &str = "Only you can approve, in Crew.";
-/// What an AI tool or an agent is told when it tries to let AI approve.
 pub(crate) const ONLY_YOU_LET_AI: &str = "Only you can let AI approve, in Crew.";
 
-/// Whether `req`, from an AI tool or an agent, is refused because it
-/// approves and AI may not; with the reason.
 pub(crate) fn ai_refusal(req: &Request, ai_may_approve: bool) -> Option<&'static str> {
     match req {
         Request::SetAiApproval { .. } => Some(ONLY_YOU_LET_AI),
@@ -118,8 +110,6 @@ impl Service {
         }
     }
 
-    /// A review tool `run` called through crew-mcp, done for its thread
-    /// as its agent. Answers with text for the agent.
     pub(crate) async fn review_tool(
         &self,
         run: RunId,
@@ -426,7 +416,6 @@ impl Service {
         self.drafts_changed(v.thread)
     }
 
-    /// Tells every client the thread's drafts and verdict as they are.
     pub(crate) fn drafts_changed(&self, thread: ThreadId) -> Reply {
         let mut db = self.db();
         let drafts = db.store.drafts(thread).map_err(|e| e.to_string())?;
@@ -453,8 +442,6 @@ impl Service {
         Ok(serde_json::Value::Null)
     }
 
-    /// Sends the approved drafts, verdict and summary of `thread` as one
-    /// review on GitHub: all of it, or nothing.
     pub(crate) async fn send_review(&self, thread: ThreadId) -> Result<(), String> {
         {
             let mut sending = self.pr_state().sending.lock().unwrap();

@@ -1,6 +1,3 @@
-//! Parsing of Claude Code output and session files, and building of its
-//! command line.
-
 pub mod command;
 pub mod parse;
 pub mod transcript;

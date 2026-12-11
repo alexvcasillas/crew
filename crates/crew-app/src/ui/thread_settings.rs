@@ -1,6 +1,3 @@
-//! The inspector's Thread tab: who is in the thread, how handoffs run,
-//! the working copy and a way to stop it all.
-
 use crew_core::agent::Runtime;
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ProjectId, ThreadId};
@@ -24,7 +21,6 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 const NO_WORKING_COPY: &str = "No working copy yet. One is made when an agent first edits files.";
 
-/// The policies in the order the segmented control shows them.
 const POLICIES: [(HandoffPolicy, &str, &str); 3] = [
     (HandoffPolicy::AskFirst, "policy-ask-first", "Ask first"),
     (HandoffPolicy::Budget, "policy-budget", "Run with budget"),
@@ -38,8 +34,7 @@ pub fn policy_name(policy: HandoffPolicy) -> &'static str {
         .map_or("Ask first", |(_, _, name)| name)
 }
 
-/// The thread's handoff policy and budget as they apply, without an
-/// agent's own settings: thread, then channel, then the defaults.
+/// Thread, then channel, then the defaults; without an agent's own settings.
 pub fn effective(
     thread: &StoredThread,
     channel: (Option<HandoffPolicy>, Option<u32>),
@@ -57,13 +52,11 @@ pub fn effective(
     (policy, policy::budget(&inputs))
 }
 
-/// Whether the bar shows the budget as used up: only when the budget
-/// is what decides handoffs.
+/// Only when the budget is what decides handoffs.
 pub fn used_up(policy: HandoffPolicy, used: u32, budget: u32) -> bool {
     policy == HandoffPolicy::Budget && budget > 0 && used >= budget
 }
 
-/// One agent in the thread and where it stands.
 struct Participant {
     agent: AgentId,
     name: String,
@@ -115,8 +108,7 @@ impl Workspace {
             .collect()
     }
 
-    /// The thread's policy and budget as they apply, counting settings
-    /// sent but not yet reported back.
+    /// Counts settings sent but not yet reported back.
     fn shown_handoff(&self, thread: ThreadId) -> Option<(HandoffPolicy, u32)> {
         let state = self.state();
         let t = state.thread(thread)?;
@@ -129,7 +121,6 @@ impl Workspace {
         Some(effective(&shown, state.channel_handoff(t.channel)))
     }
 
-    /// Moves the thread's budget one step, from where it is when clicked.
     fn step_budget(
         &mut self,
         thread: ThreadId,
@@ -427,8 +418,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// The Working copy of a folder project's thread and what follows
-    /// it, or `None` for a single repo with a worktree per thread.
+    /// `None` for a single repo with a worktree per thread.
     fn folder_working_copy(
         &self,
         thread: ThreadId,
@@ -546,8 +536,6 @@ impl Workspace {
         Some(sections)
     }
 
-    /// A thread folder of a folder of repos: each repo's worktree, then
-    /// the plain files it leaves out.
     fn own_copy_sections(&self, thread: ThreadId, project_id: ProjectId) -> Vec<AnyElement> {
         let state = self.state();
         let Some(project) = state.project(project_id) else {
@@ -645,7 +633,6 @@ impl Workspace {
     }
 }
 
-/// "{words} {path}", the path in mono, as the Working copy's first line.
 fn path_hint(id: &'static str, words: &'static str, path: String) -> impl IntoElement {
     div()
         .id(id)
@@ -666,7 +653,7 @@ fn path_hint(id: &'static str, words: &'static str, path: String) -> impl IntoEl
         .test_support()
 }
 
-/// A 24 px row of the Working copy: things side by side, 12 px.
+/// 24 px high, things side by side 12 px apart.
 fn kv_row(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
@@ -678,7 +665,6 @@ fn kv_row(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_color(color("text-secondary"))
 }
 
-/// An avatar with the blue ring of an agent at work.
 fn ringed(avatar: impl IntoElement) -> impl IntoElement {
     div()
         .flex_none()
@@ -689,7 +675,6 @@ fn ringed(avatar: impl IntoElement) -> impl IntoElement {
         .child(avatar)
 }
 
-/// A titled group of the Thread tab.
 fn section(title: &str) -> Div {
     div().flex().flex_col().gap(ui_px(6.)).child(
         div()

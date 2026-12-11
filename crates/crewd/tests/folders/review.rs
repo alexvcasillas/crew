@@ -1,13 +1,8 @@
-//! Reviews of other people's pull requests: looking one up, starting a
-//! thread that reviews it, and keeping its checkout on the right commit.
-
 use crew_proto::PrLookup;
 
 use super::prs::fake_gh;
 use super::*;
 
-/// A repo project with a bare `origin` and a channel, crewd asking a
-/// fake `gh`.
 pub(super) struct Rv {
     pub(super) d: Daemon,
     pub(super) c: Client,
@@ -23,7 +18,6 @@ impl Rv {
         Self::start_in(None).await
     }
 
-    /// [`Rv::start`] with the project working in `mode`.
     pub(super) async fn start_in(mode: Option<WorkMode>) -> Rv {
         Self::start_with(mode, false).await
     }
@@ -104,7 +98,6 @@ impl Rv {
         head
     }
 
-    /// What `gh pr view <number>` answers in the repo folder `folder`.
     pub(super) fn set_view(&self, folder: &str, number: u64, state: &str, head: &str) {
         let json = format!(
             r#"{{"number":{number},"title":"Fix flaky sync","state":"{state}","isDraft":false,
@@ -259,7 +252,6 @@ async fn a_number_in_two_repos_asks_for_the_link() {
 }
 
 impl Rv {
-    /// What a client connecting now is told about reviews.
     pub(super) async fn reviews(&self) -> Vec<crew_core::store::ThreadReview> {
         let mut c = self.d.client().await;
         c.call(Request::SubscribeAll).await.unwrap();
@@ -286,7 +278,6 @@ impl Rv {
             .map(|v| serde_json::from_value(v).unwrap())
     }
 
-    /// Reads on until the thread gets a note saying `body`.
     pub(super) async fn noted(&mut self, thread: ThreadId, body: &str) {
         self.c
             .until(|m| {
@@ -391,8 +382,6 @@ impl Rv {
         self.c.call(Request::CheckPrs).await.unwrap();
     }
 
-    /// Reads on until crewd tells of the thread's review where `want`
-    /// holds, and gives it.
     async fn review_where(
         &mut self,
         want: impl Fn(&crew_core::store::ThreadReview) -> bool,
@@ -407,7 +396,6 @@ impl Rv {
         }
     }
 
-    /// Nick pushes one more commit on top of pull request `number`.
     fn push_more(&self, number: u64, file: &str) -> String {
         let other = self.d.tmp.path().join(format!("nick-more-{number}-{file}"));
         git(
@@ -470,7 +458,6 @@ async fn update_to_latest_follows_a_force_push() {
     let mut w = Rv::start().await;
     w.open_pr(1766, "sync.txt");
     let thread = w.start_review("#1766", "").await.unwrap();
-    // Nick rewrites the branch: the new head doesn't follow the old one.
     let rewritten = w.open_pr(1766, "other.txt");
     w.check().await;
     w.review_where(|r| r.latest_sha.is_some()).await;
@@ -520,7 +507,6 @@ async fn a_merged_review_loses_its_checkout_only() {
         "no branch touched"
     );
     w.noted(thread, "#1766 merged · checkout removed").await;
-    // Nick's branch on GitHub is still there.
     assert_eq!(git(&w.origin, &["rev-parse", "refs/pull/1766/head"]), head);
 }
 
@@ -595,13 +581,11 @@ async fn a_review_never_touches_a_worktree_that_took_its_folder_name() {
     let head = w.open_pr(1766, "sync.txt");
     let thread = w.start_review("#1766", "").await.unwrap();
     let old = w.reviews().await.remove(0).path;
-    // The PR merges and its checkout goes.
     w.set_view("demo", 1766, "MERGED", &head);
     w.check().await;
     w.review_where(|r| !r.checked_out).await;
     assert!(!old.exists());
 
-    // A task thread's worktree takes the same folder, with work in it.
     git(
         &w.root,
         &[
@@ -616,7 +600,6 @@ async fn a_review_never_touches_a_worktree_that_took_its_folder_name() {
     );
     std::fs::write(old.join("mine.txt"), "uncommitted work\n").unwrap();
 
-    // Archiving the review leaves it alone.
     w.c.call(Request::ArchiveThread {
         thread,
         archived: true,
@@ -629,7 +612,6 @@ async fn a_review_never_touches_a_worktree_that_took_its_folder_name() {
         "the task's work is still there"
     );
 
-    // So does using the review again: it checks out somewhere else.
     w.c.call(Request::ArchiveThread {
         thread,
         archived: false,
@@ -652,7 +634,6 @@ async fn a_task_thread_never_takes_a_review_s_folder() {
     w.open_pr(1766, "sync.txt");
     w.start_review("#1766", "").await.unwrap();
     let review = w.reviews().await.remove(0).path;
-    // A task named like the review's folder, with a writing agent.
     let channel = w.channel;
     let task = new_thread(&mut w.c, channel, "review 1766").await;
     post(&mut w.c, task, "@Forge do it").await;
@@ -706,17 +687,14 @@ async fn an_in_place_review_is_not_the_project_folders_work() {
     let mut w = Rv::start_in(Some(WorkMode::InPlace)).await;
     w.open_pr(1766, "sync.txt");
     let review = w.start_review("#1766", "").await.unwrap();
-    // Another thread writes in the project folder meanwhile.
     let channel = w.channel;
     let task = new_thread(&mut w.c, channel, "a task").await;
     post(&mut w.c, task, "@Sleeper wait").await;
     let run = until_run(&mut w.c, task, RunStatus::Working).await;
 
-    // The review's own business isn't held up by it.
     w.c.call(Request::UpdateReview { thread: review })
         .await
         .unwrap();
-    // Nor does it see the folder's changes as its own.
     std::fs::write(w.root.join("theirs.txt"), "the task's\n").unwrap();
     let changes: crew_proto::ThreadChanges = serde_json::from_value(
         w.c.call(Request::ThreadDiff { thread: review })
@@ -724,7 +702,6 @@ async fn an_in_place_review_is_not_the_project_folders_work() {
             .unwrap(),
     )
     .unwrap();
-    // Only the pull request's own.
     let paths: Vec<_> = changes.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["sync.txt"]);
     w.c.call(Request::StopRun { run: run.id }).await.unwrap();
@@ -733,7 +710,6 @@ async fn an_in_place_review_is_not_the_project_folders_work() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_review_run_is_not_told_to_edit_the_project_folder() {
     let mut w = Rv::start_in(Some(WorkMode::InPlace)).await;
-    // A task in this project is told so.
     let channel = w.channel;
     let task = new_thread(&mut w.c, channel, "a task").await;
     post(&mut w.c, task, "@Forge do it").await;
@@ -849,7 +825,6 @@ async fn a_fork_clone_reviews_the_pr_github_names() {
 async fn code_that_isnt_the_prs_head_is_not_reviewed() {
     let mut w = Rv::start().await;
     w.open_pr(7, "fork.txt");
-    // GitHub says the head is a commit origin doesn't have as #7.
     w.set_view(
         "demo",
         7,

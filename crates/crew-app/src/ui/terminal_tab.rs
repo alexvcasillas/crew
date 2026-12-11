@@ -1,6 +1,3 @@
-//! The inspector's Terminal tab: the commands a run ran, with their
-//! output. Read only, in a virtual list so a long run stays cheap.
-
 use std::collections::HashMap;
 
 use crew_core::event::{Event, ToolKind};
@@ -16,11 +13,9 @@ use crate::model::LoggedEvent;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
-/// Output lines a command shows, from its end, until you ask for all.
 pub const TAIL_LINES: usize = 20;
 pub(super) const NO_COMMANDS: &str = "No commands yet.";
 
-/// How a command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandState {
     Running,
@@ -28,37 +23,30 @@ pub enum CommandState {
     Failed,
 }
 
-/// One command a run ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
-    /// The tool call's id.
     pub id: String,
     pub command: String,
     pub state: CommandState,
     pub output: String,
 }
 
-/// The commands of one run and where they are, built event by event.
 #[derive(Debug, Default)]
 pub struct CommandLog {
     pub rows: Vec<Command>,
     /// Call id to its row.
     index: HashMap<String, usize>,
-    /// The directory the run started in.
     pub cwd: Option<String>,
 }
 
-/// What an event did to a [`CommandLog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Touched {
     Nothing,
     Added,
-    /// The row at this index got its result.
     Patched(usize),
 }
 
 impl CommandLog {
-    /// Takes in one event of the run.
     pub fn push(&mut self, event: &Event) -> Touched {
         match event {
             Event::SessionStarted { cwd, .. } => {
@@ -102,7 +90,6 @@ impl CommandLog {
     }
 }
 
-/// The commands `run` ran, in order, each with its result once it came.
 pub fn commands(events: &[LoggedEvent], run: RunId) -> CommandLog {
     let mut log = CommandLog::default();
     for logged in events.iter().filter(|e| e.run == run) {
@@ -119,9 +106,7 @@ pub fn last_lines(text: &str, n: usize) -> (String, usize) {
 }
 
 impl Workspace {
-    /// Brings the Terminal rows in line with `run`'s events, taking in
-    /// only the events that came since. Does nothing while another tab
-    /// is shown: the rows catch up when you switch to this one.
+    /// Does nothing while another tab is shown: the rows catch up when you switch.
     pub(super) fn sync_commands(&mut self, thread: ThreadId, run: Option<RunId>) {
         if self.inspector.tab != InspectorTab::Terminal {
             return;
@@ -261,7 +246,6 @@ impl Workspace {
             )
     }
 
-    /// Row `ix` of the Terminal list.
     fn render_command(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(cmd) = self.inspector.term.rows.get(ix) else {
             return div().into_any_element();

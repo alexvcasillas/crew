@@ -1,5 +1,3 @@
-//! The new thread composer at the top of the channel.
-
 use gpui_kit::*;
 
 use super::super::workspace::Workspace;

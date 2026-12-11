@@ -1,6 +1,3 @@
-//! End to end: Settings › General's title rows and a generated title
-//! coming in, against a real crewd with a fake claude.
-
 use std::path::Path;
 
 use crew_core::ids::ThreadId;
@@ -16,9 +13,8 @@ use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
 const TITLE: &str = "Flaky parallel runner on Linux";
 
-/// crewd with titles on and a claude whose title runs wait for
-/// `title-go` in `tmp`, then name the thread [`TITLE`]. Agent runs read a
-/// file and answer.
+/// Titles on; title runs wait for `title-go` in `tmp`, then name the thread [`TITLE`].
+/// Agent runs read a file and answer.
 fn daemon(tmp: &Path, home: &Path) -> Daemon {
     let go = tmp.join("title-go");
     let claude = fake_claude(
@@ -92,7 +88,6 @@ fn the_general_page_sets_how_new_threads_get_titles(cx: &mut TestAppContext) {
     assert!(shows(cx, window, CODEX_FALLBACK));
     assert!(has(cx, window, "general-titles-model"));
 
-    // Sonnet: the hint follows.
     set_titles(
         cx,
         window,
@@ -104,7 +99,6 @@ fn the_general_page_sets_how_new_threads_get_titles(cx: &mut TestAppContext) {
     );
     assert!(shows(cx, window, &cost_hint(TitleModel::Sonnet)));
 
-    // First line: crewd keeps it, and a new thread keeps its first line.
     click(cx, window, "general-titles-first-line");
     assert_eq!(
         label_of(cx, window, "general-titles-first-line").as_deref(),
@@ -129,7 +123,6 @@ fn a_title_shimmers_while_it_is_generated_then_comes_in(cx: &mut TestAppContext)
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let (window, ws) = open_thread(cx, home.path(), &w);
 
-    // The thread header.
     w.post("@Forge can you look at why the parallel runner flakes on linux sometimes");
     wait_until(cx, "the title to be generated", |cx| {
         source(cx, &ws, w.thread) == TitleSource::Generating
@@ -159,7 +152,6 @@ fn a_title_shimmers_while_it_is_generated_then_comes_in(cx: &mut TestAppContext)
     assert_eq!(description_of(cx, window, "thread-title"), None);
     assert_eq!(source(cx, &ws, w.thread), TitleSource::Generated);
 
-    // A channel card.
     std::fs::remove_file(tmp.path().join("title-go")).unwrap();
     let second: ThreadId = w.ask(Request::CreateThread {
         channel: w.channel,

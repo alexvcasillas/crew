@@ -1,35 +1,23 @@
-//! What a thread changed, said the same way on the Done card, in the
-//! Changes tab and in the review: the files of its working copy as git
-//! sees them, and apart from those the files its agents edited outside
-//! the repo, which no commit takes.
-
 use crew_core::worktree::FileChange as Tracked;
 
 use super::run_card::FileChange;
 
-/// How many files a Done card lists before "and N more".
 pub const TOP: usize = 5;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Changed {
-    /// In the repo, in git's order.
     pub files: Vec<FileChange>,
     /// `files` are all committed on the thread's branch: nothing is
     /// left uncommitted.
     pub committed: bool,
-    /// Edited by an agent outside the repo.
     pub outside: Vec<FileChange>,
 }
 
-/// Whether `path`, as a run names it, lies outside the folder it ran in.
 pub fn outside_repo(path: &str) -> bool {
     path.starts_with('/') || path.starts_with("~/") || path.starts_with("../")
 }
 
-/// The changes of a thread whose working copy holds `worktree`
-/// uncommitted, whose branch holds `committed`, and whose runs edited
-/// `edited`. What isn't committed yet comes first; with none of it, what
-/// the branch holds; without a working copy to ask, the runs' own edits.
+/// Order: uncommitted first, else the branch's, else the runs' own edits.
 pub fn changed(
     worktree: Option<&[Tracked]>,
     committed: &[Tracked],
@@ -75,7 +63,6 @@ impl Changed {
     /// `187 files · +770 −5537`, of the files in the repo.
     pub fn counts(&self) -> Option<String> {
         let n = self.files.len();
-        // Said when that is all of it: nothing is left uncommitted.
         let committed = if self.committed { " · committed" } else { "" };
         (n > 0).then(|| {
             format!(
@@ -87,8 +74,6 @@ impl Changed {
         })
     }
 
-    /// The [`TOP`] files with the most changed lines, and how many more
-    /// there are.
     pub fn top(&self) -> (Vec<&FileChange>, usize) {
         let mut files: Vec<&FileChange> = self.files.iter().collect();
         files.sort_by_key(|f| std::cmp::Reverse(f.added + f.removed));
@@ -98,7 +83,6 @@ impl Changed {
     }
 }
 
-/// `1 file` or `3 files`.
 pub fn files_count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "file" } else { "files" })
 }

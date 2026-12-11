@@ -1,6 +1,3 @@
-//! Helpers for the window tests: open the app on a Crew home and drive it
-//! in real time, since crewd and the client run on threads of their own.
-
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -18,13 +15,11 @@ use crate::connection::ConnectionConfig;
 /// Generous, for a loaded CI runner.
 pub const WAIT: Duration = Duration::from_secs(20);
 
-/// A window as `app::run` opens it, pointed at `home`. The client's
-/// thread wakes the test executor, so parking is allowed.
+/// The client's thread wakes the test executor, so parking is allowed.
 pub fn open(cx: &mut TestAppContext, home: &Path) -> (AnyWindowHandle, Entity<Workspace>) {
     open_sized(cx, home, 1440.)
 }
 
-/// Like [`open`], `width` px wide.
 pub fn open_sized(
     cx: &mut TestAppContext,
     home: &Path,
@@ -33,7 +28,6 @@ pub fn open_sized(
     open_sized_tall(cx, home, width, 900.)
 }
 
-/// Like [`open`], tall enough that long forms need no scrolling.
 pub fn open_tall(cx: &mut TestAppContext, home: &Path) -> (AnyWindowHandle, Entity<Workspace>) {
     open_sized_tall(cx, home, 1440., 1800.)
 }
@@ -69,12 +63,10 @@ pub fn open_sized_tall(
 }
 
 thread_local! {
-    /// The workspace of each window this test opened.
     static OPENED: std::cell::RefCell<Vec<(AnyWindowHandle, Entity<Workspace>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The workspace `window` shows.
 fn workspace_of(window: AnyWindowHandle) -> Entity<Workspace> {
     OPENED.with(|o| {
         o.borrow()
@@ -85,7 +77,6 @@ fn workspace_of(window: AnyWindowHandle) -> Entity<Workspace> {
     })
 }
 
-/// Runs the app until `done` holds, in real time. Panics after [`WAIT`].
 pub fn wait_until(
     cx: &mut TestAppContext,
     what: &str,
@@ -102,13 +93,10 @@ pub fn wait_until(
     }
 }
 
-/// Waits until the open agent form is saved with nothing pending. The
-/// form shows no status for this, so tests read it.
 pub fn wait_saved(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
     wait_until(cx, "the agent saved", |cx| saved(cx, ws));
 }
 
-/// Whether the open agent form is saved with nothing pending.
 pub fn saved(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
     ws.read_with(cx, |ws, _| {
         ws.settings
@@ -118,9 +106,7 @@ pub fn saved(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
     })
 }
 
-/// Waits until the element labelled `id` stops moving. Animations run
-/// on the real clock, so a click sent while one plays can come up
-/// somewhere else than it went down.
+/// Animations run on the real clock, so a click sent while one plays can land elsewhere.
 pub fn wait_to_settle(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
     let mut last = None;
     wait_until(cx, id, |cx| {
@@ -135,7 +121,6 @@ pub fn wait_to_show(cx: &mut TestAppContext, window: AnyWindowHandle, label: &st
     wait_until(cx, label, |cx| shows(cx, window, label));
 }
 
-/// Whether an element with the accessible label `label` is on screen.
 pub fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> bool {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -144,8 +129,6 @@ pub fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) -> b
     .unwrap()
 }
 
-/// Whether an element with the accessible label `label` is inside the
-/// element `scope`.
 pub fn shows_within(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -172,7 +155,6 @@ pub fn has(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Eleme
     .unwrap()
 }
 
-/// The accessible label of the element `id`, if it is on screen.
 pub fn label_of(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -188,7 +170,6 @@ pub fn label_of(
     .unwrap()
 }
 
-/// The accessible description of the element `id`, if it is on screen.
 pub fn description_of(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -204,7 +185,6 @@ pub fn description_of(
     .unwrap()
 }
 
-/// Where the element `id` is drawn, if it is on screen.
 pub fn bounds_of(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -228,8 +208,6 @@ pub fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Ele
     cx.run_until_parked();
 }
 
-/// Moves the pointer over an element, as a hand would before clicking
-/// what only shows on hover.
 pub fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     let id = id.into();
     cx.update_window(window, |_, window, cx| {
@@ -240,8 +218,7 @@ pub fn hover(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<Ele
     cx.run_until_parked();
 }
 
-/// Clicks each element in turn, redrawing between clicks but taking in
-/// nothing from crewd, as a quick hand would before any answer is back.
+/// Redraws between clicks but takes in nothing from crewd, as a quick hand would.
 pub fn click_quickly(cx: &mut TestAppContext, window: AnyWindowHandle, ids: &[ElementId]) {
     cx.update_window(window, |_, window, cx| {
         for id in ids {
@@ -253,14 +230,12 @@ pub fn click_quickly(cx: &mut TestAppContext, window: AnyWindowHandle, ids: &[El
     cx.run_until_parked();
 }
 
-/// Types `text` into whatever has focus.
 pub fn type_text(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
     cx.update_window(window, |_, window, cx| window.input(text, cx))
         .unwrap();
     cx.run_until_parked();
 }
 
-/// Presses each space-separated key, such as `"down enter"`.
 pub fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
     for key in keys.split_whitespace() {
         cx.update_window(window, |_, window, cx| window.press(key, cx))
@@ -275,8 +250,6 @@ pub fn notifications(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize 
         .unwrap()
 }
 
-/// Opens `channel` as a person would: its project's card, then the
-/// channel in the overview.
 pub fn open_channel(cx: &mut TestAppContext, window: AnyWindowHandle, channel: ChannelId) {
     let ws = workspace_of(window);
     let project_of = |cx: &mut TestAppContext| {

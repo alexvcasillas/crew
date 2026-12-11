@@ -1,25 +1,19 @@
-//! The app prefs file in the Crew home: choices only the app cares about,
-//! one JSON object with a key per choice.
-
 use std::path::Path;
 use std::sync::Mutex;
 
 use serde_json::Value;
 
-/// The file in the Crew home that remembers app-only choices.
 pub const PREFS_FILE: &str = "app-prefs.json";
 
 /// One write at a time, so two keys saved at once both stay.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// The value saved under `key`, if the file has one.
 pub fn read(crew_home: &Path, key: &str) -> Option<Value> {
     let text = std::fs::read_to_string(crew_home.join(PREFS_FILE)).ok()?;
     let mut value: Value = serde_json::from_str(&text).ok()?;
     value.get_mut(key).map(Value::take)
 }
 
-/// Saves `value` under `key`, keeping the other keys in the file.
 pub fn write(crew_home: &Path, key: &str, value: Value) -> std::io::Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = crew_home.join(PREFS_FILE);
@@ -35,18 +29,16 @@ pub fn write(crew_home: &Path, key: &str, value: Value) -> std::io::Result<()> {
     std::fs::rename(&temp, path)
 }
 
-/// The prefs key the appearance settings live under.
 pub const APPEARANCE_KEY: &str = "appearance";
 
-/// Interface text sizes on offer, in px.
+/// In px.
 pub const UI_SIZES: [u8; 6] = [12, 13, 14, 15, 16, 18];
-/// Code text sizes on offer, in px.
+/// In px.
 pub const CODE_SIZES: [u8; 6] = [11, 12, 13, 14, 15, 16];
 pub const ZOOM_MIN: u16 = 50;
 pub const ZOOM_MAX: u16 = 200;
 pub const ZOOM_STEP: u16 = 10;
 
-/// How tall lines of text are, for their size.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LineHeight {
     Compact,
@@ -56,7 +48,6 @@ pub enum LineHeight {
 }
 
 impl LineHeight {
-    /// Lines are this many times the text size.
     pub fn multiplier(self) -> f32 {
         match self {
             Self::Compact => 1.35,
@@ -80,7 +71,6 @@ impl LineHeight {
     }
 }
 
-/// How tall rows are and how much padding they get.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Density {
     Compact,
@@ -89,7 +79,6 @@ pub enum Density {
 }
 
 impl Density {
-    /// Row heights and vertical paddings are this many times their size.
     pub fn factor(self) -> f32 {
         match self {
             Self::Compact => 0.85,
@@ -111,7 +100,6 @@ impl Density {
     }
 }
 
-/// What the sidebar lists first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SidebarMode {
     #[default]
@@ -134,23 +122,16 @@ impl SidebarMode {
     }
 }
 
-/// How the app looks: text sizes, fonts, line height, weight, density,
-/// zoom and the sidebar's mode. The default is the app's original look.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Appearance {
-    /// Interface text size in px.
     pub ui_size: u8,
-    /// Code text size in px.
     pub code_size: u8,
-    /// Interface font family.
     pub ui_font: String,
-    /// Code font family.
     pub code_font: String,
     pub line_height: LineHeight,
-    /// Draws every weight one step heavier.
     pub bolder: bool,
     pub density: Density,
-    /// The whole window's scale, in percent.
+    /// In percent.
     pub zoom: u16,
     pub sidebar_mode: SidebarMode,
     /// Keys a newer version wrote, kept as they are on save.
@@ -190,8 +171,7 @@ const KNOWN_KEYS: [&str; 9] = [
 ];
 
 impl Appearance {
-    /// What the prefs file in `crew_home` holds. Anything missing or
-    /// unreadable takes its default.
+    /// Anything missing or unreadable takes its default.
     pub fn load(crew_home: &Path) -> Self {
         read(crew_home, APPEARANCE_KEY)
             .map(|v| Self::from_value(&v))
@@ -267,21 +247,17 @@ impl Appearance {
     }
 }
 
-/// The prefs key the sidebar's filter menu choices live under.
 pub const SIDEBAR_KEY: &str = "sidebar";
 
-/// Which projects the sidebar lists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShowProjects {
     #[default]
     All,
-    /// Pinned and active ones, without the rest.
     Active,
     Pinned,
 }
 
-/// How the sidebar orders projects in each group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SortProjects {
@@ -290,7 +266,6 @@ pub enum SortProjects {
     Name,
 }
 
-/// The sidebar's filter menu choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SidebarPrefs {
@@ -308,21 +283,19 @@ impl Default for SidebarPrefs {
 }
 
 impl SidebarPrefs {
-    /// What the prefs file in `crew_home` holds, or the defaults.
     pub fn load(crew_home: &Path) -> Self {
         read(crew_home, SIDEBAR_KEY)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default()
     }
 
-    /// Writes them to the prefs file. Blocks, so call it off the UI thread.
     pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
         let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         write(crew_home, SIDEBAR_KEY, value)
     }
 }
 
-/// The offered size closest to `n`, the smaller on a tie.
+/// The smaller on a tie.
 fn nearest(n: u64, sizes: &[u8]) -> u8 {
     sizes
         .iter()
@@ -331,8 +304,7 @@ fn nearest(n: u64, sizes: &[u8]) -> u8 {
         .unwrap_or(sizes[0])
 }
 
-/// `zoom` one step bigger (`direction` 1) or smaller (-1), on the 10%
-/// grid and within bounds.
+/// On the 10% grid, within bounds.
 pub fn step_zoom(zoom: u16, direction: i8) -> u16 {
     let grid = zoom / ZOOM_STEP * ZOOM_STEP;
     let next = if direction > 0 {

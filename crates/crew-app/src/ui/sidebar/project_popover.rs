@@ -1,8 +1,3 @@
-//! The popover beside a hovered project card: the project at a glance,
-//! with Open overview, New thread and Terminal. What the client doesn't
-//! know (agents, this week) comes from a light overview crewd sends each
-//! time the popover opens.
-
 use crew_core::event::RunStatus;
 use crew_core::ids::ProjectId;
 use crew_core::project_kind::WorkMode;
@@ -18,7 +13,6 @@ use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
 impl Workspace {
-    /// The pointer came onto a card, or left it.
     pub(super) fn project_card_hovered(
         &mut self,
         project: ProjectId,
@@ -53,8 +47,6 @@ impl Workspace {
         s.project_linger = None;
     }
 
-    /// Closes the popover after [`POPOVER_LINGER`], unless the pointer
-    /// went into it or onto another card.
     fn close_project_popover_later(&mut self, cx: &mut Context<Self>) {
         let shown = self.sidebar.hovered_project;
         self.sidebar.project_linger = Some(cx.spawn(async move |this, cx| {
@@ -71,8 +63,7 @@ impl Workspace {
         }));
     }
 
-    /// Asks crewd for `project`'s light overview. An answer that comes
-    /// once another card is hovered is dropped.
+    /// An answer that comes once another card is hovered is dropped.
     fn ask_peek(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         // The overview hovering preloads serves as well.
         if self.overviews.contains_key(&project) || self.preloading.contains(&project) {
@@ -102,20 +93,17 @@ impl Workspace {
         }));
     }
 
-    /// Whether the popover still waits for crewd's answer.
     #[cfg(test)]
     pub(crate) fn sidebar_peeking(&self) -> Option<()> {
         self.sidebar.peek_task.as_ref().map(|_| ())
     }
 
-    /// Whether crewd's answer for `project` is kept.
     #[cfg(test)]
     pub(crate) fn has_peek(&self, project: ProjectId) -> bool {
         self.sidebar.peeks.contains_key(&project)
     }
 
-    /// The hovered project at a glance, beside its card. `None` once the
-    /// project is gone.
+    /// `None` once the project is gone.
     pub(super) fn render_project_popover(
         &self,
         project: ProjectId,
@@ -392,7 +380,6 @@ impl Workspace {
     }
 }
 
-/// A key on the left, its value beside it, labelled for tests under `id`.
 fn kv(key: &'static str, id: &'static str, label: String, value: AnyElement) -> impl IntoElement {
     div()
         .flex()

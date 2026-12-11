@@ -1,7 +1,3 @@
-//! When you last looked at each channel and thread, so what you read
-//! stays read after Crew restarts, and when you settled each thread.
-//! Kept in the app prefs file under `seen`.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -17,8 +13,7 @@ pub struct Seen {
     pub channels: HashMap<ChannelId, i64>,
     /// Unix ms.
     pub threads: HashMap<ThreadId, i64>,
-    /// When you settled each thread, in Unix ms. It stays settled until
-    /// something new happens in it.
+    /// Unix ms. Stays settled until something new happens in the thread.
     pub settled: HashMap<ThreadId, i64>,
     /// The cleanup of each thread the app settled it for, by when crewd
     /// did it, so each cleanup settles its thread once.
@@ -26,14 +21,13 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// What the prefs file in `crew_home` holds, or nothing.
     pub fn load(crew_home: &Path) -> Seen {
         crate::prefs::read(crew_home, KEY)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default()
     }
 
-    /// Writes it to the prefs file. Blocks, so call it off the UI thread.
+    /// Blocks, so call it off the UI thread.
     pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
         let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         crate::prefs::write(crew_home, KEY, value)

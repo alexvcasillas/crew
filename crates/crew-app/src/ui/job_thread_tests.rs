@@ -1,8 +1,3 @@
-//! A scheduled job's thread: its header, quiet runs folded, the found
-//! reply's tag, the job panel, the composer's hint, the notification for
-//! a found run and the clock on job threads. Runs crewd would only make
-//! over hours are handed to the window's state as crewd would send them.
-
 use chrono::{Days, Local, NaiveTime, TimeZone as _};
 use crew_core::event::RunStatus;
 use crew_core::ids::{JobId, MessageId, RunId, ThreadId};
@@ -37,7 +32,6 @@ fn at(days_ago: u64, h: u32, m: u32) -> i64 {
         .timestamp_millis()
 }
 
-/// A run of `job` that started at `started` and took `secs`.
 fn run_at(job: &StoredJob, found: Option<bool>, started: i64, secs: i64) -> StoredRun {
     let mut r = run(job, RunStatus::Done, found, 0);
     r.started_at = started;
@@ -72,7 +66,6 @@ fn msg(message: StoredMessage) -> ServerMsg {
     }
 }
 
-/// A run of `job` and its reply, quiet unless it found something.
 fn reply(job: &StoredJob, found: bool, started: i64, body: &str) -> (StoredRun, StoredMessage) {
     let r = run_at(job, Some(found), started, 48);
     let mut m = message_at(
@@ -108,8 +101,6 @@ fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<String>
     label_of(cx, window, id.clone()).unwrap_or_else(|| panic!("{id} isn't shown"))
 }
 
-/// A fake job on a thread of its own, its setup message set at
-/// 21 Nov-like `setup`, the thread open.
 struct Scene {
     w: World,
     window: AnyWindowHandle,
@@ -143,7 +134,6 @@ fn scene(cx: &mut TestAppContext, home: &std::path::Path, tmp: &std::path::Path)
     }
 }
 
-/// A real job, made by crewd with its thread and setup message.
 fn real_job(cx: &mut TestAppContext, w: &World, ws: &Entity<Workspace>) -> StoredJob {
     let id: JobId = w.ask(Request::CreateJob {
         job: NewJob {
@@ -186,8 +176,6 @@ fn header_shows_repeat_and_next(cx: &mut TestAppContext) {
         "Every hour · next 16:00"
     );
     assert_eq!(label(cx, s.window, "thread-run-now"), "Run now");
-    // The setup message says it is the job, when it was set up and how
-    // it repeats.
     let id = s.setup.id;
     assert_eq!(
         label(cx, s.window, format!("message-tag-{id}")),
@@ -202,7 +190,6 @@ fn header_shows_repeat_and_next(cx: &mut TestAppContext) {
         format!("Set up {day} · every hour")
     );
 
-    // A later job message is an edit.
     let mut edit = message_at(s.job.thread, Author::You, "Check it", None, at(0, 9, 0));
     edit.job_message = true;
     send(cx, &s.ws, vec![msg(edit.clone())]);
@@ -211,7 +198,6 @@ fn header_shows_repeat_and_next(cx: &mut TestAppContext) {
         "Scheduled job · edited"
     );
 
-    // Paused, it says so.
     let mut paused = s.job.clone();
     paused.enabled = false;
     paused.next_due = None;
@@ -232,7 +218,6 @@ fn header_shows_repeat_and_next(cx: &mut TestAppContext) {
         label(cx, s.window, "job-panel-next"),
         "Paused until you pick another agent"
     );
-    // A thread that isn't a job's has no tag.
     open_thread(cx, s.window, &s.ws, s.w.thread);
     assert!(!has(cx, s.window, "thread-job-tag"));
     assert!(!has(cx, s.window, "thread-run-now"));
@@ -244,8 +229,6 @@ fn quiet_runs_fold_into_one_line_with_show(cx: &mut TestAppContext) {
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
     let s = scene(cx, home.path(), tmp.path());
-    // 18 quiet runs, yesterday 20:00 to today 13:00, then one that found
-    // something.
     let mut msgs = Vec::new();
     let mut quiet = Vec::new();
     for h in 20..24 {
@@ -326,7 +309,6 @@ fn found_reply_has_the_tag(cx: &mut TestAppContext) {
     let _daemon = Daemon::start(home.path().to_path_buf());
     let s = scene(cx, home.path(), tmp.path());
     let (found, found_reply) = reply(&s.job, true, at(0, 14, 0), "A VPS-2 is in stock.");
-    // A run that failed says so in a note, with no tag.
     let mut failed = run_at(&s.job, None, at(0, 15, 0), 3);
     failed.status = RunStatus::Failed;
     let note = message_at(
@@ -401,7 +383,6 @@ fn panel_shows_settings_next_three_and_recent_runs(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(ticks, ["quiet", "quiet", "quiet", "found", "quiet"]);
     assert!(!has(cx, s.window, "job-panel-tick-5"));
-    // Newest first.
     let runs: Vec<String> = (0..4)
         .map(|i| label(cx, s.window, format!("job-panel-run-{i}")))
         .collect();
@@ -414,7 +395,6 @@ fn panel_shows_settings_next_three_and_recent_runs(cx: &mut TestAppContext) {
             "08:14 · Nothing new · ran on wake, missed 6 · 55s",
         ]
     );
-    // The board lists the latest four.
     assert!(!has(cx, s.window, "job-panel-run-4"));
 }
 
@@ -449,7 +429,6 @@ fn panel_edit_pause_delete(cx: &mut TestAppContext) {
         ws.read_with(cx, |ws, _| ws.state().job(id).unwrap().enabled)
     });
 
-    // Run now in the header starts a run of the job.
     click(cx, window, "thread-run-now");
     wait_until(cx, "the job's run", |cx| {
         ws.read_with(cx, |ws, _| !ws.state().job_runs(id).is_empty())
@@ -479,7 +458,6 @@ fn composer_hint_in_job_threads(cx: &mut TestAppContext) {
     );
 }
 
-/// Hands `msgs` to the workspace as the client would, so it reacts.
 fn take_in(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -495,7 +473,6 @@ fn take_in(
     cx.run_until_parked();
 }
 
-/// A live run of `job`, then its end with its reply.
 fn finish(job: &StoredJob, found: bool, body: &str) -> (Vec<ServerMsg>, Vec<ServerMsg>) {
     let mut live = run(job, RunStatus::Working, None, 60_000);
     let start = vec![run_msg(&live)];
@@ -544,7 +521,6 @@ fn found_run_notifies_quiet_doesnt(cx: &mut TestAppContext) {
         label(cx, window, "job-notice-text"),
         "Scout: A VPS-2 is in stock in Gravelines at €6.49 a month."
     );
-    // crewd sending it again doesn't notify again.
     take_in(cx, window, &ws, end);
     assert_eq!(notifications(cx, window), 1);
 
@@ -556,14 +532,12 @@ fn found_run_notifies_quiet_doesnt(cx: &mut TestAppContext) {
         ws.read_with(cx, |ws, _| ws.open_thread_id() == Some(thread))
     });
 
-    // Open closes the toast; it fades out on the test clock.
     wait_until(cx, "the toast gone", |cx| {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(50));
         !has(cx, window, "job-notice-title")
     });
 
-    // While you look at the thread, it doesn't.
     let (start, end) = finish(&stock, true, "Another one.");
     take_in(cx, window, &ws, start);
     take_in(cx, window, &ws, end);
@@ -580,7 +554,6 @@ fn job_threads_show_the_clock_icon(cx: &mut TestAppContext) {
     let stock = real_job(cx, &w, &ws);
     let job_thread = stock.thread;
 
-    // Cards in the channel.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.select_channel(w.channel, window, cx));
     })
@@ -591,7 +564,6 @@ fn job_threads_show_the_clock_icon(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("thread-clock-{job_thread}")));
     assert!(!has(cx, window, format!("thread-clock-{}", w.thread)));
 
-    // ⌘K.
     press(cx, window, "cmd-k");
     wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
     type_text(cx, window, "OVH");
@@ -608,7 +580,6 @@ fn job_threads_show_the_clock_icon(cx: &mut TestAppContext) {
     assert!(has(cx, window, ("palette-clock", row.unwrap())));
     press(cx, window, "escape");
 
-    // The threads sidebar.
     click(cx, window, "sidebar-switch");
     wait_until(cx, "the job's row", |cx| {
         has(cx, window, format!("thread-row-{job_thread}"))
@@ -652,7 +623,6 @@ fn panel_shows_even_after_activity_was_hidden(cx: &mut TestAppContext) {
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
     let s = scene(cx, home.path(), tmp.path());
-    // You hid the activity in another thread.
     open_thread(cx, s.window, &s.ws, s.w.thread);
     click(cx, s.window, "toggle-activity");
     assert!(!has(cx, s.window, "inspector"));
@@ -711,7 +681,6 @@ fn every_run_jobs_notify_and_read_done(cx: &mut TestAppContext) {
     let mut every = s.job.clone();
     every.tell = Tell::EveryRun;
     take_in(cx, s.window, &s.ws, vec![job_msg(&every)]);
-    // Looking elsewhere, a reply that found nothing still tells you.
     open_thread(cx, s.window, &s.ws, s.w.thread);
     let (start, end) = finish(&every, false, "Here is the weekly summary.");
     take_in(cx, s.window, &s.ws, start);
@@ -721,7 +690,6 @@ fn every_run_jobs_notify_and_read_done(cx: &mut TestAppContext) {
         label(cx, s.window, "job-notice-text"),
         "Scout: Here is the weekly summary."
     );
-    // Its run reads Done, not Found something.
     open_thread(cx, s.window, &s.ws, every.thread);
     let run = label(cx, s.window, "job-panel-run-0");
     assert!(run.contains(" · Done · "), "{run}");

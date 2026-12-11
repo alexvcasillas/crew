@@ -1,6 +1,5 @@
-//! Who is on the other end of a connection: a client of yours, or
-//! something an agent run started. Requests from inside a run must not be
-//! able to steer Crew, so those connections may only hand off and ask.
+//! Requests from inside an agent run must not be able to steer Crew, so those connections may only hand
+//! off and ask.
 
 use std::io;
 
@@ -8,10 +7,8 @@ use std::io;
 /// trees are a handful deep; a longer one is treated as unreadable.
 const MAX_DEPTH: usize = 64;
 
-/// What a connection may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Peer {
-    /// The app, the CLI or another client of yours.
     Client,
     /// A process started by an agent run, such as crew-mcp or a command
     /// the agent ran. Holds the process id of that run, or `None` if the
@@ -19,23 +16,18 @@ pub(crate) enum Peer {
     Agent(Option<i32>),
 }
 
-/// A process's parent and process group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProcInfo {
     pub(crate) ppid: i32,
     pub(crate) pgid: i32,
 }
 
-/// Sorts a peer by its process tree. `runs` are the process ids of the
-/// live runs, each also its own process group. The peer is an agent if it
-/// or any ancestor is a run's process or in a run's group.
+/// Sorts a peer by its process tree. `runs` are the pids of the live runs, each its own process group.
+/// The peer is an agent if it or any ancestor is a run's process or in a run's group; the run named is
+/// the one found.
 ///
-/// The run named is the one whose process or group was found.
-///
-/// If the tree can't be read (the peer is gone, a lookup fails or the
-/// tree is deeper than [`MAX_DEPTH`]), the peer counts as an agent while
-/// any run is live, and as a client otherwise: with no run there is no
-/// agent to fear.
+/// If the tree can't be read (peer gone, lookup fails, deeper than [`MAX_DEPTH`]), the peer counts as an
+/// agent while any run is live, else as a client: with no run there is no agent to fear.
 pub(crate) fn classify(
     peer: Option<i32>,
     runs: &[i32],
@@ -66,7 +58,6 @@ pub(crate) fn classify(
     Peer::Agent(None)
 }
 
-/// The parent and group of a running process.
 #[cfg(target_os = "macos")]
 pub(crate) fn proc_info(pid: i32) -> io::Result<ProcInfo> {
     // The short form, as the full one is refused for other users'
@@ -100,7 +91,6 @@ pub(crate) fn proc_info(pid: i32) -> io::Result<ProcInfo> {
     })
 }
 
-/// The parent and group of a running process, from `ps`.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn proc_info(pid: i32) -> io::Result<ProcInfo> {
     let out = std::process::Command::new("ps")

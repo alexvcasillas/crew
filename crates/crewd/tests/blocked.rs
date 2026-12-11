@@ -1,6 +1,3 @@
-//! Calls Claude Code's auto mode safety check stops: the Blocked approval
-//! and its two answers.
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,7 +14,6 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The settings of a run that may make the stopped call once.
 const ALLOW_RM: &str = r#"{"permissions":{"allow":["Bash(rm -rf build)"]}}"#;
 
 const RETRY: &str = "The safety check stopped `rm -rf build`. The user allowed it once. Run it now if you still need it, then carry on.";
@@ -68,7 +64,6 @@ printf '{{"type":"result","subtype":"success","is_error":false,"result":"ok","du
     path
 }
 
-/// The arguments of each call logged in full, in order.
 fn logged_calls(dir: &Path) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(dir.join("args.log")).unwrap_or_default();
     let mut calls: Vec<&str> = text.split('\u{1f}').collect();
@@ -93,7 +88,6 @@ async fn until_logged(dir: &Path, n: usize) -> Vec<Vec<String>> {
     .expect("calls were not logged")
 }
 
-/// The value after `flag` in one call's arguments.
 fn flag<'a>(call: &'a [String], flag: &str) -> Option<&'a str> {
     call.windows(2)
         .find(|w| w[0] == flag)
@@ -211,7 +205,6 @@ impl Client {
         }
     }
 
-    /// Waits for the run to end as `Done`.
     async fn until_done(&mut self, run: RunId) {
         self.until(|m| {
             matches!(m, ServerMsg::RunStatus { run: r, status: RunStatus::Done, .. } if *r == run)
@@ -268,8 +261,7 @@ fn git_repo(dir: &Path) {
     }
 }
 
-/// A thread with Forge in `Auto` mode and Scout, who edits too but asks.
-/// The client subscribes to the thread.
+/// Forge in `Auto` mode and Scout, who edits too but asks. The client subscribes.
 async fn setup(d: &Daemon, c: &mut Client) -> ThreadId {
     let root = d.dir().join("repo");
     git_repo(&root);
@@ -518,7 +510,6 @@ async fn a_call_no_rule_matches_exactly_is_never_retried() {
     decide(&mut c, approval.id, false).await;
 }
 
-/// Waits until `approval` is no longer pending and returns it.
 async fn until_decided(c: &mut Client, approval: ApprovalId) -> StoredApproval {
     let seen = c
         .until(|m| {

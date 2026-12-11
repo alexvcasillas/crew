@@ -1,5 +1,3 @@
-//! A thread: its header, messages, live run cards and the composer.
-
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -243,8 +241,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The header's right side in a thread that isn't a job's: its mode,
-    /// who is in it, the activity toggle and its handoffs.
     fn render_thread_controls(
         &self,
         thread: ThreadId,
@@ -297,7 +293,6 @@ impl Workspace {
         controls
     }
 
-    /// Shows or hides the column beside the thread.
     fn render_activity_toggle(&self, cx: &mut Context<Self>) -> Button {
         let (label, icon) = if self.inspector_shown {
             ("Hide activity", IconName::PanelRightClose)
@@ -313,7 +308,6 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx)))
     }
 
-    /// The main area while you write the first message of a new thread.
     fn render_composer_area(&self) -> impl IntoElement + use<> {
         div()
             .flex_none()
@@ -415,8 +409,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Your message: the skill it ran on a chip before the text, and who
-    /// ran it under it.
     fn render_your_body(
         &self,
         message: &StoredMessage,
@@ -470,8 +462,6 @@ impl Workspace {
         (body, Some(skill))
     }
 
-    /// An agent at work: its avatar, ringed in blue and pulsing while
-    /// it works, and its run card.
     fn render_live_run(&self, run: &StoredRun, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = self.state();
         let agent = state.agent(run.agent);
@@ -547,7 +537,6 @@ impl Workspace {
         }
     }
 
-    /// Overlapping monograms of the agents in the thread.
     fn render_participants(&self, thread: ThreadId) -> impl IntoElement + use<> {
         let state = self.state();
         let mut agents: Vec<AgentId> = Vec::new();
@@ -579,12 +568,9 @@ impl Workspace {
     }
 }
 
-/// Size of a message avatar.
 const AVATAR: f32 = 32.;
-/// How far the 12 px channel label's baseline sits above the 14 px
-/// semibold title's, both set `line` tall. GPUI gives a text box no
-/// baseline of its own, so Taffy aligns "baselines" at each box's bottom
-/// edge; the header lines them up with this instead.
+/// How far the 12 px channel label's baseline sits above the 14 px semibold title's. GPUI gives a
+/// text box no baseline, so Taffy aligns at each box's bottom edge; this lines them up.
 fn baseline_gap(cx: &App, line: Pixels) -> Pixels {
     let text = cx.text_system();
     let mut title = font(ui_family());
@@ -599,13 +585,10 @@ fn baseline_gap(cx: &App, line: Pixels) -> Pixels {
 /// A flex shrink so much bigger than the rest's that the element shrinks
 /// to nothing before they shrink at all.
 const GIVES_WAY_FIRST: f32 = 1000.;
-/// Space between an avatar and its ring, and the ring's width.
 const RING_GAP: f32 = 2.;
 const RING_WIDTH: f32 = 2.;
 
-/// A 32 px monogram in a slot of its own size, so it lines up with every
-/// other avatar. With `ring`, a pulsing blue ring of that id hugs it,
-/// drawn outside the slot so the row doesn't grow or stretch it.
+/// A 32 px monogram in a slot of its own size; the ring is drawn outside it so the row doesn't grow.
 fn live_avatar(name: &str, ring: Option<String>) -> impl IntoElement {
     let out = RING_GAP + RING_WIDTH;
     div()
@@ -633,9 +616,7 @@ fn live_avatar(name: &str, ring: Option<String>) -> impl IntoElement {
         })
 }
 
-/// A message: its avatar, then its author, runtime chip and time over its
-/// body. `key` names its elements (`message-{key}`, `message-body-{key}`)
-/// and `label` is the body's accessible text.
+/// `key` names its elements (`message-{key}`, `message-body-{key}`); `label` is the body's accessible text.
 pub(super) fn message_row(
     key: String,
     avatar: Div,
@@ -648,7 +629,6 @@ pub(super) fn message_row(
     message_row_tagged(key, avatar, name, runtime, None, time, label, body)
 }
 
-/// A [`message_row`] with `tag` after the runtime chip.
 #[allow(clippy::too_many_arguments)]
 fn message_row_tagged(
     key: String,
@@ -711,7 +691,6 @@ fn message_row_tagged(
         )
 }
 
-/// Lines up with a message's text, past the avatar.
 pub(super) fn indented(child: impl IntoElement) -> Div {
     div()
         .pl(scale::chrome(24.) + ui_px(32. + 12.))
@@ -733,7 +712,6 @@ fn you_avatar() -> Div {
         .child("Y")
 }
 
-/// How a stretch of a message body is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Span {
     Plain,
@@ -741,8 +719,7 @@ enum Span {
     Code,
 }
 
-/// The body cut into stretches covering all of it, in order: `code`
-/// first, then known `@Agent` mentions outside code.
+/// Stretches covering all of the body, in order: `code` first, then known `@Agent` mentions outside code.
 fn body_spans(body: &str, names: &[String]) -> Vec<(Range<usize>, Span)> {
     let mut marked: Vec<(Range<usize>, Span)> = code_spans(body)
         .into_iter()
@@ -772,13 +749,11 @@ fn body_spans(body: &str, names: &[String]) -> Vec<(Range<usize>, Span)> {
     spans
 }
 
-/// The body with `@Agent` mentions in blue and `code` in mono on a
-/// background. Text runs share one size and have no corner radius.
+/// Text runs share one size and have no corner radius.
 fn styled_body(body: &str, names: &[String]) -> StyledText {
     StyledText::new(body.to_string()).with_runs(body_runs(body, names))
 }
 
-/// The runs [`styled_body`] draws `body` with.
 fn body_runs(body: &str, names: &[String]) -> Vec<TextRun> {
     body_spans(body, names)
         .into_iter()
@@ -809,8 +784,6 @@ fn body_runs(body: &str, names: &[String]) -> Vec<TextRun> {
         .collect()
 }
 
-/// `/skill` as an inline mono chip, then the body as [`styled_body`]
-/// draws it.
 fn skill_body(skill: &str, body: &str, names: &[String]) -> StyledText {
     // Thin spaces pad the chip inside its background.
     let chip = format!("\u{2009}/{skill}\u{2009}");

@@ -1,24 +1,17 @@
-//! A review's drafts: line comments and replies waiting in Crew to go to
-//! GitHub as one review, and the review's verdict and summary.
-
 use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Result, Store, enum_text, parse_enum, uuid_col};
 use crate::ids::{DraftId, ThreadId};
 
-/// Which side of a diff a line is on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
-    /// The new code.
     #[default]
     Right,
-    /// The old code: a removed line.
     Left,
 }
 
-/// What a review says of a pull request as a whole.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewVerdict {
@@ -28,8 +21,6 @@ pub enum ReviewVerdict {
     Comment,
 }
 
-/// A comment on a line of a reviewed pull request, or a reply to one of
-/// its threads on GitHub, not sent yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewDraft {
     pub id: DraftId,
@@ -37,7 +28,6 @@ pub struct ReviewDraft {
     /// Relative to the project folder; empty when the project is the repo.
     #[serde(default)]
     pub repo: String,
-    /// Path in the repo.
     pub path: String,
     pub line: u32,
     pub side: Side,
@@ -61,7 +51,6 @@ pub struct ReviewDraft {
     pub updated_at: i64,
 }
 
-/// A review's verdict and summary, and whether it goes by itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewVerdictDraft {
     pub thread: ThreadId,
@@ -69,7 +58,6 @@ pub struct ReviewVerdictDraft {
     #[serde(default)]
     pub summary: String,
     pub approved: bool,
-    /// Sent as soon as everything is approved.
     #[serde(default)]
     pub auto_send: bool,
     pub updated_at: i64,
@@ -104,7 +92,6 @@ fn finish((mut draft, side): (ReviewDraft, String)) -> Result<ReviewDraft> {
 }
 
 impl Store {
-    /// Saves a draft, replacing one with its id.
     pub fn upsert_draft(&self, d: &ReviewDraft) -> Result<()> {
         self.conn.execute(
             &format!(
@@ -132,7 +119,6 @@ impl Store {
         Ok(())
     }
 
-    /// A thread's drafts, oldest first.
     pub fn drafts(&self, thread: ThreadId) -> Result<Vec<ReviewDraft>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {DRAFT_COLUMNS} FROM review_drafts WHERE thread_id = ?1
@@ -142,7 +128,6 @@ impl Store {
         rows.map(|r| finish(r?)).collect()
     }
 
-    /// One draft, by its id.
     pub fn draft(&self, id: DraftId) -> Result<Option<ReviewDraft>> {
         self.conn
             .query_row(
@@ -163,7 +148,6 @@ impl Store {
         Ok(())
     }
 
-    /// Saves a thread's verdict and summary.
     pub fn set_verdict_draft(&self, v: &ReviewVerdictDraft) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO review_verdicts
@@ -212,7 +196,6 @@ impl Store {
         .transpose()
     }
 
-    /// Every thread's drafts, oldest first.
     pub fn all_drafts(&self) -> Result<Vec<ReviewDraft>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {DRAFT_COLUMNS} FROM review_drafts ORDER BY created_at, rowid"
@@ -221,7 +204,6 @@ impl Store {
         rows.map(|r| finish(r?)).collect()
     }
 
-    /// Every thread's verdict and summary.
     pub fn all_verdict_drafts(&self) -> Result<Vec<ReviewVerdictDraft>> {
         let mut stmt = self.conn.prepare("SELECT thread_id FROM review_verdicts")?;
         let threads: Vec<ThreadId> = stmt
@@ -242,7 +224,6 @@ impl Store {
         self.set_setting("ai_approval", if on { "on" } else { "off" })
     }
 
-    /// Drops a thread's drafts and its verdict: after they were sent.
     pub fn clear_review_drafts(&self, thread: ThreadId) -> Result<()> {
         let id = thread.0.to_string();
         self.conn

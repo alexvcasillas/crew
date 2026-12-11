@@ -1,5 +1,3 @@
-//! Core types for Crew: ids and the agent event model.
-
 pub mod agent;
 pub mod claude;
 pub mod codex;

@@ -171,7 +171,6 @@ fn forge() -> AgentSpec {
     }
 }
 
-/// A project, a channel, the Forge agent and `n` threads, all subscribed.
 async fn setup(c: &mut Client, root: &Path, n: usize) -> (AgentId, Vec<ThreadId>) {
     let project: ProjectId = c
         .ok(Request::CreateProject {

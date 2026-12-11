@@ -1,6 +1,3 @@
-//! End to end: the appearance settings reach the whole window, and the
-//! defaults keep the original look.
-
 use crew_core::ids::MessageId;
 use crew_core::store::Author;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, Pixels, TestAppContext};
@@ -13,7 +10,6 @@ use crate::prefs::{APPEARANCE_KEY, Appearance};
 use crate::test_support::{Daemon, short_home};
 use crate::theme::scale;
 
-/// A thread with one message of yours, open in the window.
 fn thread_with_message(
     cx: &mut TestAppContext,
     home: &std::path::Path,
@@ -79,7 +75,6 @@ fn defaults_keep_the_original_look(cx: &mut TestAppContext) {
         gpui_kit::px(13.)
     );
 
-    // Nothing is written until you change a setting.
     assert_eq!(crate::prefs::read(home.path(), APPEARANCE_KEY), None);
 }
 
@@ -271,7 +266,6 @@ fn big_text_and_zoom_fit_the_smallest_window(cx: &mut TestAppContext) {
     );
 }
 
-/// Settings › Appearance, open over a thread with one message of yours.
 fn appearance_page(
     cx: &mut TestAppContext,
     home: &std::path::Path,
@@ -294,7 +288,6 @@ fn label(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> String {
     super::test_ui::label_of(cx, window, id.to_string()).unwrap_or_else(|| panic!("no {id}"))
 }
 
-/// What the Interface and Code font selects show.
 fn font_selects(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> (String, String) {
     ws.read_with(cx, |ws, cx| {
         let page = ws.appearance_page().expect("the appearance page");
@@ -319,7 +312,6 @@ fn the_appearance_page_shows_every_row_with_the_defaults(cx: &mut TestAppContext
     let tmp = tempfile::tempdir().unwrap();
     let (window, ws, _) = appearance_page(cx, home.path(), &tmp.path().join("repo"));
 
-    // Appearance comes second in the nav.
     let nav: Vec<f32> = [
         "settings-nav-general",
         "settings-nav-appearance",
@@ -347,7 +339,6 @@ fn the_appearance_page_shows_every_row_with_the_defaults(cx: &mut TestAppContext
     ] {
         assert!(super::test_ui::shows(cx, window, row), "{row}");
     }
-    // The rows in the board's order.
     let ys: Vec<f32> = [
         "ui-size",
         "code-size",
@@ -505,7 +496,6 @@ fn other_installed_font_lists_the_fonts_and_applies_one(cx: &mut TestAppContext)
     for name in ["Avenir Next (highlighted)", "Helvetica", "Menlo"] {
         assert!(super::test_ui::shows(cx, window, name), "{name}");
     }
-    // Picking Other doesn't change the font yet.
     assert_eq!(current(cx).ui_font, "Geist");
     assert_eq!(font_selects(cx, &ws).0, "Geist");
 
@@ -529,7 +519,6 @@ fn other_installed_font_lists_the_fonts_and_applies_one(cx: &mut TestAppContext)
         Appearance::load(home.path()).ui_font == "Helvetica"
     });
 
-    // A code font from the presets applies at once.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.pick_font(FontSlot::Code, "Menlo", window, cx)
@@ -548,7 +537,6 @@ fn reset_puts_back_the_defaults(cx: &mut TestAppContext) {
     let _daemon = Daemon::start(home.path().to_path_buf());
     let tmp = tempfile::tempdir().unwrap();
     let _w = world(home.path(), &tmp.path().join("repo"), &[]);
-    // Tall enough for every row at 120%.
     let (window, ws) = super::test_ui::open_tall(cx, home.path());
     open_page(cx, window);
 
@@ -665,7 +653,6 @@ fn the_font_list_says_it_is_loading_and_picks_with_the_keyboard(cx: &mut TestApp
     assert_eq!(current(cx).code_font, "Menlo");
 }
 
-/// Every control of the page, by id.
 fn page_controls() -> Vec<String> {
     let mut ids: Vec<String> = crate::prefs::UI_SIZES
         .iter()
@@ -699,8 +686,6 @@ fn page_controls() -> Vec<String> {
     ids
 }
 
-/// The preview sits under the form, as wide as the page, and every
-/// control fits in the form without touching it.
 fn assert_preview_wraps(cx: &mut TestAppContext, window: AnyWindowHandle) {
     let layout = bounds(cx, window, "appearance-layout".into());
     let form = bounds(cx, window, "settings-appearance".into());

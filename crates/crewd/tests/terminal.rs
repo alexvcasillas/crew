@@ -1,6 +1,3 @@
-//! Terminal sessions: Claude Code sessions people run themselves, read
-//! from a synthetic claude home. Never the real one.
-
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -63,7 +60,6 @@ impl Paths {
         self.claude_home.join("sessions")
     }
 
-    /// The file Claude Code writes for a session started in `cwd`.
     fn transcript(&self, cwd: &Path, id: &str) -> PathBuf {
         let folder: String = cwd
             .to_string_lossy()
@@ -117,7 +113,6 @@ fn meta(id: &str) -> String {
         .to_string()
 }
 
-/// A short terminal session: a prompt and a reply.
 fn write_session(path: &Path, id: &str, cwd: &Path, entry: &str, prompt: &str) {
     let lines = [
         meta(id),
@@ -144,7 +139,6 @@ fn append(path: &Path, lines: &[String]) {
     }
 }
 
-/// Claude Code's registry entry of a running CLI.
 fn register(p: &Paths, pid: u32, id: &str, status: &str) -> PathBuf {
     std::fs::create_dir_all(p.sessions_dir()).unwrap();
     let path = p.sessions_dir().join(format!("{pid}.json"));
@@ -160,7 +154,6 @@ fn register(p: &Paths, pid: u32, id: &str, status: &str) -> PathBuf {
     path
 }
 
-/// A pid no process has any more.
 fn dead_pid() -> u32 {
     let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     let pid = child.id();
@@ -250,7 +243,6 @@ impl Client {
             .expect("connection closed")
     }
 
-    /// Messages up to and including the first `done` one.
     async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
         let mut seen = Vec::new();
         loop {
@@ -263,7 +255,6 @@ impl Client {
         }
     }
 
-    /// The terminal sessions of a fresh `SubscribeAll` snapshot.
     async fn snapshot(&mut self) -> Vec<TerminalSession> {
         self.call(Request::SubscribeAll).await.unwrap();
         match self
@@ -278,7 +269,6 @@ impl Client {
         }
     }
 
-    /// Waits for a change to `id` that `ok` accepts.
     async fn change(&mut self, id: &str, ok: impl Fn(&TerminalSession) -> bool) -> TerminalSession {
         let seen = self
             .until(|m| {
@@ -311,7 +301,6 @@ fn script(path: &Path, body: &str) -> PathBuf {
     path.to_path_buf()
 }
 
-/// A claude that replays a short stream-json run.
 fn replaying_claude(dir: &Path) -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     script(
@@ -330,7 +319,6 @@ fn no_claude() -> PathBuf {
     PathBuf::from("/nonexistent/claude")
 }
 
-/// Runs one Crew agent in the project and returns its session id.
 async fn crew_run_session(c: &mut Client, project: ProjectId) -> String {
     let channel: ChannelId = c
         .ok(Request::CreateChannel {
@@ -410,7 +398,6 @@ async fn a_terminal_session_shows_under_its_project() {
     // 2026-11-20T10:00:01Z, the first line's time.
     assert_eq!(session.started_at, 1_795_168_801_000);
     assert_eq!(session.last_active_at, mtime_ms(&p.transcript(&sub, SHOWN)));
-    // No registry and a fresh file: live by its age.
     assert!(session.live);
 
     let mut other = Client::connect(&p).await;
@@ -440,7 +427,6 @@ async fn sessions_outside_projects_in_worktrees_or_of_crew_runs_are_ignored() {
             p.crew_data.join("worktrees/demo/fix-login"),
             "cli",
         ),
-        // A name that only starts like the root's.
         (
             "00000000-0000-4000-8000-0000000000b3",
             p.root.with_file_name("ws2"),
@@ -555,7 +541,6 @@ async fn appended_lines_stream_live_to_subscribers() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].0, items[1].0 + 2);
 
-    // A second subscriber starts from the same backlog, seqs included.
     let mut other = Client::connect(&p).await;
     other
         .call(Request::SubscribeTerminal {
@@ -571,7 +556,6 @@ async fn appended_lines_stream_live_to_subscribers() {
     assert_eq!(again[0].0, items[0].0);
     assert_eq!(again[3].0, items[1].0 + 2);
 
-    // After unsubscribing, the session still changes but sends no items.
     c.call(Request::UnsubscribeTerminal {
         session: SHOWN.into(),
     })
@@ -586,7 +570,6 @@ async fn appended_lines_stream_live_to_subscribers() {
         })
         .await;
     assert!(terminal_items(&seen, SHOWN).is_empty(), "{seen:?}");
-    // The other subscriber still gets it.
     other
         .until(|m| matches!(m, ServerMsg::TerminalEvent { item, .. } if says(item, "Quiet.")))
         .await;
@@ -627,12 +610,10 @@ async fn liveness_comes_from_the_session_registry() {
     }
     assert_eq!(live, vec![busy.to_string()]);
 
-    // Idle at its prompt: not working.
     register(&p, std::process::id(), busy, "shell");
     c.change(busy, |s| !s.live).await;
     register(&p, std::process::id(), busy, "busy");
     c.change(busy, |s| s.live).await;
-    // The CLI ended and took its entry along.
     std::fs::remove_file(&entry).unwrap();
     c.change(busy, |s| !s.live).await;
 }
@@ -653,7 +634,6 @@ async fn without_a_registry_old_files_are_not_live() {
     create_project(&mut c, &p.root).await;
     let session = c.change(old, |_| true).await;
     assert!(!session.live);
-    // Written to again: live.
     append(&path, &[reply(old, &p.root, 5, "back")]);
     c.change(old, |s| s.live).await;
 }
@@ -684,7 +664,6 @@ async fn a_large_file_is_only_tailed() {
     c.snapshot().await;
     create_project(&mut c, &p.root).await;
     let session = c.change(SHOWN, |_| true).await;
-    // The title comes from the start of the file.
     assert_eq!(session.title, "First ask");
 
     c.call(Request::SubscribeTerminal {
@@ -704,7 +683,6 @@ async fn a_large_file_is_only_tailed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_are_found_by_polling_when_the_folder_comes_later() {
     let p = Paths::new();
-    // No projects folder to watch yet.
     std::fs::remove_dir(p.claude_home.join("projects")).unwrap();
     start(&p, no_claude()).await;
     let mut c = Client::connect(&p).await;
@@ -741,12 +719,10 @@ async fn a_rewritten_file_resets_its_backlog() {
         .await;
     let last_old = terminal_items(&old, SHOWN).last().unwrap().0;
 
-    // Cut short and written anew, as a rotated file would be.
     std::fs::write(&path, user(SHOWN, &p.root, "cli", 1, "New ask") + "\n").unwrap();
     let seen = c
         .until(|m| matches!(m, ServerMsg::TerminalSessionReset { session } if session == SHOWN))
         .await;
-    // Not sent as new items.
     assert!(terminal_items(&seen, SHOWN).is_empty(), "{seen:?}");
     c.call(Request::SubscribeTerminal {
         session: SHOWN.into(),

@@ -1,5 +1,3 @@
-//! Drives `crew-mcp --control` over stdio against a small fake crewd.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -21,8 +19,7 @@ const OFF: &str = "Controlling Crew through MCP is turned off.";
 
 type Answer = Arc<dyn Fn(&Request) -> Result<Value, String> + Send + Sync>;
 
-/// Listens like crewd and sends every request after Hello to the
-/// returned receiver. After answering `Subscribe` it writes `history`.
+/// Sends every request after Hello to the receiver; writes `history` after `Subscribe`.
 fn fake_crewd(
     home: &Path,
     history: Vec<ServerMsg>,
@@ -61,8 +58,6 @@ fn fake_crewd(
     rx
 }
 
-/// A crewd where controlling Crew is on and every request is answered
-/// with `value`.
 fn willing(home: &Path, value: Value) -> mpsc::UnboundedReceiver<Request> {
     fake_crewd(home, Vec::new(), Arc::new(move |_| Ok(value.clone())))
 }
@@ -113,7 +108,6 @@ impl Mcp {
         reply
     }
 
-    /// Calls a tool and returns `(text, is_error)`.
     async fn call(&mut self, tool: &str, args: Value) -> (String, bool) {
         let reply = self
             .request("tools/call", json!({"name": tool, "arguments": args}))
@@ -135,7 +129,6 @@ fn home() -> (TempDir, PathBuf) {
     (tmp, home)
 }
 
-/// The requests crewd got so far, the `ControlHello`s aside.
 fn got(rx: &mut mpsc::UnboundedReceiver<Request>) -> Vec<Request> {
     let mut seen = Vec::new();
     while let Ok(req) = rx.try_recv() {
@@ -146,7 +139,6 @@ fn got(rx: &mut mpsc::UnboundedReceiver<Request>) -> Vec<Request> {
     seen
 }
 
-/// The word to confirm with, read off what a refused call says.
 fn word(text: &str) -> String {
     let at = text.find("confirm: \"").unwrap_or_else(|| panic!("{text}")) + 10;
     text[at..].split('"').next().unwrap().to_string()
@@ -184,7 +176,6 @@ async fn control_serves_its_own_tools() {
         assert!(names.contains(&tool), "{tool} in {names:?}");
     }
     assert!(!names.contains(&"handoff"), "a run's tools stay a run's");
-    // Every tool says what it takes.
     for tool in reply["result"]["tools"].as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         assert!(!tool["description"].as_str().unwrap().is_empty());
@@ -237,7 +228,6 @@ async fn a_tool_sends_its_request_after_the_hello() {
         }]
     );
 
-    // What is missing is said before crewd is asked.
     let (text, is_error) = mcp.call("post", json!({"body": "hi"})).await;
     assert!(is_error);
     assert!(text.contains("thread"), "{text}");
@@ -258,7 +248,6 @@ async fn what_loses_work_asks_first() {
     assert!(got(&mut rx).is_empty(), "not without a yes");
     let yes = word(&text);
 
-    // The word is for that request alone.
     let mut wrong = discard(other);
     wrong["confirm"] = json!(yes);
     let (text, _) = mcp.call("discard", wrong).await;
@@ -326,7 +315,6 @@ async fn merging_asks_first_and_commenting_does_not() {
         }]
     );
 
-    // Cleaning up only asks when it may lose work.
     mcp.call("clean_up", json!({"thread": thread.to_string()}))
         .await;
     assert_eq!(
@@ -368,7 +356,6 @@ async fn any_request_can_be_sent_and_the_risky_ones_ask() {
     mcp.call("request", confirmed).await;
     assert_eq!(got(&mut rx), [Request::StopAll]);
 
-    // The gate itself can't be opened from here, nor a run impersonated.
     for shut in [
         json!({"type": "set_control", "on": true}),
         json!({"type": "hello", "version": 1}),
@@ -432,8 +419,6 @@ async fn a_thread_is_read_as_its_messages() {
     assert!(!text.contains("fix the login"), "{text}");
 }
 
-/// Listens at `<home>/app-ui.sock` like Crew's window: a JSON command a
-/// line, answered by `answer`. Sends every command to the receiver.
 fn fake_window(
     home: &Path,
     answer: Arc<dyn Fn(&Value) -> Value + Send + Sync>,
@@ -492,7 +477,6 @@ async fn the_window_tools_are_listed_and_need_the_window() {
     ] {
         assert!(names.contains(&tool), "{tool} in {names:?}");
     }
-    // No window to talk to: Crew is closed, or AI control is off.
     let (text, is_error) = mcp.call("ui_snapshot", json!({})).await;
     assert!(is_error);
     assert!(text.contains("AI control"), "{text}");
@@ -541,11 +525,9 @@ async fn the_window_tools_pass_on_what_they_are_told() {
         ]
     );
 
-    // What the window refuses is the tool's error.
     let (text, is_error) = mcp.call("ui_click", json!({"id": "gone"})).await;
     assert!(is_error);
     assert_eq!(text, "Nothing on screen has id gone.");
-    // What is missing is said before the window is asked.
     commands(&mut rx);
     let (text, is_error) = mcp.call("ui_click", json!({})).await;
     assert!(is_error, "{text}");
@@ -582,7 +564,6 @@ async fn waiting_looks_until_it_is_there_or_gives_up() {
         .await;
     assert!(is_error);
     assert!(text.contains("never"), "{text}");
-    // Waiting for something to go.
     let (text, is_error) = mcp
         .call("ui_wait", json!({"id": "never", "gone": true}))
         .await;
@@ -660,14 +641,12 @@ async fn a_review_is_drafted_and_sending_asks_first() {
             body: "Why?".into(),
         }]
     );
-    // Sending asks for its word first.
     let (text, _) = mcp.call("send_review", json!({"thread": t})).await;
     assert!(text.contains("Nothing was done"), "{text}");
     assert!(got(&mut rx).is_empty());
     mcp.call("send_review", json!({"thread": t, "confirm": word(&text)}))
         .await;
     assert_eq!(got(&mut rx), [Request::SendReview { thread }]);
-    // Letting AI approve is never this server's.
     let (text, is_error) = mcp
         .call(
             "request",
@@ -693,7 +672,6 @@ async fn sending_by_itself_asks_first() {
     confirmed["confirm"] = json!(word(&text));
     mcp.call("request", confirmed).await;
     assert_eq!(got(&mut rx), [Request::SetAutoSend { thread, on: true }]);
-    // Turning it off needs no word.
     let off =
         json!({"request": {"type": "set_auto_send", "thread": thread.to_string(), "on": false}});
     mcp.call("request", off).await;

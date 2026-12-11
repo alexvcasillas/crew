@@ -1,13 +1,6 @@
-//! Generated thread titles.
-//!
-//! After a thread's first message, one short run of a cheap model names
-//! the thread. It is not a run of an agent: nothing about it is stored,
-//! shown or counted. It has no tools, no session and no MCP servers, and
-//! it runs in the temp folder, away from any project.
-//!
-//! Claude Code runs it on Haiku or Sonnet. When Claude Code isn't
-//! installed or signed in, or when asked for, Codex runs it on the
-//! cheapest model it lists.
+//! Not a run of an agent: nothing about a title run is stored, shown or counted. It has no tools, session
+//! or MCP servers and runs in the temp folder, away from any project. Claude Code runs it on Haiku or
+//! Sonnet; when it isn't installed or signed in, or when asked for, Codex runs it on the cheapest model.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -22,22 +15,18 @@ use crate::runner::signal_group;
 use crate::runtimes;
 use crate::service::{CliBins, log};
 
-/// How long a title run may take, sign-in check and model list included.
+/// Includes the sign-in check and model list.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest title, in characters, as for a first line.
 pub(crate) const TITLE_MAX: usize = 80;
 /// Settings for the Claude title run alone: no hooks.
 pub(crate) const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
-/// Most characters of the message the model is shown.
 const MESSAGE_MAX: usize = 2000;
 
-/// What the model is asked, with the message after it.
 const PROMPT: &str = "Write a short title for a chat thread that starts with the message \
 below. Use at most six words, in sentence case. Reply with the title only, with no quotes \
 and no full stop.\n\nMessage:\n";
 
-/// A title for `message`, or `None` if the run failed, took too long or
-/// gave nothing usable.
 pub(crate) async fn generate(bins: &CliBins, model: TitleModel, message: &str) -> Option<String> {
     let prompt = prompt(message);
     let raw = tokio::time::timeout(TIMEOUT, async {
@@ -62,8 +51,7 @@ pub(crate) async fn generate(bins: &CliBins, model: TitleModel, message: &str) -
     }
 }
 
-/// The `claude` binary and model alias to use, or `None` when Codex runs
-/// it instead.
+/// `None` when Codex runs it instead.
 async fn claude_model(bins: &CliBins, model: TitleModel) -> Option<(PathBuf, &'static str)> {
     let alias = match model {
         TitleModel::Haiku => "haiku",
@@ -78,8 +66,6 @@ async fn claude_model(bins: &CliBins, model: TitleModel) -> Option<(PathBuf, &'s
     }
 }
 
-/// The `codex` binary and its cheapest model, if it is installed, signed
-/// in and lists one.
 async fn codex_model(bins: &CliBins) -> Option<(PathBuf, String)> {
     let bin = runtimes::find_bin(&runtimes::codex_bin(bins))?;
     if runtimes::codex_signed_in(&bin).await.ok().flatten() != Some(true) {
@@ -95,10 +81,8 @@ fn prompt(message: &str) -> String {
     format!("{PROMPT}{message}")
 }
 
-/// `claude -p` with no tools, hooks, slash commands, MCP servers or saved
-/// session, answering in JSON. Hooks are turned off for this run alone,
-/// through `--settings`, so none of yours sees or announces it. The prompt
-/// goes last, after `--`.
+/// Hooks are turned off for this run alone, through `--settings`, so none of yours sees or announces it.
+/// The prompt goes last, after `--`.
 fn claude_command(bin: &Path, model: &str, prompt: &str) -> Command {
     let mut cmd = Command::new(bin);
     cmd.args([
@@ -120,10 +104,8 @@ fn claude_command(bin: &Path, model: &str, prompt: &str) -> Command {
     cmd
 }
 
-/// `codex exec` in a read-only sandbox (no writes, no network) that never asks
-/// for more, with no saved session. Codex has no switch that takes its
-/// shell tool away, so this is the least it can do: read files. It prints
-/// the final answer on stdout. `-c notify=[]` drops any notify hook from
+/// Read-only sandbox (no writes, no network) that never asks for more. Codex has no switch that takes its
+/// shell tool away, so this is the least it can do: read files. `-c notify=[]` drops any notify hook from
 /// your config for this run alone.
 fn codex_command(bin: &Path, model: &str, prompt: &str) -> Command {
     let mut cmd = Command::new(bin);
@@ -147,9 +129,8 @@ fn codex_command(bin: &Path, model: &str, prompt: &str) -> Command {
     cmd
 }
 
-/// Runs the command in the temp folder, in its own process group, and
-/// returns what it printed: for `claude`, the `result` of its JSON answer.
-/// `None` if it failed. The group is killed when it ends or is dropped.
+/// Runs in the temp folder in its own process group; for `claude` returns the `result` of its JSON
+/// answer. The group is killed when it ends or is dropped.
 async fn run(mut cmd: Command, claude: bool) -> Option<String> {
     cmd.current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
@@ -178,8 +159,7 @@ async fn run(mut cmd: Command, claude: bool) -> Option<String> {
     result_text(&stdout)
 }
 
-/// Kills a process group when dropped, so a title run that timed out
-/// leaves nothing behind.
+/// So a title run that timed out leaves nothing behind.
 struct Group(Option<Pid>);
 
 impl Drop for Group {
@@ -188,8 +168,6 @@ impl Drop for Group {
     }
 }
 
-/// The text of `claude -p --output-format json`'s answer, unless it is an
-/// error.
 fn result_text(stdout: &str) -> Option<String> {
     let json: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
     if json.get("type")? != "result" || json.get("is_error") == Some(&true.into()) {
@@ -198,10 +176,8 @@ fn result_text(stdout: &str) -> Option<String> {
     Some(json.get("result")?.as_str()?.to_string())
 }
 
-/// The title in a model's answer: its first line that isn't blank,
-/// trimmed, without quotes or a full stop around it, at most
-/// [`TITLE_MAX`] characters and ending in "…" when cut. `None` if nothing
-/// is left.
+/// The first non-blank line, trimmed, without quotes or a full stop around it, at most [`TITLE_MAX`]
+/// characters and ending in "…" when cut. `None` if nothing is left.
 pub(crate) fn clean(raw: &str) -> Option<String> {
     const QUOTES: &[char] = &['"', '\'', '`', '“', '”', '‘', '’', '«', '»', '*'];
     let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;

@@ -1,6 +1,3 @@
-//! The sidebar's bar: the filter field and its keys, the filter menu,
-//! Add project, New thread and the switch between the two sidebars.
-
 use crew_core::ids::{ChannelId, ProjectId};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -60,15 +57,13 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// A filter result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hit {
     Project(ProjectId),
     Channel(ChannelId),
 }
 
-/// The projects and channels whose names hold `query`, ignoring case,
-/// in the order given.
+/// Ignores case; keeps the order given.
 pub(crate) fn filter_hits(
     query: &str,
     projects: &[(ProjectId, &str)],
@@ -93,25 +88,17 @@ pub(crate) fn filter_hits(
     )
 }
 
-/// The filter icon, from the board.
 pub(super) const FUNNEL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M2 3.5h12L9.5 9v4l-3 1.5V9z"/></svg>"#;
-/// Add project: a folder with a plus.
 pub(super) const FOLDER_PLUS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/><path d="M8 7.5v4M6 9.5h4" stroke-linecap="round"/></svg>"#;
-/// New thread: a pencil on a page.
 pub(super) const COMPOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13.5 9v4.5h-11v-11H7"/><path d="M11.5 1.8l2.7 2.7-6 6H5.5V7.8z"/></svg>"#;
-/// Show threads: a list.
 const LIST_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h.5M2 8h.5M2 12h.5M5.5 4h8.5M5.5 8h8.5M5.5 12h8.5"/></svg>"#;
-/// The menu's check, from the board.
 pub(super) const CHECK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>"#;
 
-/// Where the filter menu sits in the sidebar, as the board has it.
 const MENU_LEFT: f32 = 96.;
 const MENU_TOP: f32 = 46.;
 const MENU_WIDTH: f32 = 208.;
 
 impl Workspace {
-    /// The filter field changed: the list shows what it finds, from the
-    /// top.
     pub(super) fn filter_changed(
         &mut self,
         input: &Entity<InputState>,
@@ -132,7 +119,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// ↓ or ↑ in the filter: the next or previous result.
     fn move_hit(&mut self, by: isize, cx: &mut Context<Self>) {
         let count = self.sidebar.hits.len();
         if count == 0 {
@@ -155,7 +141,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// ↵ in the filter: opens the highlighted result.
     fn open_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(hit) = self.sidebar.hits.get(self.sidebar.selected).copied() else {
             return;
@@ -166,13 +151,11 @@ impl Workspace {
             Hit::Channel(channel) => Place::Channel(channel),
         };
         self.open_place(place, window, cx);
-        // Typing goes on in the filter.
         self.sidebar
             .filter
             .update(cx, |input, cx| input.focus(window, cx));
     }
 
-    /// Esc in the filter: empties it, or leaves it when it is empty.
     pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.query.is_empty() {
             self.focus_workspace(window, cx);
@@ -233,8 +216,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// New thread from the bar: in the open channel, else the first one
-    /// listed.
     pub(super) fn new_thread_from_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav.channel.is_none() {
             let first = match super::threads::sidebar_mode(cx) {
@@ -255,8 +236,6 @@ impl Workspace {
         self.new_thread(window, cx);
     }
 
-    /// The filter field, the filter menu button, Add project, New thread
-    /// and the switch to the threads sidebar.
     pub(super) fn render_sidebar_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filtering = !self.sidebar.query.is_empty();
         let menu_open = self.sidebar.menu_open;
@@ -349,9 +328,6 @@ impl Workspace {
             .child(switch_button("Show threads", LIST_SVG, cx))
     }
 
-    /// The filter menu: which projects show, their order, and whether the
-    /// agents are listed. The threads sidebar has only which projects'
-    /// threads show.
     pub(super) fn render_filter_menu(
         &self,
         threads: bool,
@@ -425,7 +401,6 @@ impl Workspace {
     }
 }
 
-/// "↓ results", "↵ open" and "esc clear", under the results.
 pub(super) fn render_hints() -> impl IntoElement {
     let hint = |key: &'static str, text: &'static str| {
         div()
@@ -450,7 +425,7 @@ pub(super) fn render_hints() -> impl IntoElement {
         .test_support()
 }
 
-/// A 24 px icon button of the bar, with its name as tooltip.
+/// 24 px, with its name as tooltip.
 pub(super) fn icon_button(
     id: &'static str,
     svg: &'static [u8],
@@ -474,8 +449,6 @@ pub(super) fn icon_button(
         .child(Icon::default().data(svg).size(ui_px(14.)))
 }
 
-/// The switch to the other sidebar, last in the bar. Hovered, its tip
-/// shows under it (see [`switch_tip`]).
 pub(super) fn switch_button(
     label: &'static str,
     svg: &'static [u8],
@@ -504,8 +477,6 @@ pub(super) fn switch_button(
         .test_support()
 }
 
-/// The switch's tip, as the board has it: under the button, against
-/// the sidebar's right edge, "Show threads · switch sidebar".
 pub(super) fn switch_tip(label: &'static str) -> impl IntoElement {
     div()
         .id("sidebar-switch-tip")
@@ -535,7 +506,6 @@ pub(super) fn switch_tip(label: &'static str) -> impl IntoElement {
         .test_support()
 }
 
-/// "SHOW" or "SORT" over the menu's choices.
 fn menu_heading(text: &'static str) -> impl IntoElement {
     div()
         .px(ui_px(8.))
@@ -566,7 +536,6 @@ fn menu_item(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> 
         .aria_label(label)
 }
 
-/// A choice with a check when it is the one in use.
 fn radio(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
     menu_item(id, label)
         .aria_selected(on)

@@ -1,5 +1,3 @@
-//! The `crewd` binary.
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;

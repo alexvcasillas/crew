@@ -116,7 +116,6 @@ async fn stop_escalates_to_kill() {
     }
     assert_eq!(killpg(pid, None), Err(Errno::ESRCH), "group still exists");
 
-    // Stopping after exit is a no-op.
     handle.stop();
 }
 
@@ -201,7 +200,6 @@ async fn nonzero_exit_without_stderr_reports_code() {
     );
 }
 
-/// Kills the leaked process whose pid the fake wrote to `pid_file`.
 struct Leaked(PathBuf);
 
 impl Drop for Leaked {

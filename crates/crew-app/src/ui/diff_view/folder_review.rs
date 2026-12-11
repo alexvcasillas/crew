@@ -1,20 +1,12 @@
-//! The parts of Review changes only a folder project has: files by
-//! repo, a commit per repo and files outside git.
-
 use super::*;
 
-/// The parts of a review only a folder project has.
 pub(super) struct FolderReview {
     pub(super) mode: FolderMode,
-    /// In the order crewd lists the repos, each with its files.
     pub(super) groups: Vec<RepoGroup>,
-    /// Files the thread changed outside any repo.
     pub(super) outside_git: Vec<OutsideFile>,
-    /// A commit message per repo, made as repos show up.
     pub(super) messages: Vec<RepoMessage>,
 }
 
-/// One repo's files in [`Review::files`].
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RepoGroup {
     /// Relative to the project folder; empty for the folder itself.
@@ -26,7 +18,6 @@ pub(super) struct RepoGroup {
 }
 
 impl RepoGroup {
-    /// The files a commit or discard takes: the thread's own.
     pub(super) fn own(&self, files: &[FileDiff]) -> usize {
         files[self.files.clone()]
             .iter()
@@ -41,7 +32,6 @@ pub(super) struct RepoMessage {
     pub(super) _events: Subscription,
 }
 
-/// The files of `changes` repo by repo, with each repo's place in them.
 /// Paths keep the repo in front, as the patch names them.
 pub(super) fn group_files(changes: &ThreadChanges) -> (Vec<FileDiff>, Vec<RepoGroup>) {
     let mut files = Vec::new();
@@ -64,7 +54,6 @@ pub(super) fn group_files(changes: &ThreadChanges) -> (Vec<FileDiff>, Vec<RepoGr
     (files, groups)
 }
 
-/// `path` of `repo` as the project folder has it.
 pub(super) fn repo_path(repo: &str, path: &str) -> String {
     if repo.is_empty() {
         path.to_string()
@@ -73,7 +62,6 @@ pub(super) fn repo_path(repo: &str, path: &str) -> String {
     }
 }
 
-/// `path` without its repo in front.
 pub(super) fn in_repo<'a>(repo: &str, path: &'a str) -> &'a str {
     if repo.is_empty() {
         return path;
@@ -84,8 +72,6 @@ pub(super) fn in_repo<'a>(repo: &str, path: &'a str) -> &'a str {
 }
 
 impl Workspace {
-    /// Makes a commit message for each repo that shows up in a folder
-    /// review: the one you left there, else the draft.
     pub(super) fn ensure_repo_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = &self.review else {
             return;
@@ -132,7 +118,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The commit message of a folder review's group `ix`.
     #[cfg(test)]
     pub(in crate::ui) fn review_repo_message(&self, ix: usize, cx: &App) -> Option<String> {
         let folder = self.review.as_ref()?.folder.as_ref()?;
@@ -144,8 +129,6 @@ impl Workspace {
             .map(|m| m.input.read(cx).value().to_string())
     }
 
-    /// The repos a folder review's discard takes: those with files the
-    /// thread changed.
     pub(super) fn discard_repos(&self) -> Vec<String> {
         let Some(review) = &self.review else {
             return Vec::new();
@@ -161,8 +144,6 @@ impl Workspace {
             .collect()
     }
 
-    /// How a repo is named: its folder, or the project's for the folder
-    /// itself.
     pub(super) fn repo_name(&self, thread: ThreadId, repo: &str) -> String {
         if !repo.is_empty() {
             return repo.to_string();
@@ -175,7 +156,6 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    /// Whether the commit of group `ix` can be pressed.
     pub(super) fn repo_can_commit(&self, ix: usize, cx: &App) -> bool {
         let Some(review) = &self.review else {
             return false;
@@ -192,7 +172,6 @@ impl Workspace {
             && message.is_some_and(|m| !m.input.read(cx).value().trim().is_empty())
     }
 
-    /// Commits the thread's files of group `ix`'s repo.
     pub(super) fn commit_repo(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.repo_can_commit(ix, cx) {
             return;
@@ -251,8 +230,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A folder review's file list: the count, each repo's files, then
-    /// the files git doesn't have.
     pub(super) fn render_folder_files(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(review) = &self.review else {
             return Vec::new();
@@ -452,8 +429,6 @@ impl Workspace {
         rows
     }
 
-    /// What next for a folder project: a commit per repo, what git can't
-    /// undo, then asking for changes or discarding them.
     pub(super) fn render_folder_next(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(review) = &self.review else {
             return div().into_any_element();
@@ -704,7 +679,6 @@ impl Workspace {
     }
 }
 
-/// A group's title in a folder review's file list.
 fn group_header(id: impl Into<ElementId>, icon: &'static [u8], token: &str) -> Stateful<Div> {
     div()
         .id(id)
@@ -720,7 +694,6 @@ fn group_header(id: impl Into<ElementId>, icon: &'static [u8], token: &str) -> S
         .child(small_icon(icon, "text-secondary"))
 }
 
-/// The rows under a group's title.
 fn group_rows(rows: Vec<AnyElement>) -> AnyElement {
     div()
         .flex()

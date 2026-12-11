@@ -1,6 +1,3 @@
-//! The `/` menu of the composer: the skills Claude Code and Codex can run
-//! in the project, matching what follows the `/`.
-
 use std::ops::Range;
 
 use crew_core::agent::Runtime;
@@ -16,18 +13,13 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 pub const SLASH_MENU_WIDTH: f32 = 460.;
 pub const NO_SKILLS: &str = "No skills match.";
 pub const NO_SKILLS_HELP: &str = "Crew lists skills from your CLIs' folders.";
-/// How many skills the Recent section lists.
 pub const RECENT_SHOWN: usize = 3;
-/// Space between the menu and the composer.
 const MENU_GAP: f32 = 6.;
 const ROW_HEIGHT: f32 = 36.;
-/// A section's caption, with its padding.
 const CAPTION_HEIGHT: f32 = 28.;
 /// Past this the list scrolls.
 const LIST_MAX_HEIGHT: f32 = 420.;
 
-/// A skill as the menu lists it: one row per name and source, with each
-/// runtime that has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkillEntry {
     pub name: String,
@@ -35,7 +27,6 @@ pub struct SkillEntry {
     pub source: SkillSource,
     /// The runtimes that have it, Claude Code first, each with its file.
     pub runtimes: Vec<(Runtime, String)>,
-    /// `name` in lowercase, to filter without allocating.
     lower: String,
 }
 
@@ -50,7 +41,6 @@ impl SkillEntry {
         source_tag(&self.source)
     }
 
-    /// The skill's file for `runtime`, if it has one there.
     pub fn path(&self, runtime: &Runtime) -> Option<&str> {
         self.runtimes
             .iter()
@@ -62,13 +52,11 @@ impl SkillEntry {
         self.path(runtime).is_some()
     }
 
-    /// In both Claude Code and Codex.
     pub fn both(&self) -> bool {
         self.runtimes.len() > 1
     }
 }
 
-/// `project`, `global` or the plugin's name.
 pub fn source_tag(source: &SkillSource) -> String {
     match source {
         SkillSource::Project => "project".into(),
@@ -77,7 +65,6 @@ pub fn source_tag(source: &SkillSource) -> String {
     }
 }
 
-/// `Claude` or `Codex`.
 pub fn runtime_name(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::ClaudeCode => "Claude",
@@ -119,7 +106,6 @@ pub fn entries(list: &[SkillInfo]) -> Vec<SkillEntry> {
     out
 }
 
-/// A section of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Recent,
@@ -222,13 +208,10 @@ pub fn menu_rows(
     sections
 }
 
-/// The rows of `sections` in order, as the selection walks them.
 pub fn flat(sections: &[(Section, Vec<MenuRow>)]) -> Vec<&MenuRow> {
     sections.iter().flat_map(|(_, rows)| rows).collect()
 }
 
-/// Where the selection starts: on the first skill you used lately, else
-/// the first row.
 pub fn first_selected(entries: &[SkillEntry], rows: &[&MenuRow], recent: &[String]) -> usize {
     recent
         .iter()
@@ -252,10 +235,7 @@ pub fn slash_at(text: &str, cursor: usize) -> Option<(usize, &str)> {
     (word && starts).then_some((at, query))
 }
 
-/// About how tall the menu is with these sections, or with nothing to
-/// list.
 pub fn slash_menu_height(sections: &[(Section, Vec<MenuRow>)]) -> f32 {
-    // Padding and border, then the key hints.
     let frame = 14. + 25.;
     if sections.is_empty() {
         return frame + 60.;
@@ -267,15 +247,12 @@ pub fn slash_menu_height(sections: &[(Section, Vec<MenuRow>)]) -> f32 {
     frame + list.min(LIST_MAX_HEIGHT)
 }
 
-/// Whether the menu opens below a composer whose top is at `top`.
 pub fn opens_below(top: f32, height: f32) -> bool {
     top - f32::from(ui_px(MENU_GAP)) - height
         < f32::from(scale::chrome(super::title_bar::TITLE_BAR_HEIGHT))
 }
 
 impl Composer {
-    /// The open `/` menu, above the composer, or below it when there isn't
-    /// room above.
     pub(super) fn render_slash_menu(
         &self,
         query: &str,
@@ -448,7 +425,6 @@ fn render_option(ix: usize, skill: &SkillEntry, row: &MenuRow, selected: bool) -
         )
 }
 
-/// "No skills match." and the link to manage them.
 fn render_no_match(cx: &mut Context<Composer>) -> impl IntoElement {
     div()
         .id("slash-empty")
@@ -484,7 +460,6 @@ fn render_no_match(cx: &mut Context<Composer>) -> impl IntoElement {
         .test_support()
 }
 
-/// The key hints under the list, and a note after them.
 fn footer(keys: &[(&'static str, &'static str)], note: Option<&'static str>) -> impl IntoElement {
     div()
         .flex()

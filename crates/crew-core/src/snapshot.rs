@@ -1,14 +1,6 @@
-//! What an agent working in place found and left, so its changes can be
-//! undone without touching yours.
-//!
-//! When a writing run starts in a project folder, Crew notes each repo's
-//! `HEAD` and keeps a copy of each file that differs from it, yours
-//! included, in a store of its own (never only in git, whose cleanup could
-//! drop it). Copies are named by their git blob id, worked out from the
-//! copy itself, and shared between runs. When the run ends, Crew notes the
-//! id of each file the run edited or wrote. Undoing a file then puts back
-//! what it was before the run, but only while it still is what the run
-//! left.
+//! Copies of a project folder's files taken when a writing run starts, in a store of its own
+//! (git's cleanup could drop them), named by blob id. Undoing a file puts back what it was
+//! before the run, but only while it still is what the run left.
 
 use std::path::{Path, PathBuf};
 
@@ -16,13 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::worktree;
 
-/// One repo as a run found it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoStart {
     /// Relative to the project folder, empty for the folder itself.
     pub repo: String,
     pub head: String,
-    /// Files that differed from `HEAD`, relative to the repo.
     pub dirty: Vec<DirtyFile>,
 }
 
@@ -31,34 +21,26 @@ pub struct DirtyFile {
     pub path: String,
     /// The content's blob id, `None` if the file was deleted.
     pub blob: Option<String>,
-    /// Whether a copy is in the store, else why not.
     #[serde(default)]
     pub copy: Copy,
-    /// Permission bits, to put back with the content.
     #[serde(default)]
     pub mode: Option<u32>,
 }
 
-/// Whether a dirty file's content was kept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Copy {
     Kept,
-    /// Over a size limit: only its id is known.
     TooBig,
-    /// Copying it failed: only its id, if any, is known.
     #[default]
     Failed,
 }
 
-/// How much a snapshot copies, in bytes.
+/// In bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Caps {
-    /// Largest tracked file copied.
     pub file: u64,
-    /// Largest untracked file copied.
     pub untracked: u64,
-    /// Most copied for one run, all files together.
     pub total: u64,
 }
 
@@ -72,18 +54,16 @@ impl Default for Caps {
     }
 }
 
-/// Whether `id` is a git blob id: 40 or 64 lowercase hex digits. Only
-/// such ids are used as file names.
+/// 40 or 64 lowercase hex digits; only such ids are used as file names.
 pub fn valid_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Where the copy of `id` is kept in the store, if `id` is valid.
 pub fn copy_path(store: &Path, id: &str) -> Option<PathBuf> {
     valid_id(id).then(|| store.join(id))
 }
 
-/// A run's record. Paths in `end` are relative to the project folder.
+/// Paths in `end` are relative to the project folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSnapshot {
     pub repos: Vec<RepoStart>,
@@ -93,7 +73,6 @@ pub struct RunSnapshot {
     pub end: Option<Vec<(String, Option<String>)>>,
 }
 
-/// Content a file had before a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     pub blob: String,
@@ -101,20 +80,16 @@ pub struct Kept {
     pub mode: Option<u32>,
 }
 
-/// A file as it was before a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Before {
-    /// This content.
     Content(Kept),
-    /// As `HEAD` has it: the file was clean.
     Head,
     /// It wasn't there: the run made it, or you had deleted it.
     Absent,
 }
 
 impl RunSnapshot {
-    /// The state of `path` (in `repo`) before the run, or `None` if the
-    /// run didn't see the repo.
+    /// `None` if the run didn't see the repo.
     pub fn before(&self, repo: &str, path: &str) -> Option<Before> {
         let start = self.repos.iter().find(|r| r.repo == repo)?;
         Some(match start.dirty.iter().find(|d| d.path == path) {
@@ -133,8 +108,7 @@ impl RunSnapshot {
         })
     }
 
-    /// The blob the run left at the folder-relative `path`, if it touched
-    /// it and ended: `Some(None)` is a file it left missing.
+    /// `Some(None)` is a file it left missing.
     pub fn end_of(&self, path: &str) -> Option<Option<String>> {
         self.end
             .as_ref()?
@@ -143,7 +117,6 @@ impl RunSnapshot {
             .map(|(_, blob)| blob.clone())
     }
 
-    /// The ids of the copies this record points to.
     pub fn copies(&self) -> impl Iterator<Item = &str> {
         self.repos
             .iter()
@@ -152,7 +125,6 @@ impl RunSnapshot {
             .filter_map(|d| d.blob.as_deref())
     }
 
-    /// Dirty files whose content couldn't be kept.
     pub fn skipped(&self) -> usize {
         self.repos
             .iter()
@@ -162,22 +134,16 @@ impl RunSnapshot {
     }
 }
 
-/// What undoing one file comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Undo {
-    /// Put this back.
     To(Before),
-    /// It changed after the run, so it is left as it is.
     ChangedAfter,
-    /// Nothing records it from before the run.
     NoRecord,
 }
 
-/// Works out how to undo a file. `runs` are the runs that touched it,
-/// newest first, each with its state before and the blob it left;
-/// `current` is the blob on disk now (`None` if missing) and `head` the
-/// blob in `HEAD` now. Runs are undone one by one while the file still is
-/// what each left.
+/// `runs` are newest first, each with its state before and the blob it left; `current` is the
+/// blob on disk now (`None` if missing), `head` the blob in `HEAD` now. Runs are undone one by
+/// one while the file still is what each left.
 pub fn plan_undo(
     current: Option<&str>,
     head: Option<&str>,
@@ -211,11 +177,8 @@ pub fn plan_undo(
     }
 }
 
-/// Notes each repo of `repos` (relative to `root`) as it is now: its
-/// `HEAD` and each file that differs from it: tracked ones, and untracked
-/// ones git doesn't ignore. Contents go to `store` (made 0700, each copy
-/// 0600) within `caps`; a file past a cap keeps only its id. A repo git
-/// can't read is left out.
+/// Contents go to `store` (made 0700, each copy 0600) within `caps`; a file past a cap keeps
+/// only its id. A repo git can't read is left out.
 pub fn take(root: &Path, repos: &[String], store: &Path, caps: Caps) -> RunSnapshot {
     use std::os::unix::fs::PermissionsExt;
     let mut out = RunSnapshot::default();
@@ -238,7 +201,6 @@ pub fn take(root: &Path, repos: &[String], store: &Path, caps: Caps) -> RunSnaps
         for path in changed {
             let file = dir.join(&path);
             let Ok(meta) = std::fs::symlink_metadata(&file) else {
-                // Deleted: nothing to copy.
                 dirty.push(DirtyFile {
                     path,
                     blob: None,
@@ -293,8 +255,7 @@ pub fn take(root: &Path, repos: &[String], store: &Path, caps: Caps) -> RunSnaps
     out
 }
 
-/// Copies `file` into `store` and names the copy by its own blob id, so
-/// the copy always matches its name. Returns the id.
+/// Named by its own blob id, so the copy always matches its name.
 fn keep_copy(dir: &Path, file: &Path, store: &Path) -> std::io::Result<String> {
     use std::os::unix::fs::PermissionsExt;
     let nanos = std::time::SystemTime::now()
@@ -321,7 +282,6 @@ fn keep_copy(dir: &Path, file: &Path, store: &Path) -> std::io::Result<String> {
     copied
 }
 
-/// The blob id of the file at `path`, hashed with `dir`'s repo settings.
 pub fn id_of(dir: &Path, path: &Path) -> std::io::Result<String> {
     let text = path.to_string_lossy().into_owned();
     worktree::hash_files(dir, &[text], false)
@@ -349,18 +309,15 @@ mod tests {
 
     #[test]
     fn undo_goes_back_while_the_file_is_what_each_run_left() {
-        // One run over your own edit: back to your edit.
         let one = [(Some(content("yours")), Some(s("run")))];
         assert_eq!(
             plan_undo(Some("run"), Some("head"), &one),
             Undo::To(content("yours"))
         );
-        // Changed after the run: left alone.
         assert_eq!(
             plan_undo(Some("later"), Some("head"), &one),
             Undo::ChangedAfter
         );
-        // Two runs in a row on a clean file: back to HEAD.
         let two = [
             (Some(content("first")), Some(s("second"))),
             (Some(Before::Head), Some(s("first"))),
@@ -369,7 +326,6 @@ mod tests {
             plan_undo(Some("second"), Some("head"), &two),
             Undo::To(Before::Head)
         );
-        // You edited between the runs: only the newer run is undone.
         let between = [
             (Some(content("yours")), Some(s("second"))),
             (Some(Before::Head), Some(s("first"))),
@@ -378,7 +334,6 @@ mod tests {
             plan_undo(Some("second"), Some("head"), &between),
             Undo::To(content("yours"))
         );
-        // A file the run made, and one with no record.
         let made = [(Some(Before::Absent), Some(s("new")))];
         assert_eq!(
             plan_undo(Some("new"), None, &made),

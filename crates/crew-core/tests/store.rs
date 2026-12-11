@@ -138,7 +138,6 @@ fn runs_start_queued_then_get_a_session() {
     store.start_run(r2, &Runtime::Codex, "").unwrap();
     assert_eq!(store.run(r2).unwrap().runtime, Runtime::Codex);
 
-    // A session the CLI names itself is saved once it is known.
     store.set_run_session(r, "thr-1").unwrap();
     let named = store.run(r).unwrap();
     assert_eq!(named.session_id, "thr-1");
@@ -196,7 +195,6 @@ fn an_interrupted_run_ends_at_its_last_activity() {
     let queued = store.create_run(t, a).unwrap();
     let queued_at = store.run(queued).unwrap().started_at;
 
-    // The long gap before crewd comes back.
     std::thread::sleep(std::time::Duration::from_millis(60));
     assert_eq!(store.mark_unfinished_runs_interrupted().unwrap(), 3);
 
@@ -319,7 +317,6 @@ const SCHEMA_V1: &str = include_str!("../src/store/schema_v1.sql");
 /// A table name and its columns as (name, type, not null).
 type TableShape = (String, Vec<(String, String, bool)>);
 
-/// Columns of every table, in order, as `PRAGMA table_info` reports them.
 fn table_shapes(conn: &rusqlite::Connection) -> Vec<TableShape> {
     let mut stmt = conn
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -416,7 +413,6 @@ fn migrates_v1_db_to_latest_keeping_rows() {
     assert!(store.pending_approvals(None).unwrap().is_empty());
     drop(store);
 
-    // The migrated file has the same shape as a fresh one and is at version 3.
     let migrated = rusqlite::Connection::open(&path).unwrap();
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
@@ -427,7 +423,6 @@ fn migrates_v1_db_to_latest_keeping_rows() {
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
     assert_eq!(table_shapes(&migrated), table_shapes(&fresh));
 
-    // Reopening a migrated file does not migrate again.
     let store = Store::open(&path).unwrap();
     assert_eq!(store.projects().unwrap().len(), 1);
 }
@@ -582,7 +577,6 @@ fn approvals_are_created_decided_and_cancelled() {
             paused: false,
         }
     );
-    // A decided approval cannot be decided again.
     assert!(matches!(
         store.decide_approval(handoff, ApprovalStatus::Declined, None),
         Err(StoreError::NotFound(_))
@@ -607,7 +601,6 @@ fn approvals_are_created_decided_and_cancelled() {
         "cancelled"
     );
 
-    // Every approval of the thread, decided ones too, with the tool call id.
     let all = store.approvals(t).unwrap();
     assert_eq!(all.iter().map(|a| a.id).collect::<Vec<_>>(), [handoff, ask]);
     assert_eq!(all[1].status, ApprovalStatus::Cancelled);
@@ -620,7 +613,6 @@ fn approvals_are_created_decided_and_cancelled() {
         }
     );
 
-    // A system note can point at the approval it is about.
     store
         .add_approval_message(t, "Ada wants to run Bash: touch x", r2, ask)
         .unwrap();
@@ -713,9 +705,7 @@ fn agents_are_updated_and_soft_deleted() {
             .iter()
             .any(|(id, _)| *id == ada)
     );
-    // Its messages stay.
     assert!(store.messages(t).unwrap().iter().any(|m| m.id == msg));
-    // A deleted agent can't be changed or deleted again, and its name is free.
     assert!(matches!(
         store.update_agent(ada, &spec("Ada")),
         Err(StoreError::NotFound(_))
@@ -773,7 +763,6 @@ fn migrates_v2_db_to_v3_keeping_agents() {
     let store = Store::open(&path).unwrap();
     let agents = store.agents().unwrap();
     assert_eq!(agents.len(), 1);
-    // The old default limit is dropped on the way to the latest version.
     assert_eq!(
         agents[0].1,
         AgentSpec {
@@ -785,7 +774,6 @@ fn migrates_v2_db_to_v3_keeping_agents() {
     assert_eq!(runs[0].agent, agents[0].0);
     let msgs = store.messages(runs[0].thread).unwrap();
     assert_eq!(msgs[0].author, Author::Agent(agents[0].0));
-    // Names are still unique among agents that aren't deleted.
     assert!(matches!(
         store.create_agent(&spec("ADA")),
         Err(StoreError::DuplicateAgentName(_))
@@ -887,7 +875,6 @@ fn migrates_v4_db_to_v5_with_runs_by_session() {
         .unwrap();
     assert_eq!(version, 20);
     assert!(index_names(&migrated).contains(&"runs_by_session".to_string()));
-    // Session lookups use it.
     let mut stmt = migrated
         .prepare("EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = 'x')")
         .unwrap();
@@ -1045,8 +1032,7 @@ fn max_runs_seed_only_fills_a_missing_row() {
     assert_eq!(store.limits().unwrap().max_runs, 2);
 }
 
-/// Starts a run on `runtime` and ends it with `status`, waiting a little
-/// first so end times differ.
+/// Waits a little first so end times differ.
 fn finish_run(
     store: &Store,
     t: crew_core::ids::ThreadId,
@@ -1075,7 +1061,6 @@ fn run_history_pages_newest_first_by_end_time() {
     .into_iter()
     .map(|s| finish_run(&store, t, a, &Runtime::ClaudeCode, s))
     .collect();
-    // Live and queued runs are not history.
     let live = store.create_run(t, a).unwrap();
     store.start_run(live, &Runtime::ClaudeCode, "s").unwrap();
     store.create_run(t, a).unwrap();
@@ -1118,7 +1103,6 @@ fn usage_sums_runs_per_runtime_and_counts_live_ones() {
     finish_run(&store, t, a, &Runtime::ClaudeCode, RunStatus::Failed);
     let live = store.create_run(t, c).unwrap();
     store.start_run(live, &Runtime::Codex, "s").unwrap();
-    // Queued runs never count.
     store.create_run(t, c).unwrap();
 
     let started = store.run(live).unwrap().started_at;
@@ -1150,11 +1134,9 @@ fn usage_sums_what_runs_spent_per_runtime() {
 
     let first = finish_run(&store, t, a, &Runtime::ClaudeCode, RunStatus::Done);
     store.set_run_spend(first, &spend(5, Some(1500))).unwrap();
-    // A later report for the same run replaces the first.
     store.set_run_spend(first, &spend(7, Some(2000))).unwrap();
     let second = finish_run(&store, t, a, &Runtime::ClaudeCode, RunStatus::Done);
     store.set_run_spend(second, &spend(3, Some(500))).unwrap();
-    // Codex gives no cost; a run that reported nothing adds nothing.
     let third = finish_run(&store, t, c, &Runtime::Codex, RunStatus::Done);
     store.set_run_spend(third, &spend(40, None)).unwrap();
     finish_run(&store, t, c, &Runtime::Codex, RunStatus::Done);
@@ -1194,7 +1176,6 @@ fn usage_spend_only_counts_the_runs_usage_counts() {
         cache_write_tokens: 0,
         cost_micros: cost,
     };
-    // One run with a cost, one without, one that reported nothing.
     let costed = finish_run(&store, t, a, &Runtime::ClaudeCode, RunStatus::Done);
     store.set_run_spend(costed, &spend(Some(900))).unwrap();
     let free = finish_run(&store, t, a, &Runtime::ClaudeCode, RunStatus::Done);
@@ -1205,7 +1186,6 @@ fn usage_spend_only_counts_the_runs_usage_counts() {
     assert_eq!(usage[0].spend.input_tokens, 10);
     assert_eq!(usage[0].spend.cost_micros, Some(900));
 
-    // Runs that ended before the span add nothing, as for the run count.
     let usage = store.usage_since(i64::MAX / 2, i64::MAX / 2).unwrap();
     assert!(usage.is_empty());
 }
@@ -1395,7 +1375,6 @@ fn thread_activity_counts_messages_and_finds_excerpts() {
     assert_eq!(b.first_you.as_deref(), Some("first ask"));
     assert_eq!(b.pending_ask, None);
 
-    // A pending ask's note is the excerpt; once decided it is not.
     let r = store.create_run(busy, a).unwrap();
     let kind = ApprovalKind::Permission {
         tool: "Bash".into(),
@@ -1516,7 +1495,6 @@ fn a_removed_project_leaves_the_lists_but_keeps_its_history() {
     assert_eq!(ids(store.projects().unwrap()), [other]);
     assert_eq!(ids(store.all_projects().unwrap()), [p, other]);
     assert_eq!(ids(store.removed_projects().unwrap()), [p]);
-    // Its threads leave the searches and the snapshot's runs, but stay.
     let open: Vec<_> = store
         .open_threads(None)
         .unwrap()
@@ -1544,7 +1522,6 @@ fn a_removed_project_leaves_the_lists_but_keeps_its_history() {
         Err(StoreError::NotFound("project"))
     ));
 
-    // Restored, it comes back with what it held.
     store.restore_project(p, "demo").unwrap();
     assert_eq!(store.project(p).unwrap().name, "demo");
     assert_eq!(store.open_threads(Some(p)).unwrap()[0].id, t);
@@ -1587,7 +1564,6 @@ fn message_search_reads_only_the_newest_messages_and_folds_any_case() {
         .unwrap();
     store.add_message(new, Author::You, "filler", None).unwrap();
     assert_eq!(store.threads_mentioning("needle", None, 3).unwrap(), [old]);
-    // Past the cap, the older message isn't read.
     assert!(
         store
             .threads_mentioning("needle", None, 2)
@@ -1769,7 +1745,6 @@ fn projects_keep_their_kind_mode_and_repo_worktrees() {
     let second = store.create_run(t, a).unwrap();
     store.set_run_waiting(second, Some(first)).unwrap();
     assert_eq!(store.run(second).unwrap().waiting_for, Some(first));
-    // Once it starts, it no longer waits.
     store.begin_run(second).unwrap();
     assert_eq!(store.run(second).unwrap().waiting_for, None);
     store.set_run_waiting(second, Some(first)).unwrap();
@@ -1819,7 +1794,6 @@ fn pins_and_unpins_a_project() {
     store.pin_project(p, true).unwrap();
     let pinned = store.project(p).unwrap().pinned_at.unwrap();
     assert!(pinned > 0);
-    // Pinning again keeps the first time.
     store.pin_project(p, true).unwrap();
     assert_eq!(store.project(p).unwrap().pinned_at, Some(pinned));
     store.pin_project(p, false).unwrap();
@@ -1827,7 +1801,6 @@ fn pins_and_unpins_a_project() {
     store.pin_project(p, true).unwrap();
     store.remove_project(p).unwrap();
     assert!(store.pin_project(p, true).is_err());
-    // Adding the folder again brings it back unpinned.
     store.restore_project(p, "demo").unwrap();
     assert_eq!(store.project(p).unwrap().pinned_at, None);
 }
@@ -1954,7 +1927,6 @@ fn migrates_v13_db_to_v14_with_titles_from_the_first_line() {
     assert_eq!(thread.title, "old one");
     assert_eq!(thread.title_source, TitleSource::FirstLine);
     let t = thread.id;
-    // A project skill hidden for every project is now hidden in each.
     for project in store.projects().unwrap() {
         let key = format!("claude_code:project:{}:bench", project.id);
         assert!(!store.skill_shown(&key).unwrap(), "{key}");
@@ -1996,7 +1968,6 @@ fn a_generated_title_replaces_only_a_first_line() {
         .unwrap();
     let c = store.create_channel(p, "general").unwrap();
 
-    // Generated: the first line is kept for the branch.
     let t = store
         .create_thread(c, "can you look at the runner")
         .unwrap();
@@ -2013,7 +1984,6 @@ fn a_generated_title_replaces_only_a_first_line() {
     assert_eq!(store.branch_title(t).unwrap(), "can you look at the runner");
     assert!(!store.start_title(t).unwrap(), "a generated title stays");
 
-    // Renamed while generating: the rename wins.
     let t = store.create_thread(c, "first line").unwrap();
     assert!(store.start_title(t).unwrap());
     store.rename_thread(t, "Mine").unwrap();
@@ -2026,7 +1996,6 @@ fn a_generated_title_replaces_only_a_first_line() {
     );
     assert!(!store.start_title(t).unwrap());
 
-    // Failed: the first line stays.
     let t = store.create_thread(c, "keep me").unwrap();
     assert!(store.start_title(t).unwrap());
     assert!(store.keep_first_line(t).unwrap());
@@ -2036,7 +2005,6 @@ fn a_generated_title_replaces_only_a_first_line() {
         ("keep me", TitleSource::FirstLine)
     );
 
-    // Left generating by a crewd that stopped.
     let t = store.create_thread(c, "stale").unwrap();
     assert!(store.start_title(t).unwrap());
     store.end_stale_titles().unwrap();
@@ -2326,7 +2294,6 @@ fn recent_found_counts_done_runs_of_an_every_run_job() {
         ["All clear."]
     );
 
-    // A job that tells only of changes doesn't count a plain Done run.
     let changes = store.create_job(&new_job(a, c, "Changes")).unwrap();
     let thread = store.job(changes).unwrap().thread;
     let run = store.create_job_run(thread, a, changes, 0).unwrap();
@@ -2432,7 +2399,6 @@ fn v15_database_migrates() {
         .unwrap();
     }
     let store = Store::open(&path).unwrap();
-    // A run from before spent nothing that is known.
     let usage = store.usage_since(0, 10).unwrap();
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].runs, 1);

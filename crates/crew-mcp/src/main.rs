@@ -1,10 +1,3 @@
-//! `crew-mcp`: the MCP server crewd passes to each agent run.
-//!
-//! Speaks newline-delimited JSON-RPC on stdio and serves two tools,
-//! `handoff` and `approve`, or those named with `--tools`. A job run is
-//! also given `report` that way. Each call opens its own connection to
-//! crewd.
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -28,12 +21,10 @@ mod control;
 
 /// How long reaching crewd and getting past `Hello` may take.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Protocol version used when the client does not name one.
 const DEFAULT_PROTOCOL: &str = "2025-06-18";
 pub(crate) const UNREACHABLE: &str = "Crew isn't reachable right now.";
 /// Tools of this server, which `approve` lets through without asking.
 const OWN_TOOLS: &str = "mcp__crew_run__";
-/// The tools `--tools review` serves: a review run's draft tools.
 const REVIEW_TOOLS: [&str; 9] = [
     "pr_files",
     "pr_threads",
@@ -46,7 +37,6 @@ const REVIEW_TOOLS: [&str; 9] = [
     "send_review",
 ];
 
-/// The tools served when `--tools` names none.
 const DEFAULT_TOOLS: [&str; 2] = ["handoff", "approve"];
 
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -72,12 +62,10 @@ struct Args {
 #[derive(Clone)]
 struct Ctx {
     home: PathBuf,
-    /// Unused while `control` is set.
     run: RunId,
     /// Serve the control tools; then this makes its confirming words
     /// its own.
     control: Option<u64>,
-    /// The tools served. Empty means [`DEFAULT_TOOLS`].
     tools: Vec<String>,
 }
 
@@ -135,13 +123,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Tool calls still running, by their JSON-RPC id as text.
 type Calls = Arc<Mutex<HashMap<String, AbortHandle>>>;
 
-/// Reads requests from stdin until it closes. Tool calls run in their own
-/// tasks, since `approve` can wait a long time for a person. A call Claude
-/// cancels is dropped with its connection to crewd, which tells crewd that
-/// nobody waits for the answer any more.
+/// Tool calls run in their own tasks, since `approve` can wait a long time for a person;
+/// a call Claude cancels is dropped with its connection to crewd.
 async fn serve(ctx: Ctx) -> std::io::Result<()> {
     let calls: Calls = Arc::default();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
@@ -170,7 +155,6 @@ async fn serve(ctx: Ctx) -> std::io::Result<()> {
         };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
-        // Without an id it is a notification, which gets no reply.
         let Some(id) = msg.get("id").cloned() else {
             if method == "notifications/cancelled"
                 && let Some(request) = params.get("requestId")
@@ -460,7 +444,6 @@ fn deny(message: &str) -> Value {
     json!({"behavior": "deny", "message": message})
 }
 
-/// Decides one permission ask. Crew's own tools are allowed without asking.
 async fn approve(ctx: &Ctx, args: &Value) -> Value {
     let Some(tool) = args.get("tool_name").and_then(Value::as_str) else {
         return deny("approve needs a tool_name.");
@@ -494,8 +477,7 @@ async fn approve(ctx: &Ctx, args: &Value) -> Value {
     }
 }
 
-/// Sends one request to crewd on a fresh connection and waits for the
-/// answer. Only reaching crewd has a time limit.
+/// Only reaching crewd has a time limit.
 async fn ask(home: &Path, req: Request) -> Result<Value, String> {
     let connect = async {
         let mut stream = UnixStream::connect(home.join("crewd.sock")).await.ok()?;

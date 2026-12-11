@@ -1,13 +1,5 @@
-//! Search stays quick with thousands of threads and large worktrees.
-//!
-//! The fixture is built in a temp database: 5,000 threads with two
-//! messages each, a project root with 3,000 tracked files and 2,000
-//! ignored ones under `node_modules`, and two thread worktrees. Only the
-//! query path is timed: the first search fills the file index, the
-//! timed ones reuse it, as typing in the palette does.
-//!
-//! The bound is 200 ms. On CI (`CI` set) it is 1 s, since shared runners
-//! are slow and run tests in debug builds side by side; a regression
+//! Fixture: 5,000 threads, a project root with 3,000 tracked and 2,000 ignored files, two worktrees. Only the
+//! query path is timed. The bound is 200 ms, 1 s on CI (`CI` set) where shared runners are slow; a regression
 //! that walks ignored folders or rereads git per query still fails there.
 
 use std::path::Path;
@@ -59,7 +51,6 @@ fn big_repo(root: &Path) {
     }
 }
 
-/// The fixture's store and the project in it.
 fn fixture(tmp: &Path) -> (Store, ProjectId) {
     let root = tmp.join("root");
     big_repo(&root);
@@ -137,7 +128,6 @@ async fn search_over_five_thousand_threads_is_quick() {
         }
     };
 
-    // Fills the file index of the root and both worktrees.
     let first = search("file_1.rs").await;
     assert!(
         first

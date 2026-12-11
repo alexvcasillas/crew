@@ -1,10 +1,5 @@
-//! "Start Crew service" and "Restart service". From the app bundle, crewd
-//! runs under launchd; a dev build runs the crewd beside it. Either way the
-//! app checks until crewd answers, then has the client connect.
-//!
-//! Anything that would stop a running crewd (a restart, reloading a
-//! changed LaunchAgent, stopping a crewd launchd doesn't manage) first
-//! counts its agents, and asks before stopping any.
+//! Anything that would stop a running crewd (a restart, reloading a changed LaunchAgent, stopping an
+//! unmanaged crewd) first counts its agents and asks before stopping any.
 
 use std::time::{Duration, Instant};
 
@@ -19,13 +14,10 @@ use crate::launchd::{self, Plan};
 use crate::theme::color;
 use crate::theme::scale::ui_px;
 
-/// How long "Start Crew service" waits for crewd to answer.
 const START_WAIT: Duration = Duration::from_secs(5);
-/// How long "Restart service" waits for the old crewd to stop. Its runs
-/// get up to 8 s to stop.
+/// Its runs get up to 8 s to stop.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
-/// What was asked of the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ServiceAction {
     /// "Start Crew service", or the app opening from its bundle.
@@ -43,14 +35,10 @@ impl ServiceAction {
     }
 }
 
-/// What to do, given whether it would stop a running crewd and how many
-/// agents that crewd runs.
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
     Go,
-    /// Ask before stopping this many agents.
     Ask(usize),
-    /// Leave crewd as it is.
     Stay,
 }
 
@@ -78,9 +66,7 @@ fn restart_ask(running: usize) -> String {
     }
 }
 
-/// What a look at crewd found, before anything changes.
 struct Look {
-    /// The pid answering on the socket.
     peer: Option<u32>,
     /// Its child processes: its running agents.
     children: usize,
@@ -88,11 +74,9 @@ struct Look {
     plan: Option<Result<Plan, launchd::Error>>,
 }
 
-/// The work [`Workspace::run_service`] does.
 #[derive(Clone)]
 struct Work {
     restart: bool,
-    /// From the bundle: the LaunchAgent to apply.
     plan: Option<Plan>,
     /// Stop the crewd on the socket first: launchd doesn't run it.
     stop_unmanaged: bool,
@@ -101,8 +85,6 @@ struct Work {
 }
 
 impl Workspace {
-    /// Starts or restarts crewd as `action` says, asking first if that
-    /// stops running agents.
     pub(super) fn service(
         &mut self,
         action: ServiceAction,
@@ -227,7 +209,6 @@ impl Workspace {
         });
     }
 
-    /// Does `work`, then checks until crewd answers or the wait passes.
     /// Whatever happens, the shown state ends up as a fresh check says.
     fn run_service(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
         if self.starting {
@@ -285,7 +266,6 @@ fn do_work(work: &Work, conn: &ConnectionConfig) -> Result<(), StartFailure> {
     }
 }
 
-/// Why "Start" or "Restart" failed before crewd could be checked.
 enum StartFailure {
     StillRunning,
     Start(StartError),
@@ -312,8 +292,6 @@ impl StartFailure {
     }
 }
 
-/// Probes crewd with growing pauses until it answers (and is connected,
-/// if `connected`) or `wait` of real time passes.
 async fn wait_for_crewd(
     executor: &BackgroundExecutor,
     conn: &ConnectionConfig,

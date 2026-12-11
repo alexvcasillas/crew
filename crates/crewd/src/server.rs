@@ -1,5 +1,3 @@
-//! Unix socket server: framing, handshake and the per-connection loop.
-
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::future::Future;
@@ -23,27 +21,17 @@ use crate::approvals::stopped_answer;
 use crate::peer::{self, Peer};
 use crate::service::{Backlog, CliBins, Notice, Reply, Service};
 
-/// Socket file name inside the crew home.
 pub const SOCKET_NAME: &str = "crewd.sock";
-/// Lock file name inside the crew home.
 pub const LOCK_NAME: &str = "crewd.lock";
-/// Database file name inside the crew home.
 pub const DB_NAME: &str = "crew.db";
-/// Folder inside the crew home that holds thread worktrees.
 pub const WORKTREES_DIR: &str = "worktrees";
 
-/// Settings for [`serve`].
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
-    /// Most runs that may work at once.
     pub max_runs: usize,
-    /// Overrides the `claude` binary for every run.
     pub claude_bin: Option<PathBuf>,
-    /// Overrides the `codex` binary for every Codex run and `Runtimes`.
     pub codex_bin: Option<PathBuf>,
-    /// The crew-mcp binary passed to every run, so agents can hand off
-    /// and ask for permission. Runs go without it if it is `None` or
-    /// missing.
+    /// Runs go without it if it is `None` or missing.
     pub crew_mcp_bin: Option<PathBuf>,
     /// How long one minute of an agent's `max_run_minutes` lasts. Tests
     /// make it short.
@@ -64,7 +52,6 @@ pub struct ServeOptions {
     /// For tests only: never generate thread titles, whatever the setting
     /// says, so the fake CLIs see only the runs a test starts.
     pub no_title_runs: bool,
-    /// Overrides GitHub's `gh`, which crewd asks about pull requests.
     pub gh_bin: Option<PathBuf>,
     /// How long one `gh` call may take. `None` is 20 seconds.
     pub gh_timeout: Option<Duration>,
@@ -104,13 +91,11 @@ impl Default for ServeOptions {
     }
 }
 
-/// `crew-mcp` next to the running executable.
 pub fn default_crew_mcp_bin() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join("crew-mcp"))
 }
 
-/// The crew-mcp binary to wire into runs, if it is there.
 fn usable_crew_mcp(bin: Option<PathBuf>) -> Option<PathBuf> {
     let bin = bin?;
     match std::fs::canonicalize(&bin) {
@@ -129,8 +114,6 @@ fn log(msg: impl std::fmt::Display) {
     eprintln!("crewd: {msg}");
 }
 
-/// Serves clients on `home/crewd.sock` until SIGINT, SIGTERM or SIGHUP.
-/// Then stops every run, marks them `Interrupted` and returns.
 pub async fn serve(home: &Path, opts: ServeOptions) -> anyhow::Result<()> {
     let mut sigint = signal(SignalKind::interrupt()).context("handling SIGINT")?;
     let mut sigterm = signal(SignalKind::terminate()).context("handling SIGTERM")?;
@@ -145,8 +128,6 @@ pub async fn serve(home: &Path, opts: ServeOptions) -> anyhow::Result<()> {
     serve_until(home, opts, signals).await
 }
 
-/// Like [`serve`], but shuts down when `shutdown` completes instead of on
-/// a signal.
 pub async fn serve_until(
     home: &Path,
     opts: ServeOptions,
@@ -252,7 +233,6 @@ pub async fn serve_until(
     pruner.abort();
     prs.abort();
     drop(listener);
-    // We still hold the lock, so the socket is ours to remove.
     if let Err(e) = std::fs::remove_file(&sock) {
         log(format!("couldn't remove {}: {e}", sock.display()));
     }
@@ -278,8 +258,6 @@ impl std::fmt::Display for AlreadyRunning {
 
 impl std::error::Error for AlreadyRunning {}
 
-/// Takes the exclusive lock on `home/crewd.lock`, or fails if another
-/// crewd holds it.
 fn lock_home(home: &Path, sock: &Path) -> anyhow::Result<Flock<File>> {
     let path = home.join(LOCK_NAME);
     let file = OpenOptions::new()
@@ -304,15 +282,11 @@ async fn respond(
     write_frame(w, &ServerMsg::Response { id, result }).await
 }
 
-/// Said to a request an agent's connection may not make.
 pub const NOT_FROM_AGENTS: &str = "Not allowed from inside an agent run.";
 
-/// Who a connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Who {
-    /// The app, the CLI or another client of yours.
     Client,
-    /// A process an agent run started: the run, if crewd could tell which.
     Agent(Option<RunId>),
 }
 
@@ -331,7 +305,6 @@ fn agent_may(req: &Request, own: Option<RunId>) -> bool {
     }
 }
 
-/// Whether the connecting process was started by a live run, and which.
 async fn peer_of(service: &Service, pid: Option<i32>) -> Who {
     let runs = service.live_run_pids();
     if runs.is_empty() {
@@ -411,16 +384,12 @@ struct Asks {
     waiting: HashMap<u64, ApprovalId>,
 }
 
-/// The answer to a `SubscribeTerminal`, worked out in its own task: the
-/// request id, the session and its backlog.
 type TerminalAnswer = (u64, String, Result<Backlog, String>);
 
-/// A `SubscribeTerminal` still being worked out.
 #[derive(Default)]
 struct Joining {
     /// Items that came meanwhile, sent after the backlog.
     held: Vec<Notice>,
-    /// Unsubscribed before the answer came.
     cancelled: bool,
 }
 
@@ -436,7 +405,6 @@ struct TerminalSubs {
 
 impl Drop for TerminalSubs {
     fn drop(&mut self) {
-        // Late answers now fail to send, and their tasks let go.
         self.answers.close();
         while let Ok((_, session, result)) = self.answers.try_recv() {
             if result.is_ok() {
@@ -457,7 +425,6 @@ impl Drop for Asks {
     }
 }
 
-/// The next notice, or never if the connection has not subscribed.
 async fn next_notice(
     notices: &mut Option<broadcast::Receiver<Notice>>,
 ) -> Result<Notice, broadcast::error::RecvError> {
@@ -498,20 +465,15 @@ fn wanted(
     }
 }
 
-/// Answers requests and forwards notices for subscribed threads until the
-/// client goes away. Runs keep going after that.
-///
-/// Requests that wait on a person or on git run in their own tasks and are
-/// answered when they finish, so later requests are not held up.
+/// Runs keep going after the client leaves. Requests that wait on a person or on git run in
+/// their own tasks, so later requests are not held up.
 async fn requests_and_notices(
     service: &Service,
     wr: &mut OwnedWriteHalf,
     mut req_rx: mpsc::Receiver<ClientMsg>,
     peer: Who,
 ) -> io::Result<()> {
-    // Thread -> serial already covered by that thread's backlog.
     let mut subscribed: HashMap<ThreadId, u64> = HashMap::new();
-    // Serial covered by the SubscribeAll snapshot, once it was sent.
     let mut all: Option<u64> = None;
     // Taken on the first Subscribe, so a connection that only asks never
     // falls behind.
@@ -541,7 +503,6 @@ async fn requests_and_notices(
                         respond(wr, id, Ok(serde_json::Value::Null)).await?;
                     }
                     Ok(backlog) => {
-                        // One count per connection, kept until it ends.
                         if terminals.seen.insert(session.clone(), backlog.serial).is_some() {
                             service.unsubscribe_terminal(&session);
                         }
@@ -632,7 +593,6 @@ async fn requests_and_notices(
                             if let Err(mpsc::error::SendError((_, session, Ok(_)))) =
                                 tx.send((id, session, result)).await
                             {
-                                // The connection is gone.
                                 svc.unsubscribe_terminal(&session);
                             }
                         });
@@ -752,7 +712,6 @@ mod tests {
         assert!(agent_may(&ask(a), Some(a)));
         assert!(!agent_may(&handoff(b), Some(a)));
         assert!(!agent_may(&ask(b), Some(a)));
-        // A run that couldn't be told asks for nothing.
         assert!(!agent_may(&handoff(a), None));
         assert!(!agent_may(&ask(a), None));
         let hello = Request::Hello {
@@ -806,9 +765,7 @@ mod tests {
             ServerMsg::TerminalSessionRemoved { id: "s1".into() },
         ] {
             assert!(wanted(&notice(6, msg.clone()), None, &none, &terminals));
-            // Covered by its backlog already.
             assert!(!wanted(&notice(5, msg.clone()), None, &none, &terminals));
-            // Not subscribed to that session.
             assert!(!wanted(&notice(6, msg.clone()), None, &none, &no_terminals));
             assert!(wanted(&notice(6, msg), Some(0), &none, &no_terminals));
         }

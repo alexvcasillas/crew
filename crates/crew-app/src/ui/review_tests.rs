@@ -1,5 +1,3 @@
-//! Review threads: a thread started to review someone's pull request.
-
 use std::path::{Path, PathBuf};
 
 use crew_core::ids::ThreadId;
@@ -11,9 +9,7 @@ use super::test_ui::{click, description_of, has, hover, label_of, type_text, wai
 use super::thread_tests::open_thread;
 use super::workspace::Workspace;
 
-/// Nick's pull request `number` on the fake GitHub: a commit pushed to
-/// `refs/pull/<number>/head` of origin, and what `gh pr view` says of
-/// it. Returns its head.
+/// Nick's pull request `number` on the fake GitHub; returns its head.
 pub(super) fn nick_pr(s: &Setup, number: u64, file: &str) -> String {
     let origin = s.tmp.path().join("origin.git");
     let clone = s.tmp.path().join(format!("nick-{number}-{file}"));
@@ -60,8 +56,6 @@ pub(super) fn nick_pr(s: &Setup, number: u64, file: &str) -> String {
     head
 }
 
-/// Starts a review of pull request `number` in the world's channel and
-/// opens it in the window.
 pub(super) fn start_review(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -84,7 +78,6 @@ pub(super) fn start_review(
     thread
 }
 
-/// The folder a review thread's checkout is in.
 pub(super) fn checkout(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
@@ -164,7 +157,6 @@ fn update_to_latest_moves_the_checkout(cx: &mut TestAppContext) {
     assert!(dir.join("retry.txt").exists());
 }
 
-/// Opens the channel's new-thread composer and switches it to Review PR.
 fn review_composer(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -183,14 +175,12 @@ fn review_composer(
     wait_until(cx, "the field", |cx| has(cx, window, "review-pr-field"));
 }
 
-/// The pull request card's text once the lookup had its moment.
 fn card(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(400));
     label_of(cx, window, "review-pr-card")
 }
 
-/// Whether the composer's start button would start now.
 fn can_start(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> bool {
     ws.read_with(cx, |ws, cx| ws.composer_can_start(cx))
 }
@@ -268,7 +258,6 @@ fn a_gitlab_link_is_not_supported(cx: &mut TestAppContext) {
         card(cx, window).as_deref() == Some("GitLab isn't supported yet.")
     });
     assert!(!can_start(cx, &ws));
-    // Back to a task: the button starts a thread again.
     click(cx, window, "new-thread-kind-task");
     assert!(!has(cx, window, "review-pr-field"));
     assert_eq!(
@@ -282,7 +271,6 @@ fn a_review_offers_nothing_that_changes_the_authors_branch(cx: &mut TestAppConte
     let s = setup();
     let (window, ws) = open_thread(cx, s.home.path(), &s.w);
     let head = nick_pr(&s, 7, "sync.txt");
-    // Someone else's draft, behind its base.
     let json = format!(
         r#"{{"number":7,"title":"Fix the login","state":"OPEN","isDraft":true,
         "url":"https://github.com/demo/demo/pull/7","author":{{"login":"nick"}},
@@ -311,7 +299,6 @@ fn leaving_the_new_thread_forgets_the_review(cx: &mut TestAppContext) {
         can_start(cx, &ws)
     });
 
-    // Esc leaves it; the next new thread is a task again.
     click(cx, window, "composer-input");
     super::test_ui::press(cx, window, "escape");
     wait_until(cx, "the composer to close", |cx| {
@@ -348,7 +335,6 @@ fn enter_while_looking_up_starts_once_it_is_found(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(400));
     super::test_ui::press(cx, window, "enter");
-    // It says it will, and does.
     assert_eq!(
         label_of(cx, window, "new-thread-start").as_deref(),
         Some("Starting review…")
@@ -415,8 +401,6 @@ fn reviews_show_before_the_checks(cx: &mut TestAppContext) {
     assert!(review_y < checks_y, "who approved is seen first");
 }
 
-/// GitHub's comment threads on pull request 7: one on line 1 of
-/// `sync.txt`, by nick, with a reply.
 fn nick_threads(s: &Setup) {
     std::fs::write(
         s.tmp.path().join("state/graphql_reviewThreads.json"),
@@ -468,7 +452,6 @@ fn review_pr_opens_its_diff(cx: &mut TestAppContext) {
         label_of(cx, window, ("review-file", 0usize)).as_deref(),
         Some("A sync.txt +1 −0")
     );
-    // Someone else's code: nothing to commit, discard or open.
     for id in ["review-commit", "review-discard", "review-open-pr"] {
         assert!(!has(cx, window, id), "{id}");
     }
@@ -522,15 +505,12 @@ fn the_pr_tab_lists_files_and_threads(cx: &mut TestAppContext) {
         label_of(cx, window, ("pr-conversation", 0usize)).as_deref(),
         Some("nick · sync.txt:1 · Is this flaky?")
     );
-    // A file opens in the review.
     click(cx, window, ("pr-file", 0usize));
     wait_until(cx, "the diff", |cx| {
         has(cx, window, ("review-file", 0usize))
     });
 }
 
-/// Opens the review of pull request 7 in its thread, with `sync.txt`
-/// changed, and waits for the diff.
 fn reviewing_7(
     cx: &mut TestAppContext,
     threads: bool,
@@ -553,13 +533,11 @@ fn reviewing_7(
     (s, window, ws, thread)
 }
 
-/// The row of the diff line whose new number is `line`.
 fn line_row(cx: &mut TestAppContext, ws: &Entity<Workspace>, line: u32) -> usize {
     ws.read_with(cx, |ws, _| ws.review_line_row(line))
         .expect("the line is drawn")
 }
 
-/// Drafts `text` on new line `line` through the "+" and the editor.
 fn draft_on(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -619,7 +597,6 @@ fn drafts_are_approved_edited_and_dropped(cx: &mut TestAppContext) {
         label_of(cx, window, "review-send").as_deref(),
         Some("Send review · 1 approved")
     );
-    // Editing takes the approval back.
     click(cx, window, ("draft-edit", 0usize));
     wait_until(cx, "the editor", |cx| has(cx, window, "draft-editor"));
     type_text(cx, window, " Really?");
@@ -733,7 +710,6 @@ fn the_ai_approval_switch(cx: &mut TestAppContext) {
     let (_s, window, ws, thread) = reviewing_7(cx, false);
     draft_on(cx, window, &ws, 1, "Why this?");
     wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
-    // Through AI control's window tools, approving is refused.
     super::review_drafts::DRIVEN.with(|d| d.set(true));
     click(cx, window, ("draft-approve", 0usize));
     super::review_drafts::DRIVEN.with(|d| d.set(false));
@@ -742,7 +718,6 @@ fn the_ai_approval_switch(cx: &mut TestAppContext) {
             == Some("Only you can approve, in Crew.")
     });
     assert!(!drafts(cx, &ws, thread)[0].approved);
-    // The setting lets it.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
             ws.open_settings(super::settings::Page::General, window, cx)
@@ -757,7 +732,6 @@ fn the_ai_approval_switch(cx: &mut TestAppContext) {
         Some("off")
     );
     assert!(!has(cx, window, "settings-ai-approval-warning"));
-    // AI control can't turn it on for itself.
     super::review_drafts::DRIVEN.with(|d| d.set(true));
     click(cx, window, "settings-ai-approval");
     super::review_drafts::DRIVEN.with(|d| d.set(false));
@@ -786,7 +760,6 @@ fn the_summary_box_follows_what_crewd_holds(cx: &mut TestAppContext) {
     let (s, window, ws, thread) = reviewing_7(cx, false);
     let summary = |cx: &mut TestAppContext| ws.read_with(cx, |ws, cx| ws.review_summary_text(cx));
     assert_eq!(summary(cx), "");
-    // Set elsewhere, as an agent's set_review does.
     let _: serde_json::Value = s.w.ask(Request::SetReviewVerdict {
         thread,
         verdict: crew_proto::ReviewVerdict::Comment,
@@ -795,7 +768,6 @@ fn the_summary_box_follows_what_crewd_holds(cx: &mut TestAppContext) {
     wait_until(cx, "the agent's summary", |cx| {
         summary(cx) == "Looks close."
     });
-    // Cleared once sent: approve it with a draft, then send.
     draft_on(cx, window, &ws, 1, "Why this?");
     wait_until(cx, "the draft", |cx| has(cx, window, ("draft", 0usize)));
     click(cx, window, ("draft-approve", 0usize));

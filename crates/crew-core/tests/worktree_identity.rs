@@ -18,7 +18,6 @@ fn commit_without_identity_uses_crew() {
     git(&dest, &["config", "--unset", "user.email"]);
     fs::write(dest.join("a.txt"), "changed\n").unwrap();
 
-    // Hide any global or system identity for this test's git calls.
     let sha = temp_env(&home, || worktree::commit(&dest, "chore: anon", &[])).unwrap();
 
     assert_eq!(
@@ -27,7 +26,6 @@ fn commit_without_identity_uses_crew() {
     );
 }
 
-/// Runs `f` with git's global and system config hidden.
 fn temp_env<T>(home: &Path, f: impl FnOnce() -> T) -> T {
     // SAFETY: this is the only test in this binary, so no other thread
     // reads the environment meanwhile.
