@@ -12,7 +12,8 @@ use serde::de::DeserializeOwned;
 
 use super::mention_menu::NO_AGENTS;
 use super::test_ui::{
-    click, has, label_of, open, press, shows, shows_within, type_text, wait_to_show, wait_until,
+    bounds_of, click, description_of, has, label_of, open, press, shows, shows_within, type_text,
+    wait_to_show, wait_until,
 };
 use super::workspace::{Place, Workspace};
 use crate::client::{self, ClientEvent, ClientHandle};
@@ -505,8 +506,8 @@ fn run_card_shows_steps_live_and_stop_stops_it(cx: &mut TestAppContext) {
         queued.is_some()
     });
     let queued = queued.unwrap();
-    wait_until(cx, "the queued card", |cx| {
-        label_of(cx, window, format!("run-state-{queued}")).as_deref() == Some("Queued")
+    wait_until(cx, "the queued line", |cx| {
+        has(cx, window, format!("queued-{queued}"))
     });
     assert!(
         !has(cx, window, format!("run-elapsed-{queued}")),
@@ -903,6 +904,198 @@ fn a_queued_agent_shows_queued_not_working(cx: &mut TestAppContext) {
     }) {
         let () = w.ask(Request::StopRun { run });
     }
+}
+
+#[gpui_kit::test]
+fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), "exec sleep 60");
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    let asks: Vec<MessageId> = ["@Forge one", "@Forge two", "@Forge three"]
+        .iter()
+        .map(|body| {
+            w.ask(Request::PostMessage {
+                thread: w.thread,
+                body: (*body).into(),
+                skill: None,
+                model_override: None,
+            })
+        })
+        .collect();
+    let run_of = |cx: &mut TestAppContext, m: MessageId| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .find(|r| r.message == Some(m))
+                .map(|r| (r.id, r.status.clone()))
+        })
+    };
+    wait_until(cx, "one working and two queued", |cx| {
+        run_of(cx, asks[0]).is_some_and(|r| r.1 == RunStatus::Working)
+            && asks[1..]
+                .iter()
+                .all(|m| run_of(cx, *m).is_some_and(|r| r.1 == RunStatus::Queued))
+    });
+    let runs: Vec<RunId> = asks.iter().map(|m| run_of(cx, *m).unwrap().0).collect();
+
+    let top = |cx: &mut TestAppContext, id: String| bounds_of(cx, window, id).unwrap().top();
+    let under = |cx: &mut TestAppContext, ix: usize, row: String| {
+        let row = top(cx, row);
+        let asked = bounds_of(cx, window, format!("message-{}", asks[ix])).unwrap();
+        assert!(row >= asked.bottom(), "run {ix} sits under its message");
+        if let Some(next) = asks.get(ix + 1) {
+            assert!(
+                row < top(cx, format!("message-{next}")),
+                "run {ix} sits above the next message"
+            );
+        }
+    };
+    wait_until(cx, "the queued lines", |cx| {
+        has(cx, window, format!("queued-{}", runs[2]))
+    });
+    under(cx, 0, format!("live-{}", runs[0]));
+    under(cx, 1, format!("queued-{}", runs[1]));
+    under(cx, 2, format!("queued-{}", runs[2]));
+    assert_eq!(
+        label_of(cx, window, format!("queued-text-{}", runs[1])).as_deref(),
+        Some("Queued · Forge picks this up after its current run")
+    );
+    assert_eq!(
+        label_of(cx, window, format!("queued-text-{}", runs[2])).as_deref(),
+        Some("Queued · next for Forge")
+    );
+    assert!(
+        !has(cx, window, format!("run-card-{}", runs[1])),
+        "no card yet"
+    );
+    assert_eq!(
+        label_of(cx, window, "thread-live-count").as_deref(),
+        Some("1 working · 2 queued")
+    );
+    assert!(shows(
+        cx,
+        window,
+        "Forge is working · 2 queued. New messages to @Forge queue after them."
+    ));
+
+    // The panel shows the working run, not the newest queued one.
+    wait_until(cx, "the panel on the working run", |cx| {
+        label_of(cx, window, "inspector-run-state").is_some_and(|l| l.starts_with("Working · "))
+    });
+    assert_eq!(
+        label_of(cx, window, "inspector-agent").as_deref(),
+        Some("Forge")
+    );
+    assert_eq!(
+        label_of(cx, window, "inspector-queued").as_deref(),
+        Some("· 2 queued")
+    );
+
+    // The next run starts in its own place, though it started last.
+    let () = w.ask(Request::StopRun { run: runs[0] });
+    wait_until(cx, "the second run's card", |cx| {
+        has(cx, window, format!("live-{}", runs[1]))
+    });
+    under(cx, 1, format!("live-{}", runs[1]));
+    under(cx, 2, format!("queued-{}", runs[2]));
+    assert!(!has(cx, window, format!("queued-{}", runs[1])));
+    assert_eq!(
+        label_of(cx, window, format!("queued-text-{}", runs[2])).as_deref(),
+        Some("Queued · Forge picks this up after its current run")
+    );
+    assert_eq!(
+        label_of(cx, window, "thread-live-count").as_deref(),
+        Some("1 working · 1 queued")
+    );
+
+    // Stop on the queued line cancels it before it starts.
+    assert_eq!(
+        description_of(cx, window, format!("run-stop-{}", runs[2])).as_deref(),
+        Some("Stop this before it starts")
+    );
+    click(cx, window, format!("run-stop-{}", runs[2]));
+    wait_until(cx, "the queued line to go", |cx| {
+        !has(cx, window, format!("queued-{}", runs[2]))
+    });
+    let () = w.ask(Request::StopRun { run: runs[1] });
+}
+
+#[gpui_kit::test]
+fn each_reply_lands_under_the_message_it_answers(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(
+        tmp.path(),
+        &format!("sleep 1\ncat '{}'", fixture("read_file.jsonl").display()),
+    );
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    let asks: Vec<MessageId> = ["@Forge one", "@Forge two", "@Forge three"]
+        .iter()
+        .map(|body| {
+            w.ask(Request::PostMessage {
+                thread: w.thread,
+                body: (*body).into(),
+                skill: None,
+                model_override: None,
+            })
+        })
+        .collect();
+    wait_until(cx, "two runs queued", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .live_runs(w.thread)
+                .iter()
+                .filter(|r| r.status == RunStatus::Queued)
+                .count()
+                == 2
+        })
+    });
+    let replies = |cx: &mut TestAppContext| -> Vec<Option<MessageId>> {
+        ws.read_with(cx, |ws, _| {
+            let state = ws.state();
+            asks.iter()
+                .map(|ask| {
+                    let run = state
+                        .thread_runs(w.thread)
+                        .into_iter()
+                        .find(|r| r.message == Some(*ask))?
+                        .id;
+                    state
+                        .messages(w.thread)
+                        .iter()
+                        .find(|m| m.run == Some(run))
+                        .map(|m| m.id)
+                })
+                .collect()
+        })
+    };
+    wait_until(cx, "the three replies", |cx| {
+        replies(cx).iter().all(Option::is_some)
+            && ws.read_with(cx, |ws, _| ws.state().live_runs(w.thread).is_empty())
+    });
+    let replies: Vec<MessageId> = replies(cx).into_iter().flatten().collect();
+
+    let mut rows = Vec::new();
+    for (ask, reply) in asks.iter().zip(&replies) {
+        rows.push(format!("message-{ask}"));
+        rows.push(format!("message-{reply}"));
+    }
+    let tops: Vec<_> = rows
+        .iter()
+        .map(|row| bounds_of(cx, window, row.clone()).unwrap().top())
+        .collect();
+    assert!(
+        tops.windows(2).all(|pair| pair[0] < pair[1]),
+        "each reply right under its message, in order: {rows:?} at {tops:?}"
+    );
 }
 
 fn agent_status(cx: &mut TestAppContext, ws: &Entity<Workspace>, agent: AgentId) -> ThreadStatus {

@@ -982,14 +982,26 @@ impl State {
         agents
     }
 
-    /// The thread's queued and working runs, by start time.
+    /// The thread's queued and working runs, in the order they were asked for.
     pub fn live_runs(&self, thread: ThreadId) -> Vec<&StoredRun> {
-        sorted(
+        self.by_ask(
             self.runs
                 .values()
                 .filter(|r| r.thread == thread && is_live(&r.status)),
-            |r| (r.started_at, r.id.0),
         )
+    }
+
+    /// By when the message that asked for each run was posted. A queued
+    /// run's start is reset when it leaves the queue, so it can't order runs.
+    fn by_ask<'a>(&self, runs: impl Iterator<Item = &'a StoredRun>) -> Vec<&'a StoredRun> {
+        let mut runs: Vec<&StoredRun> = runs.collect();
+        runs.sort_by_cached_key(|r| {
+            let asked = r
+                .message
+                .and_then(|m| self.messages(r.thread).iter().find(|x| x.id == m));
+            (asked.map_or(r.started_at, |m| m.created_at), r.id.0)
+        });
+        runs
     }
 
     /// The thread's pending approvals, oldest first.
@@ -1002,12 +1014,10 @@ impl State {
         )
     }
 
-    /// Every known run of the thread, by start time. Watching the thread
-    /// brings its past runs.
+    /// Every known run of the thread, in the order they were asked for.
+    /// Watching the thread brings its past runs.
     pub fn thread_runs(&self, thread: ThreadId) -> Vec<&StoredRun> {
-        sorted(self.runs.values().filter(|r| r.thread == thread), |r| {
-            (r.started_at, r.id.0)
-        })
+        self.by_ask(self.runs.values().filter(|r| r.thread == thread))
     }
 
     /// The thread's latest run that may have changed files: its agent can
@@ -1977,6 +1987,28 @@ pub(crate) mod tests {
         }
         let ids: Vec<RunId> = state.live_runs(t.id).iter().map(|r| r.id).collect();
         assert_eq!(ids, [first.id, later.id]);
+
+        // Leaving the queue sets a run's start to now; it keeps its place
+        // by the message that asked for it.
+        let mut asked: Vec<StoredRun> = Vec::new();
+        for (at, body) in [(30, "@Forge one"), (40, "@Forge two")] {
+            let m = message(other.id, body, at);
+            state.apply(ServerMsg::Message {
+                thread: other.id,
+                message: m.clone(),
+            });
+            asked.push(StoredRun {
+                message: Some(m.id),
+                ..run(other.id, RunStatus::Queued, at + 1)
+            });
+        }
+        state.apply(status(&asked[1]));
+        state.apply(status(&StoredRun {
+            started_at: 90,
+            ..moved(&asked[0], RunStatus::Working)
+        }));
+        let ids: Vec<RunId> = state.live_runs(other.id).iter().map(|r| r.id).collect();
+        assert_eq!(ids[1..], [asked[0].id, asked[1].id]);
 
         let ask = approval(t.id, 3);
         let mut decided = approval(t.id, 1);

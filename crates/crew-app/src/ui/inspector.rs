@@ -222,7 +222,11 @@ impl Workspace {
             return Some(run);
         }
         let live = state.live_runs(thread);
-        live.last().or(runs.last()).copied()
+        live.iter()
+            .find(|r| r.status == RunStatus::Working)
+            .or(live.last())
+            .or(runs.last())
+            .copied()
     }
 
     pub(super) fn sync_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -529,6 +533,13 @@ impl Workspace {
             .map_or_else(|| "Agent".to_string(), |a| a.spec.name.clone());
         let (word, token) = run_state(run);
         let live = matches!(run.status, RunStatus::Queued | RunStatus::Working);
+        let queued = state
+            .live_runs(thread)
+            .iter()
+            .filter(|r| r.status == RunStatus::Queued)
+            .count();
+        let queued =
+            (run.status == RunStatus::Working && queued > 0).then(|| format!("· {queued} queued"));
         let id = run.id;
         header
             .child(monogram(&name, 24.))
@@ -543,7 +554,6 @@ impl Workspace {
             .child(
                 div()
                     .id("inspector-run-state")
-                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(scale::text(12.))
@@ -576,6 +586,19 @@ impl Workspace {
                     })
                     .test_support(),
             )
+            .when_some(queued, |header, queued| {
+                header.child(
+                    div()
+                        .id("inspector-queued")
+                        .flex_none()
+                        .text_size(scale::text(12.))
+                        .text_color(color("text-tertiary"))
+                        .aria_label(queued.clone())
+                        .child(queued)
+                        .test_support(),
+                )
+            })
+            .child(div().flex_1())
             .when(live, |header| {
                 header.child(
                     Button::new("inspector-stop")

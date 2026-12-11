@@ -75,13 +75,13 @@ fn the_live_ring_hugs_the_avatar_while_working(cx: &mut TestAppContext) {
         "the live run's chip has the Claude mark"
     );
 
-    // A queued run has no ring.
+    // A queued run is a quiet line, with no card and no ring.
     w.post("@Forge then tidy up");
     let queued = run_of(cx, &ws, w.thread, w.agents[0], RunStatus::Queued).id;
-    wait_until(cx, "the queued card", |cx| {
-        label_of(cx, window, format!("run-state-{queued}")).as_deref() == Some("Queued")
+    wait_until(cx, "the queued line", |cx| {
+        has(cx, window, format!("queued-{queued}"))
     });
-    assert!(has(cx, window, format!("live-{queued}")));
+    assert!(!has(cx, window, format!("live-{queued}")));
     assert!(!has(cx, window, format!("live-ring-{queued}")), "no ring");
     assert!(
         has(cx, window, ring.clone()),
