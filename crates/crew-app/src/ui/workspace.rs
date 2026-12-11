@@ -27,8 +27,8 @@ use super::settings::projects::{PickFolder, native_file_picker, native_picker};
 use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
 use crate::app::{
-    AddProject, ApproveLatest, ArchiveThread, NewScheduledJob, NewThread, OpenSettings,
-    RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads, StopAll,
+    AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, NewThread,
+    OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads, StopAll,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -922,6 +922,17 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn back_to_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let channel = self
+            .nav
+            .thread
+            .and_then(|t| self.state.thread(t))
+            .map(|t| t.channel);
+        if let Some(channel) = channel {
+            self.open_place(Place::Channel(channel), window, cx);
+        }
+    }
+
     /// Every way to a thread, channel, agent or project from the palette goes through here.
     pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_pages(cx);
@@ -1704,6 +1715,9 @@ impl Render for Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ShowThreads, window, cx| this.show_threads(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &BackToChannel, window, cx| this.back_to_channel(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &ShowScheduled, window, cx| this.show_scheduled(window, cx)),

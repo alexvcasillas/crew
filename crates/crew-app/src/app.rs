@@ -24,6 +24,8 @@ actions!(
         ShowThreads,
         /// Show what is running now (⌘2).
         ShowRunning,
+        /// Go from the open thread to its channel (⌘[).
+        BackToChannel,
         /// Approve the newest request in the open thread (⌘↵).
         ApproveLatest,
         /// Rename the selected thread card (⌘R).
@@ -89,6 +91,7 @@ pub fn bindings() -> Vec<Shortcut> {
         shortcut("cmd-1", ShowThreads, "Threads"),
         shortcut("cmd-2", ShowRunning, "Running now"),
         shortcut("cmd-shift-r", ShowRunning, "Running now"),
+        shortcut("cmd-[", BackToChannel, "Back to channel"),
         shortcut("cmd-enter", ApproveLatest, "Approve the newest request"),
         outside_text("cmd-r", RenameThread, "Rename thread"),
         outside_text("cmd-backspace", ArchiveThread, "Archive thread"),
@@ -196,6 +199,7 @@ mod tests {
                 "cmd-1",
                 "cmd-2",
                 "cmd-shift-r",
+                "cmd-[",
                 "cmd-enter",
                 "cmd-r",
                 "cmd-backspace",

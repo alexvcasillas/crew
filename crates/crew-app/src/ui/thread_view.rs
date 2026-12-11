@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{
-    clock, elapsed, generating_title, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
+    clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
     runtime_badge_for, runtime_chip, thread_title_text, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
@@ -21,7 +21,7 @@ use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, w
 use super::markdown_view::{DocKey, render_doc};
 use super::run_card::{decided_asks, summarize, summarize_asked};
 use super::thread_settings::policy_name;
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::markdown::mention_spans;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
@@ -38,6 +38,7 @@ impl Workspace {
         };
         let channel = state.channel(t.channel);
         let channel_name = channel.map(|c| c.name.clone()).unwrap_or_default();
+        let channel_id = t.channel;
         let generating = t.title_source == TitleSource::Generating;
         let policy = state
             .thread_handoff(thread)
@@ -153,6 +154,17 @@ impl Workspace {
                     .border_b_1()
                     .border_color(color("border-100"))
                     .child(
+                        Button::new("thread-back")
+                            .ghost()
+                            .small()
+                            .label("‹")
+                            .accessibility_label(format!("Back to #{channel_name}"))
+                            .tooltip(format!("Back to #{channel_name}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_place(Place::Channel(channel_id), window, cx);
+                            })),
+                    )
+                    .child(
                         // Title and channel share one line, as on the board.
                         // A long title is cut with an ellipsis first; the
                         // channel label is cut only when big text leaves no
@@ -198,14 +210,24 @@ impl Workspace {
                                         .child(tag),
                                 ),
                                 None => row.child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
+                                    link("thread-channel")
                                         .pt(label_drop)
                                         .text_size(scale::text(12.))
                                         .line_height(header_line)
                                         .text_color(color("text-tertiary"))
-                                        .child(format!("Thread in #{channel_name}")),
+                                        .hover(|s| {
+                                            s.text_color(color("text-secondary")).underline()
+                                        })
+                                        .accessibility_label(format!("Thread in #{channel_name}"))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(format!("Thread in #{channel_name}")),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_place(Place::Channel(channel_id), window, cx);
+                                        })),
                                 ),
                             }),
                     )

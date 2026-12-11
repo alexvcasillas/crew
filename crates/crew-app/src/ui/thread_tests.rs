@@ -14,7 +14,7 @@ use super::mention_menu::NO_AGENTS;
 use super::test_ui::{
     click, has, label_of, open, press, shows, shows_within, type_text, wait_to_show, wait_until,
 };
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::ConnectionConfig;
 use crate::model::ThreadStatus;
@@ -185,6 +185,118 @@ pub(super) fn live_run(cx: &mut TestAppContext, ws: &Entity<Workspace>, thread: 
         run.is_some()
     });
     run.unwrap()
+}
+
+fn reopen(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    thread: ThreadId,
+) {
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(Place::Thread(thread), window, cx)
+        });
+    })
+    .unwrap();
+    wait_until(cx, "the thread", |cx| has(cx, window, "thread-view"));
+}
+
+fn leave_by(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    thread: ThreadId,
+    id: &'static str,
+) {
+    reopen(cx, window, ws, thread);
+    click(cx, window, id);
+}
+
+#[gpui_kit::test]
+fn the_breadcrumb_and_thread_header_lead_back(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    let in_channel = |cx: &mut TestAppContext| {
+        has(cx, window, "channel-view") && ws.read_with(cx, |ws, _| ws.open_thread_id().is_none())
+    };
+
+    leave_by(cx, window, &ws, w.thread, "title-channel");
+    wait_until(cx, "the channel, from the title bar", in_channel);
+
+    leave_by(cx, window, &ws, w.thread, "thread-channel");
+    wait_until(cx, "the channel, from the thread header", in_channel);
+
+    reopen(cx, window, &ws, w.thread);
+    assert_eq!(
+        label_of(cx, window, "thread-back").as_deref(),
+        Some("Back to #general")
+    );
+    click(cx, window, "thread-back");
+    wait_until(cx, "the channel, from the back button", in_channel);
+
+    leave_by(cx, window, &ws, w.thread, "composer-input");
+    press(cx, window, "cmd-[");
+    wait_until(cx, "the channel, from ⌘[", in_channel);
+
+    leave_by(cx, window, &ws, w.thread, "title-project");
+    wait_until(cx, "the project page", |cx| {
+        has(cx, window, "overview-page")
+            && ws.read_with(cx, |ws, _| ws.page_project() == Some(w.project))
+    });
+}
+
+fn focused(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .is_some_and(|e| format!("{e:?}").contains("focused: Some(true)"))
+    })
+    .unwrap()
+}
+
+fn tab_to(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    for _ in 0..100 {
+        if focused(cx, window, id) {
+            return;
+        }
+        press(cx, window, "tab");
+    }
+    panic!("Tab never reaches {id}");
+}
+
+#[gpui_kit::test]
+fn the_ways_back_work_from_the_keyboard(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    let in_channel = |cx: &mut TestAppContext| {
+        has(cx, window, "channel-view") && ws.read_with(cx, |ws, _| ws.open_thread_id().is_none())
+    };
+
+    for (id, key) in [
+        ("title-channel", "enter"),
+        ("thread-channel", "space"),
+        ("thread-back", "enter"),
+    ] {
+        reopen(cx, window, &ws, w.thread);
+        tab_to(cx, window, id);
+        press(cx, window, key);
+        wait_until(cx, &format!("the channel, from {id}"), in_channel);
+    }
+
+    reopen(cx, window, &ws, w.thread);
+    tab_to(cx, window, "title-project");
+    press(cx, window, "space");
+    wait_until(cx, "the project page", |cx| {
+        ws.read_with(cx, |ws, _| ws.page_project() == Some(w.project))
+    });
 }
 
 #[gpui_kit::test]

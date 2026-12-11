@@ -5,8 +5,8 @@ use crew_core::store::TitleMode;
 use gpui_kit::{Action, App, OperatingSystem};
 
 use crate::app::{
-    AddProject, ApproveLatest, ArchiveThread, NewScheduledJob, RenameThread, ShowScheduled,
-    StopAll, ZoomIn, ZoomOut, bindings as app_bindings,
+    AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, RenameThread,
+    ShowScheduled, StopAll, ZoomIn, ZoomOut, bindings as app_bindings,
 };
 use crate::prefs::{Density, LineHeight, SidebarMode};
 use crate::theme::scale;
@@ -374,6 +374,7 @@ pub enum Needs {
     Card,
     PendingRequest,
     ActiveRun,
+    OpenThread,
 }
 
 pub struct CommandEntry {
@@ -391,6 +392,8 @@ fn needs(action: &dyn Action) -> Needs {
         Needs::PendingRequest
     } else if action.partial_eq(&StopAll) {
         Needs::ActiveRun
+    } else if action.partial_eq(&BackToChannel) {
+        Needs::OpenThread
     } else {
         Needs::Nothing
     }

@@ -5,9 +5,9 @@ use gpui_kit::*;
 
 use std::path::{Path, PathBuf};
 
-use super::common::{chip, dot};
+use super::common::{RING, chip, dot, link};
 use super::settings::Page;
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::app;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
@@ -86,6 +86,8 @@ impl Workspace {
                             .gap(ui_px(8.))
                             .min_w_0()
                             .overflow_hidden()
+                            .py(ui_px(RING))
+                            .pr(ui_px(RING))
                             .children(self.render_breadcrumb(cx)),
                     ),
             )
@@ -169,38 +171,63 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn render_breadcrumb(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.state();
-        let slash = || div().flex_none().text_color(rgb(SLASH)).child("/");
-        let crumb = |id: &'static str, text: String| {
+        let slash = || {
             div()
-                .id(id)
-                .min_w_0()
-                .truncate()
+                .flex_none()
+                .text_color(rgb(SLASH))
+                .child("/")
+                .into_any_element()
+        };
+        let named = |id: &'static str, text: String| {
+            link(id)
                 .font_weight(weight(FontWeight::MEDIUM))
-                .aria_label(text.clone())
-                .child(text)
-                .test_support()
+                .hover(|s| s.underline())
+                .accessibility_label(text.clone())
+                .child(div().min_w_0().truncate().child(text))
+        };
+        let crumb = |id: &'static str, text: String, place: Place, cx: &mut Context<Self>| {
+            named(id, text)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_place(place, window, cx)),
+                )
                 .into_any_element()
         };
         if self.scheduled.is_some() {
             return vec![
-                slash().into_any_element(),
-                crumb("title-scheduled", "Scheduled".into()),
+                slash(),
+                named("title-scheduled", "Scheduled".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.show_scheduled(window, cx)))
+                    .into_any_element(),
             ];
         }
         if let Some(project) = self.page_project().and_then(|p| state.project(p)) {
             return vec![
-                slash().into_any_element(),
-                crumb("title-project", project.name.clone()),
+                slash(),
+                crumb(
+                    "title-project",
+                    project.name.clone(),
+                    Place::Project(project.id),
+                    cx,
+                ),
             ];
         }
         if let Some(agent) = self.page_agent().filter(|a| state.agent(*a).is_some()) {
             return vec![
-                slash().into_any_element(),
-                crumb("title-agents", "Agents".into()),
-                slash().into_any_element(),
-                crumb("title-agent", super::project_view::agent_name(self, agent)),
+                slash(),
+                named("title-agents", "Agents".into())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Page::Agents, window, cx);
+                    }))
+                    .into_any_element(),
+                slash(),
+                crumb(
+                    "title-agent",
+                    super::project_view::agent_name(self, agent),
+                    Place::Agent(agent),
+                    cx,
+                ),
             ];
         }
         let Some(channel) = self.nav.channel.and_then(|c| state.channel(c)) else {
@@ -219,19 +246,24 @@ impl Workspace {
                 .sum()
         };
         let path = cut_start(&full, f32::from(ui_px(PATH_MAX_WIDTH - CHIP_INSET)), width);
+        let channel_id = channel.id;
         vec![
-            slash().into_any_element(),
-            crumb("title-project", project.name.clone()),
-            slash().into_any_element(),
-            div()
-                .id("title-channel")
-                .flex()
-                .min_w_0()
+            slash(),
+            crumb(
+                "title-project",
+                project.name.clone(),
+                Place::Project(project.id),
+                cx,
+            ),
+            slash(),
+            link("title-channel")
+                .hover(|s| s.underline())
+                .items_stretch()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .gap(ui_px(2.))
                 .font_weight(weight(FontWeight::MEDIUM))
-                .aria_label(format!("#{}", channel.name))
+                .accessibility_label(format!("#{}", channel.name))
                 .child(
                     div()
                         .font_family(code_family())
@@ -240,7 +272,9 @@ impl Workspace {
                         .child("#"),
                 )
                 .child(channel.name.clone())
-                .test_support()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_place(Place::Channel(channel_id), window, cx);
+                }))
                 .into_any_element(),
             // When even the cut path doesn't fit, its start is clipped.
             chip(div().flex_none().child(path))
