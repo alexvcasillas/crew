@@ -724,17 +724,6 @@ impl Workspace {
         })
     }
 
-    pub(super) fn channel_ticks(&self) -> bool {
-        let Some(channel) = self.shown_channel() else {
-            return false;
-        };
-        let state = self.state();
-        state.running().iter().any(|r| {
-            r.status == RunStatus::Working
-                && state.thread(r.thread).is_some_and(|t| t.channel == channel)
-        })
-    }
-
     /// Only when what the rows are built from changed. The list keeps its place unless the toolbar changed.
     pub(super) fn refresh_channel_rows(&mut self, cx: &App) {
         let Some(channel) = self.shown_channel() else {

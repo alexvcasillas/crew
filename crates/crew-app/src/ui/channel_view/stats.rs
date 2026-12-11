@@ -121,8 +121,13 @@ impl Workspace {
             )
     }
 
-    fn rolled_value(&self, id: &'static str, value: String) -> impl IntoElement {
-        self.rolling(id, &value).aria_label(value).test_support()
+    fn rolled_value(&self, tile: &str, value: String) -> impl IntoElement {
+        let channel = self
+            .shown_channel()
+            .map_or(String::new(), |c| c.to_string());
+        self.rolling(format!("channel-stat-{tile}-value-{channel}"), &value)
+            .aria_label(value)
+            .test_support()
     }
 
     pub(super) fn render_channel_stats(&self) -> impl IntoElement {
@@ -185,9 +190,7 @@ impl Workspace {
                 "Threads",
                 format!("{} {threads_week}", thousands(stats.threads)),
                 div()
-                    .child(
-                        self.rolled_value("channel-stat-threads-value", thousands(stats.threads)),
-                    )
+                    .child(self.rolled_value("threads", thousands(stats.threads)))
                     .child(note(threads_week.clone())),
                 false,
             ))
@@ -197,7 +200,7 @@ impl Workspace {
                 thousands(stats.active),
                 div()
                     .when(stats.active > 0, |v| v.child(dot("accent-blue")))
-                    .child(self.rolled_value("channel-stat-active-value", thousands(stats.active))),
+                    .child(self.rolled_value("active", thousands(stats.active))),
                 false,
             ))
             .child(cell(

@@ -715,8 +715,9 @@ fn every_working_sign_in_a_channel_moves(cx: &mut TestAppContext) {
         "the status bar turns"
     );
     assert!(label_of(cx, window, format!("thread-running-{t}")).is_some_and(|s| s.ends_with('s')));
-    assert!(label_of(cx, window, "channel-stat-active-value").is_some());
-    assert!(label_of(cx, window, "channel-stat-threads-value").is_some());
+    let c = b.channel;
+    assert!(label_of(cx, window, format!("channel-stat-active-value-{c}")).is_some());
+    assert!(label_of(cx, window, format!("channel-stat-threads-value-{c}")).is_some());
 
     assert!(
         clock_moves_on(cx, &ws, 60_000) > 0,
@@ -726,4 +727,42 @@ fn every_working_sign_in_a_channel_moves(cx: &mut TestAppContext) {
     assert!(running.starts_with("1m "), "a minute later: {running}");
     let counts = label_of(cx, window, format!("thread-counts-{t}")).unwrap();
     assert!(counts.contains("running 1m "), "{counts}");
+}
+
+#[gpui_kit::test]
+fn stat_tiles_do_not_roll_from_another_channel(cx: &mut TestAppContext) {
+    use super::common::test_motion::ROLLS;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let _: ThreadId = w.ask(Request::CreateThread {
+        channel: w.channel,
+        title: "second".into(),
+        first_line: false,
+    });
+    let other: ChannelId = w.ask(Request::CreateChannel {
+        project: w.project,
+        name: "other".into(),
+    });
+    let _: ThreadId = w.ask(Request::CreateThread {
+        channel: other,
+        title: "only".into(),
+        first_line: false,
+    });
+    let (window, _ws) = open(cx, home.path());
+    go_to_channel(cx, window, w.channel);
+    wait_until(cx, "two threads", |cx| {
+        label_of(cx, window, "channel-stat-threads").is_some_and(|l| l.starts_with("Threads 2"))
+    });
+    ROLLS.with(|r| r.borrow_mut().clear());
+    go_to_channel(cx, window, other);
+    wait_until(cx, "one thread", |cx| {
+        label_of(cx, window, "channel-stat-threads").is_some_and(|l| l.starts_with("Threads 1"))
+    });
+    let rolls = ROLLS.with(|r| r.borrow().clone());
+    assert!(
+        !rolls.iter().any(|(_, from, _)| from == "2"),
+        "no roll from the last channel's count: {rolls:?}"
+    );
 }

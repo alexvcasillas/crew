@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use super::approval_card::BriefEditor;
 use super::channel_view::ChannelView;
-use super::common::{rolling_text, runtime_chip};
+use super::common::{RollMemory, now_ms, rolling_text, runtime_chip};
 use super::composer::{Composer, ComposerEvent, ComposerMode};
 use super::diff_view::{Review, SavedMessage};
 use super::first_launch::FirstLaunch;
@@ -100,7 +100,7 @@ pub struct Workspace {
     pub(super) setting_pending: Option<(String, Option<String>)>,
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
     ticker: Option<Task<()>>,
-    rolled: RefCell<HashMap<SharedString, (String, String)>>,
+    rolled: RefCell<RollMemory>,
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
     pub(super) ai_approval_refused: bool,
@@ -194,14 +194,8 @@ pub(super) type EditorSelect = SelectState<Vec<SharedString>>;
 impl Workspace {
     pub(super) fn rolling(&self, id: impl Into<SharedString>, cur: &str) -> Stateful<Div> {
         let id = id.into();
-        let mut rolled = self.rolled.borrow_mut();
-        let (prev, shown) = rolled
-            .entry(id.clone())
-            .or_insert_with(|| (cur.to_string(), cur.to_string()));
-        if shown != cur {
-            *prev = std::mem::replace(shown, cur.to_string());
-        }
-        rolling_text(id, prev, cur)
+        let prev = self.rolled.borrow_mut().from(&id, cur, now_ms());
+        rolling_text(id, &prev, cur)
     }
 
     pub fn new(conn: ConnectionConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -815,12 +809,6 @@ impl Workspace {
             }
         });
 
-        let running_ticks = self.running.is_some()
-            && self
-                .state
-                .running()
-                .iter()
-                .any(|r| r.status == RunStatus::Working);
         // An agent writing in the open thread's folder from another thread
         // shows its time in the Working copy.
         let folder_ticks = self.nav.thread.is_some_and(|t| {
@@ -832,13 +820,7 @@ impl Workspace {
         });
         // Both sidebars show how long runs have worked.
         let sidebar_ticks = !self.state.working_runs().is_empty();
-        if working.is_empty()
-            && !running_ticks
-            && !folder_ticks
-            && !sidebar_ticks
-            && !self.channel_ticks()
-            && !self.scheduled_ticks()
-        {
+        if working.is_empty() && !folder_ticks && !sidebar_ticks && !self.scheduled_ticks() {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {

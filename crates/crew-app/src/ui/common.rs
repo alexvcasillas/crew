@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,7 @@ pub(crate) mod test_motion {
     thread_local! {
         pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
         pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+        pub(crate) static ROLLS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub(super) fn record(id: &str, phase: f32) {
@@ -452,7 +454,38 @@ pub fn changed_positions(prev: &str, cur: &str) -> Vec<usize> {
 
 pub const ROLL_LINE: f32 = 16.;
 
+/// What each rolling number showed before, shows now, and when it changed.
+#[derive(Default)]
+pub struct RollMemory(HashMap<SharedString, (String, String, i64)>);
+
+impl RollMemory {
+    /// The value `id` rolls from to show `cur` at `now` (Unix ms). Once a
+    /// roll has had its time it is `cur`: gpui forgets a roll's progress
+    /// when its element is not drawn, so it would play again.
+    pub fn from(&mut self, id: &SharedString, cur: &str, now: i64) -> String {
+        let (prev, shown, at) = self
+            .0
+            .entry(id.clone())
+            .or_insert_with(|| (cur.to_string(), cur.to_string(), now));
+        if shown != cur {
+            *prev = std::mem::replace(shown, cur.to_string());
+            *at = now;
+        } else if now - *at > ROLL.as_millis() as i64 {
+            prev.clone_from(shown);
+        }
+        prev.clone()
+    }
+}
+
 pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful<Div> {
+    let id = id.into();
+    #[cfg(test)]
+    if prev != cur {
+        test_motion::ROLLS.with(|r| {
+            r.borrow_mut()
+                .push((id.to_string(), prev.to_string(), cur.to_string()))
+        });
+    }
     let row = div()
         .id(id)
         .flex()
@@ -514,6 +547,16 @@ fn ease_out_cubic(t: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_roll_plays_once() {
+        let mut memory = super::RollMemory::default();
+        let id = "count".into();
+        assert_eq!(memory.from(&id, "1", 0), "1");
+        assert_eq!(memory.from(&id, "2", 1_000), "1");
+        assert_eq!(memory.from(&id, "2", 1_100), "1", "still rolling");
+        assert_eq!(memory.from(&id, "2", 5_000), "2", "settled");
+    }
+
     use super::{
         ago, changed_positions, codex_short, cut_start, elapsed, monogram_letters, pulse_opacity,
         runtime_chip, short_model,
