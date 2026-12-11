@@ -1611,13 +1611,20 @@ async fn unmentioned_reply_waits_while_an_agent_works() {
     c.until(|m| is_status(m, RunStatus::Stopped)).await;
 }
 
-/// Ends its turn with two of three background tasks running, then
-/// empties the list as Claude Code does when the run is ended.
+/// Ends its turn with a Monitor watch and two of three background tasks
+/// running, then empties the list as Claude Code does when the run is
+/// ended.
 fn background_script(dir: &Path) -> PathBuf {
     let lines = [
         r#"{"type":"system","subtype":"init","cwd":"/w","session_id":"s","model":"m","tools":[]}"#,
-        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Run clippy"},{"task_id":"b2","task_type":"local_bash","description":"Run the tests"},{"task_id":"b3","task_type":"local_bash","description":"Build the docs"}]}"#,
-        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Run clippy"},{"task_id":"b2","task_type":"local_bash","description":"Run the tests"}]}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_m","name":"Monitor","input":{"command":"watch","description":"Telegram messages"}}]}}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"m1","tool_use_id":"toolu_m","task_type":"local_bash","is_backgrounded":true}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"cargo clippy","run_in_background":true}}]}}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_b","task_type":"local_bash","is_backgrounded":true}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"prompt":"test","run_in_background":true}}]}}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"b2","tool_use_id":"toolu_a","task_type":"local_agent","is_backgrounded":true}"#,
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"m1","task_type":"local_bash","description":"Telegram messages"},{"task_id":"b1","task_type":"local_bash","description":"Run clippy"},{"task_id":"b2","task_type":"local_agent","description":"Run the tests"},{"task_id":"b3","task_type":"local_bash","description":"Build the docs"}]}"#,
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"m1","task_type":"local_bash","description":"Telegram messages"},{"task_id":"b1","task_type":"local_bash","description":"Run clippy"},{"task_id":"b2","task_type":"local_agent","description":"Run the tests"}]}"#,
         r#"{"type":"result","subtype":"success","is_error":false,"result":"Still waiting on clippy and the tests.","duration_ms":1,"num_turns":3,"session_id":"s"}"#,
         r#"{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped","summary":"Run clippy"}"#,
         r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#,

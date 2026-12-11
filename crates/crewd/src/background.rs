@@ -1,5 +1,8 @@
 //! Background tasks still running when a Claude run's turn ended. They
-//! stop with the run.
+//! stop with the run. Monitor watches are left out: they are meant to run
+//! until the session ends.
+
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -9,6 +12,9 @@ pub(crate) struct Background {
     running: Vec<(String, String)>,
     /// Running at the last turn end, less any that finished by themselves.
     at_end: Vec<(String, String)>,
+    /// Task id to the id of the tool call that started it.
+    started_by: HashMap<String, String>,
+    monitor_calls: HashSet<String>,
 }
 
 impl Background {
@@ -33,6 +39,14 @@ impl Background {
                     })
                     .collect();
             }
+            Some("task_started") => {
+                if let (Some(task), Some(call)) = (
+                    v.get("task_id").and_then(Value::as_str),
+                    v.get("tool_use_id").and_then(Value::as_str),
+                ) {
+                    self.started_by.insert(task.to_string(), call.to_string());
+                }
+            }
             // "stopped" is the run ending it.
             Some("task_notification")
                 if !matches!(
@@ -47,18 +61,30 @@ impl Background {
         }
     }
 
+    pub(crate) fn tool_call(&mut self, id: &str, name: &str) {
+        if name == "Monitor" {
+            self.monitor_calls.insert(id.to_string());
+        }
+    }
+
     pub(crate) fn turn_ended(&mut self) {
         self.at_end = self.running.clone();
     }
 
     pub(crate) fn note(&self, name: &str) -> Option<String> {
-        let names = self
+        let left: Vec<&str> = self
             .at_end
             .iter()
+            .filter(|(task, _)| {
+                !self
+                    .started_by
+                    .get(task)
+                    .is_some_and(|call| self.monitor_calls.contains(call))
+            })
             .map(|(_, what)| what.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        match self.at_end.len() {
+            .collect();
+        let names = left.join(", ");
+        match left.len() {
             0 => None,
             1 => Some(format!(
                 "{name} ended with 1 background task still running: {names}. It stopped with the run."
@@ -86,6 +112,44 @@ mod tests {
     fn finished(id: &str, status: &str) -> String {
         serde_json::json!({"type": "system", "subtype": "task_notification", "task_id": id, "status": status})
             .to_string()
+    }
+
+    fn started(task: &str, tool_use: &str) -> String {
+        serde_json::json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tool_use, "is_backgrounded": true})
+            .to_string()
+    }
+
+    #[test]
+    fn a_monitor_watch_is_left_out_but_background_bash_and_agents_are_not() {
+        let mut b = Background::default();
+        b.tool_call("toolu_m", "Monitor");
+        b.tool_call("toolu_b", "Bash");
+        b.tool_call("toolu_a", "Agent");
+        b.line(&started("m1", "toolu_m"));
+        b.line(&started("b1", "toolu_b"));
+        b.line(&started("a1", "toolu_a"));
+        b.line(&changed(&[
+            ("m1", "Telegram messages from Alex"),
+            ("b1", "Run clippy"),
+            ("a1", "Review the diff"),
+        ]));
+        b.turn_ended();
+        assert_eq!(
+            b.note("Sentinel").as_deref(),
+            Some(
+                "Sentinel ended with 2 background tasks still running: Run clippy, Review the diff. They stopped with the run."
+            )
+        );
+    }
+
+    #[test]
+    fn only_monitor_watches_running_says_nothing() {
+        let mut b = Background::default();
+        b.line(&started("m1", "toolu_m"));
+        b.line(&changed(&[("m1", "Telegram messages from Alex")]));
+        b.tool_call("toolu_m", "Monitor");
+        b.turn_ended();
+        assert_eq!(b.note("Sentinel"), None);
     }
 
     #[test]

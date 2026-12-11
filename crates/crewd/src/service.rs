@@ -2490,6 +2490,7 @@ impl Service {
                     background.turn_ended();
                 }
                 Event::Raw { line } => background.line(line),
+                Event::ToolCall { id, name, .. } => background.tool_call(id, name),
                 Event::Message { text } => texts.push(text.clone()),
                 Event::SkillsListed { skills } => {
                     let project = self.db().store.project_of_thread(thread).map(|p| p.id);
