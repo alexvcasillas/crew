@@ -29,6 +29,8 @@ impl RepoGroup {
 pub(super) struct RepoMessage {
     pub(super) repo: String,
     pub(super) input: Entity<TextareaState>,
+    /// The suggestion it started from: while the text is still that, a newer one replaces it.
+    pub(super) draft: String,
     pub(super) _events: Subscription,
 }
 
@@ -88,9 +90,11 @@ impl Workspace {
         if missing.is_empty() {
             return;
         }
-        let (thread, draft) = (review.thread, review.draft.clone());
+        let thread = review.thread;
+        let placeholder = self.message_placeholder(thread);
         let mut made = Vec::new();
         for repo in missing {
+            let draft = self.suggestion(thread, &repo);
             let text = match self.repo_messages.remove(&(thread, repo.clone())) {
                 Some(saved) if saved.text != saved.draft && !saved.text.is_empty() => saved.text,
                 _ => draft.clone(),
@@ -98,7 +102,7 @@ impl Workspace {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(3)
-                    .placeholder("Say what changed and why.")
+                    .placeholder(placeholder.clone())
                     .default_value(text)
             });
             let events = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
@@ -109,6 +113,7 @@ impl Workspace {
             made.push(RepoMessage {
                 repo,
                 input,
+                draft,
                 _events: events,
             });
         }
@@ -454,12 +459,7 @@ impl Workspace {
             let can = self.repo_can_commit(gi, cx);
             let primary = can && !primary_used;
             primary_used |= primary;
-            let drafted = !review.draft.is_empty()
-                && message.input.read(cx).value().as_ref() == review.draft.as_str();
-            let caption = match &agent {
-                Some(agent) if drafted => format!("Commit message · drafted by {agent}"),
-                _ => "Commit message".to_string(),
-            };
+            let caption = suggest::caption(&message.input, &message.draft, cx);
             let label = format!("Commit {files} in {name}");
             let button = Button::new(("review-commit-repo", gi))
                 .w_full()

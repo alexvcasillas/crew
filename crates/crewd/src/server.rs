@@ -638,6 +638,9 @@ async fn requests_and_notices(
                     // These wait for `gh` and for git over the network.
                     | Request::CheckPrs
                     | Request::OpenPr { .. }
+                    // These wait for a model.
+                    | Request::SuggestCommitMessage { .. }
+                    | Request::SuggestPr { .. }
                     | Request::CleanUp { .. }
                     | Request::PrDetails { .. }
                     | Request::PrThreads { .. }

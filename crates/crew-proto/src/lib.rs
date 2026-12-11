@@ -153,6 +153,21 @@ pub enum Request {
         base: String,
         #[serde(default)]
         repos: Option<Vec<String>>,
+        /// The description; `None` lists the branch's commits.
+        #[serde(default)]
+        body: Option<String>,
+    },
+    /// A commit message per repo with uncommitted changes, written by the
+    /// model picked for thread titles. Answered with a list of
+    /// [`SuggestedMessage`], empty when no model could write one.
+    SuggestCommitMessage {
+        thread: ThreadId,
+    },
+    /// A title and description for the thread's pull request, written
+    /// like [`Request::SuggestCommitMessage`]. Answered with a
+    /// [`SuggestedPr`], or null.
+    SuggestPr {
+        thread: ThreadId,
     },
     /// Removes what a thread with a merged pull request left on disk:
     /// its worktree, its branch and what is remembered of the branch on
@@ -1093,6 +1108,22 @@ pub struct PrCheck {
     pub completed_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestedMessage {
+    /// Empty when the thread's worktree is the repo.
+    pub repo: String,
+    /// A subject, then a blank line and a body if there is one.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestedPr {
+    pub title: String,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
@@ -1753,6 +1784,12 @@ mod tests {
                 repo: Some("api".into()),
                 message: "fix".into(),
             },
+            Request::SuggestCommitMessage {
+                thread: ThreadId::new(),
+            },
+            Request::SuggestPr {
+                thread: ThreadId::new(),
+            },
         ];
         for req in reqs {
             let json = serde_json::to_string(&req).unwrap();
@@ -1989,6 +2026,7 @@ mod tests {
                 title: "Fix it".into(),
                 base: "main".into(),
                 repos: Some(vec!["api".into()]),
+                body: None,
             },
             Request::CleanUp {
                 thread,

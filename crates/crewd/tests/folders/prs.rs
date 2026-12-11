@@ -356,6 +356,7 @@ async fn open_pr_commits_pushes_and_opens() {
             title: "Fix login".into(),
             base: "main".into(),
             repos: None,
+            body: None,
         })
         .await;
     assert_eq!(prs.len(), 1);
@@ -398,6 +399,7 @@ async fn open_pr_is_refused_while_a_run_is_live() {
             title: "Fix login".into(),
             base: "main".into(),
             repos: None,
+            body: None,
         })
         .await;
     assert_eq!(refused, Err("Stop Sleeper first.".to_string()));
@@ -413,6 +415,7 @@ async fn open_pr_twice_is_refused() {
         title: "Fix login".into(),
         base: "main".into(),
         repos: None,
+        body: None,
     };
     let _: Vec<ThreadPr> = w.c.ok(open.clone()).await;
     assert_eq!(
@@ -432,6 +435,7 @@ async fn a_failed_create_keeps_the_push() {
             title: "Fix login".into(),
             base: "main".into(),
             repos: None,
+            body: None,
         })
         .await;
     assert!(
@@ -453,6 +457,7 @@ async fn open_pr_needs_gh_and_something_to_open() {
         title: "Fix login".into(),
         base: "main".into(),
         repos: None,
+        body: None,
     };
     assert_eq!(
         w.c.call(open).await,
@@ -467,6 +472,7 @@ async fn open_pr_needs_gh_and_something_to_open() {
             title: "Nothing".into(),
             base: "main".into(),
             repos: None,
+            body: None,
         })
         .await,
         Err("This thread has no worktree.".to_string())
@@ -477,6 +483,7 @@ async fn open_pr_needs_gh_and_something_to_open() {
             title: "  ".into(),
             base: "main".into(),
             repos: None,
+            body: None,
         })
         .await,
         Err("Write a title.".to_string())
@@ -812,6 +819,7 @@ async fn open_pr_for_a_folder_leaves_out_a_repo_with_nothing_to_push() {
             title: "Fix login".into(),
             base: "main".into(),
             repos: Some(vec!["api".into(), "web".into()]),
+            body: None,
         })
         .await;
     let repos: Vec<&str> = prs.iter().map(|pr| pr.repo.as_str()).collect();
@@ -829,6 +837,7 @@ async fn open_pr_for_a_folder_leaves_out_a_repo_with_nothing_to_push() {
             title: "Fix login".into(),
             base: "main".into(),
             repos: Some(vec!["web".into()]),
+            body: None,
         })
         .await,
         Err("Nothing to open a PR for.".to_string())

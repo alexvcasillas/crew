@@ -28,23 +28,33 @@ below. Use at most six words, in sentence case. Reply with the title only, with 
 and no full stop.\n\nMessage:\n";
 
 pub(crate) async fn generate(bins: &CliBins, model: TitleModel, message: &str) -> Option<String> {
-    let prompt = prompt(message);
-    let raw = tokio::time::timeout(TIMEOUT, async {
+    clean(&ask(bins, model, &prompt(message), TIMEOUT, "title").await?)
+}
+
+/// Runs `prompt` as a title run does and returns the raw answer. `what` names the run in the log.
+pub(crate) async fn ask(
+    bins: &CliBins,
+    model: TitleModel,
+    prompt: &str,
+    limit: Duration,
+    what: &str,
+) -> Option<String> {
+    let raw = tokio::time::timeout(limit, async {
         match claude_model(bins, model).await {
-            Some((bin, model)) => run(claude_command(&bin, model, &prompt), true).await,
+            Some((bin, model)) => run(claude_command(&bin, model, prompt), true, what).await,
             None => {
                 let (bin, model) = codex_model(bins).await?;
-                run(codex_command(&bin, &model, &prompt), false).await
+                run(codex_command(&bin, &model, prompt), false, what).await
             }
         }
     })
     .await;
     match raw {
-        Ok(raw) => clean(&raw?),
+        Ok(raw) => raw,
         Err(_) => {
             log(format!(
-                "the title run didn't answer within {} s",
-                TIMEOUT.as_secs()
+                "the {what} run didn't answer within {} s",
+                limit.as_secs()
             ));
             None
         }
@@ -131,7 +141,7 @@ fn codex_command(bin: &Path, model: &str, prompt: &str) -> Command {
 
 /// Runs in the temp folder in its own process group; for `claude` returns the `result` of its JSON
 /// answer. The group is killed when it ends or is dropped.
-async fn run(mut cmd: Command, claude: bool) -> Option<String> {
+async fn run(mut cmd: Command, claude: bool, what: &str) -> Option<String> {
     cmd.current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -141,7 +151,7 @@ async fn run(mut cmd: Command, claude: bool) -> Option<String> {
     let child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            log(format!("couldn't start the title run: {e}"));
+            log(format!("couldn't start the {what} run: {e}"));
             return None;
         }
     };
@@ -149,7 +159,7 @@ async fn run(mut cmd: Command, claude: bool) -> Option<String> {
     let out = child.wait_with_output().await.ok()?;
     drop(group);
     if !out.status.success() {
-        log(format!("the title run failed: {}", out.status));
+        log(format!("the {what} run failed: {}", out.status));
         return None;
     }
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

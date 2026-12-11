@@ -29,6 +29,7 @@ const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 
 /// Logs its folder and arguments to `calls.log`. Sleeper starts a session and waits to be stopped; any other
 /// agent that may edit writes each `path|content` line of `edits` (relative to its folder) with a Write call.
+/// A cheap-model run answers what `suggest.json` holds.
 fn fake_claude(dir: &Path) -> PathBuf {
     let path = dir.join("claude.sh");
     let d = dir.display();
@@ -53,6 +54,10 @@ printf 'cwd=%s
 ' "$PWD" >> "$D/calls.log"
 for a in "$@"; do printf 'arg=%s
 ' "$a" >> "$D/calls.log"; done
+[ "$1" = auth ] && exit 0
+case "$*" in
+  *--no-session-persistence*) cat "$D/suggest.json" 2>/dev/null; exit 0;;
+esac
 printf '%s
 ' '{init}'
 case "$*" in
@@ -1421,3 +1426,5 @@ mod prs;
 mod review;
 #[path = "folders/review_drafts.rs"]
 mod review_drafts;
+#[path = "folders/suggest.rs"]
+mod suggest;

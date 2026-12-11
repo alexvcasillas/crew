@@ -922,6 +922,20 @@ pub fn commit_subjects(dir: &Path, base: &str) -> Result<Vec<String>> {
     Ok(log.lines().map(str::to_string).collect())
 }
 
+/// Subjects of the last `n` commits on `HEAD`, newest first. None in a repo without commits.
+pub fn recent_subjects(dir: &Path, n: usize) -> Result<Vec<String>> {
+    let n = format!("-{n}");
+    match git(dir, ["log", n.as_str(), "--format=%s"]) {
+        Ok(log) => Ok(log.lines().map(str::to_string).collect()),
+        Err(_) if !has_head(dir) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn has_head(dir: &Path) -> bool {
+    git(dir, ["rev-parse", "--verify", "-q", "HEAD"]).is_ok()
+}
+
 /// Deletes `branch`, merged or not, and what is remembered of it on
 /// `origin`, in the repo at `root`. Either may be gone already. The
 /// remote's own branch is left alone.

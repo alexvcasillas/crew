@@ -18,6 +18,7 @@ mod search;
 pub mod server;
 pub mod service;
 mod skills;
+mod suggest;
 mod terminal;
 mod titles;
 
