@@ -1010,6 +1010,7 @@ async fn runs_hear_their_crew_context_in_one_system_prompt() {
         prompts[0][1],
         "You are Scout, Reviews code, working in Crew with other agents in project demo.\n\
          You are read-only: review and report, don't change files.\n\
+         Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
          When you review changes, list each finding on its own line as `path:line: comment`.\n\
          Other agents here:\n\
          - Forge (Builds things, edits files)\n\
@@ -1608,4 +1609,76 @@ async fn unmentioned_reply_waits_while_an_agent_works() {
     assert_eq!(runs.len(), 1, "the reply is context, not a new run");
     c.call(Request::StopThread { thread }).await.unwrap();
     c.until(|m| is_status(m, RunStatus::Stopped)).await;
+}
+
+/// Ends its turn with a Monitor watch and two of three background tasks
+/// running, then empties the list as Claude Code does when the run is
+/// ended.
+fn background_script(dir: &Path) -> PathBuf {
+    let lines = [
+        r#"{"type":"system","subtype":"init","cwd":"/w","session_id":"s","model":"m","tools":[]}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_m","name":"Monitor","input":{"command":"watch","description":"Telegram messages"}}]}}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"m1","tool_use_id":"toolu_m","task_type":"local_bash","is_backgrounded":true}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"cargo clippy","run_in_background":true}}]}}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_b","task_type":"local_bash","is_backgrounded":true}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"prompt":"test","run_in_background":true}}]}}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"b2","tool_use_id":"toolu_a","task_type":"local_agent","is_backgrounded":true}"#,
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"m1","task_type":"local_bash","description":"Telegram messages"},{"task_id":"b1","task_type":"local_bash","description":"Run clippy"},{"task_id":"b2","task_type":"local_agent","description":"Run the tests"},{"task_id":"b3","task_type":"local_bash","description":"Build the docs"}]}"#,
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"m1","task_type":"local_bash","description":"Telegram messages"},{"task_id":"b1","task_type":"local_bash","description":"Run clippy"},{"task_id":"b2","task_type":"local_agent","description":"Run the tests"}]}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Still waiting on clippy and the tests.","duration_ms":1,"num_turns":3,"session_id":"s"}"#,
+        r#"{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped","summary":"Run clippy"}"#,
+        r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#,
+    ];
+    let jsonl = dir.join("background.jsonl");
+    std::fs::write(&jsonl, lines.join("\n") + "\n").unwrap();
+    let path = dir.join("claude-background.sh");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nexec '{}' '{}'\n",
+            fake("claude_ok.sh").display(),
+            jsonl.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_ends_with_background_work_says_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = Daemon::start(4, background_script(dir.path())).await;
+    let mut c = d.client().await;
+    let (agent, threads) = setup(&mut c, dir.path(), 1).await;
+    let thread = threads[0];
+    c.call(Request::Subscribe { thread }).await.unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: "@Forge check it".into(),
+        skill: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let seen = c
+        .until(|m| {
+            matches!(m, ServerMsg::Message { message, .. }
+                if message.author == Author::System && message.body.contains("background"))
+        })
+        .await;
+    let said = messages(&seen);
+    assert_eq!(
+        said[said.len() - 2..],
+        [
+            (
+                Author::Agent(agent),
+                "Still waiting on clippy and the tests.".to_string()
+            ),
+            (
+                Author::System,
+                "Forge ended with 2 background tasks still running: Run clippy, Run the tests. They stopped with the run.".to_string()
+            ),
+        ]
+    );
 }

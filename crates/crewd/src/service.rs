@@ -2479,6 +2479,7 @@ impl Service {
         let mut texts: Vec<String> = Vec::new();
         let mut answered = false;
         let mut model = String::new();
+        let mut background = crate::background::Background::default();
         while let Some(mut event) = rx.recv().await {
             match &event {
                 // A resumed session can print an empty result before the
@@ -2486,7 +2487,10 @@ impl Service {
                 Event::TurnEnd { ok, summary: s, .. } if !event.is_empty_turn_end() => {
                     summary = s.clone();
                     answered = *ok;
+                    background.turn_ended();
                 }
+                Event::Raw { line } => background.line(line),
+                Event::ToolCall { id, name, .. } => background.tool_call(id, name),
                 Event::Message { text } => texts.push(text.clone()),
                 Event::SkillsListed { skills } => {
                     let project = self.db().store.project_of_thread(thread).map(|p| p.id);
@@ -2547,6 +2551,9 @@ impl Service {
         if let Err(e) = self.finish(thread, run, agent, &name, outcome, reply) {
             log(format!("couldn't record the end of run {run}: {e}"));
         }
+        if let Some(note) = background.note(&name) {
+            self.note(thread, &note);
+        }
         self.start_ready();
     }
 
@@ -2605,6 +2612,7 @@ impl Service {
         state.scheduler.finished(thread);
         let mut db = self.db();
         self.cancel_permissions(&mut state, &mut db, run);
+        self.cancel_unretryable_blocked(&mut db, run);
         self.expire_blocked_after(&mut db, thread, agent, run);
         let done = matches!(outcome, RunOutcome::Done);
         // A run stopped after it answered still posts its answer, ahead of

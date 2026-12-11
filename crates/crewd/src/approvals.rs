@@ -579,6 +579,28 @@ impl Service {
         }
     }
 
+    /// A stopped call no rule allows exactly can only be dismissed, so it
+    /// ends with its run.
+    pub(crate) fn cancel_unretryable_blocked(&self, db: &mut Db, run: RunId) {
+        let result = (|| -> Result<(), StoreError> {
+            let thread = db.store.run(run)?.thread;
+            for approval in db.store.pending_approvals(Some(thread))? {
+                if approval.run != run {
+                    continue;
+                }
+                if let ApprovalKind::Blocked { tool, input, .. } = &approval.kind
+                    && retry_rule(tool, input).is_none()
+                {
+                    self.cancel_blocked(db, approval.id)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            crate::service::log(format!("couldn't drop the stopped calls of run {run}: {e}"));
+        }
+    }
+
     pub(crate) fn expire_old_blocked(&self) {
         let mut db = self.db();
         let ttl = i64::try_from(self.blocked_ttl().as_millis()).unwrap_or(i64::MAX);

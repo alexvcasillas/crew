@@ -480,7 +480,7 @@ async fn a_call_no_rule_matches_exactly_is_never_retried() {
     let mut c = d.client().await;
     let thread = setup(&d, &mut c).await;
 
-    let (approval, run) = blocked(&mut c, thread, "@Forge log COMMA BLOCK").await;
+    let (approval, run) = blocked(&mut c, thread, "@Forge log COMMA BLOCK WAIT").await;
     assert_eq!(
         approval.kind,
         ApprovalKind::Blocked {
@@ -489,7 +489,6 @@ async fn a_call_no_rule_matches_exactly_is_never_retried() {
             reason: "Destructive or unwanted actions".into(),
         }
     );
-    c.until_done(run).await;
     assert_eq!(
         c.call(Request::Decide {
             approval: approval.id,
@@ -506,8 +505,30 @@ async fn a_call_no_rule_matches_exactly_is_never_retried() {
             thread: Some(thread),
         })
         .await;
-    assert_eq!(pending.len(), 1, "still yours to dismiss");
-    decide(&mut c, approval.id, false).await;
+    assert_eq!(pending.len(), 1, "yours to dismiss while the run goes on");
+
+    // Once the run ends, nothing can act on it.
+    std::fs::write(d.dir().join("go"), "").unwrap();
+    let seen = c
+        .until(|m| {
+            matches!(m, ServerMsg::Approval { approval: a, .. }
+                if a.id == approval.id && a.status != ApprovalStatus::Pending)
+        })
+        .await;
+    let Some(ServerMsg::Approval {
+        approval: ended, ..
+    }) = seen.last()
+    else {
+        unreachable!()
+    };
+    assert_eq!(ended.status, ApprovalStatus::Cancelled);
+    c.until_done(run).await;
+    let pending: Vec<StoredApproval> = c
+        .ok(Request::ListApprovals {
+            thread: Some(thread),
+        })
+        .await;
+    assert!(pending.is_empty());
 }
 
 async fn until_decided(c: &mut Client, approval: ApprovalId) -> StoredApproval {

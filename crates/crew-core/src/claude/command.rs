@@ -176,6 +176,8 @@ pub struct Teammate {
 const REVIEW_FORMAT: &str =
     "When you review changes, list each finding on its own line as `path:line: comment`.";
 
+const FOREGROUND: &str = "Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.";
+
 /// The pull request a review thread's agent reviews.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reviewing {
@@ -219,7 +221,7 @@ impl CrewContext {
                 "To bring in another agent, call the {HANDOFF_TOOL} tool with the agent's name and a short brief. Writing @Name in your final reply also works."
             )
         });
-        self.render_with(agent, handoff, wired)
+        self.render_with(agent, handoff, wired, true)
     }
 
     /// For a Codex agent, which sees crew-mcp's tools by server and tool name.
@@ -228,11 +230,17 @@ impl CrewContext {
             "To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.".to_string()
         });
         // Codex runs get no draft tools.
-        self.render_with(agent, handoff, false)
+        self.render_with(agent, handoff, false, false)
     }
 
     /// `drafts`: the agent has crew-mcp's draft tools.
-    fn render_with(&self, agent: &AgentSpec, handoff: Option<String>, drafts: bool) -> String {
+    fn render_with(
+        &self,
+        agent: &AgentSpec,
+        handoff: Option<String>,
+        drafts: bool,
+        claude: bool,
+    ) -> String {
         let who = if agent.role.trim().is_empty() {
             agent.name.clone()
         } else {
@@ -256,6 +264,9 @@ impl CrewContext {
                 "You are read-only: review and report, don't change files.".into()
             }
         });
+        if claude {
+            lines.push(FOREGROUND.into());
+        }
         match &self.review {
             Some(r) => {
                 lines.push(format!(
@@ -899,6 +910,7 @@ mod tests {
             vec![
                 "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
                  You are read-only: review and report, don't change files.\n\
+                 Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`.\n\
                  Other agents here:\n\
                  - Forge (Builds features, edits files)\n\
@@ -934,6 +946,7 @@ mod tests {
             vec![
                 "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
                  You can edit files in this thread's worktree.\n\
+                 Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`."
             ]
         );
@@ -954,7 +967,11 @@ mod tests {
         );
         let plain = context().render_codex(&a, false);
         assert!(!plain.contains("handoff"));
-        assert_eq!(plain, context().render(&a, false));
+        assert!(!plain.contains("background"));
+        assert_eq!(
+            context().render(&a, false),
+            plain.replacen("worktree.\n", &format!("worktree.\n{FOREGROUND}\n"), 1)
+        );
     }
 
     #[test]
@@ -1067,6 +1084,7 @@ mod tests {
             ctx.render(&agent(PermissionMode::Auto), false),
             "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
              You can edit files in this thread's worktree. Commands run without asking unless a safety check stops them.\n\
+             Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
              When you review changes, list each finding on its own line as `path:line: comment`."
         );
     }
