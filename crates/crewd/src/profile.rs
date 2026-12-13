@@ -374,6 +374,8 @@ mod tests {
             summary: None,
             missed: 0,
             awake_ms: None,
+            ord: 0,
+            after: None,
         }
     }
 

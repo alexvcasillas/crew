@@ -690,11 +690,11 @@ impl Workspace {
     fn last_agent(&self) -> Option<String> {
         let thread = self.nav.thread?;
         let agents = self.state.agents();
-        self.state
-            .thread_runs(thread)
-            .into_iter()
-            .rev()
-            .find_map(|r| agents.iter().find(|a| a.id == r.agent))
+        let known = |agent: AgentId| agents.iter().any(|a| a.id == agent);
+        let run = self.state.last_made_run(thread, known)?;
+        agents
+            .iter()
+            .find(|a| a.id == run.agent)
             .map(|a| a.spec.name.clone())
     }
 
@@ -753,7 +753,11 @@ impl Workspace {
         } else if live.is_empty() {
             self.last_agent().map(|name| reply_hint(&name))
         } else {
-            queued.or_else(|| working_hint(&working))
+            let waiting = live
+                .iter()
+                .filter(|r| r.status == RunStatus::Queued)
+                .count();
+            queued.or_else(|| working_hint(&working, waiting))
         };
         let busy = self.creating.is_some()
             && matches!(self.draft_key(), Some(DraftKey::NewThread(c)) if self.creating == Some(c));
@@ -1659,9 +1663,12 @@ fn reply_hint(name: &str) -> String {
     format!("Replying to {name}. Type @ to bring in someone else, / for a skill.")
 }
 
-fn working_hint(names: &[String]) -> Option<String> {
+fn working_hint(names: &[String], queued: usize) -> Option<String> {
     match names {
         [] => None,
+        [one] if queued > 0 => Some(format!(
+            "{one} is working · {queued} queued. New messages to @{one} queue after them."
+        )),
         [one] => Some(format!(
             "{one} is working. Replies without @{one} become context for its next turn."
         )),
@@ -1962,13 +1969,17 @@ mod tests {
 
     #[test]
     fn the_hint_names_who_is_working() {
-        assert_eq!(working_hint(&[]), None);
+        assert_eq!(working_hint(&[], 0), None);
         assert_eq!(
-            working_hint(&["Forge".into()]).as_deref(),
+            working_hint(&["Forge".into()], 0).as_deref(),
             Some("Forge is working. Replies without @Forge become context for its next turn.")
         );
         assert_eq!(
-            working_hint(&["Forge".into(), "Scout".into(), "Prism".into()]).as_deref(),
+            working_hint(&["Forge".into()], 2).as_deref(),
+            Some("Forge is working · 2 queued. New messages to @Forge queue after them.")
+        );
+        assert_eq!(
+            working_hint(&["Forge".into(), "Scout".into(), "Prism".into()], 0).as_deref(),
             Some(
                 "Forge, Scout and Prism are working. Replies without an @mention become context for their next turns."
             )

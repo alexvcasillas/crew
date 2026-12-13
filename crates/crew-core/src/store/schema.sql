@@ -111,7 +111,8 @@ CREATE TABLE runs (
     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     cost_micros INTEGER,
-    awake_ms INTEGER
+    awake_ms INTEGER,
+    retry_of TEXT REFERENCES runs(id)
 );
 CREATE INDEX runs_by_thread ON runs(thread_id);
 CREATE INDEX runs_by_status ON runs(status);

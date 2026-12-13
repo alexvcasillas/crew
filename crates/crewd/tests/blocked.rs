@@ -368,7 +368,9 @@ async fn a_blocked_call_asks_you_and_allow_retries_it_once() {
     let runs = c.runs(thread).await;
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|r| r.agent == runs[0].agent));
-    let retry_run = runs.iter().find(|r| r.id != run).unwrap().id;
+    let retry_run = runs.iter().find(|r| r.id != run).unwrap();
+    assert_eq!(retry_run.after, Some(run), "it follows the run it retries");
+    let retry_run = retry_run.id;
     c.until_done(retry_run).await;
     let pending: Vec<StoredApproval> = c
         .ok(Request::ListApprovals {

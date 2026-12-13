@@ -210,7 +210,7 @@ impl Service {
     ) -> Result<RunId, StoreError> {
         let agent = db.store.run(approval.run)?.agent;
         let thread = approval.thread;
-        let run = db.store.create_run(thread, agent)?;
+        let run = db.store.create_retry_run(thread, agent, approval.run)?;
         self.publish_status(db, thread, run, RunStatus::Queued);
         state.scheduler.enqueue(Job {
             run,

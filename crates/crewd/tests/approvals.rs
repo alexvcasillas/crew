@@ -532,6 +532,11 @@ async fn approve_runs_target_with_edited_brief() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let queued = until_run(&mut c, chat.scout, RunStatus::Queued).await;
     assert_eq!(queued.thread, chat.thread);
+    assert_eq!(
+        queued.after,
+        Some(run),
+        "it follows the run that handed off"
+    );
     // Only Forge may have started so far. Its process may still be
     // logging its call when it counts as working.
     let prompts = until_logged(d.dir(), 1).await;

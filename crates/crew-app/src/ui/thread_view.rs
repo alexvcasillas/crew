@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crew_core::event::RunStatus;
-use crew_core::ids::{AgentId, ApprovalId, ThreadId};
+use crew_core::ids::{AgentId, ApprovalId, MessageId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, StoredApproval, StoredMessage, StoredRun, TitleSource,
@@ -23,6 +23,7 @@ use super::run_card::{decided_asks, summarize, summarize_asked};
 use super::thread_settings::policy_name;
 use super::workspace::{Place, Workspace};
 use crate::markdown::mention_spans;
+use crate::model::State;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
 
@@ -63,7 +64,29 @@ impl Workspace {
         // does; an earlier one of what that run edited.
         let latest = state.thread_runs(thread).last().map(|r| r.id);
         let worktree = self.thread_changed(thread);
-        for (message, quiet) in messages.iter().zip(&plan) {
+        let is_job = state.thread_job(thread).is_some();
+        let queued: Vec<RunId> = live
+            .iter()
+            .filter(|r| r.status == RunStatus::Queued)
+            .map(|r| r.id)
+            .collect();
+        for entry in reading_order(state, messages, &live, !is_job) {
+            let ix = match entry {
+                Entry::Live(run) if run.status == RunStatus::Queued => {
+                    let text = queued_text(state, run, &live);
+                    items.push(self.render_queued(run.id, text, cx));
+                    continue;
+                }
+                Entry::Live(run) => {
+                    items.push(self.render_live_run(run, cx).into_any_element());
+                    for approval in pending.iter().filter(|a| a.run == run.id) {
+                        items.push(self.render_approval(approval, cx));
+                    }
+                    continue;
+                }
+                Entry::Message(ix) => ix,
+            };
+            let (message, quiet) = (&messages[ix], &plan[ix]);
             match quiet {
                 Quiet::Full => {}
                 Quiet::OneLiner => {
@@ -127,16 +150,10 @@ impl Workspace {
                 items.push(self.render_approval(approval, cx));
             }
         }
-        for run in &live {
-            items.push(self.render_live_run(run, cx).into_any_element());
-            for approval in pending.iter().filter(|a| a.run == run.id) {
-                items.push(self.render_approval(approval, cx));
-            }
-        }
 
         let header_line = scale::line(20.);
         let label_drop = baseline_gap(cx, header_line);
-        let is_job = state.thread_job(thread).is_some();
+        let live_count = live_count(live.len() - queued.len(), queued.len());
         let (job_tag, run_now) = state
             .thread_job(thread)
             .map(|job| self.render_job_header(job, cx))
@@ -233,6 +250,20 @@ impl Workspace {
                                             this.open_place(Place::Channel(channel_id), window, cx);
                                         })),
                                 ),
+                            })
+                            .when_some(live_count, |row, count| {
+                                row.child(
+                                    div()
+                                        .id("thread-live-count")
+                                        .flex_none()
+                                        .pt(label_drop)
+                                        .text_size(scale::text(12.))
+                                        .line_height(header_line)
+                                        .text_color(color("text-secondary"))
+                                        .aria_label(count.clone())
+                                        .child(count)
+                                        .test_support(),
+                                )
                             }),
                     )
                     .when_some(run_now, |header, run_now| header.child(run_now))
@@ -443,9 +474,9 @@ impl Workspace {
         let state = self.state();
         let id = message.id;
         let Some(run) = state
-            .thread_runs(message.thread)
+            .asked_by(message.thread, id)
             .into_iter()
-            .find(|r| r.message == Some(id) && r.skill.is_some())
+            .find(|r| r.skill.is_some())
         else {
             return (styled_body(&message.body, names).into_any_element(), None);
         };
@@ -541,6 +572,62 @@ impl Workspace {
             .test_support()
     }
 
+    /// A queued run: one quiet line, no box, under the message that asked
+    /// for it.
+    fn render_queued(&self, id: RunId, text: String, cx: &mut Context<Self>) -> AnyElement {
+        let group = format!("queued-{id}");
+        indented(
+            div()
+                .id(group.clone())
+                .group(group.clone())
+                .flex()
+                .items_center()
+                .gap(ui_px(6.))
+                .h(scale::row(24.))
+                .text_size(scale::text(12.))
+                .text_color(color("text-tertiary"))
+                .child(
+                    Icon::default()
+                        .data(CLOCK_SVG)
+                        .size(ui_px(12.))
+                        .text_color(color("text-tertiary")),
+                )
+                .child(
+                    div()
+                        .id(format!("queued-text-{id}"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .aria_label(text.clone())
+                        .child(text)
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id(format!("run-stop-{id}"))
+                        .flex_none()
+                        .px(ui_px(4.))
+                        .cursor_pointer()
+                        .text_color(color("text-tertiary"))
+                        .group_hover(group, |s| s.text_color(color("text-secondary")))
+                        .hover(|s| s.text_color(color("danger")))
+                        .aria_label("Stop")
+                        .aria_description(STOP_QUEUED)
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(STOP_QUEUED)
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.stop_run(id, window, cx);
+                        }))
+                        .child("Stop")
+                        .test_support(),
+                )
+                .test_support(),
+        )
+        .into_any_element()
+    }
+
     /// "in place" for a thread writing in the project folder, "{n}
     /// worktrees" for one with a worktree per repo.
     fn render_mode_chip(&self, thread: ThreadId) -> Option<AnyElement> {
@@ -592,6 +679,97 @@ impl Workspace {
                     .when(ix > 0, |m| m.ml(ui_px(-6.)))
             }))
     }
+}
+
+const STOP_QUEUED: &str = "Stop this before it starts";
+/// Lucide's clock (ISC), not in gpui-kit's default icon set.
+const CLOCK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>"#;
+
+enum Entry<'a> {
+    Message(usize),
+    Live(&'a StoredRun),
+}
+
+/// The thread as it reads: whatever answers a message (its runs' replies,
+/// asks and cards) sits right under it, rather than where it landed in
+/// time. `nest` off keeps the messages in time order, for a job's thread
+/// whose folds need it.
+fn reading_order<'a>(
+    state: &'a State,
+    messages: &[StoredMessage],
+    live: &[&'a StoredRun],
+    nest: bool,
+) -> Vec<Entry<'a>> {
+    let index: HashMap<MessageId, usize> = messages
+        .iter()
+        .enumerate()
+        .map(|(ix, m)| (m.id, ix))
+        .collect();
+    let asked_by = |run: RunId| index.get(&state.run_message(run)?).copied();
+    let mut under: Vec<Vec<usize>> = vec![Vec::new(); messages.len()];
+    let mut roots: Vec<usize> = Vec::new();
+    for (ix, m) in messages.iter().enumerate() {
+        let run = m
+            .run
+            .or_else(|| m.approval.and_then(|a| state.approval(a)).map(|a| a.run));
+        match run.and_then(asked_by).filter(|p| nest && *p < ix) {
+            Some(parent) => under[parent].push(ix),
+            None => roots.push(ix),
+        }
+    }
+    let mut cards: Vec<Vec<&StoredRun>> = vec![Vec::new(); messages.len()];
+    let mut unplaced: Vec<&StoredRun> = Vec::new();
+    for run in live {
+        match asked_by(run.id) {
+            Some(ix) => cards[ix].push(run),
+            None => unplaced.push(run),
+        }
+    }
+    let mut order = Vec::with_capacity(messages.len() + live.len());
+    let mut stack: Vec<Entry> = roots.into_iter().rev().map(Entry::Message).collect();
+    while let Some(entry) = stack.pop() {
+        if let Entry::Message(ix) = entry {
+            stack.extend(cards[ix].iter().rev().map(|r| Entry::Live(r)));
+            stack.extend(under[ix].iter().rev().map(|c| Entry::Message(*c)));
+        }
+        order.push(entry);
+    }
+    order.extend(unplaced.into_iter().map(Entry::Live));
+    order
+}
+
+/// What queued `run` waits for. "next for Forge" only follows the run
+/// Forge picks up after its current one.
+fn queued_text(state: &State, run: &StoredRun, live: &[&StoredRun]) -> String {
+    let name = |r: &StoredRun| {
+        state
+            .agent(r.agent)
+            .map_or_else(|| "Agent".to_string(), |a| a.spec.name.clone())
+    };
+    let me = name(run);
+    if let Some(other) = run.waiting_for.and_then(|w| state.run(w)) {
+        return format!("Queued · {me} starts when {} finishes writing", name(other));
+    }
+    let working = live.iter().find(|r| r.status == RunStatus::Working);
+    match (state.queue_place(run), working) {
+        (0, Some(w)) if w.agent == run.agent => {
+            format!("Queued · {me} picks this up after its current run")
+        }
+        (0, Some(w)) => format!("Queued · {me} starts after {}'s run", name(w)),
+        (0, None) => format!("Queued · {me} starts next"),
+        (1, _) => format!("Queued · next for {me}"),
+        (ahead, _) => format!("Queued · {ahead} ahead of this for {me}"),
+    }
+}
+
+/// "1 working · 2 queued", `None` with nothing live.
+fn live_count(working: usize, queued: usize) -> Option<String> {
+    let parts: Vec<String> = [(working, "working"), (queued, "queued")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 const AVATAR: f32 = 32.;
