@@ -910,6 +910,10 @@ impl Service {
                 self.decide(approval, approve, brief)?;
                 Ok(serde_json::Value::Null)
             }
+            Request::AskAnotherWay { approval } => {
+                self.ask_another_way(approval)?;
+                Ok(serde_json::Value::Null)
+            }
             Request::AllowMoreHandoffs { thread, n } => {
                 self.allow_more_handoffs(thread, n)
                     .map_err(|e| e.to_string())?;
@@ -2621,7 +2625,6 @@ impl Service {
         state.scheduler.finished(thread);
         let mut db = self.db();
         self.cancel_permissions(&mut state, &mut db, run);
-        self.cancel_unretryable_blocked(&mut db, run);
         self.expire_blocked_after(&mut db, thread, agent, run);
         let done = matches!(outcome, RunOutcome::Done);
         // A run stopped after it answered still posts its answer, ahead of

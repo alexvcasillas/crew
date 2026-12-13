@@ -440,6 +440,11 @@ pub enum Request {
         approve: bool,
         brief: Option<String>,
     },
+    /// Asks the stopped call's agent in the thread to find another way,
+    /// and closes the card.
+    AskAnotherWay {
+        approval: ApprovalId,
+    },
     /// Lets `n` more handoffs run in the thread on their own.
     AllowMoreHandoffs {
         thread: ThreadId,

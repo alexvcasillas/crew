@@ -1,5 +1,5 @@
 use crew_core::agent::PermissionMode;
-use crew_core::claude::{NO_EXACT_RULE, retry_rule};
+use crew_core::claude::cant_retry;
 use crew_core::event::{humanize_reason, tool_label};
 use crew_core::ids::{AgentId, ApprovalId, ThreadId};
 use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval};
@@ -25,6 +25,8 @@ pub(super) struct BriefEditor {
     pub(super) approval: ApprovalId,
     pub(super) input: Entity<TextareaState>,
 }
+
+pub const EXACT_COMMAND: &str = "Allows only this exact command, for this one retry.";
 
 /// Change-list files, else crewd's label, else the command, else pretty JSON.
 pub fn input_text(input: &serde_json::Value) -> String {
@@ -187,6 +189,38 @@ impl Workspace {
         cx.notify();
     }
 
+    fn ask_another_way(
+        &mut self,
+        approval: ApprovalId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_for(approval, Request::AskAnotherWay { approval }, window, cx);
+    }
+
+    /// Like [`Self::decide`], for the other answers to a stopped call.
+    fn send_for(
+        &mut self,
+        approval: ApprovalId,
+        req: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.deciding.insert(approval) {
+            return;
+        }
+        let answer = self.client.request(req);
+        self.spawn_request(window, cx, async move |this, cx| {
+            let result = answer.await.map(drop);
+            if result.is_err() {
+                this.update(cx, |this, _| this.deciding.remove(&approval))
+                    .ok();
+            }
+            result.map_err(|e| (e, None))
+        });
+        cx.notify();
+    }
+
     /// ⌘↵ is bound window-wide, so text fields don't take it. From the composer it approves
     /// handoffs only: a permission ask is never allowed by a reflex meant to send.
     pub(super) fn approve_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,7 +309,8 @@ impl Workspace {
         }
     }
 
-    /// The run went on without it; "Allow and retry" starts a run that may make it once.
+    /// The run went on without it. "Allow and retry" starts a run that may make exactly that call;
+    /// "Ask for another way" asks the agent in the thread.
     fn render_blocked(
         &self,
         approval: &StoredApproval,
@@ -304,10 +339,9 @@ impl Workspace {
         };
         let reason = humanize_reason(reason);
         let deciding = self.deciding.contains(&id);
-        // Only a call a rule can allow exactly, and nothing else, is retried.
-        let retryable = retry_rule(tool, input).is_some();
+        let cant_allow = cant_retry(tool);
         let mut buttons = Vec::new();
-        if retryable {
+        if cant_allow.is_none() {
             buttons.push(
                 Button::new(format!("approval-retry-{id}"))
                     .primary()
@@ -320,37 +354,55 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        let another = Button::new(format!("approval-another-{id}"))
+            .small()
+            .label("Ask for another way")
+            .disabled(deciding)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.ask_another_way(id, window, cx);
+            }));
+        buttons.push(
+            if cant_allow.is_none() {
+                another.outline()
+            } else {
+                another.primary()
+            }
+            .into_any_element(),
+        );
         buttons.push(
             decline(id, "Dismiss", cx)
                 .disabled(deciding)
                 .into_any_element(),
         );
+        let note = |key: &str, text: String, token: &'static str| {
+            div()
+                .id(format!("approval-{key}-{id}"))
+                .text_size(scale::text(12.))
+                .text_color(color(token))
+                .aria_label(text.clone())
+                .child(text)
+                .test_support()
+        };
         let card = needs_you_card(id, &wants, &wants)
             .child(mono_box(format!("approval-input-{id}"), shown))
             .when(!reason.is_empty(), |card| {
-                let line = format!("Reason: {reason}");
-                card.child(
-                    div()
-                        .id(format!("approval-reason-{id}"))
-                        .text_size(scale::text(12.))
-                        .text_color(color("text-secondary"))
-                        .aria_label(line.clone())
-                        .child(line)
-                        .test_support(),
-                )
+                card.child(note(
+                    "reason",
+                    format!("Reason: {reason}"),
+                    "text-secondary",
+                ))
             })
-            .when(!retryable, |card| {
-                card.child(
-                    div()
-                        .id(format!("approval-no-retry-{id}"))
-                        .text_size(scale::text(12.))
-                        .text_color(color("text-tertiary"))
-                        .aria_label(NO_EXACT_RULE)
-                        .child(NO_EXACT_RULE)
-                        .test_support(),
-                )
+            .when_some(cant_allow, |card, why| {
+                card.child(note("no-retry", why.to_string(), "text-tertiary"))
             })
             .child(card_footer(buttons, false))
+            .when(cant_allow.is_none(), |card| {
+                card.child(
+                    note("retry-note", EXACT_COMMAND.to_string(), "text-tertiary")
+                        .mt(scale::row(-4.))
+                        .pb(scale::row(10.)),
+                )
+            })
             .test_support();
         indented(card)
     }

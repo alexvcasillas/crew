@@ -1,14 +1,14 @@
 //! Same lock order as the rest of the service: `state` before `db`.
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::claude::{NO_EXACT_RULE, retry_prompt, retry_rule};
+use crew_core::claude::{cant_retry, retry_prompt, retry_rule};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
 use crew_core::policy::{self, Decision, PolicyInputs};
 use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredApproval, StoredThread,
-    blocked_text, handoff_ask_text, paused_text, permission_text,
+    another_way_text, blocked_text, handoff_ask_text, paused_text, permission_text,
 };
 use crew_proto::{PermissionAnswer, ServerMsg};
 use tokio::sync::oneshot;
@@ -206,7 +206,7 @@ impl Service {
         approval: &StoredApproval,
         tool: &str,
         input: &serde_json::Value,
-        rule: String,
+        rules: Vec<String>,
     ) -> Result<RunId, StoreError> {
         let agent = db.store.run(approval.run)?.agent;
         let thread = approval.thread;
@@ -218,7 +218,7 @@ impl Service {
             agent,
             prompt: retry_prompt(tool, input),
         });
-        state.retry_rules.insert(run, vec![rule]);
+        state.retry_rules.insert(run, rules);
         Ok(run)
     }
 
@@ -375,10 +375,14 @@ impl Service {
             if current.status != ApprovalStatus::Pending {
                 return Err("That request was already answered.".into());
             }
-            // A retry may only make the one call it was allowed.
-            let rule = match &current.kind {
+            // A retry may make only the one call. One no rule matches exactly is retried with
+            // none: the prompt names it and says the user approved it.
+            let rules = match &current.kind {
                 ApprovalKind::Blocked { tool, input, .. } if approve => {
-                    Some(retry_rule(tool, input).ok_or_else(|| NO_EXACT_RULE.to_string())?)
+                    if let Some(why) = cant_retry(tool) {
+                        return Err(why.into());
+                    }
+                    Some(retry_rule(tool, input).into_iter().collect())
                 }
                 _ => None,
             };
@@ -419,7 +423,7 @@ impl Service {
                         &current,
                         tool,
                         input,
-                        rule.unwrap_or_default(),
+                        rules.unwrap_or_default(),
                     )
                     .map_err(store_err)?,
                 ),
@@ -474,6 +478,50 @@ impl Service {
         }
         self.start_ready();
         Ok(())
+    }
+
+    /// Closes the card, then posts, as the user, a message asking the stopped call's agent to
+    /// find another way. Closing first, under the lock, lets only one answer through.
+    pub(crate) fn ask_another_way(&self, id: ApprovalId) -> Result<(), String> {
+        let (thread, text) = {
+            let mut db = self.db();
+            let current = db.store.approval(id).map_err(store_err)?;
+            if current.status != ApprovalStatus::Pending {
+                return Err("That request was already answered.".into());
+            }
+            let ApprovalKind::Blocked {
+                tool,
+                input,
+                reason,
+            } = &current.kind
+            else {
+                return Err("Only a call Claude's safety check stopped can be asked about.".into());
+            };
+            let agent = db.store.run(current.run).map_err(store_err)?.agent;
+            let agent = db.store.agent(agent).map_err(store_err)?;
+            if agent.deleted_at.is_some() {
+                return Err(format!(
+                    "{} was deleted. Dismiss this instead.",
+                    agent.spec.name
+                ));
+            }
+            let text = another_way_text(&agent.spec.name, tool, input, reason);
+            let decided = db
+                .store
+                .decide_approval(id, ApprovalStatus::Declined, None)
+                .map_err(|_| "That request was already answered.".to_string())?;
+            let thread = decided.thread;
+            self.publish(
+                &mut db,
+                thread,
+                ServerMsg::Approval {
+                    thread,
+                    approval: decided,
+                },
+            );
+            (thread, text)
+        };
+        self.post_message(thread, &text, None, None).map(drop)
     }
 
     /// Saves what an approved handoff changes: one more in the budget if
@@ -576,28 +624,6 @@ impl Service {
         })();
         if let Err(e) = result {
             crate::service::log(format!("couldn't expire stopped calls: {e}"));
-        }
-    }
-
-    /// A stopped call no rule allows exactly can only be dismissed, so it
-    /// ends with its run.
-    pub(crate) fn cancel_unretryable_blocked(&self, db: &mut Db, run: RunId) {
-        let result = (|| -> Result<(), StoreError> {
-            let thread = db.store.run(run)?.thread;
-            for approval in db.store.pending_approvals(Some(thread))? {
-                if approval.run != run {
-                    continue;
-                }
-                if let ApprovalKind::Blocked { tool, input, .. } = &approval.kind
-                    && retry_rule(tool, input).is_none()
-                {
-                    self.cancel_blocked(db, approval.id)?;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            crate::service::log(format!("couldn't drop the stopped calls of run {run}: {e}"));
         }
     }
 

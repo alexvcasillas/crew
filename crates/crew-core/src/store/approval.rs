@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Result, Store, StoreError, enum_text, now_ms, parse_enum, uuid_col};
-use crate::event::tool_label;
+use crate::event::{humanize_reason, tool_label};
 use crate::ids::{AgentId, ApprovalId, RunId, ThreadId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +149,28 @@ pub fn blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> Strin
     } else {
         format!("Claude's safety check stopped {agent}: {shown}")
     }
+}
+
+/// Posted as the user, so the mention starts a run of the agent.
+pub fn another_way_text(
+    agent: &str,
+    tool: &str,
+    input: &serde_json::Value,
+    reason: &str,
+) -> String {
+    let shown = short_ask(tool, input);
+    let shown = if shown.is_empty() {
+        tool_label(tool)
+    } else {
+        shown
+    };
+    let reason = humanize_reason(reason);
+    let why = if reason.is_empty() {
+        String::new()
+    } else {
+        format!(" ({reason})")
+    };
+    format!("@{agent} Claude's safety check stopped `{shown}`{why}. Find another way to do this.")
 }
 
 pub fn handoff_ask_text(from: &str, to: &str) -> String {
@@ -361,6 +383,27 @@ mod tests {
         assert_eq!(
             blocked_text("Forge", "Bash", &json!({"command": "rm -rf build"})),
             "Claude's safety check stopped Forge: rm -rf build"
+        );
+    }
+
+    #[test]
+    fn asking_for_another_way_names_the_call_and_the_reason() {
+        assert_eq!(
+            another_way_text(
+                "Forge",
+                "Bash",
+                &json!({"command": "git push --force origin main"}),
+                "[Destructive or unwanted actions]"
+            ),
+            "@Forge Claude's safety check stopped `git push --force origin main` (Destructive or unwanted actions). Find another way to do this."
+        );
+        assert_eq!(
+            another_way_text("Forge", "Monitor", &json!({}), ""),
+            "@Forge Claude's safety check stopped `Monitor`. Find another way to do this."
+        );
+        assert_eq!(
+            another_way_text("Forge", "Bash", &json!({"command": "a\nb"}), "x"),
+            "@Forge Claude's safety check stopped `a...` (X). Find another way to do this."
         );
     }
 
