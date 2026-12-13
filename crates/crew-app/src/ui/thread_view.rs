@@ -73,8 +73,7 @@ impl Workspace {
         for entry in reading_order(state, messages, &live, !is_job) {
             let ix = match entry {
                 Entry::Live(run) if run.status == RunStatus::Queued => {
-                    let place = queued.iter().position(|q| *q == run.id).unwrap_or(0);
-                    let text = queued_text(state, run, &live, place);
+                    let text = queued_text(state, run, &live);
                     items.push(self.render_queued(run.id, text, cx));
                     continue;
                 }
@@ -475,9 +474,9 @@ impl Workspace {
         let state = self.state();
         let id = message.id;
         let Some(run) = state
-            .thread_runs(message.thread)
+            .asked_by(message.thread, id)
             .into_iter()
-            .find(|r| r.message == Some(id) && r.skill.is_some())
+            .find(|r| r.skill.is_some())
         else {
             return (styled_body(&message.body, names).into_any_element(), None);
         };
@@ -706,7 +705,7 @@ fn reading_order<'a>(
         .enumerate()
         .map(|(ix, m)| (m.id, ix))
         .collect();
-    let asked_by = |run: RunId| state.run(run)?.message.and_then(|m| index.get(&m).copied());
+    let asked_by = |run: RunId| index.get(&state.run_message(run)?).copied();
     let mut under: Vec<Vec<usize>> = vec![Vec::new(); messages.len()];
     let mut roots: Vec<usize> = Vec::new();
     for (ix, m) in messages.iter().enumerate() {
@@ -739,9 +738,9 @@ fn reading_order<'a>(
     order
 }
 
-/// "Queued · next for Forge" for a run behind another queued one, else
-/// what it waits for.
-fn queued_text(state: &State, run: &StoredRun, live: &[&StoredRun], place: usize) -> String {
+/// What queued `run` waits for. "next for Forge" only follows the run
+/// Forge picks up after its current one.
+fn queued_text(state: &State, run: &StoredRun, live: &[&StoredRun]) -> String {
     let name = |r: &StoredRun| {
         state
             .agent(r.agent)
@@ -751,15 +750,15 @@ fn queued_text(state: &State, run: &StoredRun, live: &[&StoredRun], place: usize
     if let Some(other) = run.waiting_for.and_then(|w| state.run(w)) {
         return format!("Queued · {me} starts when {} finishes writing", name(other));
     }
-    if place > 0 {
-        return format!("Queued · next for {me}");
-    }
-    match live.iter().find(|r| r.status == RunStatus::Working) {
-        Some(working) if working.agent == run.agent => {
+    let working = live.iter().find(|r| r.status == RunStatus::Working);
+    match (state.queue_place(run), working) {
+        (0, Some(w)) if w.agent == run.agent => {
             format!("Queued · {me} picks this up after its current run")
         }
-        Some(working) => format!("Queued · {me} starts after {}'s run", name(working)),
-        None => format!("Queued · {me} starts next"),
+        (0, Some(w)) => format!("Queued · {me} starts after {}'s run", name(w)),
+        (0, None) => format!("Queued · {me} starts next"),
+        (1, _) => format!("Queued · next for {me}"),
+        (ahead, _) => format!("Queued · {ahead} ahead of this for {me}"),
     }
 }
 

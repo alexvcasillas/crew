@@ -1,12 +1,16 @@
 //! What the app knows about crewd, built only from what crewd sends. Pure:
 //! no IO and no UI types, so it is tested on its own.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use crew_core::agent::PermissionMode;
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, RunStatus, ToolKind};
-use crew_core::ids::{AgentId, ApprovalId, ChannelId, JobId, ProjectId, RunId, ThreadId};
+use crew_core::ids::{
+    AgentId, ApprovalId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId,
+};
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
     ApprovalStatus, Author, Cleanup, Limits, PrState, StoredAgent, StoredApproval, StoredChannel,
@@ -185,6 +189,23 @@ pub struct State {
     sent_pr_settings: Option<PrSettings>,
     gh: GhStatus,
     control: bool,
+    /// Each thread's placement and the revision it was worked out at.
+    placements: RefCell<HashMap<ThreadId, (u64, Rc<Placement>)>>,
+    placements_built: Cell<usize>,
+}
+
+/// Where a thread's runs go.
+#[derive(Debug, Default)]
+struct Placement {
+    /// Each run's message: the one that asked for it, or for the run it
+    /// follows on from.
+    message: HashMap<RunId, MessageId>,
+    /// What each message asked for, as crewd made them.
+    asked: HashMap<MessageId, Vec<RunId>>,
+    /// By when their message was posted, then as crewd made them. A
+    /// queued run's start is reset when it leaves the queue, so start
+    /// time can't order them.
+    order: Vec<RunId>,
 }
 
 const TITLE_LANDING: std::time::Duration = std::time::Duration::from_secs(1);
@@ -984,24 +1005,106 @@ impl State {
 
     /// The thread's queued and working runs, in the order they were asked for.
     pub fn live_runs(&self, thread: ThreadId) -> Vec<&StoredRun> {
-        self.by_ask(
-            self.runs
-                .values()
-                .filter(|r| r.thread == thread && is_live(&r.status)),
-        )
+        let placement = self.placement(thread);
+        placement
+            .order
+            .iter()
+            .filter_map(|r| self.runs.get(r))
+            .filter(|r| is_live(&r.status))
+            .collect()
     }
 
-    /// By when the message that asked for each run was posted. A queued
-    /// run's start is reset when it leaves the queue, so it can't order runs.
-    fn by_ask<'a>(&self, runs: impl Iterator<Item = &'a StoredRun>) -> Vec<&'a StoredRun> {
-        let mut runs: Vec<&StoredRun> = runs.collect();
-        runs.sort_by_cached_key(|r| {
-            let asked = r
-                .message
-                .and_then(|m| self.messages(r.thread).iter().find(|x| x.id == m));
-            (asked.map_or(r.started_at, |m| m.created_at), r.id.0)
-        });
-        runs
+    /// The message `run` sits under: the one that asked for it, or for the
+    /// run it follows on from.
+    pub fn run_message(&self, run: RunId) -> Option<MessageId> {
+        let thread = self.runs.get(&run)?.thread;
+        self.placement(thread).message.get(&run).copied()
+    }
+
+    /// The runs `message` asked for, as crewd made them.
+    pub fn asked_by(&self, thread: ThreadId, message: MessageId) -> Vec<&StoredRun> {
+        let placement = self.placement(thread);
+        placement
+            .asked
+            .get(&message)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| self.runs.get(r))
+            .collect()
+    }
+
+    /// The thread's run of a `known` agent crewd made last: a reply
+    /// without a mention goes to its agent, as crewd picks it.
+    pub fn last_made_run(
+        &self,
+        thread: ThreadId,
+        known: impl Fn(AgentId) -> bool,
+    ) -> Option<&StoredRun> {
+        self.runs
+            .values()
+            .filter(|r| r.thread == thread && known(r.agent))
+            .max_by_key(|r| (r.ord, r.id.0))
+    }
+
+    /// How many runs of its agent wait ahead of queued `run`.
+    pub fn queue_place(&self, run: &StoredRun) -> usize {
+        self.runs
+            .values()
+            .filter(|r| {
+                r.thread == run.thread
+                    && r.agent == run.agent
+                    && r.status == RunStatus::Queued
+                    && r.ord < run.ord
+            })
+            .count()
+    }
+
+    fn placement(&self, thread: ThreadId) -> Rc<Placement> {
+        if let Some((revision, placement)) = self.placements.borrow().get(&thread)
+            && *revision == self.revision
+        {
+            return placement.clone();
+        }
+        self.placements_built.set(self.placements_built.get() + 1);
+        let posted: HashMap<MessageId, i64> = self
+            .messages(thread)
+            .iter()
+            .map(|m| (m.id, m.created_at))
+            .collect();
+        let mut runs: Vec<&StoredRun> = self.runs.values().filter(|r| r.thread == thread).collect();
+        runs.sort_by_key(|r| (r.ord, r.id.0));
+        let mut placement = Placement::default();
+        for run in &runs {
+            let mut at = Some(*run);
+            // Handoffs and retries lead back to a run a message asked for.
+            for _ in 0..runs.len() {
+                let Some(r) = at else { break };
+                if let Some(m) = r.message.filter(|m| posted.contains_key(m)) {
+                    placement.message.insert(run.id, m);
+                    if r.id == run.id {
+                        placement.asked.entry(m).or_default().push(run.id);
+                    }
+                    break;
+                }
+                at = r.after.and_then(|a| self.runs.get(&a));
+            }
+        }
+        let key = |r: &StoredRun| {
+            let posted = placement.message.get(&r.id).map(|m| posted[m]);
+            (posted.unwrap_or(r.started_at), r.ord, r.id.0)
+        };
+        runs.sort_by_cached_key(|r| key(r));
+        placement.order = runs.iter().map(|r| r.id).collect();
+        let placement = Rc::new(placement);
+        self.placements
+            .borrow_mut()
+            .insert(thread, (self.revision, placement.clone()));
+        placement
+    }
+
+    #[cfg(test)]
+    fn placements_built(&self) -> usize {
+        self.placements_built.get()
     }
 
     /// The thread's pending approvals, oldest first.
@@ -1017,7 +1120,12 @@ impl State {
     /// Every known run of the thread, in the order they were asked for.
     /// Watching the thread brings its past runs.
     pub fn thread_runs(&self, thread: ThreadId) -> Vec<&StoredRun> {
-        self.by_ask(self.runs.values().filter(|r| r.thread == thread))
+        let placement = self.placement(thread);
+        placement
+            .order
+            .iter()
+            .filter_map(|r| self.runs.get(r))
+            .collect()
     }
 
     /// The thread's latest run that may have changed files: its agent can
@@ -1365,6 +1473,8 @@ pub(crate) mod tests {
             summary: None,
             missed: 0,
             awake_ms: None,
+            ord: 0,
+            after: None,
         }
     }
 
@@ -1964,6 +2074,129 @@ pub(crate) mod tests {
             state.running_now(None, 0).working.len(),
             2,
             "listed by its ask"
+        );
+    }
+
+    /// A run of `agent` asked for by `asked`, made `ord`-th by crewd.
+    fn asked(t: ThreadId, agent: AgentId, asked: Option<MessageId>, ord: i64) -> StoredRun {
+        StoredRun {
+            agent,
+            message: asked,
+            ord,
+            ..run(t, RunStatus::Queued, 100 - ord)
+        }
+    }
+
+    fn post(state: &mut State, t: ThreadId, body: &str, at: i64) -> MessageId {
+        let m = message(t, body, at);
+        let id = m.id;
+        state.apply(ServerMsg::Message {
+            thread: t,
+            message: m,
+        });
+        id
+    }
+
+    #[test]
+    fn runs_one_message_asked_for_keep_the_order_crewd_made_them_in() {
+        let (mut state, _, _, t) = one_thread();
+        let m = post(&mut state, t.id, "@Forge @Scout look", 10);
+        let (forge, scout) = (AgentId::new(), AgentId::new());
+        // Random ids must not decide it.
+        for round in 0..50 {
+            let first = asked(t.id, forge, Some(m), 2 * round);
+            let second = asked(t.id, scout, Some(m), 2 * round + 1);
+            state.apply(status(&second));
+            state.apply(status(&first));
+            let live: Vec<RunId> = state.live_runs(t.id).iter().map(|r| r.id).collect();
+            assert_eq!(live[live.len() - 2..], [first.id, second.id]);
+            assert_eq!(
+                state.last_made_run(t.id, |_| true).map(|r| r.agent),
+                Some(scout)
+            );
+            for r in [&first, &second] {
+                state.apply(status(&moved(r, RunStatus::Stopped)));
+            }
+        }
+    }
+
+    #[test]
+    fn handoff_and_retry_runs_sit_under_the_message_of_the_run_they_follow() {
+        let (mut state, _, _, t) = one_thread();
+        let m1 = post(&mut state, t.id, "@Forge one", 10);
+        let m2 = post(&mut state, t.id, "@Forge two", 20);
+        let forge = AgentId::new();
+        let first = asked(t.id, forge, Some(m1), 1);
+        let second = asked(t.id, forge, Some(m2), 2);
+        let handoff = StoredRun {
+            after: Some(first.id),
+            ..asked(t.id, AgentId::new(), None, 3)
+        };
+        let retry = StoredRun {
+            after: Some(handoff.id),
+            ..asked(t.id, forge, None, 4)
+        };
+        for r in [&first, &second, &handoff, &retry] {
+            state.apply(status(r));
+        }
+        assert_eq!(state.run_message(first.id), Some(m1));
+        assert_eq!(state.run_message(handoff.id), Some(m1));
+        assert_eq!(state.run_message(retry.id), Some(m1));
+        assert_eq!(state.run_message(second.id), Some(m2));
+        let live: Vec<RunId> = state.live_runs(t.id).iter().map(|r| r.id).collect();
+        assert_eq!(live, [first.id, handoff.id, retry.id, second.id]);
+    }
+
+    #[test]
+    fn a_queued_run_counts_only_its_own_agents_queue() {
+        let (mut state, _, _, t) = one_thread();
+        let (forge, scout) = (AgentId::new(), AgentId::new());
+        let working = StoredRun {
+            status: RunStatus::Working,
+            ..asked(t.id, forge, None, 1)
+        };
+        let scouts = asked(t.id, scout, None, 2);
+        let forges = asked(t.id, forge, None, 3);
+        let forges_next = asked(t.id, forge, None, 4);
+        for r in [&working, &scouts, &forges, &forges_next] {
+            state.apply(status(r));
+        }
+        assert_eq!(state.queue_place(&scouts), 0);
+        assert_eq!(state.queue_place(&forges), 0, "Scout's run isn't Forge's");
+        assert_eq!(state.queue_place(&forges_next), 1);
+    }
+
+    #[test]
+    fn where_runs_go_is_worked_out_once_per_change() {
+        let (mut state, _, _, t) = one_thread();
+        let forge = AgentId::new();
+        for ix in 0..300 {
+            let m = post(&mut state, t.id, "@Forge go", ix);
+            state.apply(status(&StoredRun {
+                status: RunStatus::Done,
+                ended_at: Some(ix + 1),
+                ..asked(t.id, forge, Some(m), ix)
+            }));
+        }
+        let before = state.placements_built();
+        for message in state.messages(t.id).to_vec() {
+            // What drawing one message asks.
+            let _ = state.thread_runs(t.id);
+            let _ = state.live_runs(t.id);
+            let _ = message.run.map(|r| state.run_message(r));
+        }
+        assert_eq!(
+            state.placements_built() - before,
+            1,
+            "built once for 300 messages"
+        );
+        post(&mut state, t.id, "and one more", 400);
+        let _ = state.thread_runs(t.id);
+        let _ = state.thread_runs(t.id);
+        assert_eq!(
+            state.placements_built() - before,
+            2,
+            "and again after a change"
         );
     }
 

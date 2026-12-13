@@ -996,6 +996,8 @@ mod tests {
             summary: None,
             missed: 0,
             awake_ms: Some(125_000),
+            ord: 0,
+            after: None,
         };
         assert_eq!(
             super::run_state(&run).0,

@@ -690,11 +690,11 @@ impl Workspace {
     fn last_agent(&self) -> Option<String> {
         let thread = self.nav.thread?;
         let agents = self.state.agents();
-        self.state
-            .thread_runs(thread)
-            .into_iter()
-            .rev()
-            .find_map(|r| agents.iter().find(|a| a.id == r.agent))
+        let known = |agent: AgentId| agents.iter().any(|a| a.id == agent);
+        let run = self.state.last_made_run(thread, known)?;
+        agents
+            .iter()
+            .find(|a| a.id == run.agent)
             .map(|a| a.spec.name.clone())
     }
 

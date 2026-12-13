@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crew_core::agent::PermissionMode;
 use crew_core::event::RunStatus;
-use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ApprovalId, MessageId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{ApprovalStatus, StoredRun};
 use crew_proto::{PermissionAnswer, Request};
@@ -138,6 +138,65 @@ pub(super) fn answer_of(
 
 fn starts(cx: &mut TestAppContext, window: AnyWindowHandle, id: String, prefix: &str) -> bool {
     label_of(cx, window, id).is_some_and(|l| l.starts_with(prefix))
+}
+
+#[gpui_kit::test]
+fn a_handoff_run_and_its_reply_sit_under_the_message_that_started_it(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = waiting_claude(tmp.path());
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge", "Scout"]);
+    let (forge, scout) = (w.agents[0], w.agents[1]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    let post = |body: &str| -> MessageId {
+        w.ask(Request::PostMessage {
+            thread: w.thread,
+            body: body.into(),
+            skill: None,
+            model_override: None,
+        })
+    };
+    let first = post("@Forge one WAIT");
+    let run = live_run(cx, &ws, w.thread);
+    let second = post("@Forge two");
+    run_of(cx, &ws, w.thread, forge, RunStatus::Queued);
+
+    hand_off(&w, run, "Scout", "check it");
+    let id = pending(cx, &ws, w.thread);
+    wait_until(cx, "the handoff card", |cx| {
+        has(cx, window, format!("approval-approve-{id}"))
+    });
+    click(cx, window, format!("approval-approve-{id}"));
+    let handed = run_of(cx, &ws, w.thread, scout, RunStatus::Queued).id;
+
+    let top = |cx: &mut TestAppContext, id: String| bounds_of(cx, window, id).unwrap().top();
+    let between = |cx: &mut TestAppContext, row: String| {
+        let at = top(cx, row.clone());
+        assert!(
+            at > top(cx, format!("message-{first}")) && at < top(cx, format!("message-{second}")),
+            "{row} sits under the message that started it"
+        );
+    };
+    wait_until(cx, "Scout's queued line", |cx| {
+        has(cx, window, format!("queued-{handed}"))
+    });
+    between(cx, format!("queued-{handed}"));
+
+    std::fs::write(tmp.path().join("go"), "").unwrap();
+    run_of(cx, &ws, w.thread, scout, RunStatus::Done);
+    let reply = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .messages(w.thread)
+            .iter()
+            .find(|m| m.run == Some(handed))
+            .map(|m| m.id)
+    });
+    let reply = reply.expect("Scout's reply");
+    wait_until(cx, "Scout's reply", |cx| {
+        has(cx, window, format!("message-{reply}"))
+    });
+    between(cx, format!("message-{reply}"));
 }
 
 #[gpui_kit::test]

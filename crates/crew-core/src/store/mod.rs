@@ -31,7 +31,7 @@ pub use review::ThreadReview;
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -53,6 +53,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v18.sql"),
     include_str!("migrate_v19.sql"),
     include_str!("migrate_v20.sql"),
+    include_str!("migrate_v21.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,6 +330,14 @@ pub struct StoredRun {
     /// crewd didn't see both start and end.
     #[serde(default)]
     pub awake_ms: Option<i64>,
+    /// Where crewd made it among all runs: runs asked for at once start in
+    /// this order.
+    #[serde(default)]
+    pub ord: i64,
+    /// The run this one follows on from: the one that handed off to it,
+    /// or the one it retries.
+    #[serde(default)]
+    pub after: Option<RunId>,
 }
 
 impl StoredRun {
@@ -1380,6 +1389,15 @@ impl Store {
         Ok(())
     }
 
+    pub fn create_retry_run(&self, t: ThreadId, a: AgentId, of: RunId) -> Result<RunId> {
+        let id = self.create_run(t, a)?;
+        self.conn.execute(
+            "UPDATE runs SET retry_of = ?2 WHERE id = ?1",
+            params![id.to_string(), of.to_string()],
+        )?;
+        Ok(id)
+    }
+
     pub fn create_handoff_run(&self, t: ThreadId, a: AgentId, from: RunId) -> Result<RunId> {
         let id = self.create_run(t, a)?;
         self.conn.execute(
@@ -1817,7 +1835,7 @@ const USAGE_RUNS: &str = "(status = ?1 OR (ended_at >= ?2 AND session_id <> ''))
 const RUN_COLUMNS: &str =
     "SELECT id, thread_id, agent_id, session_id, status, started_at, ended_at, runtime,
      waiting_for, skill, model_override, message_id, job_id, found, summary, missed,
-     awake_ms
+     awake_ms, ord, COALESCE(handed_from, retry_of)
      FROM runs";
 
 fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
@@ -1849,6 +1867,11 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
         summary: r.get(14)?,
         missed: r.get(15)?,
         awake_ms: r.get(16)?,
+        ord: r.get(17)?,
+        after: r
+            .get::<_, Option<String>>(18)?
+            .and_then(|a| Uuid::parse_str(&a).ok())
+            .map(RunId),
     };
     let runtime: String = r.get(7)?;
     Ok(parse_status(&status).and_then(|status| {
