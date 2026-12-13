@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crew_core::agent::Runtime;
-use crew_core::claude::retry_rule;
+use crew_core::claude::cant_retry;
 use crew_core::event::{RunStatus, Spend, tool_label};
 use crew_core::ids::{ApprovalId, ProjectId, RunId, ThreadId};
 use crew_core::store::{ApprovalKind, StoredApproval, StoredRun};
@@ -1024,7 +1024,7 @@ impl Workspace {
         let run = self.state().run(approval.run);
         let blocked = matches!(approval.kind, ApprovalKind::Blocked { .. });
         let retryable = match &approval.kind {
-            ApprovalKind::Blocked { tool, input, .. } => retry_rule(tool, input).is_some(),
+            ApprovalKind::Blocked { tool, .. } => cant_retry(tool).is_none(),
             _ => true,
         };
         let (handoff, paused, now, mono) = match &approval.kind {

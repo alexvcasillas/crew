@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Result, Store, StoreError, enum_text, now_ms, parse_enum, uuid_col};
-use crate::event::tool_label;
+use crate::event::{humanize_reason, tool_label};
 use crate::ids::{AgentId, ApprovalId, RunId, ThreadId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +31,9 @@ pub enum ApprovalKind {
         /// Empty if none.
         #[serde(default)]
         reason: String,
+        /// Declined by asking the agent for another way.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        another_way: bool,
     },
 }
 
@@ -151,6 +154,28 @@ pub fn blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> Strin
     }
 }
 
+/// Posted as the user, so the mention starts a run of the agent.
+pub fn another_way_text(
+    agent: &str,
+    tool: &str,
+    input: &serde_json::Value,
+    reason: &str,
+) -> String {
+    let shown = short_ask(tool, input);
+    let shown = if shown.is_empty() {
+        tool_label(tool)
+    } else {
+        shown
+    };
+    let reason = humanize_reason(reason);
+    let why = if reason.is_empty() {
+        String::new()
+    } else {
+        format!(" ({reason})")
+    };
+    format!("@{agent} Claude's safety check stopped `{shown}`{why}. Find another way to do this.")
+}
+
 pub fn handoff_ask_text(from: &str, to: &str) -> String {
     format!("{from} wants to bring in {to}.")
 }
@@ -234,13 +259,32 @@ impl Store {
         edited_brief: Option<String>,
     ) -> Result<StoredApproval> {
         let mut approval = self.approval(id)?;
-        if approval.status != ApprovalStatus::Pending {
-            return Err(StoreError::NotFound("pending approval"));
-        }
         if let (ApprovalKind::Handoff { brief, .. }, Some(edited)) =
             (&mut approval.kind, edited_brief)
         {
             *brief = edited;
+        }
+        self.save_decision(approval, status)
+    }
+
+    /// Declines a pending stopped call, marked as asked for another way.
+    pub fn ask_another_way(&self, id: ApprovalId) -> Result<StoredApproval> {
+        let mut approval = self.approval(id)?;
+        let ApprovalKind::Blocked { another_way, .. } = &mut approval.kind else {
+            return Err(StoreError::NotFound("stopped call"));
+        };
+        *another_way = true;
+        self.save_decision(approval, ApprovalStatus::Declined)
+    }
+
+    fn save_decision(
+        &self,
+        approval: StoredApproval,
+        status: ApprovalStatus,
+    ) -> Result<StoredApproval> {
+        let id = approval.id;
+        if approval.status != ApprovalStatus::Pending {
+            return Err(StoreError::NotFound("pending approval"));
         }
         let changed = self.conn.execute(
             "UPDATE approvals SET status = ?2, payload_json = ?3, decided_at = ?4
@@ -351,16 +395,44 @@ mod tests {
             tool: "Bash".into(),
             input: json!({"command": "rm -rf build"}),
             reason: "Destructive or unwanted actions".into(),
+            another_way: false,
         };
         let text = serde_json::to_string(&kind).unwrap();
         assert!(text.contains(r#""kind":"blocked""#));
+        assert!(
+            !text.contains("another_way"),
+            "older readers see what they know"
+        );
         assert_eq!(serde_json::from_str::<ApprovalKind>(&text).unwrap(), kind);
         let bare: ApprovalKind =
             serde_json::from_str(r#"{"kind":"blocked","tool":"Bash","input":{}}"#).unwrap();
-        assert!(matches!(bare, ApprovalKind::Blocked { reason, .. } if reason.is_empty()));
+        assert!(
+            matches!(bare, ApprovalKind::Blocked { reason, another_way: false, .. } if reason.is_empty())
+        );
         assert_eq!(
             blocked_text("Forge", "Bash", &json!({"command": "rm -rf build"})),
             "Claude's safety check stopped Forge: rm -rf build"
+        );
+    }
+
+    #[test]
+    fn asking_for_another_way_names_the_call_and_the_reason() {
+        assert_eq!(
+            another_way_text(
+                "Forge",
+                "Bash",
+                &json!({"command": "git push --force origin main"}),
+                "[Destructive or unwanted actions]"
+            ),
+            "@Forge Claude's safety check stopped `git push --force origin main` (Destructive or unwanted actions). Find another way to do this."
+        );
+        assert_eq!(
+            another_way_text("Forge", "Monitor", &json!({}), ""),
+            "@Forge Claude's safety check stopped `Monitor`. Find another way to do this."
+        );
+        assert_eq!(
+            another_way_text("Forge", "Bash", &json!({"command": "a\nb"}), "x"),
+            "@Forge Claude's safety check stopped `a...` (X). Find another way to do this."
         );
     }
 

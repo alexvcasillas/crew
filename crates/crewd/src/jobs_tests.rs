@@ -1143,6 +1143,7 @@ async fn a_blocked_note_doesnt_hold_the_next_slot() {
                 tool: "Bash".into(),
                 input: serde_json::json!({"command": "rm -rf build"}),
                 reason: String::new(),
+                another_way: false,
             },
         )
         .unwrap();

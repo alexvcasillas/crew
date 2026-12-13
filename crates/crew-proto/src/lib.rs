@@ -21,7 +21,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 17;
+pub const PROTO_VERSION: u32 = 18;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -439,6 +439,11 @@ pub enum Request {
         approval: ApprovalId,
         approve: bool,
         brief: Option<String>,
+    },
+    /// Asks the stopped call's agent in the thread to find another way,
+    /// and closes the card.
+    AskAnotherWay {
+        approval: ApprovalId,
     },
     /// Lets `n` more handoffs run in the thread on their own.
     AllowMoreHandoffs {

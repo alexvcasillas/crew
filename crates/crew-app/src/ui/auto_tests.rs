@@ -188,7 +188,20 @@ fn a_blocked_call_shows_a_card_and_allow_retries_it(cx: &mut TestAppContext) {
         Some(REASON)
     );
     assert!(has(cx, window, format!("approval-retry-{id}")));
+    assert!(has(cx, window, format!("approval-another-{id}")));
     assert!(has(cx, window, format!("approval-decline-{id}")));
+    assert_eq!(
+        label_of(cx, window, format!("approval-retry-note-{id}")).as_deref(),
+        Some("Allows only this exact command, for this one retry.")
+    );
+    let mut x = |key: &str| {
+        bounds_of(cx, window, format!("approval-{key}-{id}"))
+            .unwrap()
+            .origin
+            .x
+    };
+    let (retry, another, dismiss) = (x("retry"), x("another"), x("decline"));
+    assert!(retry < another && another < dismiss, "in this order");
 
     // In the message column, like the permission card.
     let message = ws.read_with(cx, |ws, _| {
@@ -223,7 +236,7 @@ fn a_blocked_call_shows_a_card_and_allow_retries_it(cx: &mut TestAppContext) {
                 .is_some_and(|l| l.starts_with("Allowed and retried by you · "))
     });
     wait_for_run(cx, &ws, &w, forge, first.id);
-    assert_eq!(runs_started(tmp.path()), 2);
+    wait_until(cx, "the retry to start", |_| runs_started(tmp.path()) == 2);
     let args = std::fs::read_to_string(tmp.path().join("args-2")).unwrap();
     let args: Vec<&str> = args.lines().collect();
     let after = |flag: &str| {
@@ -240,7 +253,7 @@ fn a_blocked_call_shows_a_card_and_allow_retries_it(cx: &mut TestAppContext) {
     );
     assert!(after("--resume").is_some(), "the same session");
     assert!(
-        args.last().unwrap().contains("The user allowed it once."),
+        args.last().unwrap().contains("The user approved it:"),
         "{args:?}"
     );
     run_of(cx, &ws, w.thread, forge, RunStatus::Done);
@@ -315,40 +328,153 @@ fn needs_you_dismisses_a_blocked_call_and_activity_says_why(cx: &mut TestAppCont
     });
 }
 
+/// A claude whose first run is stopped trying `command` with `tool`; later runs end at once.
+fn stopped_claude(dir: &Path, tool: &str, command: &str) -> PathBuf {
+    let lines = std::fs::read_to_string(fixture("auto_blocked_result.jsonl"))
+        .unwrap()
+        .replace(COMMAND, command)
+        .replace(r#""name":"Bash""#, &format!(r#""name":"{tool}""#))
+        .replace(r#""tool_name":"Bash""#, &format!(r#""tool_name":"{tool}""#));
+    let stream = dir.join("stream.jsonl");
+    std::fs::write(&stream, lines).unwrap();
+    let dir_text = dir.display();
+    fake_claude(
+        dir,
+        &format!(
+            r#"n=$(cat '{dir_text}/n' 2>/dev/null || echo 0)
+n=$((n + 1))
+echo $n > '{dir_text}/n'
+printf '%s\n' "$@" > '{dir_text}/args-'$n
+if [ $n = 1 ]; then
+  cat '{stream}'
+else
+  printf '{{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":[]}}\n'
+  printf '{{"type":"result","subtype":"success","is_error":false,"result":"Done.","duration_ms":1,"num_turns":1,"permission_denials":[],"session_id":"s"}}\n'
+fi"#,
+            stream = stream.display()
+        ),
+    )
+}
+
+fn args_of(dir: &Path, n: usize) -> Vec<String> {
+    std::fs::read_to_string(dir.join(format!("args-{n}")))
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+
 #[gpui_kit::test]
-fn a_call_no_rule_matches_exactly_can_only_be_dismissed(cx: &mut TestAppContext) {
+fn a_call_no_rule_matches_exactly_is_retried_as_it_is(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
     // The stopped call has a comma in it, which no rule can allow alone.
-    let lines = std::fs::read_to_string(fixture("auto_blocked_result.jsonl"))
-        .unwrap()
-        .replace(COMMAND, "git log --format=%h,%s");
-    let stream = tmp.path().join("stream.jsonl");
-    std::fs::write(&stream, lines).unwrap();
-    // Held open: an ask of an ended run is no longer yours.
-    let claude = fake_claude(
-        tmp.path(),
-        &format!(
-            "sed '$d' '{stream}'\nwhile [ ! -e '{go}' ]; do sleep 0.02; done\ntail -n 1 '{stream}'",
-            stream = stream.display(),
-            go = tmp.path().join("go").display()
-        ),
-    );
+    let claude = stopped_claude(tmp.path(), "Bash", "git log --format=%h,%s");
     let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
-    let (w, _) = auto_world(home.path(), &tmp.path().join("repo"));
+    let (w, forge) = auto_world(home.path(), &tmp.path().join("repo"));
     let (window, ws) = open_thread(cx, home.path(), &w);
 
     w.post("@Forge show the log");
     let id = blocked_ask(cx, &ws, &w);
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    wait_until(cx, "the card", |cx| {
+        has(cx, window, format!("approval-retry-{id}"))
+    });
+    assert!(has(cx, window, format!("approval-another-{id}")));
+    assert!(has(cx, window, format!("approval-decline-{id}")));
+    assert_eq!(
+        label_of(cx, window, format!("approval-retry-note-{id}")).as_deref(),
+        Some("Retries this exact command once. Claude's safety check may stop it again.")
+    );
+    assert!(!has(cx, window, format!("approval-no-retry-{id}")));
+
+    click(cx, window, format!("approval-retry-{id}"));
+    wait_until(cx, "allowed", |cx| {
+        status_of(cx, &ws, id) == ApprovalStatus::Approved
+    });
+    wait_for_run(cx, &ws, &w, forge, first.id);
+    wait_until(cx, "the retry's args", |_| {
+        tmp.path().join("args-2").exists()
+    });
+    let args = args_of(tmp.path(), 2);
+    assert_eq!(after(&args, "--settings"), None, "no rule");
+    assert!(
+        args.last()
+            .unwrap()
+            .contains("The safety check stopped `git log --format=%h,%s`. The user approved it:"),
+        "{args:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn ask_for_another_way_tells_the_agent_in_the_thread(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), checked_claude(tmp.path()));
+    let (w, forge) = auto_world(home.path(), &tmp.path().join("repo"));
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge clean up the build");
+    let id = blocked_ask(cx, &ws, &w);
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    wait_until(cx, "the card", |cx| {
+        has(cx, window, format!("approval-another-{id}"))
+    });
+    click(cx, window, format!("approval-another-{id}"));
+    let text = format!(
+        "@Forge Claude's safety check stopped `{COMMAND}` (Destructive or unwanted actions). Find another way to do this."
+    );
+    wait_until(cx, "the message", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .messages(w.thread)
+                .iter()
+                .any(|m| m.author == Author::You && m.body == text)
+        })
+    });
+    wait_until(cx, "closed", |cx| {
+        status_of(cx, &ws, id) == ApprovalStatus::Declined
+    });
+    wait_until(cx, "the folded line", |cx| {
+        label_of(cx, window, format!("approval-{id}"))
+            .is_some_and(|l| l.starts_with("You asked Forge for another way · "))
+    });
+    wait_for_run(cx, &ws, &w, forge, first.id);
+    wait_until(cx, "the run's args", |_| tmp.path().join("args-2").exists());
+    let args = args_of(tmp.path(), 2);
+    assert!(args.last().unwrap().ends_with(&text), "{args:?}");
+    assert_eq!(after(&args, "--settings"), None);
+}
+
+#[gpui_kit::test]
+fn a_stopped_monitor_call_can_only_be_asked_about_or_dismissed(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = stopped_claude(tmp.path(), "Monitor", "tail -f /work/demo/log");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let (w, _) = auto_world(home.path(), &tmp.path().join("repo"));
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge watch the log");
+    let id = blocked_ask(cx, &ws, &w);
     wait_until(cx, "the card", |cx| {
         has(cx, window, format!("approval-{id}"))
     });
-    assert!(!has(cx, window, format!("approval-retry-{id}")));
-    assert!(has(cx, window, format!("approval-decline-{id}")));
     assert_eq!(
         label_of(cx, window, format!("approval-no-retry-{id}")).as_deref(),
-        Some(crew_core::claude::NO_EXACT_RULE)
+        Some(crew_core::claude::MONITOR_CANT_ALLOW)
     );
+    assert!(!has(cx, window, format!("approval-retry-{id}")));
+    assert!(!has(cx, window, format!("approval-retry-note-{id}")));
+    assert!(has(cx, window, format!("approval-another-{id}")));
+    assert!(has(cx, window, format!("approval-decline-{id}")));
 
     press(cx, window, "cmd-2");
     wait_until(cx, "the needs you row", |cx| {
@@ -359,46 +485,45 @@ fn a_call_no_rule_matches_exactly_can_only_be_dismissed(cx: &mut TestAppContext)
     wait_until(cx, "dismissed", |cx| {
         status_of(cx, &ws, id) == ApprovalStatus::Declined
     });
-    std::fs::write(tmp.path().join("go"), "").unwrap();
 }
 
 #[gpui_kit::test]
-fn a_call_no_rule_matches_exactly_is_no_longer_yours_once_its_run_ends(cx: &mut TestAppContext) {
+fn a_monitor_card_can_ask_for_another_way_after_its_run_ends(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
-    let lines = std::fs::read_to_string(fixture("auto_blocked_result.jsonl"))
-        .unwrap()
-        .replace(COMMAND, "git log --format=%h,%s");
-    let stream = tmp.path().join("stream.jsonl");
-    std::fs::write(&stream, lines).unwrap();
-    let claude = fake_claude(tmp.path(), &format!("cat '{}'", stream.display()));
+    let claude = stopped_claude(tmp.path(), "Monitor", "tail -f /work/demo/log");
     let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let (w, forge) = auto_world(home.path(), &tmp.path().join("repo"));
     let (window, ws) = open_thread(cx, home.path(), &w);
 
-    w.post("@Forge show the log");
-    run_of(cx, &ws, w.thread, forge, RunStatus::Done);
-    let mut found = None;
-    wait_until(cx, "the stopped call", |cx| {
-        found = ws.read_with(cx, |ws, _| {
-            ws.state()
-                .thread_approvals(w.thread)
-                .into_iter()
-                .find(|a| matches!(a.kind, ApprovalKind::Blocked { .. }))
-                .map(|a| a.id)
-        });
-        found.is_some()
+    w.post("@Forge watch the log");
+    let id = blocked_ask(cx, &ws, &w);
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(
+        status_of(cx, &ws, id),
+        ApprovalStatus::Pending,
+        "still yours"
+    );
+    wait_until(cx, "the card", |cx| {
+        has(cx, window, format!("approval-another-{id}"))
     });
-    let id = found.unwrap();
-    wait_until(cx, "the call to end with its run", |cx| {
-        status_of(cx, &ws, id) == ApprovalStatus::Cancelled
+    assert!(has(cx, window, "status-needs"));
+
+    click(cx, window, format!("approval-another-{id}"));
+    wait_until(cx, "closed", |cx| {
+        status_of(cx, &ws, id) == ApprovalStatus::Declined
     });
-    wait_until(cx, "a decided line", |cx| {
-        label_of(cx, window, format!("approval-{id}"))
-            .is_some_and(|l| l.starts_with("Bash no longer needed"))
-    });
-    assert!(!has(cx, window, format!("approval-decline-{id}")));
-    assert!(!has(cx, window, "status-needs"), "nothing needs you");
+    wait_for_run(cx, &ws, &w, forge, first.id);
+    wait_until(cx, "the run's args", |_| tmp.path().join("args-2").exists());
+    let args = args_of(tmp.path(), 2);
+    assert!(
+        args.last().unwrap().ends_with(
+            "@Forge Claude's safety check stopped `tail -f /work/demo/log` (Destructive or unwanted actions). Find another way to do this."
+        ),
+        "{args:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -410,6 +535,33 @@ fn a_later_run_makes_a_stopped_call_go_away(cx: &mut TestAppContext) {
     let (window, ws) = open_thread(cx, home.path(), &w);
 
     w.post("@Forge clean up the build");
+    let id = blocked_ask(cx, &ws, &w);
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    wait_until(cx, "the card", |cx| {
+        has(cx, window, format!("approval-{id}"))
+    });
+
+    w.post("@Forge carry on");
+    wait_for_run(cx, &ws, &w, forge, first.id);
+    wait_until(cx, "the call to go stale", |cx| {
+        status_of(cx, &ws, id) == ApprovalStatus::Cancelled
+    });
+    wait_until(cx, "the card to go", |cx| {
+        !has(cx, window, format!("approval-{id}"))
+    });
+    assert!(!has(cx, window, "status-needs"), "nothing needs you");
+}
+
+#[gpui_kit::test]
+fn a_later_run_makes_a_stopped_monitor_call_go_away_too(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = stopped_claude(tmp.path(), "Monitor", "tail -f /work/demo/log");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let (w, forge) = auto_world(home.path(), &tmp.path().join("repo"));
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge watch the log");
     let id = blocked_ask(cx, &ws, &w);
     let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
     wait_until(cx, "the card", |cx| {

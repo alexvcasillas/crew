@@ -3,7 +3,8 @@ pub mod parse;
 pub mod transcript;
 
 pub use command::{
-    APPROVE_TOOL, ClaudeInvocation, CrewContext, HANDOFF_TOOL, McpWiring, NO_EXACT_RULE,
-    REPORT_TOOL, SessionArg, Teammate, build_claude, claude_bin_from, retry_prompt, retry_rule,
+    APPROVE_TOOL, CANT_ALLOW, ClaudeInvocation, CrewContext, HANDOFF_TOOL, MONITOR_CANT_ALLOW,
+    McpWiring, REPORT_TOOL, SessionArg, Teammate, build_claude, cant_retry, claude_bin_from,
+    retry_prompt, retry_rule,
 };
 pub use parse::{StreamParser, parse_line};

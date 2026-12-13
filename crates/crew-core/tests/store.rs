@@ -511,6 +511,52 @@ fn messages_carry_the_run_that_wrote_them() {
 }
 
 #[test]
+fn asking_for_another_way_declines_a_stopped_call_and_says_so() {
+    let store = Store::open_in_memory().unwrap();
+    let (t, a) = setup_run(&store);
+    let r = store.create_run(t, a).unwrap();
+    let kind = ApprovalKind::Blocked {
+        tool: "Bash".into(),
+        input: serde_json::json!({"command": "rm -rf build"}),
+        reason: String::new(),
+        another_way: false,
+    };
+    let id = store.create_approval(t, r, &kind).unwrap();
+    let asked = store.ask_another_way(id).unwrap();
+    assert_eq!(asked.status, ApprovalStatus::Declined);
+    assert!(matches!(
+        asked.kind,
+        ApprovalKind::Blocked {
+            another_way: true,
+            ..
+        }
+    ));
+    assert_eq!(store.approval(id).unwrap(), asked);
+    assert!(store.ask_another_way(id).is_err(), "only once");
+
+    let handoff = store
+        .create_approval(
+            t,
+            r,
+            &ApprovalKind::Handoff {
+                from: a,
+                to: a,
+                brief: String::new(),
+                paused: false,
+            },
+        )
+        .unwrap();
+    assert!(
+        store.ask_another_way(handoff).is_err(),
+        "only a stopped call"
+    );
+    assert_eq!(
+        store.approval(handoff).unwrap().status,
+        ApprovalStatus::Pending
+    );
+}
+
+#[test]
 fn approvals_are_created_decided_and_cancelled() {
     let store = Store::open_in_memory().unwrap();
     let (t, a) = setup_run(&store);

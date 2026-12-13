@@ -42,7 +42,10 @@ fn call_path(input: &serde_json::Value) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
-pub const NO_EXACT_RULE: &str = "This call can't be allowed exactly, so Crew won't retry it. Reply in the thread to ask for another way.";
+pub const MONITOR_CANT_ALLOW: &str = "Claude Code ignores allow rules for Monitor in auto mode, so this can't be approved from Crew.";
+
+pub const CANT_ALLOW: &str =
+    "Crew can allow only Bash and file calls, so this can't be approved from Crew.";
 
 /// Characters that would let a rule match more than one call, or that
 /// Claude Code reads as part of the rule's own syntax.
@@ -52,8 +55,17 @@ const NOT_EXACT: [char; 12] = [
 
 const PATH_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 
+/// Why a stopped call of `tool` can't be retried, or `None` for a Bash or file call.
+pub fn cant_retry(tool: &str) -> Option<&'static str> {
+    match tool {
+        "Bash" => None,
+        "Monitor" => Some(MONITOR_CANT_ALLOW),
+        _ if PATH_TOOLS.contains(&tool) => None,
+        _ => Some(CANT_ALLOW),
+    }
+}
+
 /// An allow rule for exactly one call, or `None`: `Bash(<command>)`, else a file tool with its file.
-/// An absolute path is `//path` (a single `/` is relative to the settings), a relative one `./path`.
 /// MCP and web tools, and text with a wildcard, separator or line break, get no rule.
 pub fn retry_rule(tool: &str, input: &serde_json::Value) -> Option<String> {
     let exact = |text: &str| !text.trim().is_empty() && !text.contains(NOT_EXACT);
@@ -71,21 +83,25 @@ pub fn retry_rule(tool: &str, input: &serde_json::Value) -> Option<String> {
     if path.starts_with(['~', '!', '#']) || path.split('/').any(|part| part == "..") {
         return None;
     }
-    Some(if path.starts_with("//") {
+    Some(path_rule(tool, path))
+}
+
+/// An absolute path is `//path` (a single `/` is relative to the settings), a relative one `./path`.
+fn path_rule(tool: &str, path: &str) -> String {
+    if path.starts_with("//") || path.starts_with("./") {
         format!("{tool}({path})")
     } else if path.starts_with('/') {
         format!("{tool}(/{path})")
-    } else if path.starts_with("./") {
-        format!("{tool}({path})")
     } else {
         format!("{tool}(./{path})")
-    })
+    }
 }
 
 fn allow_settings(rules: &[String]) -> String {
     serde_json::json!({ "permissions": { "allow": rules } }).to_string()
 }
 
+/// Names the call exactly and says the user approved it, so the safety check can see the user wants it.
 pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
     let what = match input.get("command").and_then(serde_json::Value::as_str) {
         Some(command) if tool == "Bash" => command.to_string(),
@@ -94,8 +110,20 @@ pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
             None => tool.to_string(),
         },
     };
+    if !what.contains(['`', '\n', '\r']) {
+        return format!(
+            "The safety check stopped `{what}`. The user approved it: run exactly that now if you still need it, then carry on."
+        );
+    }
+    let mut longest = 0;
+    let mut run = 0;
+    for c in what.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat((longest + 1).max(3));
     format!(
-        "The safety check stopped `{what}`. The user allowed it once. Run it now if you still need it, then carry on."
+        "The safety check stopped this command. The user approved it: run exactly this now if you still need it, then carry on.\n\n{fence}\n{what}\n{fence}"
     )
 }
 
@@ -1138,14 +1166,46 @@ mod tests {
                 "{path:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_retry_names_the_call_and_says_the_user_approved_it() {
+        use serde_json::json;
         assert_eq!(
             retry_prompt("Bash", &json!({"command": "rm -rf build"})),
-            "The safety check stopped `rm -rf build`. The user allowed it once. Run it now if you still need it, then carry on."
+            "The safety check stopped `rm -rf build`. The user approved it: run exactly that now if you still need it, then carry on."
         );
         assert_eq!(
             retry_prompt("Write", &json!({"file_path": "/work/demo/a.txt"})),
-            "The safety check stopped `Write /work/demo/a.txt`. The user allowed it once. Run it now if you still need it, then carry on."
+            "The safety check stopped `Write /work/demo/a.txt`. The user approved it: run exactly that now if you still need it, then carry on."
         );
+        assert_eq!(
+            retry_prompt(
+                "Bash",
+                &json!({"command": "for f in a b; do\n  rustfmt \"$f\"\ndone"})
+            ),
+            "The safety check stopped this command. The user approved it: run exactly this now if you still need it, then carry on.\n\n```\nfor f in a b; do\n  rustfmt \"$f\"\ndone\n```"
+        );
+        assert_eq!(
+            retry_prompt("Bash", &json!({"command": "echo ```"})),
+            "The safety check stopped this command. The user approved it: run exactly this now if you still need it, then carry on.\n\n````\necho ```\n````",
+            "the fence is longer than any run of backticks in the command"
+        );
+    }
+
+    #[test]
+    fn only_bash_and_file_calls_can_be_retried() {
+        for tool in ["Bash", "Read", "Edit", "Write", "MultiEdit", "NotebookEdit"] {
+            assert_eq!(cant_retry(tool), None, "{tool}");
+        }
+        assert_eq!(cant_retry("Monitor"), Some(MONITOR_CANT_ALLOW));
+        assert_eq!(
+            MONITOR_CANT_ALLOW,
+            "Claude Code ignores allow rules for Monitor in auto mode, so this can't be approved from Crew."
+        );
+        for tool in ["WebFetch", "mcp__github__create_issue"] {
+            assert_eq!(cant_retry(tool), Some(CANT_ALLOW), "{tool}");
+        }
     }
 
     #[test]

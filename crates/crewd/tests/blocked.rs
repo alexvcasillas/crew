@@ -16,12 +16,13 @@ const WAIT: Duration = Duration::from_secs(10);
 
 const ALLOW_RM: &str = r#"{"permissions":{"allow":["Bash(rm -rf build)"]}}"#;
 
-const RETRY: &str = "The safety check stopped `rm -rf build`. The user allowed it once. Run it now if you still need it, then carry on.";
+const RETRY: &str = "The safety check stopped `rm -rf build`. The user approved it: run exactly that now if you still need it, then carry on.";
 
 /// A fake claude. It logs its arguments to `args.log` (each argument ends
 /// with byte 0x1e, each call with 0x1f). A prompt with `BLOCK` in it first
 /// tries `rm -rf build`, which the safety check refuses; with `COMMA` in
-/// it too, `git log --format=%h,%s` instead. With `DENY` a call is denied
+/// it too, `git log --format=%h,%s` instead; with `MONITOR`, a Monitor call
+/// of `tail -f log`. With `DENY` a call is denied
 /// without a reason; with `QUOTE` a failed command's output quotes the
 /// refusal. One that ends
 /// with `WAIT` then waits until the file `go` exists.
@@ -35,13 +36,15 @@ printf '\037' >> '{dir}/args.log'
 printf '{{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":[]}}\n'
 denials=''
 cmd='rm -rf build'
+tool='Bash'
 case "$last" in
   *COMMA*) cmd='git log --format=%h,%s' ;;
+  *MONITOR*) cmd='tail -f log'; tool='Monitor' ;;
 esac
 case "$last" in
   *BLOCK*)
-    denials='{{"tool_name":"Bash","tool_input":{{"command":"'"$cmd"'"}},"tool_use_id":"toolu_01"}}'
-    printf '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_01","name":"Bash","input":{{"command":"%s"}}}}]}}}}\n' "$cmd"
+    denials='{{"tool_name":"'"$tool"'","tool_input":{{"command":"'"$cmd"'"}},"tool_use_id":"toolu_01"}}'
+    printf '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_01","name":"%s","input":{{"command":"%s"}}}}]}}}}\n' "$tool" "$cmd"
     printf '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_01","is_error":true,"content":"Permission for this action has been denied by the Claude Code auto mode classifier. Reason: [Destructive or unwanted actions] Find another way."}}]}}}}\n'
     ;;
   *DENY*)
@@ -344,6 +347,7 @@ async fn a_blocked_call_asks_you_and_allow_retries_it_once() {
             tool: "Bash".into(),
             input: serde_json::json!({"command": "rm -rf build"}),
             reason: "Destructive or unwanted actions".into(),
+            another_way: false,
         }
     );
     c.until_done(run).await;
@@ -477,20 +481,82 @@ async fn only_auto_agents_get_blocked_cards() {
 }
 
 #[tokio::test]
-async fn a_call_no_rule_matches_exactly_is_never_retried() {
+async fn a_call_no_rule_matches_exactly_is_retried_without_a_rule() {
     let d = Daemon::start().await;
     let mut c = d.client().await;
     let thread = setup(&d, &mut c).await;
 
-    let (approval, run) = blocked(&mut c, thread, "@Forge log COMMA BLOCK WAIT").await;
+    let (approval, run) = blocked(&mut c, thread, "@Forge log COMMA BLOCK").await;
     assert_eq!(
         approval.kind,
         ApprovalKind::Blocked {
             tool: "Bash".into(),
             input: serde_json::json!({"command": "git log --format=%h,%s"}),
             reason: "Destructive or unwanted actions".into(),
+            another_way: false,
         }
     );
+    c.until_done(run).await;
+    decide(&mut c, approval.id, true).await;
+    let calls = until_logged(d.dir(), 2).await;
+    let retry = &calls[1];
+    assert_eq!(flag(retry, "--settings"), None, "no rule lets it through");
+    assert!(
+        retry.last().unwrap().ends_with(
+            "The safety check stopped `git log --format=%h,%s`. The user approved it: run exactly that now if you still need it, then carry on."
+        ),
+        "{retry:?}"
+    );
+    assert_eq!(
+        until_decided(&mut c, approval.id).await.status,
+        ApprovalStatus::Approved
+    );
+}
+
+#[tokio::test]
+async fn ask_for_another_way_posts_to_the_agent_and_closes_the_card() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+
+    let (approval, run) = blocked(&mut c, thread, "@Forge clean up BLOCK").await;
+    c.until_done(run).await;
+    c.call(Request::AskAnotherWay {
+        approval: approval.id,
+    })
+    .await
+    .unwrap();
+    let text = "@Forge Claude's safety check stopped `rm -rf build` (Destructive or unwanted actions). Find another way to do this.";
+    let calls = until_logged(d.dir(), 2).await;
+    assert!(calls[1].last().unwrap().ends_with(text), "{:?}", calls[1]);
+    assert_eq!(flag(&calls[1], "--settings"), None);
+    let decided = until_decided(&mut c, approval.id).await;
+    assert_eq!(decided.status, ApprovalStatus::Declined);
+    assert!(matches!(
+        decided.kind,
+        ApprovalKind::Blocked {
+            another_way: true,
+            ..
+        }
+    ));
+    let seen = c
+        .until(|m| matches!(m, ServerMsg::Message { message, .. } if message.body == text))
+        .await;
+    let Some(ServerMsg::Message { message, .. }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(message.author, crew_core::store::Author::You);
+}
+
+#[tokio::test]
+async fn a_stopped_monitor_call_cant_be_allowed() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+
+    let (approval, run) = blocked(&mut c, thread, "@Forge watch MONITOR BLOCK WAIT").await;
+    assert!(matches!(&approval.kind, ApprovalKind::Blocked { tool, .. } if tool == "Monitor"));
+    let refused = Err(crew_core::claude::MONITOR_CANT_ALLOW.to_string());
     assert_eq!(
         c.call(Request::Decide {
             approval: approval.id,
@@ -498,39 +564,97 @@ async fn a_call_no_rule_matches_exactly_is_never_retried() {
             brief: None
         })
         .await,
-        Err(crew_core::claude::NO_EXACT_RULE.into())
+        refused
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(c.runs(thread).await.len(), 1, "nothing was queued");
-    let pending: Vec<StoredApproval> = c
-        .ok(Request::ListApprovals {
-            thread: Some(thread),
-        })
-        .await;
-    assert_eq!(pending.len(), 1, "yours to dismiss while the run goes on");
-
-    // Once the run ends, nothing can act on it.
+    c.call(Request::AskAnotherWay {
+        approval: approval.id,
+    })
+    .await
+    .unwrap();
     std::fs::write(d.dir().join("go"), "").unwrap();
-    let seen = c
-        .until(|m| {
-            matches!(m, ServerMsg::Approval { approval: a, .. }
-                if a.id == approval.id && a.status != ApprovalStatus::Pending)
-        })
-        .await;
-    let Some(ServerMsg::Approval {
-        approval: ended, ..
-    }) = seen.last()
-    else {
-        unreachable!()
-    };
-    assert_eq!(ended.status, ApprovalStatus::Cancelled);
     c.until_done(run).await;
+    let calls = until_logged(d.dir(), 2).await;
+    assert!(
+        calls[1].last().unwrap().ends_with(
+            "@Forge Claude's safety check stopped `tail -f log` (Destructive or unwanted actions). Find another way to do this."
+        ),
+        "{:?}",
+        calls[1]
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_monitor_call_stays_answerable_after_its_run_ends() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+
+    let (approval, run) = blocked(&mut c, thread, "@Forge watch MONITOR BLOCK").await;
+    c.until_done(run).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     let pending: Vec<StoredApproval> = c
         .ok(Request::ListApprovals {
             thread: Some(thread),
         })
         .await;
-    assert!(pending.is_empty());
+    assert_eq!(
+        pending.iter().map(|a| a.id).collect::<Vec<_>>(),
+        [approval.id],
+        "still yours to answer"
+    );
+    c.call(Request::AskAnotherWay {
+        approval: approval.id,
+    })
+    .await
+    .unwrap();
+    let calls = until_logged(d.dir(), 2).await;
+    assert!(
+        calls[1]
+            .last()
+            .unwrap()
+            .contains("Find another way to do this."),
+        "{:?}",
+        calls[1]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn answers_at_once_ask_for_another_way_only_once() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+
+    let (approval, run) = blocked(&mut c, thread, "@Forge clean up BLOCK").await;
+    c.until_done(run).await;
+    let mut asks = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let mut other = d.client().await;
+        asks.spawn(async move {
+            other
+                .call(Request::AskAnotherWay {
+                    approval: approval.id,
+                })
+                .await
+        });
+    }
+    let answers = asks.join_all().await;
+    assert_eq!(
+        answers.iter().filter(|a| a.is_ok()).count(),
+        1,
+        "{answers:?}"
+    );
+    assert!(
+        answers
+            .iter()
+            .filter_map(|a| a.as_ref().err())
+            .all(|e| e == "That request was already answered."),
+        "{answers:?}"
+    );
+    until_logged(d.dir(), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(logged_calls(d.dir()).len(), 2, "one message, one run");
 }
 
 async fn until_decided(c: &mut Client, approval: ApprovalId) -> StoredApproval {

@@ -21,8 +21,8 @@ use crate::policy::HandoffPolicy;
 use crate::project_kind::{ProjectKind, WorkMode};
 
 pub use approval::{
-    ApprovalKind, ApprovalStatus, OUTSIDE_SANDBOX, StoredApproval, blocked_text, handoff_ask_text,
-    paused_text, permission_text, short_ask, short_input,
+    ApprovalKind, ApprovalStatus, OUTSIDE_SANDBOX, StoredApproval, another_way_text, blocked_text,
+    handoff_ask_text, paused_text, permission_text, short_ask, short_input,
 };
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
