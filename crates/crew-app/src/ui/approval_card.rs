@@ -1,5 +1,5 @@
 use crew_core::agent::PermissionMode;
-use crew_core::claude::cant_retry;
+use crew_core::claude::{cant_retry, retry_rule};
 use crew_core::event::{humanize_reason, tool_label};
 use crew_core::ids::{AgentId, ApprovalId, ThreadId};
 use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval};
@@ -26,7 +26,18 @@ pub(super) struct BriefEditor {
     pub(super) input: Entity<TextareaState>,
 }
 
-pub const EXACT_COMMAND: &str = "Allows only this exact command, for this one retry.";
+/// Under a card's buttons: what "Allow and retry" lets through. A call no rule matches exactly is
+/// retried with no rule, so the safety check sees it again.
+pub fn retry_note(tool: &str, input: &serde_json::Value) -> &'static str {
+    match (tool == "Bash", retry_rule(tool, input).is_some()) {
+        (true, true) => "Allows only this exact command, for this one retry.",
+        (false, true) => "Allows only this exact call, for this one retry.",
+        (true, false) => {
+            "Retries this exact command once. Claude's safety check may stop it again."
+        }
+        (false, false) => "Retries this exact call once. Claude's safety check may stop it again.",
+    }
+}
 
 /// Change-list files, else crewd's label, else the command, else pretty JSON.
 pub fn input_text(input: &serde_json::Value) -> String {
@@ -110,8 +121,12 @@ fn text_field<'a>(input: &'a serde_json::Value, key: &str) -> Option<&'a str> {
         .filter(|v| !v.trim().is_empty())
 }
 
-/// Such as `Handoff to Scout approved by you · 10:05`.
-pub fn decided_text(approval: &StoredApproval, name_of: impl Fn(AgentId) -> String) -> String {
+/// Such as `Handoff to Scout approved by you · 10:05`. `asker` names the agent whose run asked.
+pub fn decided_text(
+    approval: &StoredApproval,
+    name_of: impl Fn(AgentId) -> String,
+    asker: &str,
+) -> String {
     let time = approval.decided_at.map(clock).unwrap_or_default();
     let what = match (&approval.kind, approval.status) {
         (ApprovalKind::Handoff { to, .. }, ApprovalStatus::Approved) => {
@@ -135,6 +150,12 @@ pub fn decided_text(approval: &StoredApproval, name_of: impl Fn(AgentId) -> Stri
         (ApprovalKind::Blocked { .. }, ApprovalStatus::Approved) => {
             "Allowed and retried by you".to_string()
         }
+        (
+            ApprovalKind::Blocked {
+                another_way: true, ..
+            },
+            ApprovalStatus::Declined,
+        ) => format!("You asked {asker} for another way"),
         (ApprovalKind::Blocked { .. }, ApprovalStatus::Declined) => "Dismissed by you".to_string(),
         (ApprovalKind::Blocked { tool, .. }, _) => {
             format!("{} no longer needed", tool_label(tool))
@@ -303,6 +324,7 @@ impl Workspace {
                 tool,
                 input,
                 reason,
+                ..
             } => self
                 .render_blocked(approval, tool, input, reason, cx)
                 .into_any_element(),
@@ -398,9 +420,13 @@ impl Workspace {
             .child(card_footer(buttons, false))
             .when(cant_allow.is_none(), |card| {
                 card.child(
-                    note("retry-note", EXACT_COMMAND.to_string(), "text-tertiary")
-                        .mt(scale::row(-4.))
-                        .pb(scale::row(10.)),
+                    note(
+                        "retry-note",
+                        retry_note(tool, input).to_string(),
+                        "text-tertiary",
+                    )
+                    .mt(scale::row(-4.))
+                    .pb(scale::row(10.)),
                 )
             })
             .test_support();
@@ -408,7 +434,11 @@ impl Workspace {
     }
 
     fn render_decided(&self, approval: &StoredApproval) -> impl IntoElement + use<> {
-        let text = decided_text(approval, |a| self.name_of(a));
+        let asker = self
+            .state()
+            .run(approval.run)
+            .map_or_else(|| "the agent".to_string(), |r| self.name_of(r.agent));
+        let text = decided_text(approval, |a| self.name_of(a), &asker);
         let (icon, token) = match approval.status {
             ApprovalStatus::Approved => (IconName::CircleCheck, "success"),
             ApprovalStatus::Declined => (IconName::CircleX, "text-tertiary"),
@@ -821,7 +851,7 @@ fn card_footer(buttons: Vec<AnyElement>, hint: bool) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{decided_text, full_command, input_text};
+    use super::{decided_text, full_command, input_text, retry_note};
     use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
     use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval};
 
@@ -887,12 +917,15 @@ mod tests {
             decided_at: None,
         };
         let name = |_| "Scout".to_string();
-        assert_eq!(decided_text(&a, name), "Handoff to Scout approved by you");
+        assert_eq!(
+            decided_text(&a, name, "Forge"),
+            "Handoff to Scout approved by you"
+        );
         a.status = ApprovalStatus::Declined;
         a.decided_at = Some(0);
         let at = crate::ui::common::clock(0);
         assert_eq!(
-            decided_text(&a, name),
+            decided_text(&a, name, "Forge"),
             format!("Handoff to Scout declined by you · {at}")
         );
         a.kind = ApprovalKind::Permission {
@@ -902,7 +935,7 @@ mod tests {
         };
         a.status = ApprovalStatus::Approved;
         assert_eq!(
-            decided_text(&a, name),
+            decided_text(&a, name, "Forge"),
             format!("Bash allowed by you · {at}")
         );
         a.kind = ApprovalKind::Permission {
@@ -911,19 +944,54 @@ mod tests {
             tool_use_id: None,
         };
         assert_eq!(
-            decided_text(&a, name),
+            decided_text(&a, name, "Forge"),
             format!("github · create issue allowed by you · {at}")
         );
         a.kind = ApprovalKind::Blocked {
             tool: "Bash".into(),
             input: serde_json::Value::Null,
             reason: String::new(),
+            another_way: false,
         };
         assert_eq!(
-            decided_text(&a, name),
+            decided_text(&a, name, "Forge"),
             format!("Allowed and retried by you · {at}")
         );
         a.status = ApprovalStatus::Declined;
-        assert_eq!(decided_text(&a, name), format!("Dismissed by you · {at}"));
+        assert_eq!(
+            decided_text(&a, name, "Forge"),
+            format!("Dismissed by you · {at}")
+        );
+        a.kind = ApprovalKind::Blocked {
+            tool: "Bash".into(),
+            input: serde_json::Value::Null,
+            reason: String::new(),
+            another_way: true,
+        };
+        assert_eq!(
+            decided_text(&a, name, "Forge"),
+            format!("You asked Forge for another way · {at}")
+        );
+    }
+
+    #[test]
+    fn the_retry_note_says_what_a_retry_allows() {
+        use serde_json::json;
+        assert_eq!(
+            retry_note("Bash", &json!({"command": "cargo fmt --all --check"})),
+            "Allows only this exact command, for this one retry."
+        );
+        assert_eq!(
+            retry_note("Edit", &json!({"file_path": "src/a.rs"})),
+            "Allows only this exact call, for this one retry."
+        );
+        assert_eq!(
+            retry_note("Bash", &json!({"command": "git log --format=%h,%s"})),
+            "Retries this exact command once. Claude's safety check may stop it again."
+        );
+        assert_eq!(
+            retry_note("Write", &json!({"file_path": "src/**/a.rs"})),
+            "Retries this exact call once. Claude's safety check may stop it again."
+        );
     }
 }

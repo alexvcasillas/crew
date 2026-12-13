@@ -31,6 +31,9 @@ pub enum ApprovalKind {
         /// Empty if none.
         #[serde(default)]
         reason: String,
+        /// Declined by asking the agent for another way.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        another_way: bool,
     },
 }
 
@@ -256,13 +259,32 @@ impl Store {
         edited_brief: Option<String>,
     ) -> Result<StoredApproval> {
         let mut approval = self.approval(id)?;
-        if approval.status != ApprovalStatus::Pending {
-            return Err(StoreError::NotFound("pending approval"));
-        }
         if let (ApprovalKind::Handoff { brief, .. }, Some(edited)) =
             (&mut approval.kind, edited_brief)
         {
             *brief = edited;
+        }
+        self.save_decision(approval, status)
+    }
+
+    /// Declines a pending stopped call, marked as asked for another way.
+    pub fn ask_another_way(&self, id: ApprovalId) -> Result<StoredApproval> {
+        let mut approval = self.approval(id)?;
+        let ApprovalKind::Blocked { another_way, .. } = &mut approval.kind else {
+            return Err(StoreError::NotFound("stopped call"));
+        };
+        *another_way = true;
+        self.save_decision(approval, ApprovalStatus::Declined)
+    }
+
+    fn save_decision(
+        &self,
+        approval: StoredApproval,
+        status: ApprovalStatus,
+    ) -> Result<StoredApproval> {
+        let id = approval.id;
+        if approval.status != ApprovalStatus::Pending {
+            return Err(StoreError::NotFound("pending approval"));
         }
         let changed = self.conn.execute(
             "UPDATE approvals SET status = ?2, payload_json = ?3, decided_at = ?4
@@ -373,13 +395,20 @@ mod tests {
             tool: "Bash".into(),
             input: json!({"command": "rm -rf build"}),
             reason: "Destructive or unwanted actions".into(),
+            another_way: false,
         };
         let text = serde_json::to_string(&kind).unwrap();
         assert!(text.contains(r#""kind":"blocked""#));
+        assert!(
+            !text.contains("another_way"),
+            "older readers see what they know"
+        );
         assert_eq!(serde_json::from_str::<ApprovalKind>(&text).unwrap(), kind);
         let bare: ApprovalKind =
             serde_json::from_str(r#"{"kind":"blocked","tool":"Bash","input":{}}"#).unwrap();
-        assert!(matches!(bare, ApprovalKind::Blocked { reason, .. } if reason.is_empty()));
+        assert!(
+            matches!(bare, ApprovalKind::Blocked { reason, another_way: false, .. } if reason.is_empty())
+        );
         assert_eq!(
             blocked_text("Forge", "Bash", &json!({"command": "rm -rf build"})),
             "Claude's safety check stopped Forge: rm -rf build"

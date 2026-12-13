@@ -192,7 +192,7 @@ fn a_blocked_call_shows_a_card_and_allow_retries_it(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("approval-decline-{id}")));
     assert_eq!(
         label_of(cx, window, format!("approval-retry-note-{id}")).as_deref(),
-        Some(super::approval_card::EXACT_COMMAND)
+        Some("Allows only this exact command, for this one retry.")
     );
     let mut x = |key: &str| {
         bounds_of(cx, window, format!("approval-{key}-{id}"))
@@ -391,7 +391,7 @@ fn a_call_no_rule_matches_exactly_is_retried_as_it_is(cx: &mut TestAppContext) {
     assert!(has(cx, window, format!("approval-decline-{id}")));
     assert_eq!(
         label_of(cx, window, format!("approval-retry-note-{id}")).as_deref(),
-        Some(super::approval_card::EXACT_COMMAND)
+        Some("Retries this exact command once. Claude's safety check may stop it again.")
     );
     assert!(!has(cx, window, format!("approval-no-retry-{id}")));
 
@@ -441,6 +441,10 @@ fn ask_for_another_way_tells_the_agent_in_the_thread(cx: &mut TestAppContext) {
     });
     wait_until(cx, "closed", |cx| {
         status_of(cx, &ws, id) == ApprovalStatus::Declined
+    });
+    wait_until(cx, "the folded line", |cx| {
+        label_of(cx, window, format!("approval-{id}"))
+            .is_some_and(|l| l.starts_with("You asked Forge for another way · "))
     });
     wait_for_run(cx, &ws, &w, forge, first.id);
     wait_until(cx, "the run's args", |_| tmp.path().join("args-2").exists());
@@ -531,6 +535,33 @@ fn a_later_run_makes_a_stopped_call_go_away(cx: &mut TestAppContext) {
     let (window, ws) = open_thread(cx, home.path(), &w);
 
     w.post("@Forge clean up the build");
+    let id = blocked_ask(cx, &ws, &w);
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    wait_until(cx, "the card", |cx| {
+        has(cx, window, format!("approval-{id}"))
+    });
+
+    w.post("@Forge carry on");
+    wait_for_run(cx, &ws, &w, forge, first.id);
+    wait_until(cx, "the call to go stale", |cx| {
+        status_of(cx, &ws, id) == ApprovalStatus::Cancelled
+    });
+    wait_until(cx, "the card to go", |cx| {
+        !has(cx, window, format!("approval-{id}"))
+    });
+    assert!(!has(cx, window, "status-needs"), "nothing needs you");
+}
+
+#[gpui_kit::test]
+fn a_later_run_makes_a_stopped_monitor_call_go_away_too(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = stopped_claude(tmp.path(), "Monitor", "tail -f /work/demo/log");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let (w, forge) = auto_world(home.path(), &tmp.path().join("repo"));
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge watch the log");
     let id = blocked_ask(cx, &ws, &w);
     let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
     wait_until(cx, "the card", |cx| {

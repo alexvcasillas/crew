@@ -347,6 +347,7 @@ async fn a_blocked_call_asks_you_and_allow_retries_it_once() {
             tool: "Bash".into(),
             input: serde_json::json!({"command": "rm -rf build"}),
             reason: "Destructive or unwanted actions".into(),
+            another_way: false,
         }
     );
     c.until_done(run).await;
@@ -492,6 +493,7 @@ async fn a_call_no_rule_matches_exactly_is_retried_without_a_rule() {
             tool: "Bash".into(),
             input: serde_json::json!({"command": "git log --format=%h,%s"}),
             reason: "Destructive or unwanted actions".into(),
+            another_way: false,
         }
     );
     c.until_done(run).await;
@@ -528,10 +530,15 @@ async fn ask_for_another_way_posts_to_the_agent_and_closes_the_card() {
     let calls = until_logged(d.dir(), 2).await;
     assert!(calls[1].last().unwrap().ends_with(text), "{:?}", calls[1]);
     assert_eq!(flag(&calls[1], "--settings"), None);
-    assert_eq!(
-        until_decided(&mut c, approval.id).await.status,
-        ApprovalStatus::Declined
-    );
+    let decided = until_decided(&mut c, approval.id).await;
+    assert_eq!(decided.status, ApprovalStatus::Declined);
+    assert!(matches!(
+        decided.kind,
+        ApprovalKind::Blocked {
+            another_way: true,
+            ..
+        }
+    ));
     let seen = c
         .until(|m| matches!(m, ServerMsg::Message { message, .. } if message.body == text))
         .await;

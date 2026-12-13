@@ -187,6 +187,7 @@ impl Service {
                 tool: tool.to_string(),
                 input,
                 reason,
+                another_way: false,
             };
             let id = db.store.create_approval(stored.thread, run, &kind)?;
             self.publish_approval(&mut db, id)?;
@@ -493,6 +494,7 @@ impl Service {
                 tool,
                 input,
                 reason,
+                ..
             } = &current.kind
             else {
                 return Err("Only a call Claude's safety check stopped can be asked about.".into());
@@ -508,7 +510,7 @@ impl Service {
             let text = another_way_text(&agent.spec.name, tool, input, reason);
             let decided = db
                 .store
-                .decide_approval(id, ApprovalStatus::Declined, None)
+                .ask_another_way(id)
                 .map_err(|_| "That request was already answered.".to_string())?;
             let thread = decided.thread;
             self.publish(
