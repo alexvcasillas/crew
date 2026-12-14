@@ -247,6 +247,67 @@ impl Appearance {
     }
 }
 
+pub const THEME_KEY: &str = "theme";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeChoice {
+    pub theme: String,
+    pub match_system: bool,
+    pub light: String,
+    pub dark: String,
+}
+
+impl Default for ThemeChoice {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            match_system: false,
+            light: "light".into(),
+            dark: "dark".into(),
+        }
+    }
+}
+
+impl ThemeChoice {
+    /// Anything missing or unreadable takes its default.
+    pub fn load(crew_home: &Path) -> Self {
+        let mut c = Self::default();
+        let Some(Value::Object(map)) = read(crew_home, THEME_KEY) else {
+            return c;
+        };
+        let text = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        if let Some(t) = text("theme") {
+            c.theme = t;
+        }
+        if let Some(t) = text("light") {
+            c.light = t;
+        }
+        if let Some(t) = text("dark") {
+            c.dark = t;
+        }
+        if let Some(m) = map.get("match_system").and_then(Value::as_bool) {
+            c.match_system = m;
+        }
+        c
+    }
+
+    /// Blocks, so call it off the UI thread.
+    pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
+        let value = serde_json::json!({
+            "theme": self.theme,
+            "match_system": self.match_system,
+            "light": self.light,
+            "dark": self.dark,
+        });
+        write(crew_home, THEME_KEY, value)
+    }
+}
+
 pub const SIDEBAR_KEY: &str = "sidebar";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -465,5 +526,37 @@ mod tests {
         assert_eq!(step_zoom(200, 1), 200);
         assert_eq!(step_zoom(50, -1), 50);
         assert_eq!(step_zoom(105, 1), 110);
+    }
+
+    #[test]
+    fn the_theme_choice_round_trips_and_defaults() {
+        use super::{THEME_KEY, ThemeChoice};
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ThemeChoice::load(home.path()),
+            ThemeChoice {
+                theme: "dark".into(),
+                match_system: false,
+                light: "light".into(),
+                dark: "dark".into(),
+            }
+        );
+        let choice = ThemeChoice {
+            theme: "paper".into(),
+            match_system: true,
+            light: "paper".into(),
+            dark: "dusk".into(),
+        };
+        choice.save(home.path()).unwrap();
+        assert_eq!(ThemeChoice::load(home.path()), choice);
+        write(
+            home.path(),
+            THEME_KEY,
+            serde_json::json!({"theme": 3, "match_system": true}),
+        )
+        .unwrap();
+        let partial = ThemeChoice::load(home.path());
+        assert_eq!(partial.theme, "dark");
+        assert!(partial.match_system);
     }
 }

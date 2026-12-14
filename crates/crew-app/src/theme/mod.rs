@@ -4,6 +4,8 @@ pub mod derive;
 #[allow(dead_code)]
 pub mod model;
 pub mod scale;
+#[allow(dead_code)]
+pub mod store;
 
 use std::cell::RefCell;
 
