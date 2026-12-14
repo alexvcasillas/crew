@@ -70,14 +70,16 @@ impl Workspace {
             .filter(|r| r.status == RunStatus::Queued)
             .map(|r| r.id)
             .collect();
-        // Where the last message row ends in `items`, so a queued line
-        // right under it can sit close.
-        let mut message_end = usize::MAX;
+        // The last message row and where it ends in `items`: a queued line
+        // sits close only right under the message that asked for it.
+        let mut last_message: Option<(MessageId, usize)> = None;
         for entry in reading_order(state, messages, &live, !is_job) {
             let ix = match entry {
                 Entry::Live(run) if run.status == RunStatus::Queued => {
                     let text = queued_text(state, run, &live);
-                    let close = items.len() == message_end;
+                    let close = last_message.is_some_and(|(m, end)| {
+                        end == items.len() && state.run_message(run.id) == Some(m)
+                    });
                     items.push(self.render_queued(run.id, text, close, cx));
                     continue;
                 }
@@ -125,7 +127,7 @@ impl Workspace {
                 continue;
             }
             items.push(self.render_message(message, &names).into_any_element());
-            message_end = items.len();
+            last_message = Some((message.id, items.len()));
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run)
                 && state.run(run).is_some_and(|r| r.status == RunStatus::Done)
             {
@@ -583,7 +585,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = format!("queued-{id}");
-        let tint = color("surface-100");
         indented(with_fill(
             div()
                 .id(group.clone())
@@ -594,7 +595,7 @@ impl Workspace {
                 .h(scale::row(24.))
                 .px(ui_px(8.))
                 .rounded(ui_px(4.))
-                .hover(move |s| s.bg(tint.opacity(QUEUED_HOVER)))
+                .hover(|s| s.bg(color("surface-200")))
                 .text_size(scale::text(12.))
                 .text_color(color("text-tertiary"))
                 .child(
@@ -635,7 +636,7 @@ impl Workspace {
                         .test_support(),
                 )
                 .test_support(),
-            tint.opacity(QUEUED_REST),
+            color("surface-100"),
             || format!("queued-{id}"),
         ))
         // Up past the message's bottom padding and the list's gap.
@@ -697,9 +698,6 @@ impl Workspace {
 }
 
 const STOP_QUEUED: &str = "Stop this before it starts";
-/// Of the working card's `surface-100`, so a queued line stays quieter.
-const QUEUED_REST: f32 = 0.5;
-const QUEUED_HOVER: f32 = 0.8;
 /// Lucide's clock (ISC), not in gpui-kit's default icon set.
 const CLOCK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>"#;
 
