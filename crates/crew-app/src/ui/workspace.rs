@@ -175,6 +175,7 @@ pub struct Workspace {
     pub(super) agent_saves: super::settings::agents::AgentSaves,
     pub(super) project_saves: super::settings::projects::ProjectSaves,
     _appearance: Subscription,
+    _system_appearance: Subscription,
     _activation: Subscription,
     prs_checked: Option<std::time::Instant>,
     pub(super) window_width: Pixels,
@@ -204,6 +205,9 @@ impl Workspace {
             this.remeasure_lists();
             this.sync_font_selects(window, cx);
             cx.notify();
+        });
+        let system_appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            crate::theme::system_appearance_changed(crate::theme::is_dark(window.appearance()), cx);
         });
         // Coming back to the app is when a merge on GitHub matters.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
@@ -364,6 +368,7 @@ impl Workspace {
             agent_saves: Default::default(),
             project_saves: Default::default(),
             _appearance: appearance,
+            _system_appearance: system_appearance,
             _activation: activation,
             prs_checked: None,
             traffic_lights: None,

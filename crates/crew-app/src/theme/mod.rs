@@ -8,14 +8,17 @@ pub mod scale;
 pub mod store;
 
 use std::cell::RefCell;
+use std::path::Path;
 
-use gpui_kit::{App, Hsla, Rgba, WindowAppearance};
+use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance};
+
+use crate::prefs::ThemeChoice;
 
 use derive::{Palette, derive};
 use model::{Kind, Theme, built_ins};
 
-#[allow(dead_code)] // Used once the theme is chosen at start.
 struct Current {
+    #[allow(dead_code)] // Read by the Themes page.
     id: String,
     kind: Kind,
     palette: Palette,
@@ -49,29 +52,92 @@ fn rgba(name: &str) -> Rgba {
 }
 
 /// Swaps the palette `color()` reads, without touching the windows.
-#[allow(dead_code)] // Used once the theme is chosen at start.
 pub fn use_theme(theme: &Theme) {
     CURRENT.with(|c| *c.borrow_mut() = Current::of(theme));
 }
 
-#[allow(dead_code)] // Used once the theme is chosen at start.
 pub fn apply_theme(theme: &Theme, cx: &mut App) {
     use_theme(theme);
     scale::apply_kit_theme(cx);
-    cx.set_window_appearance(Some(match theme.kind() {
-        Kind::Dark => WindowAppearance::Dark,
-        Kind::Light => WindowAppearance::Light,
-    }));
+    let follow_system = cx
+        .try_global::<Themes>()
+        .is_some_and(|t| t.choice.match_system);
+    // Forcing an appearance stops macOS telling the windows when it switches.
+    cx.set_window_appearance(if follow_system {
+        None
+    } else {
+        Some(match theme.kind() {
+            Kind::Dark => WindowAppearance::Dark,
+            Kind::Light => WindowAppearance::Light,
+        })
+    });
     cx.refresh_windows();
 }
 
-#[allow(dead_code)] // Used once the theme is chosen at start.
+#[allow(dead_code)] // Read by the Themes page.
 pub fn current_theme_id() -> String {
     CURRENT.with(|c| c.borrow().id.clone())
 }
 
 pub fn current_kind() -> Kind {
     CURRENT.with(|c| c.borrow().kind)
+}
+
+struct Themes {
+    choice: ThemeChoice,
+    mine: Vec<Theme>,
+    system_dark: bool,
+}
+
+impl Global for Themes {}
+
+pub fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// Call after `scale::load`.
+pub fn init(crew_home: &Path, cx: &mut App) {
+    cx.set_global(Themes {
+        choice: ThemeChoice::load(crew_home),
+        mine: store::load_mine(crew_home),
+        system_dark: is_dark(cx.window_appearance()),
+    });
+    choose_theme(cx);
+}
+
+/// Built-ins first, then yours.
+pub fn all_themes(cx: &App) -> Vec<Theme> {
+    let mut all = built_ins();
+    if let Some(t) = cx.try_global::<Themes>() {
+        all.extend(t.mine.iter().cloned());
+    }
+    all
+}
+
+/// Applies the theme the saved choice and macOS's mode ask for.
+pub fn choose_theme(cx: &mut App) {
+    let Some(t) = cx.try_global::<Themes>() else {
+        return;
+    };
+    let theme = store::active(&t.choice, t.system_dark, &all_themes(cx));
+    apply_theme(&theme, cx);
+}
+
+pub fn system_appearance_changed(dark: bool, cx: &mut App) {
+    if cx
+        .try_global::<Themes>()
+        .is_none_or(|t| t.system_dark == dark)
+    {
+        return;
+    }
+    let t = cx.global_mut::<Themes>();
+    t.system_dark = dark;
+    if t.choice.match_system {
+        choose_theme(cx);
+    }
 }
 
 fn hex(name: &str) -> String {

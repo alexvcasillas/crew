@@ -798,3 +798,54 @@ fn switching_theme_repaints_everything(cx: &mut TestAppContext) {
         bounds(cx, window, format!("message-body-{message}"));
     }
 }
+
+fn save_choice(home: &std::path::Path, theme: &str, match_system: bool, light: &str, dark: &str) {
+    crate::prefs::ThemeChoice {
+        theme: theme.into(),
+        match_system,
+        light: light.into(),
+        dark: dark.into(),
+    }
+    .save(home)
+    .unwrap();
+}
+
+fn shows_theme(id: &str) {
+    let want = crate::theme::derive::derive(&built_in(id));
+    assert_eq!(crate::theme::current_theme_id(), id);
+    assert_eq!(
+        hex_of(crate::theme::color("bg-100")),
+        crate::theme::model::to_hex(want["bg-100"])
+    );
+}
+
+#[gpui_kit::test]
+fn the_saved_theme_applies_at_start(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_choice(home.path(), "paper", false, "light", "dark");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    super::test_ui::open(cx, home.path());
+    shows_theme("paper");
+}
+
+#[gpui_kit::test]
+fn a_missing_theme_starts_in_dark(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_choice(home.path(), "deleted", false, "light", "dark");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    super::test_ui::open(cx, home.path());
+    shows_theme("dark");
+}
+
+#[gpui_kit::test]
+fn with_match_on_crew_follows_macos(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_choice(home.path(), "dark", true, "paper", "dusk");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    super::test_ui::open(cx, home.path());
+    shows_theme("paper");
+    cx.update(|cx| crate::theme::system_appearance_changed(true, cx));
+    shows_theme("dusk");
+    cx.update(|cx| crate::theme::system_appearance_changed(false, cx));
+    shows_theme("paper");
+}
