@@ -476,8 +476,6 @@ pub fn changed_positions(prev: &str, cur: &str) -> Vec<usize> {
     (0..b.len()).filter(|&i| a[i] != b[i]).collect()
 }
 
-pub const ROLL_LINE: f32 = 16.;
-
 /// What each rolling number showed before, shows now, and when it changed.
 #[derive(Default)]
 pub struct RollMemory(HashMap<SharedString, (String, String, i64)>);
@@ -501,6 +499,8 @@ impl RollMemory {
     }
 }
 
+/// Text whose changed characters roll up from `prev` to `cur`. It takes
+/// the line height of the text around it, so it sits on the same baseline.
 pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful<Div> {
     let id = id.into();
     #[cfg(test)]
@@ -510,13 +510,7 @@ pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful
                 .push((id.to_string(), prev.to_string(), cur.to_string()))
         });
     }
-    let row = div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .h(scale::line(ROLL_LINE))
-        .line_height(scale::line(ROLL_LINE))
-        .overflow_hidden();
+    let row = div().id(id).flex().flex_none();
     if prev.chars().count() != cur.chars().count() {
         return row.child(rolling_slot(0, prev.to_string(), cur.to_string(), cur));
     }
@@ -535,33 +529,29 @@ pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful
     }))
 }
 
+/// `to` sizes the slot; both move by fractions of its height, one line.
 /// Named after the whole text `cur` so each change starts a fresh roll.
 fn rolling_slot(ix: usize, from: String, to: String, cur: &str) -> impl IntoElement {
+    let roll = |side: &str| SharedString::from(format!("roll-{ix}-{side}-{cur}"));
+    let ease = || Animation::new(ROLL).with_easing(ease_out_cubic);
     div()
+        .relative()
         .flex_none()
-        .h(scale::line(ROLL_LINE))
-        .overflow_hidden()
+        .overflow_y_hidden()
         .child(
             div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(scale::line(ROLL_LINE))
-                        .whitespace_nowrap()
-                        .child(from),
-                )
-                .child(
-                    div()
-                        .h(scale::line(ROLL_LINE))
-                        .whitespace_nowrap()
-                        .child(to),
-                )
-                .with_animation(
-                    SharedString::from(format!("roll-{ix}-{cur}")),
-                    Animation::new(ROLL).with_easing(ease_out_cubic),
-                    |column, t| column.mt(-scale::line(ROLL_LINE) * t),
-                ),
+                .relative()
+                .whitespace_nowrap()
+                .child(to)
+                .with_animation(roll("to"), ease(), |to, t| to.top(relative(1. - t))),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .whitespace_nowrap()
+                .child(from)
+                .with_animation(roll("from"), ease(), |from, t| from.top(relative(-t))),
         )
 }
 

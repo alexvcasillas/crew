@@ -5,9 +5,7 @@ use crew_proto::{ProjectOverview, Request};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::common::{
-    ROLL_LINE, ago, dot, elapsed, now_ms, rolling_text, runtime_chip, status_word,
-};
+use super::super::common::{ago, dot, elapsed, now_ms, rolling_text, runtime_chip, status_word};
 use super::super::workspace::{Place, Workspace};
 use super::thread_popover::{POPOVER_ABOVE, POPOVER_LINGER, POPOVER_WIDTH, small_button};
 use crate::model::ThreadStatus;
@@ -247,8 +245,9 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap(ui_px(4.))
-                                    .line_height(scale::line(ROLL_LINE))
-                                    .child(lead)
+                                    .child(
+                                        div().id("project-popover-lead").child(lead).test_support(),
+                                    )
                                     .child(
                                         rolling_text(
                                             "project-popover-elapsed",
@@ -256,7 +255,8 @@ impl Workspace {
                                             &elapsed(ms),
                                         )
                                         .font_family(code_family())
-                                        .text_size(scale::mono(12.)),
+                                        .text_size(scale::mono(12.))
+                                        .test_support(),
                                     ),
                                 None => el.child(status),
                             })

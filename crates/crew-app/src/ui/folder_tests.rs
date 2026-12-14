@@ -9,8 +9,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::run_of;
 use super::test_ui::{
-    bounds_of, click, has, label_of, notifications, press, rolled_on, shows, type_text,
-    wait_to_show, wait_until,
+    assert_level, bounds_of, click, has, label_of, notifications, press, rolled_on, shows,
+    type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, go_to, open_thread, world_named};
 use super::title_bar::home_relative;
@@ -353,6 +353,12 @@ fn in_place_a_second_writer_waits_its_turn(cx: &mut TestAppContext) {
         rolled_on(cx, window, &ws, "working-writer-elapsed-0", 60_000).expect("the time rolls");
     assert!(to.starts_with("1m "), "a minute later: {to}");
     assert_ne!(from, to);
+    assert_level(
+        cx,
+        window,
+        "working-writer-elapsed-0",
+        ("working-writer-word", 0usize),
+    );
     wait_label(
         cx,
         window,

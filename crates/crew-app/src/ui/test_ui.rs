@@ -329,3 +329,24 @@ pub fn rolled_on(
             .map(|(_, from, to)| (from.clone(), to.clone()))
     })
 }
+
+/// Asserts `roll` sits on the same line box as the words `beside` it:
+/// the same top and the same height, so their text shares a baseline.
+pub fn assert_level(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    roll: impl Into<ElementId>,
+    beside: impl Into<ElementId>,
+) {
+    let (roll, beside) = (roll.into(), beside.into());
+    let a = bounds_of(cx, window, roll.clone()).expect("the rolling text");
+    let b = bounds_of(cx, window, beside.clone()).expect("the words beside it");
+    let (top, height) = (
+        (a.origin.y - b.origin.y).as_f32(),
+        (a.size.height - b.size.height).as_f32(),
+    );
+    assert!(
+        top.abs() < 0.5 && height.abs() < 0.5,
+        "{roll} is {top}px lower and {height}px taller than {beside}: {a:?} vs {b:?}"
+    );
+}

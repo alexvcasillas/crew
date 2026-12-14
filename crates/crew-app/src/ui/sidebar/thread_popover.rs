@@ -9,8 +9,7 @@ use gpui_kit::*;
 
 use super::super::channel_view::CardStatus;
 use super::super::common::{
-    ROLL_LINE, ago, elapsed, now_ms, pr_chip, pr_chip_id, pr_label, pr_state_word, rolling_text,
-    runtime_chip,
+    ago, elapsed, now_ms, pr_chip, pr_chip_id, pr_label, pr_state_word, rolling_text, runtime_chip,
 };
 use super::super::workspace::{Place, Workspace};
 use super::threads::{plural, span, wants};
@@ -240,8 +239,9 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap(ui_px(4.))
-                                    .line_height(scale::line(ROLL_LINE))
-                                    .child(lead)
+                                    .child(
+                                        div().id("thread-popover-lead").child(lead).test_support(),
+                                    )
                                     .child(
                                         rolling_text(
                                             "thread-popover-elapsed",
@@ -249,7 +249,8 @@ impl Workspace {
                                             &elapsed(ms),
                                         )
                                         .font_family(code_family())
-                                        .text_size(scale::mono(12.)),
+                                        .text_size(scale::mono(12.))
+                                        .test_support(),
                                     ),
                                 None => el.child(line),
                             })

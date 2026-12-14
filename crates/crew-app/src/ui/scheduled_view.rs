@@ -883,15 +883,23 @@ fn render_last(row: &JobRow) -> impl IntoElement {
                     })
                     .children(tick.map(tick_mark))
                     .map(|line| match (text.split_once(" · "), running) {
-                        (Some((word, time)), Some(ms)) => line.child(format!("{word} · ")).child(
-                            rolling_text(
-                                SharedString::from(format!("job-elapsed-{id}")),
-                                &elapsed(ms - 1000),
-                                time,
+                        (Some((word, time)), Some(ms)) => line
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("job-word-{id}")))
+                                    .child(format!("{word} · "))
+                                    .test_support(),
                             )
-                            .font_family(code_family())
-                            .text_size(scale::mono(12.)),
-                        ),
+                            .child(
+                                rolling_text(
+                                    SharedString::from(format!("job-elapsed-{id}")),
+                                    &elapsed(ms - 1000),
+                                    time,
+                                )
+                                .font_family(code_family())
+                                .text_size(scale::mono(12.))
+                                .test_support(),
+                            ),
                         _ => line.child(text.clone()),
                     })
                     .test_support(),

@@ -9,9 +9,7 @@ use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::common::{
-    ROLL_LINE, elapsed, monogram, now_ms, rolling_text, runtime_badge_for, runtime_chip,
-};
+use super::common::{elapsed, monogram, now_ms, rolling_text, runtime_badge_for, runtime_chip};
 use super::folder::{
     BRANCH_ICON, FolderMode, IN_PLACE_WARNING, folder_mode, ordinal, small_icon, warning_note,
     write_queue, writers,
@@ -303,9 +301,13 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .gap(ui_px(4.))
-                                        .line_height(scale::line(ROLL_LINE))
                                         .text_color(color(p.token))
-                                        .child("Working ·")
+                                        .child(
+                                            div()
+                                                .id(format!("participant-lead-{}", p.agent))
+                                                .child("Working ·")
+                                                .test_support(),
+                                        )
                                         .child(
                                             rolling_text(
                                                 format!("participant-elapsed-{}", p.agent),
@@ -313,7 +315,8 @@ impl Workspace {
                                                 &elapsed(ms),
                                             )
                                             .font_family(code_family())
-                                            .text_size(scale::mono(12.)),
+                                            .text_size(scale::mono(12.))
+                                            .test_support(),
                                         ),
                                     None => div().text_color(color(p.token)).child(p.status),
                                 })
@@ -471,7 +474,13 @@ impl Workspace {
                             .aria_label(format!("{who} is writing"))
                             .child(ringed(monogram(&who, 18.)))
                             .child(div().text_color(color("text-primary")).child(who))
-                            .child(div().flex_1().child("is writing"))
+                            .child(
+                                div()
+                                    .id(("working-writer-word", ix))
+                                    .flex_1()
+                                    .child("is writing")
+                                    .test_support(),
+                            )
                             .child({
                                 let ms = now_ms() - run.started_at;
                                 rolling_text(
@@ -481,6 +490,7 @@ impl Workspace {
                                 )
                                 .font_family(code_family())
                                 .text_color(color("accent-blue"))
+                                .test_support()
                             })
                             .test_support(),
                     );

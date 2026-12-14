@@ -718,7 +718,15 @@ fn render_counts(card: &Card, running_ms: Option<i64>) -> impl IntoElement {
                 .flex_none()
                 .gap(ui_px(4.))
                 .text_color(color("accent-blue"))
-                .child("running")
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "thread-running-word-{}",
+                            card.thread
+                        )))
+                        .child("running")
+                        .test_support(),
+                )
                 .child(
                     rolling_text(format!("thread-running-{}", card.thread), &prev, &time)
                         .font_family(code_family())

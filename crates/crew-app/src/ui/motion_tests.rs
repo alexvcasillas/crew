@@ -12,7 +12,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, TestAppConte
 use super::inspector_tests::{
     answer_of, ask_permission, hand_off, pending, run_of, start_forge, waiting_claude,
 };
-use super::test_ui::{bounds_of, click, has, label_of, press, shows, wait_until};
+use super::test_ui::{assert_level, bounds_of, click, has, label_of, press, shows, wait_until};
 use super::thread_tests::{World, agent, live_run, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
@@ -201,14 +201,7 @@ fn the_inspector_timer_sits_level_with_its_words(cx: &mut TestAppContext) {
     w.post("@Forge fix the tests");
     let run = live_run(cx, &ws, w.thread);
     wait_until(cx, "the timer", |cx| has(cx, window, "inspector-elapsed"));
-    let state = bounds_of(cx, window, "inspector-run-state").unwrap();
-    let timer = bounds_of(cx, window, "inspector-elapsed").unwrap();
-    assert_eq!(timer.size.height.as_f32(), 16.);
-    assert_eq!(
-        timer.center().y,
-        state.center().y,
-        "the roll line is centred on the words"
-    );
+    assert_level(cx, window, "inspector-elapsed", "inspector-working-word");
 
     click(cx, window, format!("run-stop-{run}"));
     wait_until(cx, "the run to end", |cx| {

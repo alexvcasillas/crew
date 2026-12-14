@@ -12,7 +12,8 @@ use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
 use super::settings::Page;
 use super::test_ui::{
-    bounds_of, click, description_of, has, label_of, open, press, rolled_on, type_text, wait_until,
+    assert_level, bounds_of, click, description_of, has, label_of, open, press, rolled_on,
+    type_text, wait_until,
 };
 use super::thread_tests::{World, agent, open_thread, world};
 use super::workspace::Workspace;
@@ -876,4 +877,5 @@ fn a_working_threads_popover_rolls_its_time(cx: &mut TestAppContext) {
     assert_ne!(from, to);
     let status = label_of(cx, window, "thread-popover-status").unwrap();
     assert!(status.contains(" · 1m "), "{status}");
+    assert_level(cx, window, "thread-popover-elapsed", "thread-popover-lead");
 }

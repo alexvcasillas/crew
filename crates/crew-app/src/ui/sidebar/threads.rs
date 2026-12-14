@@ -1284,6 +1284,7 @@ impl Workspace {
             )
             .font_family(code_family())
             .text_size(scale::mono(11.))
+            .test_support()
             .into_any_element()
         } else {
             div().child(status.word()).into_any_element()

@@ -12,8 +12,8 @@ use serde::de::DeserializeOwned;
 
 use super::mention_menu::NO_AGENTS;
 use super::test_ui::{
-    bounds_of, click, description_of, has, label_of, open, press, shows, shows_within, type_text,
-    wait_to_show, wait_until,
+    assert_level, bounds_of, click, description_of, has, label_of, open, press, shows,
+    shows_within, type_text, wait_to_show, wait_until,
 };
 use super::workspace::{Place, Workspace};
 use crate::client::{self, ClientEvent, ClientHandle};
@@ -482,6 +482,12 @@ fn run_card_shows_steps_live_and_stop_stops_it(cx: &mut TestAppContext) {
         Some("1 file · +1 −1")
     );
     assert!(has(cx, window, format!("run-elapsed-{run}")), "the timer");
+    assert_level(
+        cx,
+        window,
+        format!("run-elapsed-{run}"),
+        format!("run-state-{run}"),
+    );
     assert!(shows(
         cx,
         window,

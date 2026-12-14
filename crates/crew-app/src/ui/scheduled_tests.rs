@@ -15,7 +15,8 @@ use super::common::{clock, now_ms};
 use super::job_runs::ended_words;
 use super::scheduled_view::{next_lines, run_time, summary_line};
 use super::test_ui::{
-    bounds_of, click, has, label_of, open, press, rolled_on, shows, type_text, wait_until,
+    assert_level, bounds_of, click, has, label_of, open, press, rolled_on, shows, type_text,
+    wait_until,
 };
 use super::thread_tests::{World, go_to, world};
 use super::workspace::Workspace;
@@ -883,6 +884,7 @@ fn row_states(cx: &mut TestAppContext) {
     let (from, to) = rolled_on(cx, window, &ws, &counter, 1000).expect("the time rolls");
     assert!(to.starts_with("1m 1"), "{to}");
     assert_ne!(from, to);
+    assert_level(cx, window, counter, format!("job-word-{a}"));
     assert_eq!(
         label(cx, window, format!("job-detail-{a}")),
         format!("Started {}", clock(running.started_at))
