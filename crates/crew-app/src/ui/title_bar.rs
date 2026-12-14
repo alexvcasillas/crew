@@ -15,7 +15,6 @@ use crate::theme::scale::{self, code_family, ui_family, ui_px, weight};
 pub const TITLE_BAR_HEIGHT: f32 = 48.;
 /// The Kit title bar's left padding for the traffic lights on macOS.
 const TRAFFIC_LIGHTS_INSET: f32 = 80.;
-const SLASH: u32 = 0x3a3a3a;
 const SEARCH_WIDTH: f32 = 320.;
 const SEARCH_MIN_WIDTH: f32 = 120.;
 const PATH_MAX_WIDTH: f32 = 220.;
@@ -176,7 +175,7 @@ impl Workspace {
         let slash = || {
             div()
                 .flex_none()
-                .text_color(rgb(SLASH))
+                .text_color(color("slash"))
                 .child("/")
                 .into_any_element()
         };

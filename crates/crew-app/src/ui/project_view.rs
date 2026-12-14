@@ -26,7 +26,6 @@ const PRELOAD_AFTER: Duration = Duration::from_secs(2);
 const FOLDER_FRESH: Duration = Duration::from_secs(60);
 const TWO_COLUMNS_FROM: f32 = 880.;
 const SIDE_WIDTH: f32 = 360.;
-const DANGER_BORDER: u32 = 0x3f1c1e;
 pub const SETUP_HELP: &str =
     "Copied into every new worktree. Git ignores them, so agents would not see them otherwise.";
 
@@ -116,7 +115,7 @@ pub(super) fn page_button(id: impl Into<ElementId>, label: String, look: Look) -
                 .border_color(transparent_black())
                 .text_color(color("text-secondary")),
             Look::Danger => b
-                .border_color(rgb(DANGER_BORDER))
+                .border_color(color("danger-card-border"))
                 .bg(color("bg-100"))
                 .text_color(color("danger")),
             Look::Primary => b
@@ -1620,7 +1619,7 @@ fn render_danger(project: ProjectId, cx: &mut Context<Workspace>) -> impl IntoEl
         .px(ui_px(16.))
         .py(scale::row(12.))
         .border_1()
-        .border_color(rgb(DANGER_BORDER))
+        .border_color(color("danger-card-border"))
         .rounded(ui_px(8.))
         .child(
             div()

@@ -758,3 +758,43 @@ fn the_preview_sits_beside_the_form_at_the_default_size(cx: &mut TestAppContext)
     assert!(near(preview.size.width, 440.), "{preview:?}");
     assert!(form.right() <= preview.left());
 }
+
+fn built_in(id: &str) -> crate::theme::model::Theme {
+    crate::theme::model::built_ins()
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap()
+}
+
+fn hex_of(c: gpui_kit::Hsla) -> String {
+    crate::theme::model::to_hex(c.to_rgb())
+}
+
+#[gpui_kit::test]
+fn switching_theme_repaints_everything(cx: &mut TestAppContext) {
+    use crate::theme::{self, derive::derive};
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let tmp = tempfile::tempdir().unwrap();
+    let (_w, window, _ws, message) = thread_with_message(cx, home.path(), &tmp.path().join("repo"));
+
+    for id in ["paper", "dark"] {
+        let t = built_in(id);
+        let want = derive(&t);
+        let want = |token: &str| crate::theme::model::to_hex(want[token]);
+        cx.update(|cx| theme::apply_theme(&t, cx));
+        assert_eq!(theme::current_theme_id(), id);
+        assert_eq!(hex_of(theme::color("bg-100")), want("bg-100"), "{id}");
+        cx.update(|cx| {
+            let kit = gpui_kit::component::Theme::global(cx);
+            assert_eq!(
+                hex_of(kit.background),
+                want("bg-100"),
+                "{id} kit background"
+            );
+            assert_eq!(hex_of(kit.primary), want("primary"), "{id} kit primary");
+            assert_eq!(kit.mode.is_dark(), id == "dark", "{id} kit mode");
+        });
+        bounds(cx, window, format!("message-body-{message}"));
+    }
+}

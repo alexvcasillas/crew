@@ -5,28 +5,75 @@ pub mod derive;
 pub mod model;
 pub mod scale;
 
-use std::sync::OnceLock;
+use std::cell::RefCell;
 
-use gpui_kit::Hsla;
+use gpui_kit::{App, Hsla, Rgba, WindowAppearance};
 
 use derive::{Palette, derive};
-use model::built_ins;
+use model::{Kind, Theme, built_ins};
 
-/// Panics if `name` isn't a color token.
-pub fn color(name: &str) -> Hsla {
-    match palette().get(name) {
-        Some(&c) => c.into(),
-        None => panic!("unknown color token `{name}`"),
+#[allow(dead_code)] // Used once the theme is chosen at start.
+struct Current {
+    id: String,
+    kind: Kind,
+    palette: Palette,
+}
+
+impl Current {
+    fn of(theme: &Theme) -> Self {
+        Self {
+            id: theme.id.clone(),
+            kind: theme.kind(),
+            palette: derive(theme),
+        }
     }
 }
 
-fn palette() -> &'static Palette {
-    static PALETTE: OnceLock<Palette> = OnceLock::new();
-    PALETTE.get_or_init(|| derive(&built_ins()[0]))
+// Per thread like the scale: GPUI draws on one thread, and each test gets its own.
+thread_local! {
+    static CURRENT: RefCell<Current> = RefCell::new(Current::of(&built_ins()[0]));
+}
+
+/// Panics if `name` isn't a color token.
+pub fn color(name: &str) -> Hsla {
+    rgba(name).into()
+}
+
+fn rgba(name: &str) -> Rgba {
+    CURRENT.with(|c| match c.borrow().palette.get(name) {
+        Some(&c) => c,
+        None => panic!("unknown color token `{name}`"),
+    })
+}
+
+/// Swaps the palette `color()` reads, without touching the windows.
+#[allow(dead_code)] // Used once the theme is chosen at start.
+pub fn use_theme(theme: &Theme) {
+    CURRENT.with(|c| *c.borrow_mut() = Current::of(theme));
+}
+
+#[allow(dead_code)] // Used once the theme is chosen at start.
+pub fn apply_theme(theme: &Theme, cx: &mut App) {
+    use_theme(theme);
+    scale::apply_kit_theme(cx);
+    cx.set_window_appearance(Some(match theme.kind() {
+        Kind::Dark => WindowAppearance::Dark,
+        Kind::Light => WindowAppearance::Light,
+    }));
+    cx.refresh_windows();
+}
+
+#[allow(dead_code)] // Used once the theme is chosen at start.
+pub fn current_theme_id() -> String {
+    CURRENT.with(|c| c.borrow().id.clone())
+}
+
+pub fn current_kind() -> Kind {
+    CURRENT.with(|c| c.borrow().kind)
 }
 
 fn hex(name: &str) -> String {
-    let c = palette()[name];
+    let c = rgba(name);
     let byte = |v: f32| (v * 255.).round() as u8;
     format!(
         "#{:02x}{:02x}{:02x}{:02x}",
@@ -103,7 +150,10 @@ pub fn theme_config(
         .collect();
     serde_json::json!({
         "name": "Crew",
-        "mode": "dark",
+        "mode": match current_kind() {
+            Kind::Dark => "dark",
+            Kind::Light => "light",
+        },
         "font.family": ui_font,
         "font.size": font_size,
         "mono_font.family": mono_font,
@@ -117,7 +167,7 @@ pub fn theme_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{KIT_COLORS, color, hex, palette, theme_config};
+    use super::{KIT_COLORS, color, hex, rgba, theme_config};
     use gpui_kit::component::ThemeConfig;
 
     #[test]
@@ -128,7 +178,7 @@ mod tests {
             color(name);
         }
         for (_, token) in KIT_COLORS {
-            assert!(palette().contains_key(*token), "{token}");
+            rgba(token);
         }
     }
 
@@ -136,6 +186,53 @@ mod tests {
     fn hex_keeps_alpha() {
         assert_eq!(hex("bg-100"), "#0a0a0aff");
         assert_eq!(hex("overlay"), "#000000b3");
+    }
+
+    #[test]
+    fn kit_mode_follows_the_kind() {
+        let parsed = || -> ThemeConfig {
+            serde_json::from_value(theme_config("Geist", "Geist Mono", 13., 13.)).unwrap()
+        };
+        let themes = crate::theme::model::built_ins();
+        super::use_theme(&themes[3]);
+        assert!(!parsed().mode.is_dark());
+        super::use_theme(&themes[0]);
+        assert!(parsed().mode.is_dark());
+    }
+
+    #[test]
+    fn no_colour_is_hard_coded() {
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut found = Vec::new();
+        let mut dirs = vec![ui];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in source.lines().enumerate() {
+                    for call in ["rgb(", "rgba(", "hsla("] {
+                        let hit = line.match_indices(call).any(|(i, _)| {
+                            !line[..i]
+                                .chars()
+                                .last()
+                                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        });
+                        if hit {
+                            found.push(format!("{}:{}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "hard-coded colours: {found:#?}");
     }
 
     #[test]

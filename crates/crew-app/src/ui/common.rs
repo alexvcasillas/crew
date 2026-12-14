@@ -322,7 +322,6 @@ fn chip_frame() -> Div {
 
 const TITLE_SWEEP: Duration = Duration::from_millis(1200);
 const TITLE_FADE: Duration = Duration::from_millis(150);
-const TITLE_BAND: u32 = 0xcfcfcf;
 
 /// While a title is generated the first line shows with a sweeping band (static under Reduce motion).
 /// When a generated title just `replaced` the first line, the two cross-fade.
@@ -337,7 +336,7 @@ pub fn thread_title_text(
         return gpui_kit::component::shimmer::ShimmerText::new(title.to_string())
             .id(SharedString::from(format!("{id}-shimmer")))
             .duration(TITLE_SWEEP)
-            .highlight_color(rgb(TITLE_BAND))
+            .highlight_color(color("title-band"))
             .min_w_0()
             .truncate()
             .into_any_element();
