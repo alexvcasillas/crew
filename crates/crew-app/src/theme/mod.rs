@@ -8,7 +8,9 @@ pub mod scale;
 pub mod store;
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance};
 
@@ -18,7 +20,6 @@ use derive::{Palette, derive};
 use model::{Kind, Theme, built_ins};
 
 struct Current {
-    #[allow(dead_code)] // Read by the Themes page.
     id: String,
     kind: Kind,
     palette: Palette,
@@ -74,7 +75,6 @@ pub fn apply_theme(theme: &Theme, cx: &mut App) {
     cx.refresh_windows();
 }
 
-#[allow(dead_code)] // Read by the Themes page.
 pub fn current_theme_id() -> String {
     CURRENT.with(|c| c.borrow().id.clone())
 }
@@ -84,6 +84,9 @@ pub fn current_kind() -> Kind {
 }
 
 struct Themes {
+    home: PathBuf,
+    /// Numbers the saves, so an older one never lands over a newer.
+    seq: Arc<AtomicU64>,
     choice: ThemeChoice,
     mine: Vec<Theme>,
     system_dark: bool,
@@ -101,6 +104,8 @@ pub fn is_dark(appearance: WindowAppearance) -> bool {
 /// Call after `scale::load`.
 pub fn init(crew_home: &Path, cx: &mut App) {
     cx.set_global(Themes {
+        home: crew_home.to_path_buf(),
+        seq: Arc::default(),
         choice: ThemeChoice::load(crew_home),
         mine: store::load_mine(crew_home),
         system_dark: is_dark(cx.window_appearance()),
@@ -124,6 +129,84 @@ pub fn choose_theme(cx: &mut App) {
     };
     let theme = store::active(&t.choice, t.system_dark, &all_themes(cx));
     apply_theme(&theme, cx);
+}
+
+pub fn find_theme(id: &str, cx: &App) -> Option<Theme> {
+    all_themes(cx).into_iter().find(|t| t.id == id)
+}
+
+pub fn choice(cx: &App) -> ThemeChoice {
+    cx.try_global::<Themes>()
+        .map(|t| t.choice.clone())
+        .unwrap_or_default()
+}
+
+/// Saves `choice` and applies what it asks for.
+pub fn set_choice(choice: ThemeChoice, cx: &mut App) {
+    if cx.try_global::<Themes>().is_none() {
+        return;
+    }
+    if choice.match_system {
+        cx.set_window_appearance(None);
+    }
+    let system_dark = is_dark(cx.window_appearance());
+    let t = cx.global_mut::<Themes>();
+    t.choice = choice.clone();
+    t.system_dark = system_dark;
+    let (home, seq) = (t.home.clone(), t.seq.clone());
+    let mine = seq.fetch_add(1, Ordering::SeqCst) + 1;
+    cx.background_executor()
+        .spawn(async move {
+            if seq.load(Ordering::SeqCst) == mine
+                && let Err(e) = choice.save(&home)
+            {
+                eprintln!("crew: theme choice not saved: {e}");
+            }
+        })
+        .detach();
+    choose_theme(cx);
+}
+
+/// With Match the system on, the theme becomes the pick for its kind.
+pub fn click_theme(id: &str, cx: &mut App) {
+    let Some(theme) = find_theme(id, cx) else {
+        return;
+    };
+    let mut c = choice(cx);
+    if c.match_system {
+        match theme.kind() {
+            Kind::Dark => c.dark = theme.id,
+            Kind::Light => c.light = theme.id,
+        }
+    } else {
+        c.theme = theme.id;
+    }
+    set_choice(c, cx);
+}
+
+/// Turning it off keeps whichever theme is showing.
+pub fn set_match_system(on: bool, cx: &mut App) {
+    let mut c = choice(cx);
+    if !on {
+        c.theme = current_theme_id();
+    }
+    c.match_system = on;
+    set_choice(c, cx);
+}
+
+/// Runs `f` with `color()` reading `theme`, for drawing a preview.
+pub fn with_theme<R>(theme: &Theme, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Current>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(previous) = self.0.take() {
+                CURRENT.with(|c| *c.borrow_mut() = previous);
+            }
+        }
+    }
+    let previous = CURRENT.with(|c| c.replace(Current::of(theme)));
+    let _restore = Restore(Some(previous));
+    f()
 }
 
 pub fn system_appearance_changed(dark: bool, cx: &mut App) {

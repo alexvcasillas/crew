@@ -94,6 +94,8 @@ mod terminal_tests;
 #[cfg(test)]
 mod test_ui;
 #[cfg(test)]
+mod themes_tests;
+#[cfg(test)]
 mod thread_tests;
 #[cfg(test)]
 mod threads_sidebar_tests;

@@ -5,6 +5,8 @@ pub mod limits;
 pub mod projects;
 pub mod runtimes;
 pub mod skills;
+pub mod theme_preview;
+pub mod themes;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +31,7 @@ pub use appearance::AppearancePage;
 pub use general::GeneralPage;
 pub use projects::ProjectsPage;
 pub use skills::SkillsPage;
+pub use themes::ThemesPage;
 
 actions!(
     settings,
@@ -61,6 +64,7 @@ pub fn bindings() -> Vec<KeyBinding> {
 pub enum Page {
     General,
     Appearance,
+    Themes,
     Skills,
     Agents,
     Runtimes,
@@ -69,9 +73,10 @@ pub enum Page {
     Shortcuts,
 }
 
-const PAGES: [(Page, &str, &str); 8] = [
+const PAGES: [(Page, &str, &str); 9] = [
     (Page::General, "settings-nav-general", "General"),
     (Page::Appearance, "settings-nav-appearance", "Appearance"),
+    (Page::Themes, "settings-nav-themes", "Themes"),
     (Page::Skills, "settings-nav-skills", "Skills"),
     (Page::Agents, "settings-nav-agents", "Agents"),
     (Page::Runtimes, "settings-nav-runtimes", "Runtimes"),
@@ -95,6 +100,7 @@ pub struct SettingsView {
     pub appearance: Option<AppearancePage>,
     pub skills: Option<SkillsPage>,
     pub general: Option<GeneralPage>,
+    pub themes: ThemesPage,
     pub highlight: Option<(&'static str, Instant)>,
     scroll: ScrollHandle,
     /// Set by a jump until its field is scrolled into view.
@@ -112,6 +118,7 @@ impl SettingsView {
             appearance: None,
             skills: None,
             general: None,
+            themes: ThemesPage::default(),
             highlight: None,
             scroll: ScrollHandle::new(),
             scroll_to_highlight: Rc::default(),
@@ -458,6 +465,7 @@ impl Workspace {
             Page::Runtimes => self.render_runtimes_page(cx),
             Page::Limits => self.render_limits_page(cx),
             Page::Shortcuts => render_shortcuts(&self.jump(cx)).into_any_element(),
+            Page::Themes => self.render_themes_page(cx),
         };
         div()
             .id("settings")

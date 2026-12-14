@@ -215,6 +215,24 @@ static SETTINGS: &[SettingEntry] = &[
         &[],
     ),
     entry(
+        Page::Themes,
+        Scope::Global,
+        "field-themes-match-system",
+        "Match the system",
+        &["light mode", "dark mode", "macos", "system", "appearance"],
+        &["On", "Off"],
+    ),
+    entry(
+        Page::Themes,
+        Scope::Global,
+        "field-themes-theme",
+        "Theme",
+        &[
+            "colour", "color", "colors", "palette", "dark", "light", "look",
+        ],
+        &["Dark", "Light", "Graphite", "Paper", "Dusk", "Forest"],
+    ),
+    entry(
         Page::Skills,
         Scope::Global,
         "field-skills-project",
