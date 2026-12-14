@@ -9,7 +9,8 @@ use gpui_kit::*;
 
 use super::super::channel_view::CardStatus;
 use super::super::common::{
-    ago, elapsed, now_ms, pr_chip, pr_chip_id, pr_label, pr_state_word, runtime_chip,
+    ROLL_LINE, ago, elapsed, now_ms, pr_chip, pr_chip_id, pr_label, pr_state_word, rolling_text,
+    runtime_chip,
 };
 use super::super::workspace::{Place, Workspace};
 use super::threads::{plural, span, wants};
@@ -80,6 +81,7 @@ impl Workspace {
                 .agent(a)
                 .map_or_else(|| "An agent".to_string(), |a| a.spec.name.clone())
         };
+        let mut working_ms = None;
         let (line, token) = match status {
             CardStatus::NeedsYou => {
                 let ask: Option<&StoredApproval> = state.pending_approvals(thread).last().copied();
@@ -106,6 +108,7 @@ impl Workspace {
                     .filter(|r| r.status == RunStatus::Working)
                     .map(|r| name_of(r.agent))
                     .collect();
+                working_ms = Some((now - since, format!("Working · {} ·", who.join(", "))));
                 (
                     format!("Working · {} · {}", who.join(", "), elapsed(now - since)),
                     "accent-blue",
@@ -232,7 +235,24 @@ impl Workspace {
                             .text_size(scale::text(12.))
                             .text_color(color(token))
                             .aria_label(line.clone())
-                            .child(line)
+                            .map(|el| match working_ms {
+                                Some((ms, lead)) => el
+                                    .flex()
+                                    .items_center()
+                                    .gap(ui_px(4.))
+                                    .line_height(scale::line(ROLL_LINE))
+                                    .child(lead)
+                                    .child(
+                                        rolling_text(
+                                            "thread-popover-elapsed",
+                                            &elapsed(ms - 1000),
+                                            &elapsed(ms),
+                                        )
+                                        .font_family(code_family())
+                                        .text_size(scale::mono(12.)),
+                                    ),
+                                None => el.child(line),
+                            })
                             .test_support(),
                     ),
             )

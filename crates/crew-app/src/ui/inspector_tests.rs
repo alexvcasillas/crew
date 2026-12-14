@@ -14,8 +14,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, ListOffset, TestAppContext, px};
 
 use super::test_ui::{
-    WAIT, bounds_of, click, click_quickly, has, label_of, notifications, open_sized, press, shows,
-    type_text, wait_to_show, wait_until,
+    WAIT, bounds_of, click, click_quickly, has, label_of, notifications, open_sized, press,
+    rolled_on, shows, type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, go_to, live_run, open_thread, world};
 use super::workspace::Workspace;
@@ -252,6 +252,14 @@ fn handoff_card_approves_and_target_runs(cx: &mut TestAppContext) {
     wait_until(cx, "one handoff used", |cx| {
         label_of(cx, window, "handoffs-used").as_deref() == Some("1 / 3")
     });
+    wait_until(cx, "Forge working", |cx| {
+        label_of(cx, window, format!("participant-{forge}"))
+            .is_some_and(|l| l.starts_with("Forge Working · "))
+    });
+    let counter = format!("participant-elapsed-{forge}");
+    let (from, to) = rolled_on(cx, window, &ws, &counter, 60_000).expect("the time rolls");
+    assert!(to.starts_with("1m "), "a minute later: {to}");
+    assert_ne!(from, to);
 
     std::fs::write(tmp.path().join("go"), "").unwrap();
     run_of(cx, &ws, w.thread, scout, RunStatus::Done);

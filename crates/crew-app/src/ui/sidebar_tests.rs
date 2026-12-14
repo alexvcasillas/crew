@@ -8,8 +8,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::test_ui::{
-    bounds_of, click, clock_moves_on, description_of, has, label_of, moves, open, press, shows,
-    shows_within, type_text, wait_until,
+    bounds_of, click, clock_moves_on, description_of, has, label_of, moves, open, press, rolled_on,
+    shows, shows_within, type_text, wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -817,6 +817,10 @@ fn a_working_card_spins_and_its_popover_ticks(cx: &mut TestAppContext) {
     );
     let status = label_of(cx, window, "project-popover-status").unwrap();
     assert!(status.contains(" · 1m "), "a minute later: {status}");
+    let (from, to) =
+        rolled_on(cx, window, &ws, "project-popover-elapsed", 1000).expect("the time rolls");
+    assert!(to.starts_with("1m "), "{to}");
+    assert_ne!(from, to);
 }
 
 #[gpui_kit::test]

@@ -306,3 +306,26 @@ pub fn clock_moves_on(cx: &mut TestAppContext, ws: &Entity<Workspace>, ms: i64) 
     drop(watch);
     redraws.get()
 }
+
+/// What rolling counter `id` showed after the clock moves `ms` on: the
+/// value it rolled from and the one it rolled to.
+pub fn rolled_on(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    id: &str,
+    ms: i64,
+) -> Option<(String, String)> {
+    use super::common::test_motion::ROLLS;
+    ROLLS.with(|r| r.borrow_mut().clear());
+    clock_moves_on(cx, ws, ms);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    ROLLS.with(|r| {
+        r.borrow()
+            .iter()
+            .rev()
+            .find(|(at, _, _)| at == id)
+            .map(|(_, from, to)| (from.clone(), to.clone()))
+    })
+}
