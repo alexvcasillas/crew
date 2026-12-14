@@ -210,6 +210,48 @@ fn the_inspector_timer_sits_level_with_its_words(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_roll_clips_to_its_digits(cx: &mut TestAppContext) {
+    use super::common::test_motion::CLIPS;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    wait_until(cx, "the timer", |cx| {
+        has(cx, window, format!("run-elapsed-{run}"))
+    });
+    // Past 0s, which has nothing to roll from.
+    super::common::test_motion::CLOCK_SHIFT
+        .set(super::common::test_motion::CLOCK_SHIFT.get() + 5_000);
+    CLIPS.with(|c| c.borrow_mut().clear());
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let clips = CLIPS.with(|c| c.borrow().clone());
+    assert!(!clips.is_empty(), "a roll is drawn");
+    // A pixel either side keeps the digits' antialiased edges.
+    let edge = 1.5;
+    for c in clips {
+        assert!(
+            c.clip.top() >= c.bounds.top() && c.clip.bottom() <= c.bounds.bottom(),
+            "the clip stays inside the counter: {c:?}"
+        );
+        assert!(
+            (c.digits.top() - c.clip.top()).as_f32() <= edge
+                && (c.clip.bottom() - c.digits.bottom()).as_f32() <= edge,
+            "the clip hugs the digits, not the line: {c:?}"
+        );
+    }
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
+#[gpui_kit::test]
 fn a_shorter_time_rolls_inside_its_counter(cx: &mut TestAppContext) {
     use super::common::test_motion::CLOCK_SHIFT;
     let tmp = tempfile::tempdir().unwrap();
