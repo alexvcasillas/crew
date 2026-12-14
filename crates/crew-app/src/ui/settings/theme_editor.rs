@@ -5,7 +5,8 @@ use gpui_kit::*;
 
 use super::colour_picker::{ColourWell, colour_well};
 use super::themes::FileAsk;
-use crate::theme::model::{Base, Theme, contrast, parse_hex, to_hex};
+use crate::prefs::ThemeChoice;
+use crate::theme::model::{Base, Kind, Theme, contrast, parse_hex, to_hex};
 use crate::theme::scale::{self, ui_px, weight};
 use crate::theme::store::{export, unique_name};
 use crate::theme::{self, color};
@@ -311,6 +312,15 @@ impl Workspace {
                 .child(text)
                 .test_support()
         });
+        let kind_note = kind_note(&e.draft, &theme::choice(cx)).map(|text| {
+            div()
+                .id("theme-kind-note")
+                .text_size(scale::text(12.))
+                .text_color(color("warning"))
+                .aria_label(text)
+                .child(text)
+                .test_support()
+        });
         let name_error = e.name_error.clone().map(|text| {
             div()
                 .id("theme-name-error")
@@ -338,6 +348,7 @@ impl Workspace {
                 .children(name_error)
                 .child(div().flex().flex_col().gap(ui_px(8.)).children(rows))
                 .children(warning)
+                .children(kind_note)
                 .child(
                     div()
                         .flex()
@@ -360,6 +371,19 @@ impl Workspace {
                 .test_support()
                 .into_any_element(),
         )
+    }
+}
+
+/// When the theme is a Match the system pick but no longer of that pick's kind.
+fn kind_note(draft: &Theme, choice: &ThemeChoice) -> Option<&'static str> {
+    match draft.kind() {
+        Kind::Light if choice.dark == draft.id => {
+            Some("This theme is now light, so it can't be your dark-mode theme")
+        }
+        Kind::Dark if choice.light == draft.id => {
+            Some("This theme is now dark, so it can't be your light-mode theme")
+        }
+        _ => None,
     }
 }
 

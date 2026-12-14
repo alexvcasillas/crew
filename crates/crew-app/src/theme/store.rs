@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::derive::is_token;
-use super::model::{Base, BaseColors, Theme, parse_hex, to_hex};
+use super::model::{Base, BaseColors, Kind, Theme, parse_hex, to_hex};
 use crate::prefs::ThemeChoice;
 
 const VERSION: u64 = 1;
@@ -18,17 +18,28 @@ fn file_of(crew_home: &Path, id: &str) -> PathBuf {
     dir(crew_home).join(format!("{id}.{EXTENSION}"))
 }
 
-/// Skips files that aren't themes, saying so on stderr.
+/// Skips files that aren't themes, or are named after a built-in, saying so on stderr.
 pub fn load_mine(crew_home: &Path) -> Vec<Theme> {
     let Ok(entries) = std::fs::read_dir(dir(crew_home)) else {
         return Vec::new();
     };
+    let built_in: Vec<String> = super::model::built_ins()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
     let mut themes: Vec<Theme> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == EXTENSION))
         .filter_map(|path| {
             let id = path.file_stem()?.to_str()?.to_string();
+            if built_in.contains(&id) {
+                eprintln!(
+                    "crew: theme {} skipped: a built-in theme has that name",
+                    path.display()
+                );
+                return None;
+            }
             match read(&path, id) {
                 Ok(theme) => Some(theme),
                 Err(e) => {
@@ -80,16 +91,30 @@ pub fn unique_name(wanted: &str, taken: &[String]) -> String {
         .unwrap()
 }
 
-/// A theme that no longer exists falls back to Dark, or Light for the light pick.
+/// The pick for `kind`, or Light or Dark when it no longer exists or is now of the other kind.
+pub fn pick_for(choice: &ThemeChoice, kind: Kind, all: &[Theme]) -> String {
+    let (picked, fallback) = match kind {
+        Kind::Light => (&choice.light, "light"),
+        Kind::Dark => (&choice.dark, "dark"),
+    };
+    let fits = all.iter().any(|t| t.id == *picked && t.kind() == kind);
+    if fits {
+        picked.clone()
+    } else {
+        fallback.into()
+    }
+}
+
+/// A theme that no longer exists falls back to Dark.
 pub fn active(choice: &ThemeChoice, system_dark: bool, all: &[Theme]) -> Theme {
-    let (id, fallback) = match (choice.match_system, system_dark) {
-        (true, false) => (&choice.light, "light"),
-        (true, true) => (&choice.dark, "dark"),
-        (false, _) => (&choice.theme, "dark"),
+    let id = match (choice.match_system, system_dark) {
+        (true, false) => pick_for(choice, Kind::Light, all),
+        (true, true) => pick_for(choice, Kind::Dark, all),
+        (false, _) => choice.theme.clone(),
     };
     let find = |id: &str| all.iter().find(|t| t.id == id).cloned();
-    find(id)
-        .or_else(|| find(fallback))
+    find(&id)
+        .or_else(|| find("dark"))
         .unwrap_or_else(|| super::model::built_ins().swap_remove(0))
 }
 
@@ -180,9 +205,9 @@ fn parse(text: &str, id: String) -> Result<Theme, String> {
 mod tests {
     use std::path::Path;
 
-    use super::{active, delete_mine, export, import, load_mine, save_mine, unique_name};
+    use super::{active, delete_mine, export, import, load_mine, pick_for, save_mine, unique_name};
     use crate::prefs::ThemeChoice;
-    use crate::theme::model::{Base, Theme, built_ins, parse_hex};
+    use crate::theme::model::{Base, Kind, Theme, built_ins, parse_hex};
 
     fn built_in(id: &str) -> Theme {
         built_ins().into_iter().find(|t| t.id == id).unwrap()
@@ -344,5 +369,38 @@ mod tests {
             ..choice
         };
         assert_eq!(active(&off, true, &all).id, "forest");
+    }
+
+    #[test]
+    fn a_file_never_takes_a_built_in_id() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("themes");
+        write(&dir, "paper.crewtheme", GOOD);
+        write(&dir, "good.crewtheme", GOOD);
+        let ids: Vec<String> = load_mine(home.path()).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["good"]);
+    }
+
+    #[test]
+    fn a_pick_applies_only_to_its_own_kind() {
+        let mut all = built_ins();
+        let mut turned = mine("Turned");
+        turned.set_base(Base::Background, parse_hex("#ffffff").unwrap());
+        all.push(turned.clone());
+        let choice = ThemeChoice {
+            theme: "dark".into(),
+            match_system: true,
+            light: "dusk".into(),
+            dark: turned.id.clone(),
+        };
+        assert_eq!(active(&choice, true, &all).id, "dark");
+        assert_eq!(active(&choice, false, &all).id, "light");
+        assert_eq!(pick_for(&choice, Kind::Dark, &all), "dark");
+        assert_eq!(pick_for(&choice, Kind::Light, &all), "light");
+        let gone = ThemeChoice {
+            dark: "deleted".into(),
+            ..choice
+        };
+        assert_eq!(pick_for(&gone, Kind::Dark, &all), "dark");
     }
 }

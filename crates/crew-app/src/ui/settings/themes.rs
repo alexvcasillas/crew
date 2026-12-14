@@ -12,7 +12,7 @@ use super::theme_editor::{ThemeEditor, copy_of};
 use super::theme_preview::{preview, swatch};
 use crate::theme::model::{Base, Kind, Theme, to_hex};
 use crate::theme::scale::{self, ui_px, weight};
-use crate::theme::store::{self, unique_name};
+use crate::theme::store::{self, pick_for, unique_name};
 use crate::theme::{self, color};
 use crate::ui::workspace::Workspace;
 
@@ -135,6 +135,13 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Ignored while a theme is being edited, so its edits aren't lost.
+    pub(crate) fn theme_file_dropped(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.theme_draft().is_none() {
+            self.import_theme_file(path, cx);
+        }
     }
 
     fn import_theme_file(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -345,8 +352,18 @@ impl Workspace {
                                 ),
                         )
                         .when(choice.match_system, |col| {
-                            col.child(self.picker(Kind::Light, &all, &choice.light, cx))
-                                .child(self.picker(Kind::Dark, &all, &choice.dark, cx))
+                            col.child(self.picker(
+                                Kind::Light,
+                                &all,
+                                &pick_for(&choice, Kind::Light, &all),
+                                cx,
+                            ))
+                            .child(self.picker(
+                                Kind::Dark,
+                                &all,
+                                &pick_for(&choice, Kind::Dark, &all),
+                                cx,
+                            ))
                         }),
                 ))
             })
@@ -388,7 +405,7 @@ impl Workspace {
             .id("settings-themes")
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if let Some(path) = paths.paths().first() {
-                    this.import_theme_file(path, cx);
+                    this.theme_file_dropped(path, cx);
                 }
             }))
             .flex()

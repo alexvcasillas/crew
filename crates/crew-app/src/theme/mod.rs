@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance};
+use gpui_kit::{App, Global, Hsla, Rgba, Task, WindowAppearance};
 
 use crate::prefs::ThemeChoice;
 
@@ -83,6 +83,8 @@ struct Themes {
     home: PathBuf,
     /// Numbers the saves, so an older one never lands over a newer.
     seq: Arc<AtomicU64>,
+    /// The last theme file write; each one waits for the one before.
+    writing: Option<Task<()>>,
     choice: ThemeChoice,
     mine: Vec<Theme>,
     system_dark: bool,
@@ -102,6 +104,7 @@ pub fn init(crew_home: &Path, cx: &mut App) {
     cx.set_global(Themes {
         home: crew_home.to_path_buf(),
         seq: Arc::default(),
+        writing: None,
         choice: ThemeChoice::load(crew_home),
         mine: store::load_mine(crew_home),
         system_dark: is_dark(cx.window_appearance()),
@@ -204,16 +207,25 @@ pub fn save_theme(theme: Theme, cx: &mut App) {
     mine.sort_by_key(|m| m.name.to_lowercase());
     cx.global_mut::<Themes>().mine = mine;
     let in_use = current_theme_id() == theme.id;
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(e) = store::save_mine(&home, &theme) {
-                eprintln!("crew: theme not saved: {e}");
-            }
-        })
-        .detach();
+    write_in_order(cx, move || {
+        if let Err(e) = store::save_mine(&home, &theme) {
+            eprintln!("crew: theme not saved: {e}");
+        }
+    });
     if in_use {
         choose_theme(cx);
     }
+}
+
+fn write_in_order(cx: &mut App, write: impl FnOnce() + Send + 'static) {
+    let before = cx.global_mut::<Themes>().writing.take();
+    let task = cx.background_executor().spawn(async move {
+        if let Some(before) = before {
+            before.await;
+        }
+        write();
+    });
+    cx.global_mut::<Themes>().writing = Some(task);
 }
 
 /// A choice that named it falls back to Dark, or Light for the light pick.
@@ -225,13 +237,11 @@ pub fn delete_theme(id: &str, cx: &mut App) {
     t.mine.retain(|m| m.id != id);
     let home = t.home.clone();
     let gone = id.to_string();
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(e) = store::delete_mine(&home, &gone) {
-                eprintln!("crew: theme not deleted: {e}");
-            }
-        })
-        .detach();
+    write_in_order(cx, move || {
+        if let Err(e) = store::delete_mine(&home, &gone) {
+            eprintln!("crew: theme not deleted: {e}");
+        }
+    });
     let mut c = choice(cx);
     let before = c.clone();
     for (slot, fallback) in [

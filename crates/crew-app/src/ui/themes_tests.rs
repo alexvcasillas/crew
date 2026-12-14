@@ -348,3 +348,91 @@ fn renaming_to_a_taken_name_is_refused(cx: &mut TestAppContext) {
     );
     assert!(disabled(cx, window, "theme-save"));
 }
+
+fn save_picks(home: &Path, light: &str, dark: &str) {
+    ThemeChoice {
+        match_system: true,
+        light: light.into(),
+        dark: dark.into(),
+        ..ThemeChoice::default()
+    }
+    .save(home)
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_pickers_mark_what_crew_falls_back_to(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_picks(home.path(), "paper", "deleted");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let (window, _ws) = open_themes(cx, home.path());
+    assert_eq!(
+        label_of(cx, window, "themes-pick-dark-dark").as_deref(),
+        Some("Dark (selected)")
+    );
+    assert_eq!(
+        label_of(cx, window, "themes-pick-light-paper").as_deref(),
+        Some("Paper (selected)")
+    );
+}
+
+#[gpui_kit::test]
+fn an_edit_that_flips_a_pick_says_so(cx: &mut TestAppContext) {
+    let home = short_home();
+    let mine = my_theme(home.path(), "My Dusk", "dusk");
+    save_picks(home.path(), "light", &mine.id);
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let (window, _ws) = open_themes(cx, home.path());
+    assert_eq!(
+        label_of(cx, window, format!("themes-pick-dark-{}", mine.id)).as_deref(),
+        Some("My Dusk (selected)")
+    );
+    click(cx, window, format!("themes-edit-{}", mine.id));
+    assert!(!has(cx, window, "theme-kind-note"));
+    retype(cx, window, "theme-hex-background", "#ffffff");
+    wait_until(cx, "the note", |cx| has(cx, window, "theme-kind-note"));
+    assert_eq!(
+        label_of(cx, window, "theme-kind-note").as_deref(),
+        Some("This theme is now light, so it can't be your dark-mode theme")
+    );
+    click(cx, window, "theme-save");
+    assert_eq!(
+        label_of(cx, window, "themes-pick-dark-dark").as_deref(),
+        Some("Dark (selected)")
+    );
+}
+
+#[gpui_kit::test]
+fn drops_wait_while_editing(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("odd.crewtheme");
+    std::fs::write(&file, r#"{"version":9}"#).unwrap();
+    let (window, ws) = open_themes(cx, home.path());
+    click(cx, window, "themes-row-dusk");
+    click(cx, window, "themes-new");
+    ws.update(cx, |ws, cx| ws.theme_file_dropped(&file, cx));
+    assert!(draft(cx, &ws).is_some(), "the edits stay");
+    assert!(!has(cx, window, "import-sheet"));
+    click(cx, window, "theme-cancel");
+    ws.update(cx, |ws, cx| ws.theme_file_dropped(&file, cx));
+    assert!(has(cx, window, "import-error"));
+}
+
+#[gpui_kit::test]
+fn writes_for_a_theme_land_in_order(cx: &mut TestAppContext) {
+    let home = short_home();
+    let mine = my_theme(home.path(), "My Dusk", "dusk");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    open_themes(cx, home.path());
+    let file = home.path().join(format!("themes/{}.crewtheme", mine.id));
+    for _ in 0..20 {
+        cx.update(|cx| {
+            theme::save_theme(mine.clone(), cx);
+            theme::delete_theme(&mine.id, cx);
+        });
+        cx.run_until_parked();
+        assert!(!file.exists(), "a save landed after its delete");
+    }
+}
