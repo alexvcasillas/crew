@@ -10,6 +10,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use serde::de::DeserializeOwned;
 
+use super::common::fill_probe;
 use super::mention_menu::NO_AGENTS;
 use super::test_ui::{
     bounds_of, click, description_of, has, label_of, open, press, shows, shows_within, type_text,
@@ -20,6 +21,7 @@ use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::ConnectionConfig;
 use crate::model::ThreadStatus;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
+use crate::theme::color;
 
 pub(super) struct World {
     pub(super) client: ClientHandle,
@@ -946,7 +948,7 @@ fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
     let top = |cx: &mut TestAppContext, id: String| bounds_of(cx, window, id).unwrap().top();
     let under = |cx: &mut TestAppContext, ix: usize, row: String| {
         let row = top(cx, row);
-        let asked = bounds_of(cx, window, format!("message-{}", asks[ix])).unwrap();
+        let asked = bounds_of(cx, window, format!("message-body-{}", asks[ix])).unwrap();
         assert!(row >= asked.bottom(), "run {ix} sits under its message");
         if let Some(next) = asks.get(ix + 1) {
             assert!(
@@ -1023,6 +1025,71 @@ fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
         !has(cx, window, format!("queued-{}", runs[2]))
     });
     let () = w.ask(Request::StopRun { run: runs[1] });
+}
+
+#[gpui_kit::test]
+fn the_queued_line_sits_close_under_its_message_on_a_faint_tint(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), "exec sleep 60");
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    let asks: Vec<MessageId> = ["@Forge one", "@Forge two"]
+        .iter()
+        .map(|body| {
+            w.ask(Request::PostMessage {
+                thread: w.thread,
+                body: (*body).into(),
+                skill: None,
+                model_override: None,
+            })
+        })
+        .collect();
+    let queued = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .find(|r| r.message == Some(asks[1]) && r.status == RunStatus::Queued)
+                .map(|r| r.id)
+        })
+    };
+    wait_until(cx, "the queued line", |cx| {
+        queued(cx).is_some_and(|run| has(cx, window, format!("queued-{run}")))
+    });
+    let run = queued(cx).unwrap();
+
+    let body = bounds_of(cx, window, format!("message-body-{}", asks[1])).unwrap();
+    let line = bounds_of(cx, window, format!("queued-{run}")).unwrap();
+    let gap = line.top() - body.bottom();
+    assert!(
+        gap >= gpui_kit::px(0.) && gap <= gpui_kit::px(4.),
+        "the queued line sits just under the message body, {gap:?} below it"
+    );
+    assert_eq!(line.left(), body.left(), "lined up with the message body");
+
+    let tint = fill_probe::fill_of(&format!("queued-{run}")).expect("the queued line is tinted");
+    let card = color("surface-100");
+    assert_eq!((tint.h, tint.s, tint.l), (card.h, card.s, card.l));
+    assert!(
+        tint.a > 0. && tint.a < card.a,
+        "fainter than the working card"
+    );
+
+    for ask in &asks {
+        let run = ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .find(|r| r.message == Some(*ask))
+                .map(|r| r.id)
+        });
+        if let Some(run) = run {
+            let () = w.ask(Request::StopRun { run });
+        }
+    }
 }
 
 #[gpui_kit::test]
