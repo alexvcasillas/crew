@@ -5,9 +5,11 @@ use crew_proto::{ProjectOverview, Request};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::common::{ago, dot, elapsed, now_ms, rolling_text, runtime_chip, status_word};
+use super::super::common::{ago, dot, elapsed, now_ms, runtime_chip, status_word};
 use super::super::workspace::{Place, Workspace};
-use super::thread_popover::{POPOVER_ABOVE, POPOVER_LINGER, POPOVER_WIDTH, small_button};
+use super::thread_popover::{
+    POPOVER_ABOVE, POPOVER_LINGER, POPOVER_WIDTH, small_button, working_line,
+};
 use crate::model::ThreadStatus;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
@@ -241,23 +243,12 @@ impl Workspace {
                             .text_color(color(token))
                             .aria_label(status.clone())
                             .map(|el| match working_ms {
-                                Some((ms, lead)) => el
-                                    .flex()
-                                    .items_center()
-                                    .gap(ui_px(4.))
-                                    .child(
-                                        div().id("project-popover-lead").child(lead).test_support(),
-                                    )
-                                    .child(
-                                        rolling_text(
-                                            "project-popover-elapsed",
-                                            &elapsed(ms - 1000),
-                                            &elapsed(ms),
-                                        )
-                                        .font_family(code_family())
-                                        .text_size(scale::mono(12.))
-                                        .test_support(),
-                                    ),
+                                Some((ms, lead)) => el.child(working_line(
+                                    "project-popover-word",
+                                    "project-popover-elapsed",
+                                    &lead,
+                                    ms,
+                                )),
                                 None => el.child(status),
                             })
                             .test_support(),

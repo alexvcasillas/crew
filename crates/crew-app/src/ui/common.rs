@@ -529,29 +529,33 @@ pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful
     }))
 }
 
-/// `to` sizes the slot; both move by fractions of its height, one line.
+/// `from` has no height, so `to` sets the line and both move by fractions
+/// of it; the slot is as wide as the wider of the two and clips them.
 /// Named after the whole text `cur` so each change starts a fresh roll.
 fn rolling_slot(ix: usize, from: String, to: String, cur: &str) -> impl IntoElement {
     let roll = |side: &str| SharedString::from(format!("roll-{ix}-{side}-{cur}"));
     let ease = || Animation::new(ROLL).with_easing(ease_out_cubic);
     div()
-        .relative()
+        .flex()
+        .flex_col()
         .flex_none()
-        .overflow_y_hidden()
+        .overflow_hidden()
+        .child(
+            div()
+                .id(("roll-from", ix))
+                .relative()
+                .h(px(0.))
+                .whitespace_nowrap()
+                .child(from)
+                .test_support()
+                .with_animation(roll("from"), ease(), |from, t| from.top(relative(-t))),
+        )
         .child(
             div()
                 .relative()
                 .whitespace_nowrap()
                 .child(to)
                 .with_animation(roll("to"), ease(), |to, t| to.top(relative(1. - t))),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .whitespace_nowrap()
-                .child(from)
-                .with_animation(roll("from"), ease(), |from, t| from.top(relative(-t))),
         )
 }
 

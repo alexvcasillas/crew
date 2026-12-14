@@ -209,6 +209,46 @@ fn the_inspector_timer_sits_level_with_its_words(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn a_shorter_time_rolls_inside_its_counter(cx: &mut TestAppContext) {
+    use super::common::test_motion::CLOCK_SHIFT;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    let started = ws.read_with(cx, |ws, _| ws.state().run(run).unwrap().started_at);
+    let real_now = super::common::now_ms() - CLOCK_SHIFT.get();
+    // An hour and a fraction of a second in: it rolls from 59m 59s to 1h 0m.
+    CLOCK_SHIFT.set(started + 3_600_000 + 300 - real_now);
+    let counter = format!("run-elapsed-{run}");
+    wait_until(cx, "an hour in", |cx| {
+        label_of(cx, window, counter.clone()).as_deref() == Some("1h 0m")
+    });
+    let (outer, from) = cx
+        .update_window(window, |_, window, _| {
+            let outer = window.find(counter.clone()).bounds();
+            let from = window
+                .within(counter.clone())
+                .find(("roll-from", 0usize))
+                .bounds();
+            (outer, from)
+        })
+        .unwrap();
+    assert!(
+        from.origin.x >= outer.origin.x && from.right() <= outer.right(),
+        "59m 59s reaches past its counter: {from:?} in {outer:?}"
+    );
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
 /// Asserts the card `card` starts where your message's text does, past
 /// the avatar. A card, not a folded line, stays no wider than 560 px.
 fn assert_inset(

@@ -825,7 +825,7 @@ fn a_working_card_spins_and_its_popover_ticks(cx: &mut TestAppContext) {
         cx,
         window,
         "project-popover-elapsed",
-        "project-popover-lead",
+        ("project-popover-word", 3usize),
     );
 }
 
@@ -882,5 +882,101 @@ fn a_long_branch_keeps_the_runtime_mark_inside_the_card(cx: &mut TestAppContext)
     assert!(
         branch.right() <= icon.left(),
         "the branch is cut before the mark"
+    );
+}
+
+/// Asserts the status line `status` wraps like text: its time `elapsed`
+/// sits on the last line, right after the last of the `word` items.
+fn assert_flows(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    status: &'static str,
+    word: &'static str,
+    elapsed: &'static str,
+) {
+    let line = bounds_of(cx, window, status).unwrap();
+    let time = bounds_of(cx, window, elapsed).unwrap();
+    assert!(
+        line.size.height > time.size.height * 1.5,
+        "five names wrap: {line:?}"
+    );
+    assert!(
+        (line.bottom() - time.bottom()).as_f32().abs() < 0.5,
+        "the time sits on the last line: {time:?} in {line:?}"
+    );
+    let words = (0..)
+        .map_while(|i| bounds_of(cx, window, (word, i as usize)))
+        .collect::<Vec<_>>();
+    let last = words.last().expect("the words");
+    let gap = (time.left() - last.right()).as_f32();
+    assert!(
+        (last.top() - time.top()).as_f32().abs() < 0.5 && (0. ..8.).contains(&gap),
+        "the time follows the last name: {time:?} after {last:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn five_working_names_wrap_with_the_time_after_the_last(cx: &mut TestAppContext) {
+    let names = [
+        "Andromeda",
+        "Bellatrix",
+        "Cassiopeia",
+        "Delphinus",
+        "Eridanus",
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let claude = crate::test_support::fake_claude(tmp.path(), "exec sleep 60");
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &names);
+    let (window, ws) = open(cx, home.path());
+    let p = w.project;
+    wait_has(cx, window, project_row(p));
+    w.post("@Andromeda look at the tests");
+    let run = super::thread_tests::live_run(cx, &ws, w.thread);
+    wait_until(cx, "a working thread", |cx| {
+        label_of(cx, window, format!("project-live-{p}")).as_deref() == Some("1 working")
+    });
+    // A thread runs one agent at a time; the other four join it here.
+    let first = ws.read_with(cx, |ws, _| ws.state().run(run).unwrap().clone());
+    let others = w.agents[1..]
+        .iter()
+        .map(|&agent| {
+            super::scheduled_tests::run_msg(&crew_core::store::StoredRun {
+                id: crew_core::ids::RunId::new(),
+                agent,
+                ..first.clone()
+            })
+        })
+        .collect();
+    super::scheduled_tests::send(cx, &ws, others);
+
+    hover(cx, window, project_row(p));
+    wait_until(cx, "every name in the popover", |cx| {
+        label_of(cx, window, "project-popover-status")
+            .is_some_and(|s| names.iter().all(|n| s.contains(n)))
+    });
+    assert_flows(
+        cx,
+        window,
+        "project-popover-status",
+        "project-popover-word",
+        "project-popover-elapsed",
+    );
+
+    click(cx, window, "sidebar-switch");
+    let row = format!("thread-row-{}", w.thread);
+    wait_has(cx, window, row.clone());
+    hover(cx, window, row);
+    wait_until(cx, "every name in the thread popover", |cx| {
+        label_of(cx, window, "thread-popover-status")
+            .is_some_and(|s| names.iter().all(|n| s.contains(n)))
+    });
+    assert_flows(
+        cx,
+        window,
+        "thread-popover-status",
+        "thread-popover-word",
+        "thread-popover-elapsed",
     );
 }

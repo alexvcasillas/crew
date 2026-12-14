@@ -235,23 +235,12 @@ impl Workspace {
                             .text_color(color(token))
                             .aria_label(line.clone())
                             .map(|el| match working_ms {
-                                Some((ms, lead)) => el
-                                    .flex()
-                                    .items_center()
-                                    .gap(ui_px(4.))
-                                    .child(
-                                        div().id("thread-popover-lead").child(lead).test_support(),
-                                    )
-                                    .child(
-                                        rolling_text(
-                                            "thread-popover-elapsed",
-                                            &elapsed(ms - 1000),
-                                            &elapsed(ms),
-                                        )
-                                        .font_family(code_family())
-                                        .text_size(scale::mono(12.))
-                                        .test_support(),
-                                    ),
+                                Some((ms, lead)) => el.child(working_line(
+                                    "thread-popover-word",
+                                    "thread-popover-elapsed",
+                                    &lead,
+                                    ms,
+                                )),
                                 None => el.child(line),
                             })
                             .test_support(),
@@ -423,6 +412,33 @@ fn changes_value(files: u32, added: u32, removed: u32, tree: WorktreeState) -> D
 }
 
 /// 24 px, outlined or ghost.
+/// "Working · <names> ·" then the rolling time, wrapping like one line
+/// of text: each word is its own item, so the time follows the last name.
+pub(super) fn working_line(
+    word_id: &'static str,
+    elapsed_id: &'static str,
+    lead: &str,
+    ms: i64,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x(ui_px(4.))
+        .children(lead.split(' ').enumerate().map(|(i, word)| {
+            div()
+                .id((word_id, i))
+                .whitespace_nowrap()
+                .child(word.to_string())
+                .test_support()
+        }))
+        .child(
+            rolling_text(elapsed_id, &elapsed(ms - 1000), &elapsed(ms))
+                .font_family(code_family())
+                .text_size(scale::mono(12.))
+                .test_support(),
+        )
+}
+
 pub(super) fn small_button(id: &'static str, label: &'static str, ghost: bool) -> Stateful<Div> {
     div()
         .id(id)

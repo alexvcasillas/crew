@@ -877,5 +877,10 @@ fn a_working_threads_popover_rolls_its_time(cx: &mut TestAppContext) {
     assert_ne!(from, to);
     let status = label_of(cx, window, "thread-popover-status").unwrap();
     assert!(status.contains(" · 1m "), "{status}");
-    assert_level(cx, window, "thread-popover-elapsed", "thread-popover-lead");
+    assert_level(
+        cx,
+        window,
+        "thread-popover-elapsed",
+        ("thread-popover-word", 3usize),
+    );
 }
