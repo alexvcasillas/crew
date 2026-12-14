@@ -1,11 +1,16 @@
+// Until the Themes page uses every part of them.
+#[allow(dead_code)]
+pub mod derive;
+#[allow(dead_code)]
+pub mod model;
 pub mod scale;
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use gpui_kit::{Hsla, Rgba};
+use gpui_kit::Hsla;
 
-const TOKENS_JSON: &str = include_str!("../../assets/tokens.json");
+use derive::{Palette, derive};
+use model::built_ins;
 
 /// Panics if `name` isn't a color token.
 pub fn color(name: &str) -> Hsla {
@@ -15,55 +20,9 @@ pub fn color(name: &str) -> Hsla {
     }
 }
 
-fn palette() -> &'static HashMap<String, Rgba> {
-    static PALETTE: OnceLock<HashMap<String, Rgba>> = OnceLock::new();
-    PALETTE.get_or_init(|| {
-        let tokens: serde_json::Value =
-            serde_json::from_str(TOKENS_JSON).expect("tokens.json is valid JSON");
-        let raw: HashMap<&str, &str> = tokens["color"]["tokens"]
-            .as_array()
-            .expect("color.tokens is an array")
-            .iter()
-            .map(|t| {
-                let name = t["name"].as_str().expect("token name");
-                let dark = t["value"]["dark"].as_str().expect("token dark value");
-                (name, dark)
-            })
-            .collect();
-        raw.keys()
-            .map(|&name| (name.to_owned(), resolve(&raw, name)))
-            .collect()
-    })
-}
-
-fn resolve(raw: &HashMap<&str, &str>, name: &str) -> Rgba {
-    let mut value = raw[name];
-    // The bound guards against alias cycles.
-    for _ in 0..raw.len() {
-        match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-            Some(target) => value = raw[target],
-            None => return parse_hex(value),
-        }
-    }
-    panic!("alias cycle at color token `{name}`")
-}
-
-fn parse_hex(value: &str) -> Rgba {
-    let hex = value
-        .strip_prefix('#')
-        .filter(|h| matches!(h.len(), 6 | 8))
-        .unwrap_or_else(|| panic!("bad color `{value}`"));
-    let channel = |i: usize| {
-        let byte = u8::from_str_radix(&hex[i..i + 2], 16)
-            .unwrap_or_else(|_| panic!("bad color `{value}`"));
-        f32::from(byte) / 255.0
-    };
-    Rgba {
-        r: channel(0),
-        g: channel(2),
-        b: channel(4),
-        a: if hex.len() == 8 { channel(6) } else { 1.0 },
-    }
+fn palette() -> &'static Palette {
+    static PALETTE: OnceLock<Palette> = OnceLock::new();
+    PALETTE.get_or_init(|| derive(&built_ins()[0]))
 }
 
 fn hex(name: &str) -> String {
@@ -158,18 +117,12 @@ pub fn theme_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{KIT_COLORS, TOKENS_JSON, color, hex, palette, theme_config};
+    use super::{KIT_COLORS, color, hex, palette, theme_config};
     use gpui_kit::component::ThemeConfig;
 
     #[test]
     fn theme_every_token_resolves() {
-        let tokens: serde_json::Value = serde_json::from_str(TOKENS_JSON).unwrap();
-        let names: Vec<&str> = tokens["color"]["tokens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
+        let names = super::derive::token_names();
         assert!(!names.is_empty());
         for name in names {
             color(name);
