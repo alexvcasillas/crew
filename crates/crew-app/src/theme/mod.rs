@@ -1,10 +1,6 @@
-// Until the Themes page uses every part of them.
-#[allow(dead_code)]
 pub mod derive;
-#[allow(dead_code)]
 pub mod model;
 pub mod scale;
-#[allow(dead_code)]
 pub mod store;
 
 use std::cell::RefCell;
@@ -192,6 +188,66 @@ pub fn set_match_system(on: bool, cx: &mut App) {
     }
     c.match_system = on;
     set_choice(c, cx);
+}
+
+/// Keeps it in My themes and writes its file; applies it if it's in use.
+pub fn save_theme(theme: Theme, cx: &mut App) {
+    let Some(t) = cx.try_global::<Themes>() else {
+        return;
+    };
+    let home = t.home.clone();
+    let mut mine = t.mine.clone();
+    match mine.iter_mut().find(|m| m.id == theme.id) {
+        Some(slot) => *slot = theme.clone(),
+        None => mine.push(theme.clone()),
+    }
+    mine.sort_by_key(|m| m.name.to_lowercase());
+    cx.global_mut::<Themes>().mine = mine;
+    let in_use = current_theme_id() == theme.id;
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = store::save_mine(&home, &theme) {
+                eprintln!("crew: theme not saved: {e}");
+            }
+        })
+        .detach();
+    if in_use {
+        choose_theme(cx);
+    }
+}
+
+/// A choice that named it falls back to Dark, or Light for the light pick.
+pub fn delete_theme(id: &str, cx: &mut App) {
+    if cx.try_global::<Themes>().is_none() {
+        return;
+    }
+    let t = cx.global_mut::<Themes>();
+    t.mine.retain(|m| m.id != id);
+    let home = t.home.clone();
+    let gone = id.to_string();
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = store::delete_mine(&home, &gone) {
+                eprintln!("crew: theme not deleted: {e}");
+            }
+        })
+        .detach();
+    let mut c = choice(cx);
+    let before = c.clone();
+    for (slot, fallback) in [
+        (&mut c.theme, "dark"),
+        (&mut c.light, "light"),
+        (&mut c.dark, "dark"),
+    ] {
+        if slot == id {
+            *slot = fallback.into();
+        }
+    }
+    if c != before {
+        set_choice(c, cx);
+    } else {
+        choose_theme(cx);
+    }
 }
 
 /// Runs `f` with `color()` reading `theme`, for drawing a preview.

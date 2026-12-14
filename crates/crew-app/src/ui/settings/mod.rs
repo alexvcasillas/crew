@@ -1,10 +1,12 @@
 pub mod agents;
 pub mod appearance;
+pub mod colour_picker;
 pub mod general;
 pub mod limits;
 pub mod projects;
 pub mod runtimes;
 pub mod skills;
+pub mod theme_editor;
 pub mod theme_preview;
 pub mod themes;
 
