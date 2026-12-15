@@ -797,3 +797,80 @@ fn a_pull_requests_diff_is_against_its_merge_base() {
     assert!(diff.patch.contains("+theirs"));
     assert!(!diff.patch.contains("later"));
 }
+
+#[test]
+fn build_folders_are_cloned_into_a_new_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = ignoring_build_folders(tmp.path());
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    fs::write(root.join("target/debug/built"), "artifact").unwrap();
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::create_dir_all(root.join("node_modules/left-pad")).unwrap();
+    fs::write(root.join("node_modules/left-pad/index.js"), "pad").unwrap();
+
+    let cloned = worktree::clone_build_folders(&root, &dest);
+
+    assert_eq!(cloned, ["target", "node_modules"]);
+    assert_eq!(
+        fs::read_to_string(dest.join("target/debug/built")).unwrap(),
+        "artifact"
+    );
+    assert_eq!(
+        fs::read_to_string(dest.join("node_modules/left-pad/index.js")).unwrap(),
+        "pad"
+    );
+    fs::write(dest.join("target/debug/built"), "changed").unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("target/debug/built")).unwrap(),
+        "artifact"
+    );
+}
+
+#[test]
+fn a_build_folder_is_cloned_only_for_its_own_kind_of_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = ignoring_build_folders(tmp.path());
+    fs::create_dir_all(root.join("target")).unwrap();
+    fs::create_dir_all(root.join("node_modules")).unwrap();
+    assert!(worktree::clone_build_folders(&root, &dest).is_empty());
+    assert!(!dest.join("target").exists());
+}
+
+#[test]
+fn a_build_folder_already_in_the_worktree_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = ignoring_build_folders(tmp.path());
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::create_dir_all(root.join("target")).unwrap();
+    fs::write(root.join("target/x"), "root").unwrap();
+    fs::create_dir_all(dest.join("target")).unwrap();
+    fs::write(dest.join("target/x"), "mine").unwrap();
+    assert!(worktree::clone_build_folders(&root, &dest).is_empty());
+    assert_eq!(fs::read_to_string(dest.join("target/x")).unwrap(), "mine");
+}
+
+#[test]
+fn a_build_folder_git_does_not_ignore_is_not_cloned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = setup(tmp.path());
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::create_dir_all(root.join("target")).unwrap();
+    fs::write(root.join("target/x"), "built").unwrap();
+    assert!(worktree::clone_build_folders(&root, &dest).is_empty());
+    assert!(!dest.join("target").exists());
+}
+
+/// A repo whose committed `.gitignore` lists both build folders, and a worktree of it.
+fn ignoring_build_folders(
+    tmp: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let root = tmp.join("root");
+    common::repo(&root);
+    fs::write(root.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "ignore"]);
+    let dest = tmp.join("worktrees/demo/t");
+    let base = worktree::create(&root, "main", &dest, "crew/t").unwrap();
+    (root, dest, base)
+}

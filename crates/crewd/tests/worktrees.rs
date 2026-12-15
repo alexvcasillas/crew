@@ -608,6 +608,31 @@ async fn copied_files_stay_out_of_commits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_worktree_starts_with_the_projects_build_folder() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let root = d.root();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "cargo"]);
+    std::fs::create_dir_all(root.join("target/debug")).unwrap();
+    std::fs::write(root.join("target/debug/built"), "artifact").unwrap();
+
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+
+    let wt_path = d.home.join("worktrees/demo/fix-login");
+    let built = std::fs::read_to_string(wt_path.join("target/debug/built")).unwrap();
+    assert_eq!(built, "artifact");
+    let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;
+    let paths: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["file.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stop_during_setup_kills_it() {
     let scripts = tempfile::tempdir().unwrap();
     let d = Daemon::start(writing_script(scripts.path())).await;

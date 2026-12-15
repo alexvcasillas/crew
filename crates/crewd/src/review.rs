@@ -253,6 +253,7 @@ impl Service {
             }
             let path = free_path(&dir, number);
             worktree::add_detached(&src, &path, &head).map_err(|e| e.to_string())?;
+            worktree::clone_build_folders(&src, &path);
             Ok::<_, String>((path, head))
         })
         .await
@@ -341,6 +342,7 @@ impl Service {
                 path
             };
             worktree::add_detached(&src, &path, &head)?;
+            worktree::clone_build_folders(&src, &path);
             Ok::<_, worktree::WorktreeError>((head, path))
         })
         .await

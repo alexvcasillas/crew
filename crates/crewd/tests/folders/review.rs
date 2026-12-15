@@ -318,6 +318,25 @@ async fn starting_a_review_checks_the_pr_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_review_checkout_starts_with_the_projects_build_folder() {
+    let mut w = Rv::start().await;
+    std::fs::write(w.root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(w.root.join(".gitignore"), "target/\n").unwrap();
+    git(&w.root, &["add", "-A"]);
+    git(&w.root, &["commit", "-q", "-m", "cargo"]);
+    git(&w.root, &["push", "-q", "origin", "main"]);
+    std::fs::create_dir_all(w.root.join("target")).unwrap();
+    std::fs::write(w.root.join("target/built"), "artifact").unwrap();
+    w.open_pr(1766, "sync.txt");
+    w.start_review("#1766", "").await.unwrap();
+    let path = w.reviews().await[0].path.clone();
+    assert_eq!(
+        std::fs::read_to_string(path.join("target/built")).unwrap(),
+        "artifact"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_review_run_works_in_the_checkout() {
     let mut w = Rv::start().await;
     w.open_pr(1766, "sync.txt");
