@@ -123,6 +123,7 @@ fn menus() -> Vec<Menu> {
 pub fn init(crew_home: &Path, cx: &mut App) {
     fonts::load(cx);
     scale::load(crew_home.to_path_buf(), cx);
+    crate::theme::init(crew_home, cx);
     cx.bind_keys(bindings().into_iter().map(|s| s.binding));
     // ⌘+ too, which the shortcuts list shows as one row with ⌘=.
     cx.bind_keys([KeyBinding::new("cmd-+", ZoomIn, Some("!Input"))]);

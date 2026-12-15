@@ -1,73 +1,296 @@
+pub mod derive;
+pub mod model;
 pub mod scale;
+pub mod store;
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui_kit::{Hsla, Rgba};
+use gpui_kit::{App, Global, Hsla, Rgba, Task, WindowAppearance};
 
-const TOKENS_JSON: &str = include_str!("../../assets/tokens.json");
+use crate::prefs::ThemeChoice;
+
+use derive::{Palette, derive};
+use model::{Kind, Theme, built_ins};
+
+struct Current {
+    id: String,
+    kind: Kind,
+    palette: Palette,
+}
+
+impl Current {
+    fn of(theme: &Theme) -> Self {
+        Self {
+            id: theme.id.clone(),
+            kind: theme.kind(),
+            palette: derive(theme),
+        }
+    }
+}
+
+// Per thread like the scale: GPUI draws on one thread, and each test gets its own.
+thread_local! {
+    static CURRENT: RefCell<Current> = RefCell::new(Current::of(&built_ins()[0]));
+}
 
 /// Panics if `name` isn't a color token.
 pub fn color(name: &str) -> Hsla {
-    match palette().get(name) {
-        Some(&c) => c.into(),
-        None => panic!("unknown color token `{name}`"),
-    }
+    rgba(name).into()
 }
 
-fn palette() -> &'static HashMap<String, Rgba> {
-    static PALETTE: OnceLock<HashMap<String, Rgba>> = OnceLock::new();
-    PALETTE.get_or_init(|| {
-        let tokens: serde_json::Value =
-            serde_json::from_str(TOKENS_JSON).expect("tokens.json is valid JSON");
-        let raw: HashMap<&str, &str> = tokens["color"]["tokens"]
-            .as_array()
-            .expect("color.tokens is an array")
-            .iter()
-            .map(|t| {
-                let name = t["name"].as_str().expect("token name");
-                let dark = t["value"]["dark"].as_str().expect("token dark value");
-                (name, dark)
-            })
-            .collect();
-        raw.keys()
-            .map(|&name| (name.to_owned(), resolve(&raw, name)))
-            .collect()
+fn rgba(name: &str) -> Rgba {
+    CURRENT.with(|c| match c.borrow().palette.get(name) {
+        Some(&c) => c,
+        None => panic!("unknown color token `{name}`"),
     })
 }
 
-fn resolve(raw: &HashMap<&str, &str>, name: &str) -> Rgba {
-    let mut value = raw[name];
-    // The bound guards against alias cycles.
-    for _ in 0..raw.len() {
-        match value.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
-            Some(target) => value = raw[target],
-            None => return parse_hex(value),
-        }
-    }
-    panic!("alias cycle at color token `{name}`")
+/// Swaps the palette `color()` reads, without touching the windows.
+pub fn use_theme(theme: &Theme) {
+    CURRENT.with(|c| *c.borrow_mut() = Current::of(theme));
 }
 
-fn parse_hex(value: &str) -> Rgba {
-    let hex = value
-        .strip_prefix('#')
-        .filter(|h| matches!(h.len(), 6 | 8))
-        .unwrap_or_else(|| panic!("bad color `{value}`"));
-    let channel = |i: usize| {
-        let byte = u8::from_str_radix(&hex[i..i + 2], 16)
-            .unwrap_or_else(|_| panic!("bad color `{value}`"));
-        f32::from(byte) / 255.0
+pub fn apply_theme(theme: &Theme, cx: &mut App) {
+    use_theme(theme);
+    scale::apply_kit_theme(cx);
+    let follow_system = cx
+        .try_global::<Themes>()
+        .is_some_and(|t| t.choice.match_system);
+    // Forcing an appearance stops macOS telling the windows when it switches.
+    cx.set_window_appearance(if follow_system {
+        None
+    } else {
+        Some(match theme.kind() {
+            Kind::Dark => WindowAppearance::Dark,
+            Kind::Light => WindowAppearance::Light,
+        })
+    });
+    cx.refresh_windows();
+}
+
+pub fn current_theme_id() -> String {
+    CURRENT.with(|c| c.borrow().id.clone())
+}
+
+pub fn current_kind() -> Kind {
+    CURRENT.with(|c| c.borrow().kind)
+}
+
+struct Themes {
+    home: PathBuf,
+    /// Numbers the saves, so an older one never lands over a newer.
+    seq: Arc<AtomicU64>,
+    /// The last theme file write; each one waits for the one before.
+    writing: Option<Task<()>>,
+    choice: ThemeChoice,
+    mine: Vec<Theme>,
+    system_dark: bool,
+}
+
+impl Global for Themes {}
+
+pub fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// Call after `scale::load`.
+pub fn init(crew_home: &Path, cx: &mut App) {
+    cx.set_global(Themes {
+        home: crew_home.to_path_buf(),
+        seq: Arc::default(),
+        writing: None,
+        choice: ThemeChoice::load(crew_home),
+        mine: store::load_mine(crew_home),
+        system_dark: is_dark(cx.window_appearance()),
+    });
+    choose_theme(cx);
+}
+
+/// Built-ins first, then yours.
+pub fn all_themes(cx: &App) -> Vec<Theme> {
+    let mut all = built_ins();
+    if let Some(t) = cx.try_global::<Themes>() {
+        all.extend(t.mine.iter().cloned());
+    }
+    all
+}
+
+/// Applies the theme the saved choice and macOS's mode ask for.
+pub fn choose_theme(cx: &mut App) {
+    let Some(t) = cx.try_global::<Themes>() else {
+        return;
     };
-    Rgba {
-        r: channel(0),
-        g: channel(2),
-        b: channel(4),
-        a: if hex.len() == 8 { channel(6) } else { 1.0 },
+    let theme = store::active(&t.choice, t.system_dark, &all_themes(cx));
+    apply_theme(&theme, cx);
+}
+
+pub fn find_theme(id: &str, cx: &App) -> Option<Theme> {
+    all_themes(cx).into_iter().find(|t| t.id == id)
+}
+
+pub fn choice(cx: &App) -> ThemeChoice {
+    cx.try_global::<Themes>()
+        .map(|t| t.choice.clone())
+        .unwrap_or_default()
+}
+
+/// Saves `choice` and applies what it asks for.
+pub fn set_choice(choice: ThemeChoice, cx: &mut App) {
+    if cx.try_global::<Themes>().is_none() {
+        return;
+    }
+    if choice.match_system {
+        cx.set_window_appearance(None);
+    }
+    let system_dark = is_dark(cx.window_appearance());
+    let t = cx.global_mut::<Themes>();
+    t.choice = choice.clone();
+    t.system_dark = system_dark;
+    let (home, seq) = (t.home.clone(), t.seq.clone());
+    let mine = seq.fetch_add(1, Ordering::SeqCst) + 1;
+    cx.background_executor()
+        .spawn(async move {
+            if seq.load(Ordering::SeqCst) == mine
+                && let Err(e) = choice.save(&home)
+            {
+                eprintln!("crew: theme choice not saved: {e}");
+            }
+        })
+        .detach();
+    choose_theme(cx);
+}
+
+/// With Match the system on, the theme becomes the pick for its kind.
+pub fn click_theme(id: &str, cx: &mut App) {
+    let Some(theme) = find_theme(id, cx) else {
+        return;
+    };
+    let mut c = choice(cx);
+    if c.match_system {
+        match theme.kind() {
+            Kind::Dark => c.dark = theme.id,
+            Kind::Light => c.light = theme.id,
+        }
+    } else {
+        c.theme = theme.id;
+    }
+    set_choice(c, cx);
+}
+
+/// Turning it off keeps whichever theme is showing.
+pub fn set_match_system(on: bool, cx: &mut App) {
+    let mut c = choice(cx);
+    if !on {
+        c.theme = current_theme_id();
+    }
+    c.match_system = on;
+    set_choice(c, cx);
+}
+
+/// Keeps it in My themes and writes its file; applies it if it's in use.
+pub fn save_theme(theme: Theme, cx: &mut App) {
+    let Some(t) = cx.try_global::<Themes>() else {
+        return;
+    };
+    let home = t.home.clone();
+    let mut mine = t.mine.clone();
+    match mine.iter_mut().find(|m| m.id == theme.id) {
+        Some(slot) => *slot = theme.clone(),
+        None => mine.push(theme.clone()),
+    }
+    mine.sort_by_key(|m| m.name.to_lowercase());
+    cx.global_mut::<Themes>().mine = mine;
+    let in_use = current_theme_id() == theme.id;
+    write_in_order(cx, move || {
+        if let Err(e) = store::save_mine(&home, &theme) {
+            eprintln!("crew: theme not saved: {e}");
+        }
+    });
+    if in_use {
+        choose_theme(cx);
+    }
+}
+
+fn write_in_order(cx: &mut App, write: impl FnOnce() + Send + 'static) {
+    let before = cx.global_mut::<Themes>().writing.take();
+    let task = cx.background_executor().spawn(async move {
+        if let Some(before) = before {
+            before.await;
+        }
+        write();
+    });
+    cx.global_mut::<Themes>().writing = Some(task);
+}
+
+/// A choice that named it falls back to Dark, or Light for the light pick.
+pub fn delete_theme(id: &str, cx: &mut App) {
+    if cx.try_global::<Themes>().is_none() {
+        return;
+    }
+    let t = cx.global_mut::<Themes>();
+    t.mine.retain(|m| m.id != id);
+    let home = t.home.clone();
+    let gone = id.to_string();
+    write_in_order(cx, move || {
+        if let Err(e) = store::delete_mine(&home, &gone) {
+            eprintln!("crew: theme not deleted: {e}");
+        }
+    });
+    let mut c = choice(cx);
+    let before = c.clone();
+    for (slot, fallback) in [
+        (&mut c.theme, "dark"),
+        (&mut c.light, "light"),
+        (&mut c.dark, "dark"),
+    ] {
+        if slot == id {
+            *slot = fallback.into();
+        }
+    }
+    if c != before {
+        set_choice(c, cx);
+    } else {
+        choose_theme(cx);
+    }
+}
+
+/// Runs `f` with `color()` reading `theme`, for drawing a preview.
+pub fn with_theme<R>(theme: &Theme, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Current>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(previous) = self.0.take() {
+                CURRENT.with(|c| *c.borrow_mut() = previous);
+            }
+        }
+    }
+    let previous = CURRENT.with(|c| c.replace(Current::of(theme)));
+    let _restore = Restore(Some(previous));
+    f()
+}
+
+pub fn system_appearance_changed(dark: bool, cx: &mut App) {
+    if cx
+        .try_global::<Themes>()
+        .is_none_or(|t| t.system_dark == dark)
+    {
+        return;
+    }
+    let t = cx.global_mut::<Themes>();
+    t.system_dark = dark;
+    if t.choice.match_system {
+        choose_theme(cx);
     }
 }
 
 fn hex(name: &str) -> String {
-    let c = palette()[name];
+    let c = rgba(name);
     let byte = |v: f32| (v * 255.).round() as u8;
     format!(
         "#{:02x}{:02x}{:02x}{:02x}",
@@ -144,7 +367,10 @@ pub fn theme_config(
         .collect();
     serde_json::json!({
         "name": "Crew",
-        "mode": "dark",
+        "mode": match current_kind() {
+            Kind::Dark => "dark",
+            Kind::Light => "light",
+        },
         "font.family": ui_font,
         "font.size": font_size,
         "mono_font.family": mono_font,
@@ -158,24 +384,18 @@ pub fn theme_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{KIT_COLORS, TOKENS_JSON, color, hex, palette, theme_config};
+    use super::{KIT_COLORS, color, hex, rgba, theme_config};
     use gpui_kit::component::ThemeConfig;
 
     #[test]
     fn theme_every_token_resolves() {
-        let tokens: serde_json::Value = serde_json::from_str(TOKENS_JSON).unwrap();
-        let names: Vec<&str> = tokens["color"]["tokens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
+        let names = super::derive::token_names();
         assert!(!names.is_empty());
         for name in names {
             color(name);
         }
         for (_, token) in KIT_COLORS {
-            assert!(palette().contains_key(*token), "{token}");
+            rgba(token);
         }
     }
 
@@ -183,6 +403,53 @@ mod tests {
     fn hex_keeps_alpha() {
         assert_eq!(hex("bg-100"), "#0a0a0aff");
         assert_eq!(hex("overlay"), "#000000b3");
+    }
+
+    #[test]
+    fn kit_mode_follows_the_kind() {
+        let parsed = || -> ThemeConfig {
+            serde_json::from_value(theme_config("Geist", "Geist Mono", 13., 13.)).unwrap()
+        };
+        let themes = crate::theme::model::built_ins();
+        super::use_theme(&themes[3]);
+        assert!(!parsed().mode.is_dark());
+        super::use_theme(&themes[0]);
+        assert!(parsed().mode.is_dark());
+    }
+
+    #[test]
+    fn no_colour_is_hard_coded() {
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut found = Vec::new();
+        let mut dirs = vec![ui];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in source.lines().enumerate() {
+                    for call in ["rgb(", "rgba(", "hsla("] {
+                        let hit = line.match_indices(call).any(|(i, _)| {
+                            !line[..i]
+                                .chars()
+                                .last()
+                                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        });
+                        if hit {
+                            found.push(format!("{}:{}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "hard-coded colours: {found:#?}");
     }
 
     #[test]

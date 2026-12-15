@@ -829,7 +829,7 @@ impl Workspace {
                 .bg(color("surface-raised"))
                 .border_color(color("border-200"))
                 .shadow(vec![BoxShadow {
-                    color: hsla(0., 0., 0., 0.8),
+                    color: color("scrim"),
                     offset: point(ui_px(0.), ui_px(16.)),
                     blur_radius: ui_px(48.),
                     spread_radius: ui_px(0.),

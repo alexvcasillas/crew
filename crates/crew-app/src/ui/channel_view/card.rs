@@ -19,7 +19,6 @@ use super::{
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
-const SELECTED_BORDER: u32 = 0x3a3a3a;
 const STRIP_WIDTH: f32 = 112.;
 const STRIP_GAP: f32 = 2.;
 const CHIPS_MAX: usize = 2;
@@ -320,7 +319,7 @@ impl Workspace {
             .map(|card| {
                 if selected {
                     card.bg(color("surface-200"))
-                        .border_color(rgb(SELECTED_BORDER))
+                        .border_color(color("card-selected-border"))
                 } else if hovered {
                     card.bg(color("surface-100"))
                         .border_color(color("border-200"))

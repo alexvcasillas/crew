@@ -758,3 +758,94 @@ fn the_preview_sits_beside_the_form_at_the_default_size(cx: &mut TestAppContext)
     assert!(near(preview.size.width, 440.), "{preview:?}");
     assert!(form.right() <= preview.left());
 }
+
+fn built_in(id: &str) -> crate::theme::model::Theme {
+    crate::theme::model::built_ins()
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap()
+}
+
+fn hex_of(c: gpui_kit::Hsla) -> String {
+    crate::theme::model::to_hex(c.to_rgb())
+}
+
+#[gpui_kit::test]
+fn switching_theme_repaints_everything(cx: &mut TestAppContext) {
+    use crate::theme::{self, derive::derive};
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let tmp = tempfile::tempdir().unwrap();
+    let (_w, window, _ws, message) = thread_with_message(cx, home.path(), &tmp.path().join("repo"));
+
+    for id in ["paper", "dark"] {
+        let t = built_in(id);
+        let want = derive(&t);
+        let want = |token: &str| crate::theme::model::to_hex(want[token]);
+        cx.update(|cx| theme::apply_theme(&t, cx));
+        assert_eq!(theme::current_theme_id(), id);
+        assert_eq!(hex_of(theme::color("bg-100")), want("bg-100"), "{id}");
+        cx.update(|cx| {
+            let kit = gpui_kit::component::Theme::global(cx);
+            assert_eq!(
+                hex_of(kit.background),
+                want("bg-100"),
+                "{id} kit background"
+            );
+            assert_eq!(hex_of(kit.primary), want("primary"), "{id} kit primary");
+            assert_eq!(kit.mode.is_dark(), id == "dark", "{id} kit mode");
+        });
+        bounds(cx, window, format!("message-body-{message}"));
+    }
+}
+
+fn save_choice(home: &std::path::Path, theme: &str, match_system: bool, light: &str, dark: &str) {
+    crate::prefs::ThemeChoice {
+        theme: theme.into(),
+        match_system,
+        light: light.into(),
+        dark: dark.into(),
+    }
+    .save(home)
+    .unwrap();
+}
+
+fn shows_theme(id: &str) {
+    let want = crate::theme::derive::derive(&built_in(id));
+    assert_eq!(crate::theme::current_theme_id(), id);
+    assert_eq!(
+        hex_of(crate::theme::color("bg-100")),
+        crate::theme::model::to_hex(want["bg-100"])
+    );
+}
+
+#[gpui_kit::test]
+fn the_saved_theme_applies_at_start(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_choice(home.path(), "paper", false, "light", "dark");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    super::test_ui::open(cx, home.path());
+    shows_theme("paper");
+}
+
+#[gpui_kit::test]
+fn a_missing_theme_starts_in_dark(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_choice(home.path(), "deleted", false, "light", "dark");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    super::test_ui::open(cx, home.path());
+    shows_theme("dark");
+}
+
+#[gpui_kit::test]
+fn with_match_on_crew_follows_macos(cx: &mut TestAppContext) {
+    let home = short_home();
+    save_choice(home.path(), "dark", true, "paper", "dusk");
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    super::test_ui::open(cx, home.path());
+    shows_theme("paper");
+    cx.update(|cx| crate::theme::system_appearance_changed(true, cx));
+    shows_theme("dusk");
+    cx.update(|cx| crate::theme::system_appearance_changed(false, cx));
+    shows_theme("paper");
+}

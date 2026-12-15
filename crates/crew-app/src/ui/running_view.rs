@@ -543,7 +543,7 @@ impl Workspace {
                     .font_weight(weight(FontWeight::SEMIBOLD))
                     .child("Crew"),
             )
-            .child(div().flex_none().text_color(rgb(0x3a3a3a)).child("/"))
+            .child(div().flex_none().text_color(color("slash")).child("/"))
             .child(
                 div()
                     .id("running-title")
