@@ -111,6 +111,21 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
         Scope::Global,
+        "field-general-notifications",
+        "Notifications",
+        &[
+            "notify",
+            "notification",
+            "alert",
+            "needs you",
+            "finished",
+            "macos",
+        ],
+        &[],
+    ),
+    entry(
+        Page::General,
+        Scope::Global,
         "field-general-pull-requests",
         "Pull requests",
         &[
@@ -527,6 +542,7 @@ pub fn current_value(
             }
             .into(),
         ),
+        "field-general-notifications" => None,
         "field-general-reviews" => Some(if ws.state().ai_approval { "On" } else { "Off" }.into()),
         "field-general-pull-requests" => Some(
             if ws.state().pr_settings().auto_cleanup {

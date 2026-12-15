@@ -560,3 +560,37 @@ mod tests {
         assert!(partial.match_system);
     }
 }
+
+pub const NOTIFY_KEY: &str = "notifications";
+
+/// Which macOS notifications Crew sends while it isn't in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NotifyPrefs {
+    /// An agent asks for something.
+    pub asks: bool,
+    /// A run finishes or fails.
+    pub runs: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            asks: true,
+            runs: true,
+        }
+    }
+}
+
+impl NotifyPrefs {
+    /// Anything missing or unreadable takes its default.
+    pub fn load(crew_home: &Path) -> Self {
+        read(crew_home, NOTIFY_KEY)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// Blocks, so call it off the UI thread.
+    pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
+        write(crew_home, NOTIFY_KEY, serde_json::json!(self))
+    }
+}

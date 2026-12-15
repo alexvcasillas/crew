@@ -52,10 +52,12 @@ pub fn open_sized_tall(
             })),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let window = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| Workspace::new(conn, window, cx))
         })
-        .unwrap()
+        .unwrap();
+        super::notify::listen_to_notifications(&window, cx);
+        window
     });
     cx.run_until_parked();
     OPENED.with(|o| o.borrow_mut().push((window, ws.clone())));

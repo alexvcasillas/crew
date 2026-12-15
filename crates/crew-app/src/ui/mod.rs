@@ -18,6 +18,7 @@ mod job_runs;
 mod job_thread;
 mod markdown_view;
 mod mention_menu;
+mod notify;
 pub mod palette;
 mod pr_view;
 mod project_view;
@@ -66,6 +67,8 @@ mod job_thread_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
+mod notify_tests;
+#[cfg(test)]
 mod pages_tests;
 #[cfg(test)]
 mod palette_catalog_tests;
@@ -103,6 +106,7 @@ mod threads_sidebar_tests;
 mod titles_tests;
 
 pub use crate::app::run;
+pub use notify::listen_to_notifications;
 
 pub fn title_bar_height() -> gpui_kit::Pixels {
     crate::theme::scale::chrome(title_bar::TITLE_BAR_HEIGHT)

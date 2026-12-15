@@ -532,6 +532,7 @@ impl Workspace {
                             .child("General"),
                     )
                     .child(self.render_title_fields(cx))
+                    .child(self.render_notify_fields(cx))
                     .child(self.render_pr_fields(cx))
                     .child(self.render_review_fields(cx))
                     .child(self.render_control_fields(cx))
