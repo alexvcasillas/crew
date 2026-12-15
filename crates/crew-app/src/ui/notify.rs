@@ -66,22 +66,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn listen_to_notifications(&self, window: &Window, cx: &mut Context<Self>) {
-        let (this, handle) = (cx.entity().downgrade(), window.window_handle());
-        cx.on_system_notification_response(move |response, cx| {
-            let Some(thread) = thread_of(&response.tag) else {
-                return;
-            };
-            handle
-                .update(cx, |_, window, cx| {
-                    window.activate_window();
-                    this.update(cx, |ws, cx| ws.open_thread(thread, window, cx))
-                        .ok();
-                })
-                .ok();
-        });
-    }
-
     /// After a batch from crewd: notifies about asks that came in and runs that `ended`, and
     /// takes back the notifications of asks that were answered.
     pub(super) fn notify_after(
@@ -135,8 +119,13 @@ impl Workspace {
             let Some(r) = self.state().run(run) else {
                 continue;
             };
+            if self.notified_runs.contains(&run) {
+                continue;
+            }
             let job = r.job.and_then(|j| self.state().job(j));
-            if job.is_some_and(|job| !crate::model::State::job_run_found(job, r)) {
+            if job.is_some_and(|job| {
+                quiet_job_run(crate::model::State::job_run_found(job, r), &r.status)
+            }) {
                 continue;
             }
             let who = self
@@ -164,9 +153,12 @@ impl Workspace {
                 .map(|s| first_line(s).to_string())
                 .or(reply)
                 .unwrap_or_default();
+            let thread = r.thread;
+            let title = format!("{who} {verb} · {}", self.thread_title(thread));
+            self.notified_runs.insert(run);
             cx.show_system_notification(SystemNotification {
-                tag: run_tag(run, r.thread),
-                title: format!("{who} {verb} · {}", self.thread_title(r.thread)).into(),
+                tag: run_tag(run, thread),
+                title: title.into(),
                 body: body.into(),
                 actions: Vec::new(),
             });
@@ -180,12 +172,49 @@ impl Workspace {
     }
 }
 
+/// A scheduled job's run that finished without finding anything stays quiet. A failed one never does.
+fn quiet_job_run(found: bool, status: &RunStatus) -> bool {
+    *status == RunStatus::Done && !found
+}
+
+/// Opens a notification's thread when it's clicked. Called while Crew launches: macOS only
+/// hands over the click that launched Crew to a listener that was set by then.
+pub fn listen_to_notifications(
+    (window, ws): &(gpui_kit::AnyWindowHandle, gpui_kit::Entity<Workspace>),
+    cx: &mut gpui_kit::App,
+) {
+    let (window, ws) = (*window, ws.downgrade());
+    cx.on_system_notification_response(move |response, cx| {
+        let Some(thread) = thread_of(&response.tag) else {
+            return;
+        };
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                ws.update(cx, |ws, cx| {
+                    ws.open_place(super::workspace::Place::Thread(thread), window, cx)
+                })
+                .ok();
+            })
+            .ok();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use crew_core::ids::{AgentId, ThreadId};
     use crew_core::store::ApprovalKind;
 
-    use super::{ask_body, thread_of};
+    use crew_core::event::RunStatus;
+
+    use super::{ask_body, quiet_job_run, thread_of};
+
+    #[test]
+    fn a_job_run_that_failed_is_told_even_if_it_found_nothing() {
+        assert!(quiet_job_run(false, &RunStatus::Done));
+        assert!(!quiet_job_run(true, &RunStatus::Done));
+        assert!(!quiet_job_run(false, &RunStatus::Failed));
+    }
 
     #[test]
     fn an_ask_reads_as_its_card() {

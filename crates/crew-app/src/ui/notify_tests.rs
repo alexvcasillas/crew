@@ -182,3 +182,55 @@ fn the_switches_in_general_are_saved(cx: &mut TestAppContext) {
             }
     });
 }
+
+#[gpui_kit::test]
+fn a_click_closes_settings_to_show_the_thread(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let run = start_forge(cx, &s.ws, &s.w, "@Forge do it WAIT");
+    super::test_ui::press(cx, s.window, "cmd-,");
+    wait_until(cx, "settings", |cx| {
+        s.ws.read_with(cx, |ws, _| ws.settings.is_some())
+    });
+    background(cx, s.window);
+    let _answer = ask_permission(&s.w, run, serde_json::json!({"command": "ls"}));
+    pending(cx, &s.ws, s.w.thread);
+    wait_until(cx, "the notification", |cx| {
+        !cx.shown_system_notifications().is_empty()
+    });
+    let tag = cx.shown_system_notifications()[0].tag.clone();
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag,
+        action_id: None,
+    });
+    wait_until(cx, "settings closed on the thread", |cx| {
+        s.ws.read_with(cx, |ws, _| {
+            ws.settings.is_none() && ws.open_thread_id() == Some(s.w.thread)
+        })
+    });
+    s.go();
+}
+
+#[gpui_kit::test]
+fn a_run_is_told_once_even_when_crewd_sends_its_end_again(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    start_forge(cx, &s.ws, &s.w, "@Forge do it WAIT");
+    background(cx, s.window);
+    s.go();
+    wait_until(cx, "the notification", |cx| {
+        !cx.shown_system_notifications().is_empty()
+    });
+    let root = s.tmp.path().join("repo");
+    let () = s.w.ask(crew_proto::Request::RemoveProject {
+        project: s.w.project,
+    });
+    let _: crew_core::ids::ProjectId = s.w.ask(crew_proto::Request::CreateProject {
+        name: "demo".into(),
+        root: root.to_string_lossy().into_owned(),
+        main_branch: "main".into(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    });
+    settle(cx);
+    assert_eq!(cx.shown_system_notifications().len(), 1);
+}

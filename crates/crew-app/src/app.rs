@@ -158,10 +158,11 @@ pub fn run() {
             window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let window = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| Workspace::new(conn, window, cx))
         })
         .expect("failed to open the Crew window");
+        crate::ui::listen_to_notifications(&window, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

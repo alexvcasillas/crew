@@ -150,6 +150,8 @@ pub struct Workspace {
     /// Asks a notification went out for, or that were already seen.
     pub(super) notified: HashSet<(crew_core::ids::ApprovalId, ThreadId)>,
     pub(super) notify_seeded: bool,
+    /// Runs whose end was already told: crewd sends a run's end again when its project is re-added.
+    pub(super) notified_runs: HashSet<RunId>,
     pub(in crate::ui) notify_prefs: crate::prefs::NotifyPrefs,
     pub(super) settings: Option<SettingsView>,
     pub(super) limits_error: Option<String>,
@@ -217,9 +219,6 @@ impl Workspace {
         });
         let system_appearance = cx.observe_window_appearance(window, |_, window, cx| {
             crate::theme::system_appearance_changed(crate::theme::is_dark(window.appearance()), cx);
-        });
-        cx.defer_in(window, |this, window, cx| {
-            this.listen_to_notifications(window, cx)
         });
         // Coming back to the app is when a merge on GitHub matters.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
@@ -358,6 +357,7 @@ impl Workspace {
             disk_freeing: HashSet::new(),
             notified: HashSet::new(),
             notify_seeded: false,
+            notified_runs: HashSet::new(),
             notify_prefs,
             settings,
             limits_error: None,
@@ -586,7 +586,11 @@ impl Workspace {
             }
             if let ClientEvent::Msg(crew_proto::ServerMsg::RunStatus { status, run, .. }) = &event {
                 run_ended |= !matches!(status, RunStatus::Queued | RunStatus::Working);
-                if matches!(status, RunStatus::Done | RunStatus::Failed) {
+                let was_live = self
+                    .state()
+                    .run(*run)
+                    .is_none_or(|r| matches!(r.status, RunStatus::Queued | RunStatus::Working));
+                if matches!(status, RunStatus::Done | RunStatus::Failed) && was_live {
                     runs_ended.push(*run);
                 }
             }

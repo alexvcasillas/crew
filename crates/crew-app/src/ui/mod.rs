@@ -106,6 +106,7 @@ mod threads_sidebar_tests;
 mod titles_tests;
 
 pub use crate::app::run;
+pub use notify::listen_to_notifications;
 
 pub fn title_bar_height() -> gpui_kit::Pixels {
     crate::theme::scale::chrome(title_bar::TITLE_BAR_HEIGHT)
