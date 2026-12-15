@@ -1674,9 +1674,17 @@ async fn a_build_folder_git_tracks_is_neither_counted_nor_freed() {
     let d = Daemon::start(writing_script(scripts.path())).await;
     let mut c = d.client().await;
     let (_s, wt, _) = worktree_and_leftover(&d, &mut c).await;
+    // How JS repos keep fixtures: `node_modules/` ignored, the fixture force-added.
+    std::fs::write(wt.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
     let fixture = wt.join("test/node_modules");
     std::fs::create_dir_all(&fixture).unwrap();
     std::fs::write(fixture.join("dep.js"), vec![1u8; 1 << 20]).unwrap();
+    let added = std::process::Command::new("git")
+        .args(["add", "-f", "test/node_modules/dep.js"])
+        .current_dir(&wt)
+        .status()
+        .unwrap();
+    assert!(added.success());
 
     let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
     let entry = entries.iter().find(|e| e.path == wt).unwrap();

@@ -166,11 +166,14 @@ fn measure(root: &Path, owners: Vec<Owner>) -> Vec<DiskEntry> {
     entries
 }
 
-/// Build folders git ignores, in `dir` or one level down, such as in one of its repos.
+/// Build folders git ignores and tracks nothing in, in `dir` or one level down, such as in one
+/// of its repos.
 fn build_folders(dir: &Path) -> Vec<PathBuf> {
     let build = |parent: &Path, folder: &Path| {
         let name = name_of(folder);
-        BUILD_FOLDERS.contains(&name.as_str()) && crew_core::worktree::ignored(parent, &name)
+        BUILD_FOLDERS.contains(&name.as_str())
+            && crew_core::worktree::ignored(parent, &name)
+            && !tracks_any(parent, &name)
     };
     let mut found = Vec::new();
     for child in subdirs(dir) {
@@ -181,6 +184,17 @@ fn build_folders(dir: &Path) -> Vec<PathBuf> {
         found.extend(subdirs(&child).into_iter().filter(|g| build(&child, g)));
     }
     found
+}
+
+/// Whether git tracks a file under `parent/name`, as with a force-added fixture.
+fn tracks_any(parent: &Path, name: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["ls-files", "--", name])
+        .current_dir(parent)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| !o.stdout.is_empty())
 }
 
 fn settling(dir: &Path) -> bool {
