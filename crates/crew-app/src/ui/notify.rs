@@ -179,7 +179,6 @@ impl Workspace {
     }
 }
 
-/// A scheduled job's run that finished without finding anything stays quiet. A failed one never does.
 /// Runs a snapshot shows as ended, less those this batch just ended: a reconnect can bring
 /// both in one batch, and that end is still news.
 fn seen_at_snapshot<'a>(
@@ -191,6 +190,7 @@ fn seen_at_snapshot<'a>(
         .collect()
 }
 
+/// A scheduled job's run that finished without finding anything stays quiet. A failed one never does.
 fn quiet_job_run(found: bool, status: &RunStatus) -> bool {
     *status == RunStatus::Done && !found
 }
