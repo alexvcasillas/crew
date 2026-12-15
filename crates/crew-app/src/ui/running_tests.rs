@@ -792,9 +792,16 @@ fn the_tabs_sit_as_far_below_the_title_in_history(cx: &mut TestAppContext) {
 
 /// A run that says how much of the plan is used and costs $0.25.
 fn costly_claude(dir: &Path) -> PathBuf {
+    // Windows that already reset aren't shown, so these reset later.
+    let now = crate::ui::common::now_ms() / 1000;
+    let limits = format!(
+        r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","unifiedWindows":{{"five_hour":{{"utilization":0.37,"resetsAt":{}}},"seven_day":{{"utilization":0.86,"resetsAt":{}}}}}}}}}"#,
+        now + 3600,
+        now + 3 * 86400
+    );
     let lines = [
         r#"{"type":"system","subtype":"init","session_id":"s-1","model":"m","cwd":"/work/demo"}"#,
-        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.37,"resetsAt":1797375600},"seven_day":{"utilization":0.86,"resetsAt":1797454800}}}}"#,
+        limits.as_str(),
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}],"usage":{"input_tokens":1000,"output_tokens":500}}}"#,
         r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","duration_ms":1,"num_turns":1,"total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":1000,"outputTokens":500,"contextWindow":200000}},"session_id":"s-1"}"#,
     ];
@@ -813,7 +820,8 @@ fn usage_shows_what_runs_cost_and_how_much_of_the_plan_is_used(cx: &mut TestAppC
     w.post("@Forge read the file");
     let run = run_in(cx, &ws, w.thread, forge, RunStatus::Done);
 
-    wait_label(cx, window, "status-plan".into(), "Claude 37% · 5h");
+    // The fullest window, in amber.
+    wait_label(cx, window, "status-plan".into(), "Claude 86% · 7d");
     let reply = ws.read_with(cx, |ws, _| {
         ws.state()
             .messages(w.thread)

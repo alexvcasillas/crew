@@ -2818,19 +2818,27 @@ impl Service {
         let Ok(stored) = db.store.run(run) else {
             return;
         };
-        let limits = crew_proto::RuntimeLimits {
-            runtime: stored.runtime,
-            windows,
-            at_ms: now_ms(),
-        };
-        {
+        let limits = {
             let mut all = self.0.plan_limits.lock().unwrap();
-            match all.iter_mut().find(|l| l.runtime == limits.runtime) {
-                Some(old) if old.windows == limits.windows => return,
-                Some(old) => *old = limits.clone(),
-                None => all.push(limits.clone()),
+            let Some(i) = all.iter().position(|l| l.runtime == stored.runtime) else {
+                let mut limits = crew_proto::RuntimeLimits {
+                    runtime: stored.runtime,
+                    windows: vec![],
+                    at_ms: 0,
+                };
+                limits.merge(windows, now_ms());
+                all.push(limits.clone());
+                drop(all);
+                self.publish_global(&mut db, ServerMsg::PlanLimitsChanged { limits });
+                return;
+            };
+            let before = all[i].windows.clone();
+            all[i].merge(windows, now_ms());
+            if all[i].windows == before {
+                return;
             }
-        }
+            all[i].clone()
+        };
         self.publish_global(&mut db, ServerMsg::PlanLimitsChanged { limits });
     }
 

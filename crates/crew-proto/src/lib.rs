@@ -999,6 +999,20 @@ pub struct RuntimeLimits {
     pub at_ms: i64,
 }
 
+impl RuntimeLimits {
+    /// Reports can be sparse: a window they leave out keeps its last value.
+    pub fn merge(&mut self, windows: Vec<PlanWindow>, at_ms: i64) {
+        for w in windows {
+            match self.windows.iter_mut().find(|old| old.minutes == w.minutes) {
+                Some(old) => *old = w,
+                None => self.windows.push(w),
+            }
+        }
+        self.windows.sort_by_key(|w| w.minutes);
+        self.at_ms = at_ms;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSnapshot {
     #[serde(default)]
@@ -1635,6 +1649,25 @@ pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_keeps_the_windows_it_does_not_carry() {
+        let w = |minutes, used| PlanWindow {
+            minutes,
+            used_percent: used,
+            resets_at_ms: None,
+        };
+        let mut limits = RuntimeLimits {
+            runtime: Runtime::Codex,
+            windows: vec![w(300, 3), w(10080, 46)],
+            at_ms: 1,
+        };
+        limits.merge(vec![w(300, 9)], 2);
+        assert_eq!(limits.windows, [w(300, 9), w(10080, 46)]);
+        assert_eq!(limits.at_ms, 2);
+        limits.merge(vec![w(60, 1)], 3);
+        assert_eq!(limits.windows, [w(60, 1), w(300, 9), w(10080, 46)]);
+    }
 
     #[tokio::test]
     async fn frame_round_trip() {

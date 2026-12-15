@@ -417,6 +417,14 @@ fn mcp_output(m: &McpToolCallItem) -> String {
 
 /// Codex's primary and secondary windows. One without a length is left out.
 fn plan_limits(limits: &Value) -> Option<Event> {
+    // Other buckets are per-model quotas, not the plan's.
+    if limits
+        .get("limitId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id != "codex")
+    {
+        return None;
+    }
     let windows: Vec<PlanWindow> = ["primary", "secondary"]
         .iter()
         .filter_map(|key| {

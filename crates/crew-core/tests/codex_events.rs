@@ -525,3 +525,15 @@ fn rate_limits_become_plan_limits() {
     );
     assert!(translate(&mut t, &[empty]).is_empty());
 }
+
+#[test]
+fn another_buckets_rate_limits_are_left_out() {
+    let mut t = CodexTranslator::new();
+    let other = msg(
+        json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+            "limitId": "gpt-5-codex-mini",
+            "primary": {"usedPercent": 90, "windowDurationMins": 300, "resetsAt": 1796824492}
+        }}}),
+    );
+    assert!(translate(&mut t, &[other]).is_empty());
+}

@@ -1359,6 +1359,7 @@ impl Workspace {
 
     /// crewd keeps them in memory, so a fresh one has none until a run reports.
     fn load_plan_limits(&mut self, cx: &mut Context<Self>) {
+        let asked_at = crate::ui::common::now_ms();
         let answer = self.client.request(Request::PlanLimits);
         cx.spawn(async move |this, cx| {
             let Ok(reports) = answer.await.and_then(|v| {
@@ -1368,7 +1369,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.state.set_plan_limits(reports);
+                this.state.replace_plan_limits(reports, asked_at);
                 cx.notify();
             });
         })

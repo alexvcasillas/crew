@@ -691,10 +691,20 @@ impl State {
                 .iter_mut()
                 .find(|l| l.runtime == report.runtime)
             {
+                Some(old) if old.at_ms > report.at_ms => {}
                 Some(old) => *old = report,
                 None => self.plan_limits.push(report),
             }
         }
+    }
+
+    /// crewd's whole list, asked for at `asked_at`. What came in after
+    /// asking is newer and stays; anything older that crewd no longer has
+    /// was the old daemon's.
+    pub fn replace_plan_limits(&mut self, reports: Vec<crew_proto::RuntimeLimits>, asked_at: i64) {
+        self.plan_limits
+            .retain(|l| l.at_ms >= asked_at || reports.iter().any(|r| r.runtime == l.runtime));
+        self.set_plan_limits(reports);
     }
 
     pub fn expect_limits(&mut self, limits: Limits) {
@@ -2521,6 +2531,31 @@ pub(crate) mod tests {
             .map(|l| l.windows[0].used_percent)
             .collect();
         assert_eq!(used, [41, 3]);
+    }
+
+    #[test]
+    fn a_reply_older_than_a_push_does_not_replace_it() {
+        use crew_core::agent::Runtime;
+        use crew_core::event::PlanWindow;
+        let report = |used: u8, at_ms: i64| crew_proto::RuntimeLimits {
+            runtime: Runtime::ClaudeCode,
+            windows: vec![PlanWindow {
+                minutes: 300,
+                used_percent: used,
+                resets_at_ms: None,
+            }],
+            at_ms,
+        };
+        let mut state = State::default();
+        state.apply(ServerMsg::PlanLimitsChanged {
+            limits: report(40, 20),
+        });
+        state.replace_plan_limits(vec![report(37, 10)], 5);
+        assert_eq!(state.plan_limits()[0].windows[0].used_percent, 40);
+
+        // A fresh crewd knows nothing yet: what the old one said goes.
+        state.replace_plan_limits(vec![], 30);
+        assert!(state.plan_limits().is_empty());
     }
 
     #[test]

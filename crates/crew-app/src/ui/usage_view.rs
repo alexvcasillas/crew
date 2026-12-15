@@ -137,14 +137,41 @@ fn resets(at: Option<i64>, now: i64) -> String {
     }
 }
 
-/// The status bar's word: Claude's 5-hour window, else the first one known.
+/// Windows whose reset has passed say nothing about now: the runtime
+/// doesn't age them, so they go until it reports again.
+pub(super) fn live_limits(limits: &[RuntimeLimits], now: i64) -> Vec<RuntimeLimits> {
+    limits
+        .iter()
+        .filter_map(|l| {
+            let windows: Vec<PlanWindow> = l
+                .windows
+                .iter()
+                .filter(|w| w.resets_at_ms.is_none_or(|at| at > now))
+                .copied()
+                .collect();
+            (!windows.is_empty()).then(|| RuntimeLimits {
+                windows,
+                ..l.clone()
+            })
+        })
+        .collect()
+}
+
+pub(super) fn in_range(runs: &[RunUsage], start: i64) -> Vec<RunUsage> {
+    runs.iter()
+        .filter(|r| r.ended_at >= start)
+        .cloned()
+        .collect()
+}
+
+/// The status bar's word: Claude's fullest window, else Codex's.
 pub(super) fn plan_chip(limits: &[RuntimeLimits]) -> Option<(String, bool)> {
     let pick = |rt: Runtime| {
         limits
             .iter()
             .filter(|l| l.runtime == rt)
             .flat_map(|l| l.windows.iter().map(|w| (l.runtime.clone(), *w)))
-            .min_by_key(|(_, w)| w.minutes)
+            .max_by_key(|(_, w)| (w.used_percent, std::cmp::Reverse(w.minutes)))
     };
     let (rt, w) = pick(Runtime::ClaudeCode).or_else(|| pick(Runtime::Codex))?;
     let who = match rt {
@@ -153,6 +180,8 @@ pub(super) fn plan_chip(limits: &[RuntimeLimits]) -> Option<(String, bool)> {
     };
     let hours = if w.minutes % 60 == 0 && w.minutes < 1440 {
         format!("{}h", w.minutes / 60)
+    } else if w.minutes % 1440 == 0 {
+        format!("{}d", w.minutes / 1440)
     } else {
         window_name(&rt, w.minutes)
     };
@@ -217,10 +246,11 @@ fn window_row(runtime: &Runtime, w: &PlanWindow, now: i64) -> impl IntoElement {
 
 /// What each runtime last said about its plan, or nothing before any run reported.
 pub(super) fn render_plan_limits(limits: &[RuntimeLimits]) -> Option<AnyElement> {
+    let now = now_ms();
+    let limits = live_limits(limits, now);
     if limits.is_empty() {
         return None;
     }
-    let now = now_ms();
     let mut sorted: Vec<&RuntimeLimits> = limits.iter().collect();
     sorted.sort_by_key(|l| runtime_key(&l.runtime));
     Some(
@@ -412,13 +442,12 @@ impl Workspace {
     ) -> AnyElement {
         let state = self.state();
         let shown_project = self.running_project(view);
-        let runs: Vec<RunUsage> = view
-            .usage_runs
-            .iter()
-            .flatten()
-            .filter(|r| shown_project.is_none_or(|p| state.thread_project(r.thread) == Some(p)))
-            .cloned()
-            .collect();
+        let starts = day_starts(now_ms(), view.usage_range.days());
+        let runs: Vec<RunUsage> =
+            in_range(view.usage_runs.as_deref().unwrap_or_default(), starts[0])
+                .into_iter()
+                .filter(|r| shown_project.is_none_or(|p| state.thread_project(r.thread) == Some(p)))
+                .collect();
         let agents = by_agent(&runs);
         let name = |agent: AgentId| {
             state
@@ -456,7 +485,6 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_usage_range(range, cx)))
                 .test_support()
         });
-        let starts = day_starts(now_ms(), view.usage_range.days());
         let days = by_day(&runs, &starts);
         let most = days
             .iter()
@@ -717,7 +745,79 @@ mod tests {
     use crew_core::ids::{AgentId, RunId, ThreadId};
     use crew_proto::RunUsage;
 
-    use super::{ThreadTotal, by_agent, by_day, top_threads};
+    use crew_core::event::PlanWindow;
+    use crew_proto::RuntimeLimits;
+
+    use super::{ThreadTotal, by_agent, by_day, in_range, live_limits, plan_chip, top_threads};
+
+    fn limits(runtime: Runtime, windows: &[(u32, u8, Option<i64>)]) -> RuntimeLimits {
+        RuntimeLimits {
+            runtime,
+            windows: windows
+                .iter()
+                .map(|&(minutes, used_percent, resets_at_ms)| PlanWindow {
+                    minutes,
+                    used_percent,
+                    resets_at_ms,
+                })
+                .collect(),
+            at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn a_window_past_its_reset_is_not_shown() {
+        let now = 1_000;
+        let shown = live_limits(
+            &[limits(
+                Runtime::ClaudeCode,
+                &[
+                    (300, 86, Some(900)),
+                    (10080, 40, Some(5_000)),
+                    (60, 5, None),
+                ],
+            )],
+            now,
+        );
+        let minutes: Vec<u32> = shown[0].windows.iter().map(|w| w.minutes).collect();
+        assert_eq!(minutes, [10080, 60]);
+        let gone = live_limits(&[limits(Runtime::ClaudeCode, &[(300, 86, Some(900))])], now);
+        assert!(gone.is_empty());
+    }
+
+    #[test]
+    fn the_chip_shows_the_fullest_window() {
+        let all = [
+            limits(Runtime::ClaudeCode, &[(300, 12, None), (10080, 95, None)]),
+            limits(Runtime::Codex, &[(300, 99, None)]),
+        ];
+        let (text, warn) = plan_chip(&all).unwrap();
+        assert!(text.starts_with("Claude 95% · "), "{text}");
+        assert!(warn);
+        let calm = [limits(
+            Runtime::ClaudeCode,
+            &[(300, 12, None), (10080, 30, None)],
+        )];
+        assert_eq!(
+            plan_chip(&calm),
+            Some(("Claude 30% · 7d".to_string(), false))
+        );
+    }
+
+    #[test]
+    fn runs_outside_the_range_are_left_out() {
+        let (a, t) = (AgentId::new(), ThreadId::new());
+        let runs = vec![
+            run(a, t, 9 * DAY, Some(1), 1),
+            run(a, t, 10 * DAY, Some(2), 1),
+            run(a, t, 11 * DAY, Some(3), 1),
+        ];
+        let kept: Vec<i64> = in_range(&runs, 10 * DAY)
+            .iter()
+            .map(|r| r.ended_at)
+            .collect();
+        assert_eq!(kept, [10 * DAY, 11 * DAY]);
+    }
 
     const DAY: i64 = 24 * 60 * 60 * 1000;
 

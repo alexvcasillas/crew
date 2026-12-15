@@ -1595,8 +1595,6 @@ impl Store {
         rows.map(|r| r?).collect()
     }
 
-    /// Runs per runtime ended at or after `since_ms` by full duration, plus live runs by their time so far at
-    /// `now_ms`. Queued runs, never-started runs and runtimes with no runs are left out.
     /// Runs that started an agent and ended at or after `since_ms`, oldest first.
     pub fn usage_runs(&self, since_ms: i64) -> Result<Vec<RunUsage>> {
         let mut stmt = self.conn.prepare(&format!(
@@ -1622,6 +1620,8 @@ impl Store {
             .collect())
     }
 
+    /// Runs per runtime ended at or after `since_ms` by full duration, plus live runs by their time so far at
+    /// `now_ms`. Queued runs, never-started runs and runtimes with no runs are left out.
     pub fn usage_since(&self, since_ms: i64, now_ms: i64) -> Result<Vec<RuntimeUsage>> {
         let mut stmt = self
             .conn

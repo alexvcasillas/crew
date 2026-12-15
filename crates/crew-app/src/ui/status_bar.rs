@@ -139,7 +139,11 @@ impl Workspace {
             })
             .child(div().flex_1())
             .when_some(
-                super::usage_view::plan_chip(state.plan_limits()).filter(|_| connected),
+                super::usage_view::plan_chip(&super::usage_view::live_limits(
+                    state.plan_limits(),
+                    super::common::now_ms(),
+                ))
+                .filter(|_| connected),
                 |bar, (text, close)| {
                     bar.child(
                         div()
