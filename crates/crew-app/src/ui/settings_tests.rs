@@ -1336,6 +1336,13 @@ fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppConte
     // Leftovers changed in the last minute may still be in the making.
     let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     for dir in [&spike, &scratch] {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+        }
         std::fs::File::open(dir)
             .unwrap()
             .set_modified(then)

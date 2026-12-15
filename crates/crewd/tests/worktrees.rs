@@ -1659,9 +1659,17 @@ async fn worktree_and_leftover(d: &Daemon, c: &mut Client) -> (Setup, PathBuf, P
     (s, wt, leftover)
 }
 
-/// As if `dir` was last changed long ago.
+/// As if `dir` was made long ago: on macOS, setting the modified time earlier also moves the
+/// creation time back.
 fn age(dir: &Path) {
     let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
     std::fs::File::open(dir)
         .unwrap()
         .set_modified(then)
@@ -1881,4 +1889,16 @@ async fn an_old_leftover_stays_listed_after_it_changes() {
 
     let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
     assert!(entries.iter().any(|e| e.path == leftover), "{entries:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_still_being_filled_is_not_a_leftover_yet() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let (_s, _, leftover) = worktree_and_leftover(&d, &mut c).await;
+    std::fs::create_dir_all(leftover.join("node_modules")).unwrap();
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    assert!(entries.iter().all(|e| e.path != leftover), "{entries:?}");
 }

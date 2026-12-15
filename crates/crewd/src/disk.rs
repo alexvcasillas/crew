@@ -197,10 +197,15 @@ fn tracks_any(parent: &Path, name: &str) -> bool {
         .is_ok_and(|o| !o.stdout.is_empty())
 }
 
+/// Whether `dir` or something at its top level was made in the last minute. Making a checkout
+/// adds entries; freeing its build folders only removes them.
 fn settling(dir: &Path) -> bool {
-    fs::metadata(dir)
-        .and_then(|m| m.created())
-        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < SETTLING))
+    let new = |path: &Path| {
+        fs::symlink_metadata(path)
+            .and_then(|m| m.created())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < SETTLING))
+    };
+    new(dir) || fs::read_dir(dir).is_ok_and(|read| read.flatten().any(|e| new(&e.path())))
 }
 
 fn remove_build_folders(dir: &Path) -> Result<(), String> {
