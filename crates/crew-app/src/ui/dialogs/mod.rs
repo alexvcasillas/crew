@@ -105,6 +105,10 @@ pub(super) enum DialogKind {
         thread: ThreadId,
         blocked: String,
     },
+    DeleteFolder {
+        path: std::path::PathBuf,
+        name: String,
+    },
     OpenPr {
         thread: ThreadId,
         title: Entity<InputState>,
@@ -152,7 +156,12 @@ impl Workspace {
         );
     }
 
-    fn show_dialog(&mut self, kind: DialogKind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn show_dialog(
+        &mut self,
+        kind: DialogKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dialog = Some(OpenDialog {
             kind,
             error: None,
@@ -215,6 +224,15 @@ impl Workspace {
             DialogKind::RenameProject { name, .. } => self.rename_project_body(name),
             DialogKind::RemoveProject { project } => self.remove_project_body(*project),
             DialogKind::CleanUp { blocked, .. } => clean_up::body(blocked),
+            DialogKind::DeleteFolder { name, .. } => {
+                let text = "No thread owns this folder. Everything in it is deleted, and it can't be recovered.";
+                heading(
+                    "delete-folder-dialog",
+                    format!("Delete {name}?"),
+                    Some(text.into_any_element()),
+                    format!("Delete {name}? {text}"),
+                )
+            }
             DialogKind::SendReview {
                 number,
                 approved,
@@ -280,6 +298,7 @@ impl Workspace {
             DialogKind::RenameProject { .. } => ("Rename".to_string(), false),
             DialogKind::RemoveProject { .. } => ("Remove".to_string(), true),
             DialogKind::CleanUp { .. } => ("Remove anyway".to_string(), true),
+            DialogKind::DeleteFolder { .. } => ("Delete".to_string(), true),
             DialogKind::SendReview { .. } => ("Send review".to_string(), false),
             DialogKind::MergePr { method, auto, .. } => {
                 (pr_actions::merge_label(*method, *auto).to_string(), false)
@@ -296,6 +315,7 @@ impl Workspace {
             _ if !busy => confirm,
             DialogKind::OpenPr { .. } => "Opening PR…".to_string(),
             DialogKind::CleanUp { .. } => "Removing…".to_string(),
+            DialogKind::DeleteFolder { .. } => "Deleting…".to_string(),
             DialogKind::SendReview { .. } => "Sending…".to_string(),
             DialogKind::MergePr { auto: false, .. } => "Merging…".to_string(),
             DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
@@ -474,6 +494,10 @@ impl Workspace {
                 thread: *thread,
                 force: true,
             }),
+            DialogKind::DeleteFolder { path, .. } => Ok(Request::FreeDisk {
+                path: path.clone(),
+                what: crew_proto::FreeWhat::Folder,
+            }),
             DialogKind::SendReview { thread, .. } => Ok(Request::SendReview { thread: *thread }),
             DialogKind::MergePr {
                 thread,
@@ -536,6 +560,7 @@ impl Workspace {
             | DialogKind::ReviewPr { thread, repo, .. } => Some((*thread, repo.clone())),
             _ => None,
         };
+        let deleted_folder = matches!(open.kind, DialogKind::DeleteFolder { .. });
         let answer = self.client.request(request);
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -566,6 +591,9 @@ impl Workspace {
                         window.close_dialog(cx);
                         if let Some((thread, repo)) = acted_on {
                             this.load_pr_details(thread, repo, cx);
+                        }
+                        if deleted_folder {
+                            this.refresh_disk(cx);
                         }
                         if let Some(channel) = made {
                             this.leave_pages(cx);

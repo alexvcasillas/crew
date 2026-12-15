@@ -1268,7 +1268,6 @@ pub enum DiskState {
     /// A run is live in the thread.
     Working,
     Active,
-    Settled,
     Archived,
     Leftover,
 }
