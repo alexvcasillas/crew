@@ -6,7 +6,7 @@ use super::proto::{
     ItemStatus, McpToolCallItem, ServerNotification, ThreadItem, TurnCompleted, TurnStatus,
 };
 use crate::claude::parse::truncate;
-use crate::event::{Event, Spend, ToolKind};
+use crate::event::{Event, PlanWindow, Spend, ToolKind};
 
 /// Notifications that carry no chat content. They are dropped, not shown raw.
 const QUIET: &[&str] = &[
@@ -233,6 +233,11 @@ impl CodexTranslator {
         if method == "thread/tokenUsage/updated" {
             return self.token_usage(&v["params"]["tokenUsage"]);
         }
+        if method == "account/rateLimits/updated" {
+            return plan_limits(&v["params"]["rateLimits"])
+                .into_iter()
+                .collect();
+        }
         if QUIET.contains(&method) {
             return vec![];
         }
@@ -408,4 +413,20 @@ fn mcp_output(m: &McpToolCallItem) -> String {
             .join("\n"),
         None => r.to_string(),
     }
+}
+
+/// Codex's primary and secondary windows. One without a length is left out.
+fn plan_limits(limits: &Value) -> Option<Event> {
+    let windows: Vec<PlanWindow> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| {
+            let w = limits.get(*key)?;
+            Some(PlanWindow {
+                minutes: u32::try_from(w.get("windowDurationMins")?.as_u64()?).ok()?,
+                used_percent: w.get("usedPercent")?.as_u64()?.min(100) as u8,
+                resets_at_ms: w.get("resetsAt").and_then(Value::as_i64).map(|s| s * 1000),
+            })
+        })
+        .collect();
+    (!windows.is_empty()).then_some(Event::PlanLimits { windows })
 }

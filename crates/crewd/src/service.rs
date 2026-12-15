@@ -139,6 +139,7 @@ struct Inner {
     claude_home: OnceLock<PathBuf>,
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
+    plan_limits: Mutex<Vec<crew_proto::RuntimeLimits>>,
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
     /// Title runs under way. Shutdown drops them.
@@ -244,6 +245,7 @@ impl Service {
             claude_home: OnceLock::new(),
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
+            plan_limits: Mutex::new(Vec::new()),
             prs: crate::prs::Prs::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
@@ -800,6 +802,13 @@ impl Service {
                     .run_history(before, limit)
                     .map_err(|e| e.to_string())?,
             ),
+            Request::UsageRuns { since_ms } => json(
+                self.db()
+                    .store
+                    .usage_runs(since_ms)
+                    .map_err(|e| e.to_string())?,
+            ),
+            Request::PlanLimits => json(self.0.plan_limits.lock().unwrap().clone()),
             Request::UsageSince { since_ms } => json(
                 self.db()
                     .store
@@ -2527,6 +2536,10 @@ impl Service {
         let mut model = String::new();
         let mut background = crate::background::Background::default();
         while let Some(mut event) = rx.recv().await {
+            if let Event::PlanLimits { windows } = event {
+                self.note_plan_limits(run, windows);
+                continue;
+            }
             match &event {
                 // A resumed session can print an empty result before the
                 // one for its prompt. The last result that counts wins.
@@ -2799,6 +2812,28 @@ impl Service {
         self.send_notice(db, Some(thread), msg);
     }
 
+    /// Kept in memory only: the next run of that runtime reports them again.
+    fn note_plan_limits(&self, run: RunId, windows: Vec<crew_core::event::PlanWindow>) {
+        let mut db = self.db();
+        let Ok(stored) = db.store.run(run) else {
+            return;
+        };
+        let limits = crew_proto::RuntimeLimits {
+            runtime: stored.runtime,
+            windows,
+            at_ms: now_ms(),
+        };
+        {
+            let mut all = self.0.plan_limits.lock().unwrap();
+            match all.iter_mut().find(|l| l.runtime == limits.runtime) {
+                Some(old) if old.windows == limits.windows => return,
+                Some(old) => *old = limits.clone(),
+                None => all.push(limits.clone()),
+            }
+        }
+        self.publish_global(&mut db, ServerMsg::PlanLimitsChanged { limits });
+    }
+
     pub(crate) fn publish_global(&self, db: &mut Db, msg: ServerMsg) {
         self.send_notice(db, None, msg);
     }
@@ -2991,6 +3026,7 @@ mod tests {
             awake_ms: None,
             ord: 0,
             after: None,
+            spend: Default::default(),
         }
     }
 

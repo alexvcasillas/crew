@@ -605,6 +605,7 @@ impl Workspace {
             event.apply_to(&mut self.state);
         }
         if connected {
+            self.load_plan_limits(cx);
             self.watch_runtimes(cx);
             self.prs_checked = None;
             self.check_prs(cx);
@@ -1354,6 +1355,24 @@ impl Workspace {
             result.map_err(|e| (e, None))
         });
         cx.notify();
+    }
+
+    /// crewd keeps them in memory, so a fresh one has none until a run reports.
+    fn load_plan_limits(&mut self, cx: &mut Context<Self>) {
+        let answer = self.client.request(Request::PlanLimits);
+        cx.spawn(async move |this, cx| {
+            let Ok(reports) = answer.await.and_then(|v| {
+                serde_json::from_value::<Vec<crew_proto::RuntimeLimits>>(v)
+                    .map_err(|e| e.to_string())
+            }) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.state.set_plan_limits(reports);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A new connection starts over.

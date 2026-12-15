@@ -150,6 +150,18 @@ pub struct RuntimeUsage {
     pub spend: Spend,
 }
 
+/// One finished run's spend, for rolling up by agent, thread and day.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunUsage {
+    pub run: RunId,
+    pub thread: ThreadId,
+    pub agent: AgentId,
+    pub runtime: Runtime,
+    pub ended_at: i64,
+    pub took_ms: i64,
+    pub spend: Spend,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("sqlite error: {0}")]
@@ -339,6 +351,9 @@ pub struct StoredRun {
     /// or the one it retries.
     #[serde(default)]
     pub after: Option<RunId>,
+    /// What it spent so far, as the runtime last reported.
+    #[serde(default)]
+    pub spend: Spend,
 }
 
 impl StoredRun {
@@ -1582,6 +1597,31 @@ impl Store {
 
     /// Runs per runtime ended at or after `since_ms` by full duration, plus live runs by their time so far at
     /// `now_ms`. Queued runs, never-started runs and runtimes with no runs are left out.
+    /// Runs that started an agent and ended at or after `since_ms`, oldest first.
+    pub fn usage_runs(&self, since_ms: i64) -> Result<Vec<RunUsage>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{RUN_COLUMNS} WHERE ended_at >= ?1 AND session_id <> '' ORDER BY ended_at"
+        ))?;
+        let runs: Vec<StoredRun> =
+            stmt.query_map(params![since_ms], read_run)?
+                .collect::<std::result::Result<std::result::Result<Vec<_>, _>, _>>()??;
+        Ok(runs
+            .into_iter()
+            .map(|run| {
+                let ended_at = run.ended_at.unwrap_or(run.started_at);
+                RunUsage {
+                    run: run.id,
+                    thread: run.thread,
+                    agent: run.agent,
+                    runtime: run.runtime,
+                    ended_at,
+                    took_ms: (ended_at - run.started_at).max(0),
+                    spend: run.spend,
+                }
+            })
+            .collect())
+    }
+
     pub fn usage_since(&self, since_ms: i64, now_ms: i64) -> Result<Vec<RuntimeUsage>> {
         let mut stmt = self
             .conn
@@ -1836,7 +1876,8 @@ const USAGE_RUNS: &str = "(status = ?1 OR (ended_at >= ?2 AND session_id <> ''))
 const RUN_COLUMNS: &str =
     "SELECT id, thread_id, agent_id, session_id, status, started_at, ended_at, runtime,
      waiting_for, skill, model_override, message_id, job_id, found, summary, missed,
-     awake_ms, ord, COALESCE(handed_from, retry_of)
+     awake_ms, ord, COALESCE(handed_from, retry_of),
+     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros
      FROM runs";
 
 fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
@@ -1873,6 +1914,16 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
             .get::<_, Option<String>>(18)?
             .and_then(|a| Uuid::parse_str(&a).ok())
             .map(RunId),
+        spend: {
+            let n = |i: usize| r.get::<_, i64>(i).map(|n| n.max(0) as u64);
+            Spend {
+                input_tokens: n(19)?,
+                output_tokens: n(20)?,
+                cache_read_tokens: n(21)?,
+                cache_write_tokens: n(22)?,
+                cost_micros: r.get::<_, Option<i64>>(23)?.map(|n| n.max(0) as u64),
+            }
+        },
     };
     let runtime: String = r.get(7)?;
     Ok(parse_status(&status).and_then(|status| {

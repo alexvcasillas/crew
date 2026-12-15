@@ -1,6 +1,6 @@
 use crew_core::codex::proto::ServerNotification;
 use crew_core::codex::{CodexTranslator, Incoming};
-use crew_core::event::{Event, Spend, ToolKind};
+use crew_core::event::{Event, PlanWindow, Spend, ToolKind};
 use serde_json::{Value, json};
 
 const TID: &str = "00000000-0000-4000-8000-000000000001";
@@ -491,4 +491,37 @@ fn token_usage_becomes_what_the_run_spent() {
     // The same total again adds nothing.
     let again = translate(&mut t, &[update([6500, 4200, 160], [1500, 1200, 60])]);
     assert_eq!(spent(again), None);
+}
+
+#[test]
+fn rate_limits_become_plan_limits() {
+    let mut t = CodexTranslator::new();
+    let update = msg(
+        json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+            "limitId": "codex",
+            "primary": {"usedPercent": 3, "windowDurationMins": 300, "resetsAt": 1796824492},
+            "secondary": {"usedPercent": 46, "windowDurationMins": 10080, "resetsAt": 1796926800}
+        }}}),
+    );
+    assert_eq!(
+        translate(&mut t, &[update]),
+        [Event::PlanLimits {
+            windows: vec![
+                PlanWindow {
+                    minutes: 300,
+                    used_percent: 3,
+                    resets_at_ms: Some(1_796_824_492_000)
+                },
+                PlanWindow {
+                    minutes: 10080,
+                    used_percent: 46,
+                    resets_at_ms: Some(1_796_926_800_000)
+                },
+            ]
+        }]
+    );
+    let empty = msg(
+        json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": null, "secondary": null}}}),
+    );
+    assert!(translate(&mut t, &[empty]).is_empty());
 }

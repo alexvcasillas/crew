@@ -1,5 +1,5 @@
 use crew_core::claude::{StreamParser, parse_line};
-use crew_core::event::{Event, Spend, ToolKind};
+use crew_core::event::{Event, PlanWindow, Spend, ToolKind};
 use serde_json::json;
 
 const SID: &str = "00000000-0000-4000-8000-000000000001";
@@ -559,4 +559,39 @@ fn a_result_that_spent_nothing_gives_no_spend() {
     let events = parser
         .parse(r#"{"type":"result","subtype":"success","num_turns":0,"result":"","usage":{}}"#);
     assert_eq!(spent(&events), None);
+}
+
+#[test]
+fn rate_limits_become_plan_limits() {
+    let line = json!({"type": "rate_limit_event", "rate_limit_info": {
+    "status": "allowed", "rateLimitType": "five_hour",
+    "unifiedWindows": {
+        "five_hour": {"utilization": 0.37, "resetsAt": 1797375600, "status": "allowed"},
+        "seven_day": {"utilization": 0.614, "resetsAt": 1797454800, "status": "allowed"}
+    }}})
+    .to_string();
+    assert_eq!(
+        parse_line(&line),
+        vec![Event::PlanLimits {
+            windows: vec![
+                PlanWindow {
+                    minutes: 300,
+                    used_percent: 37,
+                    resets_at_ms: Some(1_797_375_600_000)
+                },
+                PlanWindow {
+                    minutes: 10080,
+                    used_percent: 61,
+                    resets_at_ms: Some(1_797_454_800_000)
+                },
+            ]
+        }]
+    );
+}
+
+#[test]
+fn a_rate_limit_event_without_windows_gives_nothing() {
+    let line =
+        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}).to_string();
+    assert!(parse_line(&line).is_empty());
 }

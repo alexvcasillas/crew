@@ -1768,6 +1768,7 @@ mod tests {
             awake_ms: None,
             ord: 0,
             after: None,
+            spend: Default::default(),
         };
         let (a, b, c) = (run(30), run(20), run(20));
         let mut known = vec![a.clone(), b.clone()];

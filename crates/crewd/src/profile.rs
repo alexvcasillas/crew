@@ -376,6 +376,7 @@ mod tests {
             awake_ms: None,
             ord: 0,
             after: None,
+            spend: Default::default(),
         }
     }
 

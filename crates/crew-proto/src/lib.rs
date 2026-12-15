@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
-use crew_core::event::{Event, RunStatus};
+use crew_core::event::{Event, PlanWindow, RunStatus};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, DraftId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
-    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
+    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RunUsage,
+    RuntimeUsage, Side, ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -337,6 +337,12 @@ pub enum Request {
     UsageSince {
         since_ms: i64,
     },
+    /// Runs that ended at or after `since_ms`. Answered with `Vec<RunUsage>`.
+    UsageRuns {
+        since_ms: i64,
+    },
+    /// The newest plan limits each runtime reported. Answered with `Vec<RuntimeLimits>`.
+    PlanLimits,
     ListRuns {
         status: Option<RunStatus>,
     },
@@ -985,6 +991,14 @@ impl Default for PrSettings {
     }
 }
 
+/// What a runtime last said about its plan's limits, and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeLimits {
+    pub runtime: Runtime,
+    pub windows: Vec<PlanWindow>,
+    pub at_ms: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSnapshot {
     #[serde(default)]
@@ -1484,6 +1498,9 @@ pub enum ServerMsg {
     },
     LimitsChanged {
         limits: Limits,
+    },
+    PlanLimitsChanged {
+        limits: RuntimeLimits,
     },
     TitleSettingsChanged {
         titles: TitleSettings,
