@@ -513,6 +513,9 @@ impl Service {
                 message,
             } => self.start_review(channel, pr, message).await,
             Request::UpdateReview { thread } => self.update_review(thread).await,
+            Request::SendFindings { thread } => self.send_findings(thread),
+            Request::FindingsTarget { thread } => self.findings_target_of(thread),
+            Request::SetAutoFix { thread, repo, on } => self.set_auto_fix(thread, &repo, on),
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
             req @ (Request::AddDraft { .. }
             | Request::EditDraft { .. }
@@ -754,7 +757,12 @@ impl Service {
             }
             Request::PrAct { .. } => unreachable!("handled in `handle`"),
             Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
-            Request::StartReview { .. } => unreachable!("handled in `handle`"),
+            Request::StartReview { .. }
+            | Request::SendFindings { .. }
+            | Request::FindingsTarget { .. }
+            | Request::SetAutoFix { .. } => {
+                unreachable!("handled in `handle`")
+            }
             Request::UpdateReview { .. } | Request::ReviewTool { .. } => {
                 unreachable!("handled in `handle`")
             }
@@ -1544,6 +1552,18 @@ impl Service {
         skill: Option<SkillRef>,
         model_override: Option<String>,
     ) -> Result<MessageId, String> {
+        self.post_as(thread, Author::You, body, skill, model_override)
+    }
+
+    /// [`Service::post_message`] by `author`: crewd posts as `Author::System` to wake an agent.
+    pub(crate) fn post_as(
+        &self,
+        thread: ThreadId,
+        author: Author,
+        body: &str,
+        skill: Option<SkillRef>,
+        model_override: Option<String>,
+    ) -> Result<MessageId, String> {
         let model_override = tidy_model_override(model_override)?;
         let (id, title_run) = {
             let mut state = self.state();
@@ -1602,7 +1622,7 @@ impl Service {
                 }
             }
             let id = self
-                .add_message(&mut db, thread, Author::You, body, None)
+                .add_message(&mut db, thread, author, body, None)
                 .map_err(|e| e.to_string())?;
             let title_run = if earlier.is_empty() {
                 self.start_title(&mut db, thread, body)

@@ -748,6 +748,60 @@ impl Workspace {
                             .child(text)
                     })),
             );
+        let own = self
+            .state()
+            .thread_prs(thread)
+            .iter()
+            .any(|p| p.repo == pr.repo);
+        if own && pr.state == PrState::Open {
+            let on = pr.watch.auto_fix;
+            let agent_repo = pr.repo.clone();
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_px(4.))
+                    .mt(scale::row(12.))
+                    .child(
+                        div().flex().child(
+                            div()
+                                .id(id("pr-auto-fix"))
+                                .flex()
+                                .items_center()
+                                .gap(ui_px(8.))
+                                .cursor_pointer()
+                                .text_size(scale::text(12.))
+                                .role(Role::Switch)
+                                .aria_label("Auto-fix")
+                                .aria_description(if on { "on" } else { "off" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let answer = this.client.request(Request::SetAutoFix {
+                                        thread,
+                                        repo: agent_repo.clone(),
+                                        on: !on,
+                                    });
+                                    cx.spawn(async move |_, _| {
+                                        answer.await.ok();
+                                    })
+                                    .detach();
+                                    cx.notify();
+                                }))
+                                .child(super::common::switch(on))
+                                .child("Auto-fix")
+                                .test_support(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_size(scale::text(11.))
+                            .text_color(color("text-tertiary"))
+                            .child(
+                                "When checks fail, a comment comes in or it conflicts, wake the \
+                                 thread's agent to fix it. Stops after 3 tries.",
+                            ),
+                    ),
+            );
+        }
         if let Some(error) = error {
             let text = match details {
                 Some(d) => format!(

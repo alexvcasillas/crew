@@ -156,6 +156,7 @@ CREATE TABLE thread_prs (
     seen_open INTEGER NOT NULL DEFAULT 0,
     cleanup TEXT,
     checked_at INTEGER NOT NULL,
+    watch TEXT,
     PRIMARY KEY (thread_id, repo)
 );
 

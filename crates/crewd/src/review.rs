@@ -1,7 +1,9 @@
 use crew_core::ids::{ChannelId, ThreadId};
-use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
+use crew_core::store::{Author, PrState, RunFilter, StoredProject, ThreadReview};
 use crew_core::worktree;
-use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges};
+use crew_proto::{
+    CheckState, FindingsTarget, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges,
+};
 
 use crate::prs::GhError;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
@@ -720,6 +722,123 @@ fn and_list(items: &[&str]) -> String {
         [one] => one.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+impl Service {
+    /// Posts `thread`'s drafts in the thread whose PR it reviews, mentioning the agent that
+    /// last ran there.
+    pub(crate) fn send_findings(&self, thread: ThreadId) -> Reply {
+        let (author, agent, body, count) = {
+            let db = self.db();
+            let store = &db.store;
+            let review = store
+                .thread_review(thread)
+                .map_err(|e| e.to_string())?
+                .ok_or("This isn't a review thread.")?;
+            let FindingsTarget {
+                thread: author,
+                agent,
+                ..
+            } = findings_target(store, &review)?;
+            let drafts = store.drafts(thread).map_err(|e| e.to_string())?;
+            if drafts.is_empty() {
+                return Err("There are no findings to send.".into());
+            }
+            let title = store.thread(thread).map_err(|e| e.to_string())?.title;
+            let list: Vec<String> = drafts
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    format!(
+                        "{}. `{}:{}` {}",
+                        i + 1,
+                        d.path,
+                        d.line,
+                        crate::prs::quiet_mentions(&first_paragraph(&d.body))
+                    )
+                })
+                .collect();
+            let body = format!(
+                "@{agent} findings from the review of #{} in “{title}”. Fix what holds up, push, \
+                 and say what you left and why:\n\n{}",
+                review.number,
+                list.join("\n")
+            );
+            let author_title = store.thread(author).map_err(|e| e.to_string())?.title;
+            (author, agent, body, (drafts.len(), author_title))
+        };
+        self.post_message(author, &body, None, None)?;
+        let (count, author_title) = count;
+        let what = if count == 1 { "finding" } else { "findings" };
+        self.note(
+            thread,
+            &format!("Sent {count} {what} to {agent} in “{author_title}”."),
+        );
+        Ok(serde_json::Value::Null)
+    }
+}
+
+impl Service {
+    pub(crate) fn findings_target_of(&self, thread: ThreadId) -> Reply {
+        let db = self.db();
+        let review = db
+            .store
+            .thread_review(thread)
+            .map_err(|e| e.to_string())?
+            .ok_or("This isn't a review thread.")?;
+        json(findings_target(&db.store, &review).ok())
+    }
+}
+
+/// The thread in the review's project that opened the reviewed PR, and its latest agent.
+fn findings_target(
+    store: &crew_core::store::Store,
+    review: &ThreadReview,
+) -> Result<FindingsTarget, String> {
+    let project = store
+        .project_of_thread(review.thread)
+        .map_err(|e| e.to_string())?
+        .id;
+    let author = store
+        .thread_prs()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|pr| pr.number == review.number && pr.repo == review.repo)
+        .filter(|pr| {
+            store
+                .project_of_thread(pr.thread)
+                .is_ok_and(|p| p.id == project)
+        })
+        .max_by_key(|pr| store.thread(pr.thread).map_or(0, |t| t.created_at))
+        .map(|pr| pr.thread)
+        .ok_or_else(|| {
+            format!(
+                "#{} wasn't opened from a Crew thread, so there's no agent to send to.",
+                review.number
+            )
+        })?;
+    let agent = store
+        .runs(RunFilter {
+            status: None,
+            thread: Some(author),
+        })
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .max_by_key(|r| r.started_at)
+        .and_then(|r| store.agent(r.agent).ok())
+        .map(|a| a.spec.name)
+        .ok_or("No agent has worked in the thread that opened this PR.")?;
+    let title = store.thread(author).map_err(|e| e.to_string())?.title;
+    Ok(FindingsTarget {
+        thread: author,
+        agent,
+        title,
+    })
+}
+
+fn first_paragraph(body: &str) -> String {
+    let para = body.trim().split("\n\n").next().unwrap_or("");
+    para.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

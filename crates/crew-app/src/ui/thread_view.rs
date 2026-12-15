@@ -388,7 +388,13 @@ impl Workspace {
         if let Some(took) = message.run.and_then(|r| state.run(r)?.took_ms()) {
             time = format!("{time} · {}", elapsed(took));
         }
-        if message.author == Author::System {
+        // Crew's own message that woke an agent reads as a message, not a note.
+        let woke = message.author == Author::System
+            && state
+                .thread_runs(message.thread)
+                .iter()
+                .any(|r| r.message == Some(id));
+        if message.author == Author::System && !woke {
             return div()
                 .id(format!("message-{id}"))
                 .flex()
@@ -431,6 +437,7 @@ impl Workspace {
                 });
                 (name.clone(), monogram(&name, 32.), runtime)
             }
+            Author::System => ("Crew".to_string(), monogram("Crew", 32.), None),
             _ => ("You".to_string(), you_avatar(), None),
         };
         let mut label = message.body.clone();
@@ -449,7 +456,14 @@ impl Workspace {
         // A job's setup and edits, and a job's run that found something,
         // are tagged.
         let key = id.to_string();
-        let tag = if let Some((text, head)) = job_message_head(state, message) {
+        let tag = if woke {
+            Some(tag(
+                format!("message-tag-{key}"),
+                "automatic".into(),
+                false,
+                None,
+            ))
+        } else if let Some((text, head)) = job_message_head(state, message) {
             if let Some(head) = head {
                 time = head;
             }

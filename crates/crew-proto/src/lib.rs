@@ -252,6 +252,20 @@ pub enum Request {
     DropDraft {
         draft: DraftId,
     },
+    /// Whether the PR watch wakes the thread's agent, rather than only leaving a note.
+    SetAutoFix {
+        thread: ThreadId,
+        repo: String,
+        on: bool,
+    },
+    /// Where [`Request::SendFindings`] would post: a [`FindingsTarget`], or null.
+    FindingsTarget {
+        thread: ThreadId,
+    },
+    /// Posts a review thread's drafts in the thread that opened the PR, waking its agent.
+    SendFindings {
+        thread: ThreadId,
+    },
     ApproveDraft {
         draft: DraftId,
         approved: bool,
@@ -991,6 +1005,14 @@ pub struct PrSnapshot {
     pub verdicts: Vec<ReviewVerdictDraft>,
     #[serde(default)]
     pub ai_approval: bool,
+}
+
+/// The thread that opened a reviewed PR, where its findings go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingsTarget {
+    pub thread: ThreadId,
+    pub agent: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2082,6 +2104,7 @@ mod tests {
                 reason: "1 uncommitted file".into(),
             }),
             checked_at: 9,
+            watch: Default::default(),
         };
         for req in [
             Request::CheckPrs,
