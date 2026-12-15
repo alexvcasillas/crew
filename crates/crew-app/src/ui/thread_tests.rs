@@ -10,6 +10,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Role, TestAppContext};
 use serde::de::DeserializeOwned;
 
+use super::common::fill_probe::fill_of;
 use super::mention_menu::NO_AGENTS;
 use super::test_ui::{
     bounds_of, click, description_of, has, label_of, open, press, shows, shows_within, type_text,
@@ -20,6 +21,7 @@ use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::ConnectionConfig;
 use crate::model::ThreadStatus;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
+use crate::theme::color;
 
 pub(super) struct World {
     pub(super) client: ClientHandle,
@@ -946,7 +948,7 @@ fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
     let top = |cx: &mut TestAppContext, id: String| bounds_of(cx, window, id).unwrap().top();
     let under = |cx: &mut TestAppContext, ix: usize, row: String| {
         let row = top(cx, row);
-        let asked = bounds_of(cx, window, format!("message-{}", asks[ix])).unwrap();
+        let asked = bounds_of(cx, window, format!("message-body-{}", asks[ix])).unwrap();
         assert!(row >= asked.bottom(), "run {ix} sits under its message");
         if let Some(next) = asks.get(ix + 1) {
             assert!(
@@ -1023,6 +1025,132 @@ fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
         !has(cx, window, format!("queued-{}", runs[2]))
     });
     let () = w.ask(Request::StopRun { run: runs[1] });
+}
+
+#[gpui_kit::test]
+fn the_queued_line_sits_close_under_its_message_on_a_tint(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), "exec sleep 60");
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    let asks: Vec<MessageId> = ["@Forge one", "@Forge two"]
+        .iter()
+        .map(|body| {
+            w.ask(Request::PostMessage {
+                thread: w.thread,
+                body: (*body).into(),
+                skill: None,
+                model_override: None,
+            })
+        })
+        .collect();
+    let queued = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .find(|r| r.message == Some(asks[1]) && r.status == RunStatus::Queued)
+                .map(|r| r.id)
+        })
+    };
+    wait_until(cx, "the queued line", |cx| {
+        queued(cx).is_some_and(|run| has(cx, window, format!("queued-{run}")))
+    });
+    let run = queued(cx).unwrap();
+
+    let body = bounds_of(cx, window, format!("message-body-{}", asks[1])).unwrap();
+    let line = bounds_of(cx, window, format!("queued-{run}")).unwrap();
+    let gap = line.top() - body.bottom();
+    assert!(
+        gap >= gpui_kit::px(0.) && gap <= gpui_kit::px(4.),
+        "the queued line sits just under the message body, {gap:?} below it"
+    );
+    assert_eq!(line.left(), body.left(), "lined up with the message body");
+
+    assert_eq!(
+        fill_of(&format!("queued-{run}")),
+        Some(color("surface-100")),
+        "the queued line is tinted"
+    );
+
+    for ask in &asks {
+        let run = ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .find(|r| r.message == Some(*ask))
+                .map(|r| r.id)
+        });
+        if let Some(run) = run {
+            let () = w.ask(Request::StopRun { run });
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_note_between_keeps_the_queued_line_in_its_place(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), "exec sleep 60");
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge", "Sun"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    let both: MessageId = w.ask(Request::PostMessage {
+        thread: w.thread,
+        body: "@Sun @Forge look at this".into(),
+        skill: None,
+        model_override: None,
+    });
+    let run_of = |cx: &mut TestAppContext, agent: AgentId| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .find(|r| r.message == Some(both) && r.agent == agent)
+                .map(|r| (r.id, r.status.clone()))
+        })
+    };
+    let (forge, sun) = (w.agents[0], w.agents[1]);
+    wait_until(cx, "Sun working and Forge queued", |cx| {
+        run_of(cx, sun).is_some_and(|r| r.1 == RunStatus::Working)
+            && run_of(cx, forge).is_some_and(|r| r.1 == RunStatus::Queued)
+    });
+    let (stopped, queued) = (run_of(cx, sun).unwrap().0, run_of(cx, forge).unwrap().0);
+    // Paused, Forge stays queued under Sun's note.
+    let () = w.ask(Request::SetLimits {
+        limits: crew_proto::Limits {
+            paused: true,
+            ..Default::default()
+        },
+    });
+    let () = w.ask(Request::StopRun { run: stopped });
+    wait_to_show(cx, window, "Sun stopped.");
+    wait_until(cx, "Forge's queued line", |cx| {
+        has(cx, window, format!("queued-{queued}"))
+    });
+    let note = ws
+        .read_with(cx, |ws, _| {
+            ws.state()
+                .messages(w.thread)
+                .iter()
+                .find(|m| m.run == Some(stopped))
+                .map(|m| m.id)
+        })
+        .expect("the stop note");
+
+    let note = bounds_of(cx, window, format!("message-{note}")).unwrap();
+    let line = bounds_of(cx, window, format!("queued-{queued}")).unwrap();
+    assert!(
+        line.top() >= note.bottom(),
+        "the queued line overlaps the note by {:?}",
+        note.bottom() - line.top()
+    );
+
+    let () = w.ask(Request::StopRun { run: queued });
 }
 
 #[gpui_kit::test]

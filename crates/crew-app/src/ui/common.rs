@@ -742,3 +742,32 @@ pub mod font_probe {
         DRAWN.with(|s| s.borrow().get(key).map(|d| d.1))
     }
 }
+
+/// `el.bg(fill)`; tests read the fill back by `key`, as a window snapshot carries no paint.
+pub fn with_fill<E: Styled>(el: E, fill: Hsla, key: impl FnOnce() -> String) -> E {
+    #[cfg(test)]
+    fill_probe::record(key(), fill);
+    #[cfg(not(test))]
+    let _ = key;
+    el.bg(fill)
+}
+
+#[cfg(test)]
+pub mod fill_probe {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use gpui_kit::Hsla;
+
+    thread_local! {
+        static FILLED: RefCell<HashMap<String, Hsla>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn record(key: String, fill: Hsla) {
+        FILLED.with(|f| f.borrow_mut().insert(key, fill));
+    }
+
+    pub fn fill_of(key: &str) -> Option<Hsla> {
+        FILLED.with(|f| f.borrow().get(key).copied())
+    }
+}

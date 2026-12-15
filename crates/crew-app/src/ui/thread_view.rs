@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use super::common::{
     clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
-    runtime_badge_for, runtime_chip, thread_title_text, with_font_probe,
+    runtime_badge_for, runtime_chip, thread_title_text, with_fill, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
@@ -70,11 +70,17 @@ impl Workspace {
             .filter(|r| r.status == RunStatus::Queued)
             .map(|r| r.id)
             .collect();
+        // The last message row and where it ends in `items`: a queued line
+        // sits close only right under the message that asked for it.
+        let mut last_message: Option<(MessageId, usize)> = None;
         for entry in reading_order(state, messages, &live, !is_job) {
             let ix = match entry {
                 Entry::Live(run) if run.status == RunStatus::Queued => {
                     let text = queued_text(state, run, &live);
-                    items.push(self.render_queued(run.id, text, cx));
+                    let close = last_message.is_some_and(|(m, end)| {
+                        end == items.len() && state.run_message(run.id) == Some(m)
+                    });
+                    items.push(self.render_queued(run.id, text, close, cx));
                     continue;
                 }
                 Entry::Live(run) => {
@@ -121,6 +127,7 @@ impl Workspace {
                 continue;
             }
             items.push(self.render_message(message, &names).into_any_element());
+            last_message = Some((message.id, items.len()));
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run)
                 && state.run(run).is_some_and(|r| r.status == RunStatus::Done)
             {
@@ -568,11 +575,17 @@ impl Workspace {
             .test_support()
     }
 
-    /// A queued run: one quiet line, no box, under the message that asked
-    /// for it.
-    fn render_queued(&self, id: RunId, text: String, cx: &mut Context<Self>) -> AnyElement {
+    /// A queued run: one quiet line on a faint tint under the message that
+    /// asked for it, `close` when nothing comes between them.
+    fn render_queued(
+        &self,
+        id: RunId,
+        text: String,
+        close: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let group = format!("queued-{id}");
-        indented(
+        indented(with_fill(
             div()
                 .id(group.clone())
                 .group(group.clone())
@@ -580,6 +593,9 @@ impl Workspace {
                 .items_center()
                 .gap(ui_px(6.))
                 .h(scale::row(24.))
+                .px(ui_px(8.))
+                .rounded(ui_px(4.))
+                .hover(|s| s.bg(color("surface-200")))
                 .text_size(scale::text(12.))
                 .text_color(color("text-tertiary"))
                 .child(
@@ -620,7 +636,11 @@ impl Workspace {
                         .test_support(),
                 )
                 .test_support(),
-        )
+            color("surface-100"),
+            || format!("queued-{id}"),
+        ))
+        // Up past the message's bottom padding and the list's gap.
+        .when(close, |el| el.mt(ui_px(2. - 12.) - scale::row(8.)))
         .into_any_element()
     }
 
