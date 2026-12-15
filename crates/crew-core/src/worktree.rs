@@ -89,8 +89,8 @@ pub fn clone_build_folders(root: &Path, dest: &Path) -> Vec<String> {
     let mut cloned = Vec::new();
     for (folder, manifest) in BUILD_FOLDERS {
         let (from, to) = (root.join(folder), dest.join(folder));
-        if !root.join(manifest).is_file() || !from.is_dir() || to.exists() || !ignored(dest, folder)
-        {
+        let real_dir = fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir());
+        if !root.join(manifest).is_file() || !real_dir || to.exists() || !ignored(dest, folder) {
             continue;
         }
         if clone_dir(&from, &to) {
@@ -103,7 +103,7 @@ pub fn clone_build_folders(root: &Path, dest: &Path) -> Vec<String> {
 }
 
 /// Whether git ignores `path` in `dir`, so a clone there never shows up as a change.
-fn ignored(dir: &Path, path: &str) -> bool {
+pub fn ignored(dir: &Path, path: &str) -> bool {
     Command::new("git")
         .args(["check-ignore", "-q", "--no-index"])
         .arg(format!("{path}/"))
@@ -115,17 +115,21 @@ fn ignored(dir: &Path, path: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// `clonefile(2)` fails rather than copying when the two paths can't share blocks, such as
+/// across volumes.
 #[cfg(target_os = "macos")]
 fn clone_dir(from: &Path, to: &Path) -> bool {
-    Command::new("cp")
-        .args(["-c", "-R"])
-        .arg(from)
-        .arg(to)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(from), Ok(to)) = (
+        CString::new(from.as_os_str().as_bytes()),
+        CString::new(to.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    const CLONE_NOFOLLOW: u32 = 0x0001; // <sys/clonefile.h>
+    unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) == 0 }
 }
 
 #[cfg(not(target_os = "macos"))]

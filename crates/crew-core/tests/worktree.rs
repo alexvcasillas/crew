@@ -874,3 +874,63 @@ fn ignoring_build_folders(
     let base = worktree::create(&root, "main", &dest, "crew/t").unwrap();
     (root, dest, base)
 }
+
+#[test]
+fn a_symlinked_build_folder_is_not_cloned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = ignoring_build_folders(tmp.path());
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    let real = tmp.path().join("fast-disk/target");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("target")).unwrap();
+    assert!(worktree::clone_build_folders(&root, &dest).is_empty());
+    assert!(fs::symlink_metadata(dest.join("target")).is_err());
+}
+
+#[test]
+fn a_build_folder_on_another_volume_is_not_copied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("other.dmg");
+    let made = std::process::Command::new("hdiutil")
+        .args([
+            "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-volname", "crewtest",
+        ])
+        .arg(&image)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mount = tmp.path().join("mnt");
+    fs::create_dir_all(&mount).unwrap();
+    let attached = std::process::Command::new("hdiutil")
+        .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+        .arg(&mount)
+        .arg(&image)
+        .status()
+        .unwrap();
+    assert!(attached.success());
+    let result = std::panic::catch_unwind(|| {
+        let (root, _, _) = ignoring_build_folders(tmp.path());
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(root.join("target/big"), vec![1u8; 1 << 20]).unwrap();
+        let dest = mount.join("wt");
+        common::git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                dest.to_str().unwrap(),
+                "-b",
+                "crew/hfs",
+            ],
+        );
+        assert!(worktree::clone_build_folders(&root, &dest).is_empty());
+        assert!(!dest.join("target").exists());
+    });
+    let _ = std::process::Command::new("hdiutil")
+        .args(["detach", "-quiet", "-force"])
+        .arg(&mount)
+        .status();
+    result.unwrap();
+}

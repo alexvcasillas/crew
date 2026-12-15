@@ -124,7 +124,7 @@ impl Workspace {
                     ),
             )
             .child(help(
-                "Worktrees and review checkouts Crew keeps on disk. Build folders come back with the next build.",
+                "Worktrees and review checkouts Crew keeps on disk. Build folders come back with the next build. A build folder cloned from the project counts in full here, though most of it is shared with the project's.",
             ))
             .child(
                 div()

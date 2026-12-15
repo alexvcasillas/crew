@@ -1649,12 +1649,100 @@ async fn worktree_and_leftover(d: &Daemon, c: &mut Client) -> (Setup, PathBuf, P
     c.until_status(RunStatus::Done).await;
     let home = d.home.canonicalize().unwrap();
     let wt = home.join("worktrees/demo/fix-login");
+    std::fs::write(wt.join(".gitignore"), "target/\n").unwrap();
     std::fs::create_dir_all(wt.join("target")).unwrap();
     std::fs::write(wt.join("target/big"), vec![7u8; 1 << 20]).unwrap();
     let leftover = home.join("worktrees/demo/old-thing");
     std::fs::create_dir_all(&leftover).unwrap();
     std::fs::write(leftover.join("notes.txt"), "left behind").unwrap();
+    age(&leftover);
     (s, wt, leftover)
+}
+
+/// As if `dir` was last changed long ago.
+fn age(dir: &Path) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::open(dir)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_folder_git_tracks_is_neither_counted_nor_freed() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let (_s, wt, _) = worktree_and_leftover(&d, &mut c).await;
+    let fixture = wt.join("test/node_modules");
+    std::fs::create_dir_all(&fixture).unwrap();
+    std::fs::write(fixture.join("dep.js"), vec![1u8; 1 << 20]).unwrap();
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    let entry = entries.iter().find(|e| e.path == wt).unwrap();
+    assert!(entry.build_bytes < 2 << 20, "{entry:?}");
+    let _: serde_json::Value = c
+        .ok(Request::FreeDisk {
+            path: wt.clone(),
+            what: FreeWhat::BuildFolders,
+        })
+        .await;
+
+    assert!(!wt.join("target").exists());
+    assert!(fixture.join("dep.js").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_projects_worktree_still_has_its_thread() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let (s, wt, _) = worktree_and_leftover(&d, &mut c).await;
+    c.call(Request::RemoveProject { project: s.project })
+        .await
+        .unwrap();
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    let entry = entries.iter().find(|e| e.path == wt).unwrap();
+    assert_eq!(
+        (entry.kind, entry.thread),
+        (DiskKind::Worktree, Some(s.thread))
+    );
+    let err = c
+        .call(Request::FreeDisk {
+            path: wt.clone(),
+            what: FreeWhat::Folder,
+        })
+        .await
+        .unwrap_err();
+    assert!(err.contains("Fix login"), "{err}");
+    assert!(wt.join("file.txt").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_made_just_now_is_not_a_leftover_yet() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let (_s, _, _) = worktree_and_leftover(&d, &mut c).await;
+    let fresh = d
+        .home
+        .canonicalize()
+        .unwrap()
+        .join("worktrees/demo/being-made");
+    std::fs::create_dir_all(&fresh).unwrap();
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    assert!(entries.iter().all(|e| e.path != fresh), "{entries:?}");
+    let err = c
+        .call(Request::FreeDisk {
+            path: fresh.clone(),
+            what: FreeWhat::Folder,
+        })
+        .await
+        .unwrap_err();
+    assert!(err.contains("just made"), "{err}");
+    assert!(fresh.is_dir());
 }
 
 #[tokio::test(flavor = "multi_thread")]

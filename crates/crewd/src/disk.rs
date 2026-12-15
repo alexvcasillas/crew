@@ -11,6 +11,9 @@ use crate::service::{Reply, Service, blocking, json};
 
 const BUILD_FOLDERS: [&str; 2] = ["target", "node_modules"];
 
+/// A folder changed this recently may be a checkout Crew is still making.
+const SETTLING: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A folder some thread owns.
 struct Owner {
     path: PathBuf,
@@ -44,6 +47,10 @@ impl Service {
                 "This folder belongs to the thread “{}”. Archive the thread or clean it up instead.",
                 o.title
             )),
+            (_, None) if settling(&path) => Err(
+                "This folder was just made, and Crew may still be setting it up. Try again in a minute."
+                    .to_string(),
+            ),
             (FreeWhat::Folder, None) => {
                 blocking(move || remove_leftover(&path)).await?;
                 Ok(serde_json::Value::Null)
@@ -72,7 +79,7 @@ impl Service {
         };
         let mut owners = Vec::new();
         let mut titles = Vec::new();
-        for project in store.projects().map_err(|e| e.to_string())? {
+        for project in store.all_projects().map_err(|e| e.to_string())? {
             for t in store
                 .project_threads(project.id)
                 .map_err(|e| e.to_string())?
@@ -140,7 +147,7 @@ fn measure(root: &Path, owners: Vec<Owner>) -> Vec<DiskEntry> {
         .collect();
     for project in subdirs(root) {
         for folder in subdirs(&project) {
-            if entries.iter().any(|e| e.path == folder) {
+            if entries.iter().any(|e| e.path == folder) || settling(&folder) {
                 continue;
             }
             entries.push(DiskEntry {
@@ -159,21 +166,27 @@ fn measure(root: &Path, owners: Vec<Owner>) -> Vec<DiskEntry> {
     entries
 }
 
-/// Build folders in `dir` or in one of its repos.
+/// Build folders git ignores, in `dir` or one level down, such as in one of its repos.
 fn build_folders(dir: &Path) -> Vec<PathBuf> {
+    let build = |parent: &Path, folder: &Path| {
+        let name = name_of(folder);
+        BUILD_FOLDERS.contains(&name.as_str()) && crew_core::worktree::ignored(parent, &name)
+    };
     let mut found = Vec::new();
     for child in subdirs(dir) {
-        if BUILD_FOLDERS.contains(&name_of(&child).as_str()) {
+        if build(dir, &child) {
             found.push(child);
             continue;
         }
-        found.extend(
-            subdirs(&child)
-                .into_iter()
-                .filter(|g| BUILD_FOLDERS.contains(&name_of(g).as_str())),
-        );
+        found.extend(subdirs(&child).into_iter().filter(|g| build(&child, g)));
     }
     found
+}
+
+fn settling(dir: &Path) -> bool {
+    fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < SETTLING))
 }
 
 fn remove_build_folders(dir: &Path) -> Result<(), String> {

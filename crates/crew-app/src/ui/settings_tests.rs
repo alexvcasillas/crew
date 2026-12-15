@@ -1324,9 +1324,23 @@ fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppConte
     std::fs::create_dir_all(spike.join("target")).unwrap();
     std::fs::write(spike.join("target/big"), vec![7u8; 1 << 20]).unwrap();
     std::fs::write(spike.join("notes.txt"), "keep me").unwrap();
+    std::fs::write(spike.join(".gitignore"), "target/\n").unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&spike)
+        .status();
+    assert!(git.unwrap().success());
     let scratch = folders.join("scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::write(scratch.join("a.txt"), "a").unwrap();
+    // Leftovers changed in the last minute may still be in the making.
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for dir in [&spike, &scratch] {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
 
     let (window, ws) = open_tall(cx, home.path());
     wait_to_show(cx, window, "Welcome to Crew");
