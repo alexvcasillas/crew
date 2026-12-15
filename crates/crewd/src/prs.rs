@@ -1290,7 +1290,15 @@ impl Service {
     /// Tells the thread what changed on its open PR since the last look: failed checks on the
     /// newest commit, comments by others, a new conflict. The first look only takes note.
     async fn watch_pr(&self, src: &Path, pr: ThreadPr) {
-        // Auto-fix may have been flipped since this round read the row.
+        let view = match self.gh().view(src, pr.number).await {
+            Ok(view) => view,
+            Err(e) => {
+                log(format!("couldn't watch #{}: {e}", pr.number));
+                return;
+            }
+        };
+        let viewer = self.gh_viewer().await;
+        // Auto-fix may have been flipped while gh ran.
         let pr = self
             .db()
             .store
@@ -1302,14 +1310,6 @@ impl Service {
                     .find(|s| s.repo == pr.repo && s.number == pr.number)
             })
             .unwrap_or(pr);
-        let view = match self.gh().view(src, pr.number).await {
-            Ok(view) => view,
-            Err(e) => {
-                log(format!("couldn't watch #{}: {e}", pr.number));
-                return;
-            }
-        };
-        let viewer = self.gh_viewer().await;
         let mut watch = pr.watch.clone();
         let mut told = Vec::new();
         let n = pr.number;
