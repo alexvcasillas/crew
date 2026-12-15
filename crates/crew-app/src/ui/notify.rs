@@ -115,12 +115,7 @@ impl Workspace {
         // Every end is remembered, told or not: crewd sends an end again when its project is
         // re-added, and a run that ended before Crew opened isn't news either.
         if snapshot {
-            let done: Vec<RunId> = self
-                .state()
-                .all_runs()
-                .filter(|r| matches!(r.status, RunStatus::Done | RunStatus::Failed))
-                .map(|r| r.id)
-                .collect();
+            let done = seen_at_snapshot(self.state().all_runs().map(|r| (r.id, &r.status)), ended);
             self.notified_runs.extend(done);
         }
         let fresh: Vec<RunId> = ended
@@ -185,6 +180,17 @@ impl Workspace {
 }
 
 /// A scheduled job's run that finished without finding anything stays quiet. A failed one never does.
+/// Runs a snapshot shows as ended, less those this batch just ended: a reconnect can bring
+/// both in one batch, and that end is still news.
+fn seen_at_snapshot<'a>(
+    runs: impl Iterator<Item = (RunId, &'a RunStatus)>,
+    ended: &[RunId],
+) -> Vec<RunId> {
+    runs.filter(|(r, s)| matches!(s, RunStatus::Done | RunStatus::Failed) && !ended.contains(r))
+        .map(|(r, _)| r)
+        .collect()
+}
+
 fn quiet_job_run(found: bool, status: &RunStatus) -> bool {
     *status == RunStatus::Done && !found
 }
@@ -214,12 +220,26 @@ pub fn listen_to_notifications(
 
 #[cfg(test)]
 mod tests {
-    use crew_core::ids::{AgentId, ThreadId};
+    use crew_core::ids::{AgentId, RunId, ThreadId};
     use crew_core::store::ApprovalKind;
 
     use crew_core::event::RunStatus;
 
-    use super::{ask_body, quiet_job_run, thread_of};
+    use super::{ask_body, quiet_job_run, seen_at_snapshot, thread_of};
+
+    #[test]
+    fn a_run_ending_in_the_snapshots_batch_is_still_news() {
+        let (old, new, live) = (RunId::new(), RunId::new(), RunId::new());
+        let runs = [
+            (old, RunStatus::Done),
+            (new, RunStatus::Done),
+            (live, RunStatus::Working),
+        ];
+        assert_eq!(
+            seen_at_snapshot(runs.iter().map(|(r, s)| (*r, s)), &[new]),
+            vec![old]
+        );
+    }
 
     #[test]
     fn a_job_run_that_failed_is_told_even_if_it_found_nothing() {
