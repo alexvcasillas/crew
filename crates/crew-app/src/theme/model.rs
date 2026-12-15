@@ -180,7 +180,7 @@ pub fn contrast(a: Rgba, b: Rgba) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
-const DERIVED: [(&str, &str, [&str; 7]); 4] = [
+const DERIVED: [(&str, &str, [&str; 7]); 13] = [
     (
         "graphite",
         "Graphite",
@@ -207,6 +207,69 @@ const DERIVED: [(&str, &str, [&str; 7]); 4] = [
         "Forest",
         [
             "#12201a", "#1d3228", "#dfe9e1", "#5fb7a6", "#8bc34a", "#e3b341", "#e8685a",
+        ],
+    ),
+    (
+        "midnight",
+        "Midnight",
+        [
+            "#0f1626", "#1a2438", "#dce4f2", "#6f9cf0", "#79c99a", "#e8b85c", "#f07a7a",
+        ],
+    ),
+    (
+        "ember",
+        "Ember",
+        [
+            "#1c1714", "#2b231e", "#efe4da", "#f08a4b", "#9cc27a", "#e9b949", "#e8645a",
+        ],
+    ),
+    (
+        "ocean",
+        "Ocean",
+        [
+            "#0e1d24", "#172d36", "#d9ebef", "#4fc1d9", "#6fcf97", "#f2c94c", "#ef6f6c",
+        ],
+    ),
+    (
+        "mono",
+        "Mono",
+        [
+            "#111111", "#1e1e1e", "#ececec", "#c8c8c8", "#9fd39f", "#e0c070", "#ec8080",
+        ],
+    ),
+    (
+        "ink",
+        "Ink",
+        [
+            "#000000", "#141414", "#ffffff", "#5aa9ff", "#5fd38d", "#ffd166", "#ff6b6b",
+        ],
+    ),
+    (
+        "mist",
+        "Mist",
+        [
+            "#f3f6fa", "#e2e8f0", "#1e2633", "#2f62c8", "#26773f", "#a86a12", "#c0392b",
+        ],
+    ),
+    (
+        "rose",
+        "Rose",
+        [
+            "#fbf4f5", "#f1e2e5", "#2d2226", "#a83a60", "#3f7d4f", "#9a5f14", "#b83232",
+        ],
+    ),
+    (
+        "sage",
+        "Sage",
+        [
+            "#f3f6f1", "#e1e8dc", "#1f2a22", "#2e6f8e", "#2f7a3a", "#966a12", "#b53b3b",
+        ],
+    ),
+    (
+        "chalk",
+        "Chalk",
+        [
+            "#ffffff", "#ececec", "#000000", "#0050c8", "#1a7f37", "#8a5a00", "#c11f1f",
         ],
     ),
 ];
@@ -308,11 +371,30 @@ mod tests {
 
     #[test]
     fn kind_follows_the_background() {
-        for id in ["dark", "graphite", "dusk", "forest"] {
+        for id in [
+            "dark", "graphite", "dusk", "forest", "midnight", "ember", "ocean", "mono", "ink",
+        ] {
             assert_eq!(theme(id).kind(), Kind::Dark, "{id}");
         }
-        for id in ["light", "paper"] {
+        for id in ["light", "paper", "mist", "rose", "sage", "chalk"] {
             assert_eq!(theme(id).kind(), Kind::Light, "{id}");
+        }
+    }
+
+    #[test]
+    fn every_built_in_has_readable_text() {
+        for t in built_ins() {
+            let c = &t.colors;
+            assert!(contrast(c.text, c.background) >= 7., "{} text", t.id);
+            assert!(contrast(c.text, c.surface) >= 4.5, "{} surface", t.id);
+            for (name, colour) in [
+                ("accent", c.accent),
+                ("success", c.success),
+                ("warning", c.warning),
+                ("danger", c.danger),
+            ] {
+                assert!(contrast(colour, c.background) >= 3., "{} {name}", t.id);
+            }
         }
     }
 
@@ -338,8 +420,16 @@ mod tests {
         let ids: Vec<String> = built_ins().into_iter().map(|t| t.id).collect();
         assert_eq!(
             ids,
-            ["dark", "light", "graphite", "paper", "dusk", "forest"]
+            [
+                "dark", "light", "graphite", "paper", "dusk", "forest", "midnight", "ember",
+                "ocean", "mono", "ink", "mist", "rose", "sage", "chalk"
+            ]
         );
+        assert_eq!(
+            theme("ink").colors.background,
+            parse_hex("#000000").unwrap()
+        );
+        assert_eq!(theme("chalk").colors.text, parse_hex("#000000").unwrap());
         assert!(built_ins().iter().all(|t| t.built_in));
         assert_eq!(theme("dusk").colors.accent, parse_hex("#e58fb0").unwrap());
         assert_eq!(

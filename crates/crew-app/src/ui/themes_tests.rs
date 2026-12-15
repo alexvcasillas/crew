@@ -52,7 +52,8 @@ fn the_page_lists_built_ins_then_mine(cx: &mut TestAppContext) {
     let mine = my_theme(home.path(), "My Dusk", "dusk");
     let (window, _ws) = open_themes(cx, home.path());
     let ids = [
-        "dark", "light", "graphite", "paper", "dusk", "forest", &mine.id,
+        "dark", "light", "graphite", "paper", "dusk", "forest", "midnight", "ember", "ocean",
+        "mono", "ink", "mist", "rose", "sage", "chalk", &mine.id,
     ];
     let tops: Vec<f32> = ids
         .iter()
@@ -111,11 +112,11 @@ fn the_pickers_list_by_kind(cx: &mut TestAppContext) {
     let (window, _ws) = open_themes(cx, home.path());
     assert!(!has(cx, window, "themes-pick-light"));
     click(cx, window, "themes-match-system");
-    for id in ["light", "paper"] {
+    for id in ["light", "paper", "mist", "chalk"] {
         assert!(has(cx, window, format!("themes-pick-light-{id}")), "{id}");
         assert!(!has(cx, window, format!("themes-pick-dark-{id}")), "{id}");
     }
-    for id in ["dark", "graphite", "dusk", "forest"] {
+    for id in ["dark", "graphite", "dusk", "forest", "midnight", "ink"] {
         assert!(has(cx, window, format!("themes-pick-dark-{id}")), "{id}");
         assert!(!has(cx, window, format!("themes-pick-light-{id}")), "{id}");
     }
