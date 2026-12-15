@@ -1003,3 +1003,33 @@ fn auto_fix_is_switched_in_the_pr_tab(cx: &mut TestAppContext) {
         description_of(cx, window, "pr-auto-fix").as_deref() == Some("on")
     });
 }
+
+#[gpui_kit::test]
+fn auto_fix_wakes_the_agent_with_a_message_from_crew(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    set_view(&s, PASSED, "");
+    open_pr_42(&s, cx, window, &ws);
+    let _: serde_json::Value = s.w.ask(Request::SetAutoFix {
+        thread: s.w.thread,
+        repo: String::new(),
+        on: true,
+    });
+    set_view(&s, FAILED, "");
+    s.check();
+    let thread = s.w.thread;
+    let woke = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .messages(thread)
+                .iter()
+                .find(|m| m.body.starts_with("@Forge checks failed on #42"))
+                .map(|m| m.id)
+        })
+    };
+    wait_until(cx, "the wake-up", |cx| woke(cx).is_some());
+    let id = woke(cx).unwrap();
+    wait_until(cx, "drawn as Crew's message", |cx| {
+        label_of(cx, window, format!("message-tag-{id}")).as_deref() == Some("automatic")
+    });
+}
