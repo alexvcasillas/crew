@@ -642,6 +642,8 @@ async fn requests_and_notices(
                     | Request::SuggestCommitMessage { .. }
                     | Request::SuggestPr { .. }
                     | Request::CleanUp { .. }
+                    | Request::DiskUsage
+                    | Request::FreeDisk { .. }
                     | Request::PrDetails { .. }
                     | Request::PrThreads { .. }
                     | Request::PrAct { .. }

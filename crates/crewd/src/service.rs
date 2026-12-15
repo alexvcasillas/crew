@@ -497,6 +497,8 @@ impl Service {
             Request::SuggestCommitMessage { thread } => self.suggest_commit(thread).await,
             Request::SuggestPr { thread } => self.suggest_pr(thread).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
+            Request::DiskUsage => self.disk_usage().await,
+            Request::FreeDisk { path, what } => self.free_disk(path, what).await,
             Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
             Request::PrThreads { thread, repo } => self.pr_threads(thread, repo).await,
             Request::PrAct {
@@ -746,6 +748,7 @@ impl Service {
             | Request::SuggestCommitMessage { .. }
             | Request::SuggestPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
+            Request::DiskUsage | Request::FreeDisk { .. } => unreachable!("handled in `handle`"),
             Request::PrDetails { .. } | Request::PrThreads { .. } => {
                 unreachable!("handled in `handle`")
             }

@@ -5,7 +5,9 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use crew_core::store::Author;
-use crew_proto::{ClientMsg, PROTO_VERSION, PrAction, Request, ServerMsg, read_frame, write_frame};
+use crew_proto::{
+    ClientMsg, FreeWhat, PROTO_VERSION, PrAction, Request, ServerMsg, read_frame, write_frame,
+};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 
@@ -267,6 +269,10 @@ fn risk(req: &Request) -> Option<String> {
             ..
         } => "merge the pull request on GitHub".into(),
         Request::RemoveProject { .. } => "remove the project from Crew".into(),
+        Request::FreeDisk {
+            what: FreeWhat::Folder,
+            ..
+        } => "delete a leftover folder from Crew's worktrees".into(),
         Request::DeleteAgent { .. } => "delete the agent".into(),
         Request::DeleteJob { .. } => "delete the scheduled job".into(),
         Request::StopAll => "stop every run in Crew".into(),

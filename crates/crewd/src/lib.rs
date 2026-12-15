@@ -2,6 +2,7 @@ mod approvals;
 mod background;
 mod codex_asks;
 pub mod codex_runner;
+mod disk;
 mod folders;
 mod jobs;
 mod overview;
