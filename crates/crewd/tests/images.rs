@@ -1,0 +1,313 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::event::{Event, RunStatus};
+use crew_core::ids::{ChannelId, ProjectId, ThreadId};
+use crew_core::store::StoredRun;
+use crew_proto::{ClientMsg, PROTO_VERSION, Request, ServerMsg, read_frame, write_frame};
+use crewd::{ServeOptions, serve};
+use tempfile::TempDir;
+use tokio::net::UnixStream;
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn fake_claude(dir: &Path) -> PathBuf {
+    let path = dir.join("claude-fake.sh");
+    let script = String::from(
+        r#"#!/bin/sh
+printf '{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":[]}\n'
+printf '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":400,"cache_read_input_tokens":89100,"cache_creation_input_tokens":500,"output_tokens":7}}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":400,"outputTokens":70,"cacheReadInputTokens":89100,"cacheCreationInputTokens":500,"contextWindow":200000},"small":{"inputTokens":100,"outputTokens":30}},"session_id":"s"}\n'
+"#,
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+struct Daemon {
+    tmp: TempDir,
+    home: PathBuf,
+}
+
+impl Daemon {
+    async fn start() -> Daemon {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("crew");
+        let claude = fake_claude(tmp.path());
+        let path = home.clone();
+        tokio::spawn(async move {
+            let opts = ServeOptions {
+                no_title_runs: true,
+                max_runs: 4,
+                claude_bin: Some(claude),
+                crew_mcp_bin: None,
+                ..Default::default()
+            };
+            if let Err(e) = serve(&path, opts).await {
+                panic!("serve failed: {e:#}");
+            }
+        });
+        let sock = home.join("crewd.sock");
+        timeout(WAIT, async {
+            while UnixStream::connect(&sock).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crewd did not start");
+        Daemon { tmp, home }
+    }
+
+    fn dir(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    async fn client(&self) -> Client {
+        let mut c = Client {
+            stream: UnixStream::connect(self.home.join("crewd.sock"))
+                .await
+                .unwrap(),
+            next_id: 1,
+            pending: Vec::new(),
+        };
+        c.call(Request::Hello {
+            version: PROTO_VERSION,
+        })
+        .await
+        .unwrap();
+        c
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    next_id: u64,
+    pending: Vec<ServerMsg>,
+}
+
+impl Client {
+    async fn read(&mut self) -> ServerMsg {
+        timeout(WAIT, read_frame(&mut self.stream))
+            .await
+            .expect("timed out waiting for crewd")
+            .unwrap()
+            .expect("connection closed")
+    }
+
+    async fn call(&mut self, req: Request) -> Result<serde_json::Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        write_frame(&mut self.stream, &ClientMsg::Request { id, req })
+            .await
+            .unwrap();
+        loop {
+            match self.read().await {
+                ServerMsg::Response { id: got, result } if got == id => return result,
+                other => self.pending.push(other),
+            }
+        }
+    }
+
+    async fn ok<T: serde::de::DeserializeOwned>(&mut self, req: Request) -> T {
+        serde_json::from_value(self.call(req).await.unwrap()).unwrap()
+    }
+
+    async fn runs(&mut self, thread: ThreadId) -> Vec<StoredRun> {
+        let runs: Vec<StoredRun> = self.ok(Request::ListRuns { status: None }).await;
+        runs.into_iter().filter(|r| r.thread == thread).collect()
+    }
+}
+
+fn agent(name: &str, mode: PermissionMode) -> AgentSpec {
+    AgentSpec {
+        name: name.into(),
+        role: String::new(),
+        runtime: Runtime::ClaudeCode,
+        model: "claude-sonnet-4-6".into(),
+        instructions: String::new(),
+        permission_mode: mode,
+        allowed_tools: vec![],
+        handoff_policy: None,
+        handoff_budget: None,
+        max_run_minutes: 0,
+    }
+}
+
+fn git_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+}
+
+async fn setup(d: &Daemon, c: &mut Client) -> ThreadId {
+    let root = d.dir().join("repo");
+    git_repo(&root);
+    let project: ProjectId = c
+        .ok(Request::CreateProject {
+            name: "demo".into(),
+            root: root.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        })
+        .await;
+    let channel: ChannelId = c
+        .ok(Request::CreateChannel {
+            project,
+            name: "general".into(),
+        })
+        .await;
+    for name in ["Forge", "Scout"] {
+        let spec = agent(name, PermissionMode::EditFiles);
+        let _: crew_core::ids::AgentId = c.ok(Request::CreateAgent { spec }).await;
+    }
+    let thread = c
+        .ok(Request::CreateThread {
+            channel,
+            title: "work".into(),
+            first_line: false,
+        })
+        .await;
+    c.call(Request::Subscribe { thread }).await.unwrap();
+    thread
+}
+
+async fn post(c: &mut Client, thread: ThreadId, body: &str, n: usize) {
+    c.call(Request::PostMessage {
+        thread,
+        body: body.into(),
+        skill: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    timeout(WAIT, async {
+        loop {
+            let runs = c.runs(thread).await;
+            if runs.len() == n && runs.iter().all(|r| r.status == RunStatus::Done) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run did not end");
+}
+
+/// The first bytes of a PNG, which is all crewd looks at.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDRfake";
+
+async fn attach(
+    c: &mut Client,
+    thread: ThreadId,
+    path: &Path,
+    caption: &str,
+) -> Result<serde_json::Value, String> {
+    let run = c.runs(thread).await[0].id;
+    c.call(Request::AttachImage {
+        run,
+        path: path.to_string_lossy().into_owned(),
+        caption: caption.into(),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_screenshot_is_copied_and_kept_with_its_run() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("shot.png");
+    std::fs::write(&shot, PNG).unwrap();
+
+    let said = attach(&mut c, thread, &shot, "The Usage tab")
+        .await
+        .unwrap();
+    assert_eq!(said, serde_json::json!("Attached."));
+    std::fs::remove_file(&shot).unwrap();
+
+    let image = timeout(WAIT, async {
+        loop {
+            if let Some(i) = c.pending.iter().find_map(|m| match m {
+                ServerMsg::Event {
+                    event: Event::Image { path, caption },
+                    ..
+                } => Some((path.clone(), caption.clone())),
+                _ => None,
+            }) {
+                return i;
+            }
+            let m = c.read().await;
+            c.pending.push(m);
+        }
+    })
+    .await
+    .expect("no image event");
+    assert_eq!(image.1, "The Usage tab");
+    let kept = PathBuf::from(&image.0);
+    assert!(
+        kept.starts_with(std::fs::canonicalize(&d.home).unwrap().join("images")),
+        "{kept:?}"
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), PNG);
+}
+
+#[tokio::test]
+async fn only_pictures_that_exist_are_attached() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let text = d.dir().join("notes.png");
+    std::fs::write(&text, "not a picture").unwrap();
+
+    let err = attach(&mut c, thread, &text, "x").await.unwrap_err();
+    assert_eq!(err, "Only PNG and JPEG pictures can be attached.");
+    let err = attach(&mut c, thread, &d.dir().join("gone.png"), "x")
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("Couldn't read "), "{err}");
+}
+
+#[tokio::test]
+async fn a_run_attaches_twenty_pictures_at_most() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("shot.png");
+    std::fs::write(&shot, PNG).unwrap();
+    for _ in 0..20 {
+        attach(&mut c, thread, &shot, "x").await.unwrap();
+    }
+    let err = attach(&mut c, thread, &shot, "x").await.unwrap_err();
+    assert_eq!(err, "This run already has 20 pictures.");
+}

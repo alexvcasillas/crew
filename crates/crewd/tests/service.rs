@@ -1015,6 +1015,7 @@ async fn runs_hear_their_crew_context_in_one_system_prompt() {
          Other agents here:\n\
          - Forge (Builds things, edits files)\n\
          To bring in another agent, call the mcp__crew_run__handoff tool with the agent's name and a short brief. Writing @Name in your final reply also works.\n\
+         After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.\n\
          \n\
          Be brief."
     );
@@ -1053,7 +1054,7 @@ async fn read_only_runs_get_handoff_but_no_prompt_tool() {
     assert!(arg_after(args, "--mcp-config").is_some());
     assert_eq!(
         arg_after(args, "--allowedTools").as_deref(),
-        Some("mcp__crew_run__handoff")
+        Some("mcp__crew_run__handoff,mcp__crew_run__attach_image")
     );
     assert_eq!(
         arg_after(args, "--permission-mode").as_deref(),

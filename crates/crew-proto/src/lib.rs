@@ -408,6 +408,12 @@ pub enum Request {
         agent: String,
         brief: String,
     },
+    /// From crew-mcp: the agent of `run` attaches the picture at `path`.
+    AttachImage {
+        run: RunId,
+        path: String,
+        caption: String,
+    },
     /// Answered with the new job's `JobId`.
     CreateJob {
         job: NewJob,

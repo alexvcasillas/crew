@@ -916,6 +916,9 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::Handoff { run, agent, brief } => json(self.handoff(run, &agent, brief)?),
+            Request::AttachImage { run, path, caption } => {
+                json(self.attach_image(run, &path, caption)?)
+            }
             Request::ListApprovals { thread } => json(
                 self.db()
                     .store
@@ -2719,6 +2722,57 @@ impl Service {
             self.reply_handoffs(&mut state, &mut db, run, agent, &reply, &handed)?;
         }
         Ok(())
+    }
+
+    fn attach_image(
+        &self,
+        run: RunId,
+        path: &str,
+        caption: String,
+    ) -> Result<&'static str, String> {
+        const MAX_BYTES: u64 = 10 * 1024 * 1024;
+        const MAX_PER_RUN: usize = 20;
+        let thread = self.db().store.run(run).map_err(|e| e.to_string())?.thread;
+        let src = std::path::Path::new(path);
+        let size = std::fs::metadata(src)
+            .map_err(|e| format!("Couldn't read {path}: {e}"))?
+            .len();
+        if size > MAX_BYTES {
+            return Err("Pictures are 10 MB at most.".into());
+        }
+        let bytes = std::fs::read(src).map_err(|e| format!("Couldn't read {path}: {e}"))?;
+        let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            "jpg"
+        } else {
+            return Err("Only PNG and JPEG pictures can be attached.".into());
+        };
+        let dir = self.images_dir().join(run.to_string());
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't keep the picture: {e}"))?;
+        let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+        if n >= MAX_PER_RUN {
+            return Err(format!("This run already has {MAX_PER_RUN} pictures."));
+        }
+        let dest = dir.join(format!("{}.{ext}", n + 1));
+        std::fs::write(&dest, &bytes).map_err(|e| format!("Couldn't keep the picture: {e}"))?;
+        let path = dest.to_string_lossy().into_owned();
+        self.record_event(
+            thread,
+            run,
+            Event::Image {
+                path,
+                caption: caption.trim().to_string(),
+            },
+        );
+        Ok("Attached.")
+    }
+
+    fn images_dir(&self) -> PathBuf {
+        self.0.worktrees.parent().map_or_else(
+            || self.0.worktrees.join("images"),
+            |home| home.join("images"),
+        )
     }
 
     fn record_event(&self, thread: ThreadId, run: RunId, event: Event) {
