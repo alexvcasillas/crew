@@ -12,7 +12,8 @@ use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
 use super::settings::Page;
 use super::test_ui::{
-    bounds_of, click, description_of, has, label_of, open, press, type_text, wait_until,
+    assert_level, bounds_of, click, description_of, has, label_of, open, press, rolled_on,
+    type_text, wait_until,
 };
 use super::thread_tests::{World, agent, open_thread, world};
 use super::workspace::Workspace;
@@ -853,4 +854,33 @@ fn a_working_thread_says_how_long(cx: &mut TestAppContext) {
     // The others have no time to tell.
     let done = format!("thread-row-status-{}", b.answered);
     assert_eq!(description_of(cx, window, done), None);
+
+    let counter = format!("thread-row-elapsed-{}", b.working);
+    let (from, to) = rolled_on(cx, window, &b.ws, &counter, 60_000).expect("the time rolls");
+    assert!(to.starts_with("1m "), "a minute later: {to}");
+    assert_ne!(from, to);
+}
+
+#[gpui_kit::test]
+fn a_working_threads_popover_rolls_its_time(cx: &mut TestAppContext) {
+    let b = busy(cx);
+    let window = b.window;
+    wait_has(cx, window, row(b.working));
+    hover(cx, window, row(b.working));
+    wait_until(cx, "the working popover", |cx| {
+        label_of(cx, window, "thread-popover-status")
+            .is_some_and(|s| s.starts_with("Working · Scout · "))
+    });
+    let (from, to) =
+        rolled_on(cx, window, &b.ws, "thread-popover-elapsed", 60_000).expect("the time rolls");
+    assert!(to.starts_with("1m "), "a minute later: {to}");
+    assert_ne!(from, to);
+    let status = label_of(cx, window, "thread-popover-status").unwrap();
+    assert!(status.contains(" · 1m "), "{status}");
+    assert_level(
+        cx,
+        window,
+        "thread-popover-elapsed",
+        ("thread-popover-word", 3usize),
+    );
 }

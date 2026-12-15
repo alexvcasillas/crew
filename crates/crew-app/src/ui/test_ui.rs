@@ -306,3 +306,47 @@ pub fn clock_moves_on(cx: &mut TestAppContext, ws: &Entity<Workspace>, ms: i64) 
     drop(watch);
     redraws.get()
 }
+
+/// What rolling counter `id` showed after the clock moves `ms` on: the
+/// value it rolled from and the one it rolled to.
+pub fn rolled_on(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    id: &str,
+    ms: i64,
+) -> Option<(String, String)> {
+    use super::common::test_motion::ROLLS;
+    ROLLS.with(|r| r.borrow_mut().clear());
+    clock_moves_on(cx, ws, ms);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    ROLLS.with(|r| {
+        r.borrow()
+            .iter()
+            .rev()
+            .find(|(at, _, _)| at == id)
+            .map(|(_, from, to)| (from.clone(), to.clone()))
+    })
+}
+
+/// Asserts `roll` sits on the same line box as the words `beside` it:
+/// the same top and the same height, so their text shares a baseline.
+pub fn assert_level(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    roll: impl Into<ElementId>,
+    beside: impl Into<ElementId>,
+) {
+    let (roll, beside) = (roll.into(), beside.into());
+    let a = bounds_of(cx, window, roll.clone()).expect("the rolling text");
+    let b = bounds_of(cx, window, beside.clone()).expect("the words beside it");
+    let (top, height) = (
+        (a.origin.y - b.origin.y).as_f32(),
+        (a.size.height - b.size.height).as_f32(),
+    );
+    assert!(
+        top.abs() < 0.5 && height.abs() < 0.5,
+        "{roll} is {top}px lower and {height}px taller than {beside}: {a:?} vs {b:?}"
+    );
+}

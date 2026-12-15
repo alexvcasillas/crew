@@ -7,7 +7,9 @@ use gpui_kit::*;
 
 use super::super::common::{ago, dot, elapsed, now_ms, runtime_chip, status_word};
 use super::super::workspace::{Place, Workspace};
-use super::thread_popover::{POPOVER_ABOVE, POPOVER_LINGER, POPOVER_WIDTH, small_button};
+use super::thread_popover::{
+    POPOVER_ABOVE, POPOVER_LINGER, POPOVER_WIDTH, small_button, working_line,
+};
 use crate::model::ThreadStatus;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
@@ -122,6 +124,7 @@ impl Workspace {
         let now = now_ms();
         let channels = state.channels(project);
 
+        let mut working_ms = None;
         let (status, token) = if card.needs_you > 0 {
             (format!("Needs you · {}", card.needs_you), "warning")
         } else if card.working > 0 {
@@ -145,6 +148,7 @@ impl Workspace {
             if !names.is_empty() {
                 text.push_str(&format!(" · {}", names.join(", ")));
             }
+            working_ms = Some((now - since, format!("{text} ·")));
             text.push_str(&format!(" · {}", elapsed(now - since)));
             (text, "accent-blue")
         } else {
@@ -238,7 +242,15 @@ impl Workspace {
                             .text_size(scale::text(12.))
                             .text_color(color(token))
                             .aria_label(status.clone())
-                            .child(status)
+                            .map(|el| match working_ms {
+                                Some((ms, lead)) => el.child(working_line(
+                                    "project-popover-word",
+                                    "project-popover-elapsed",
+                                    &lead,
+                                    ms,
+                                )),
+                                None => el.child(status),
+                            })
                             .test_support(),
                     ),
             )

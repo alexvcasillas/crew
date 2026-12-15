@@ -11,8 +11,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
 use super::test_ui::{
-    bounds_of, click, clock_moves_on, has, label_of, moves, open, open_tall, press, type_text,
-    wait_to_show, wait_until,
+    assert_level, bounds_of, click, clock_moves_on, has, label_of, moves, open, open_tall, press,
+    type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, world};
 use super::workspace::Workspace;
@@ -715,6 +715,12 @@ fn every_working_sign_in_a_channel_moves(cx: &mut TestAppContext) {
         "the status bar turns"
     );
     assert!(label_of(cx, window, format!("thread-running-{t}")).is_some_and(|s| s.ends_with('s')));
+    assert_level(
+        cx,
+        window,
+        format!("thread-running-{t}"),
+        format!("thread-running-word-{t}"),
+    );
     let c = b.channel;
     assert!(label_of(cx, window, format!("channel-stat-active-value-{c}")).is_some());
     assert!(label_of(cx, window, format!("channel-stat-threads-value-{c}")).is_some());

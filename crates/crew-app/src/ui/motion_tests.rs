@@ -12,7 +12,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, TestAppConte
 use super::inspector_tests::{
     answer_of, ask_permission, hand_off, pending, run_of, start_forge, waiting_claude,
 };
-use super::test_ui::{bounds_of, click, has, label_of, press, shows, wait_until};
+use super::test_ui::{assert_level, bounds_of, click, has, label_of, press, shows, wait_until};
 use super::thread_tests::{World, agent, live_run, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
@@ -201,13 +201,88 @@ fn the_inspector_timer_sits_level_with_its_words(cx: &mut TestAppContext) {
     w.post("@Forge fix the tests");
     let run = live_run(cx, &ws, w.thread);
     wait_until(cx, "the timer", |cx| has(cx, window, "inspector-elapsed"));
-    let state = bounds_of(cx, window, "inspector-run-state").unwrap();
-    let timer = bounds_of(cx, window, "inspector-elapsed").unwrap();
-    assert_eq!(timer.size.height.as_f32(), 16.);
-    assert_eq!(
-        timer.center().y,
-        state.center().y,
-        "the roll line is centred on the words"
+    assert_level(cx, window, "inspector-elapsed", "inspector-working-word");
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_roll_clips_to_its_digits(cx: &mut TestAppContext) {
+    use super::common::test_motion::CLIPS;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    wait_until(cx, "the timer", |cx| {
+        has(cx, window, format!("run-elapsed-{run}"))
+    });
+    // Past 0s, which has nothing to roll from.
+    super::common::test_motion::CLOCK_SHIFT
+        .set(super::common::test_motion::CLOCK_SHIFT.get() + 5_000);
+    CLIPS.with(|c| c.borrow_mut().clear());
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let clips = CLIPS.with(|c| c.borrow().clone());
+    assert!(!clips.is_empty(), "a roll is drawn");
+    // A pixel either side keeps the digits' antialiased edges.
+    let edge = 1.5;
+    for c in clips {
+        assert!(
+            c.clip.top() >= c.bounds.top() && c.clip.bottom() <= c.bounds.bottom(),
+            "the clip stays inside the counter: {c:?}"
+        );
+        assert!(
+            (c.digits.top() - c.clip.top()).as_f32() <= edge
+                && (c.clip.bottom() - c.digits.bottom()).as_f32() <= edge,
+            "the clip hugs the digits, not the line: {c:?}"
+        );
+    }
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_shorter_time_rolls_inside_its_counter(cx: &mut TestAppContext) {
+    use super::common::test_motion::CLOCK_SHIFT;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    let started = ws.read_with(cx, |ws, _| ws.state().run(run).unwrap().started_at);
+    let real_now = super::common::now_ms() - CLOCK_SHIFT.get();
+    // An hour and a fraction of a second in: it rolls from 59m 59s to 1h 0m.
+    CLOCK_SHIFT.set(started + 3_600_000 + 300 - real_now);
+    let counter = format!("run-elapsed-{run}");
+    wait_until(cx, "an hour in", |cx| {
+        label_of(cx, window, counter.clone()).as_deref() == Some("1h 0m")
+    });
+    let (outer, from) = cx
+        .update_window(window, |_, window, _| {
+            let outer = window.find(counter.clone()).bounds();
+            let from = window
+                .within(counter.clone())
+                .find(("roll-from", 0usize))
+                .bounds();
+            (outer, from)
+        })
+        .unwrap();
+    assert!(
+        from.origin.x >= outer.origin.x && from.right() <= outer.right(),
+        "59m 59s reaches past its counter: {from:?} in {outer:?}"
     );
 
     click(cx, window, format!("run-stop-{run}"));

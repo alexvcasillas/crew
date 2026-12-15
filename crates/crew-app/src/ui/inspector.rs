@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::activity::{ActivityRow, activity_rows_asked};
-use super::common::{ROLL_LINE, clock, elapsed, monogram, now_ms, rolling_text};
+use super::common::{clock, elapsed, monogram, now_ms, rolling_text};
 use super::folder::{FolderMode, folder_mode};
 use super::run_card::{FileChange, decided_asks, summarize};
 use super::terminal_tab::CommandLog;
@@ -563,13 +563,17 @@ impl Workspace {
                         if run.status == RunStatus::Working {
                             // `Working ·` stays still while the time rolls.
                             let ms = now_ms() - run.started_at;
-                            // Mono digits keep their width; one line height keeps the roll level.
+                            // Mono digits keep their width.
                             state
                                 .flex()
                                 .items_center()
                                 .gap(ui_px(4.))
-                                .line_height(scale::line(ROLL_LINE))
-                                .child("Working ·")
+                                .child(
+                                    div()
+                                        .id("inspector-working-word")
+                                        .child("Working ·")
+                                        .test_support(),
+                                )
                                 .child(
                                     rolling_text(
                                         "inspector-elapsed",

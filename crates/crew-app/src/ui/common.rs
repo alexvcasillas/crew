@@ -56,6 +56,16 @@ pub(crate) mod test_motion {
         pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
         pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
         pub(crate) static ROLLS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
+        /// Each rolling slot drawn: its bounds, what it clips to, and the
+        /// band from the digits' cap height down to their baseline.
+        pub(crate) static CLIPS: RefCell<Vec<Clip>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Clip {
+        pub bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+        pub clip: gpui_kit::Bounds<gpui_kit::Pixels>,
+        pub digits: gpui_kit::Bounds<gpui_kit::Pixels>,
     }
 
     pub(super) fn record(id: &str, phase: f32) {
@@ -476,8 +486,6 @@ pub fn changed_positions(prev: &str, cur: &str) -> Vec<usize> {
     (0..b.len()).filter(|&i| a[i] != b[i]).collect()
 }
 
-pub const ROLL_LINE: f32 = 16.;
-
 /// What each rolling number showed before, shows now, and when it changed.
 #[derive(Default)]
 pub struct RollMemory(HashMap<SharedString, (String, String, i64)>);
@@ -501,6 +509,8 @@ impl RollMemory {
     }
 }
 
+/// Text whose changed characters roll up from `prev` to `cur`. It takes
+/// the line height of the text around it, so it sits on the same baseline.
 pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful<Div> {
     let id = id.into();
     #[cfg(test)]
@@ -510,13 +520,7 @@ pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful
                 .push((id.to_string(), prev.to_string(), cur.to_string()))
         });
     }
-    let row = div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .h(scale::line(ROLL_LINE))
-        .line_height(scale::line(ROLL_LINE))
-        .overflow_hidden();
+    let row = div().id(id).flex().flex_none();
     if prev.chars().count() != cur.chars().count() {
         return row.child(rolling_slot(0, prev.to_string(), cur.to_string(), cur));
     }
@@ -535,34 +539,103 @@ pub fn rolling_text(id: impl Into<ElementId>, prev: &str, cur: &str) -> Stateful
     }))
 }
 
+/// Two hidden copies lay the slot out like text, `from` with no height so
+/// `to` sets the line and the baseline, as wide as the wider of the two.
+/// The roll is painted over them, clipped to the digits themselves, so it
+/// never shows in the line's space above or below them.
 /// Named after the whole text `cur` so each change starts a fresh roll.
 fn rolling_slot(ix: usize, from: String, to: String, cur: &str) -> impl IntoElement {
+    let shown = (
+        SharedString::from(from.clone()),
+        SharedString::from(to.clone()),
+    );
     div()
+        .relative()
+        .flex()
+        .flex_col()
         .flex_none()
-        .h(scale::line(ROLL_LINE))
-        .overflow_hidden()
         .child(
             div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(scale::line(ROLL_LINE))
-                        .whitespace_nowrap()
-                        .child(from),
-                )
-                .child(
-                    div()
-                        .h(scale::line(ROLL_LINE))
-                        .whitespace_nowrap()
-                        .child(to),
-                )
-                .with_animation(
-                    SharedString::from(format!("roll-{ix}-{cur}")),
-                    Animation::new(ROLL).with_easing(ease_out_cubic),
-                    |column, t| column.mt(-scale::line(ROLL_LINE) * t),
-                ),
+                .id(("roll-from", ix))
+                .h(px(0.))
+                .opacity(0.)
+                .whitespace_nowrap()
+                .child(from)
+                .test_support(),
         )
+        .child(div().opacity(0.).whitespace_nowrap().child(to))
+        .with_animation(
+            SharedString::from(format!("roll-{ix}-{cur}")),
+            Animation::new(ROLL).with_easing(ease_out_cubic),
+            move |slot, t| {
+                let (from, to) = shown.clone();
+                slot.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| paint_roll(bounds, &from, &to, t, window, cx),
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            },
+        )
+}
+
+/// How far the clip reaches past the digits, for their antialiased edges.
+const DIGIT_EDGE: f32 = 1.;
+
+/// Paints `from` leaving upwards and `to` arriving from below, clipped to
+/// the band the digits fill: from cap height down to the baseline, which
+/// sits where gpui puts any line's, centring its ascent and descent.
+fn paint_roll(
+    bounds: Bounds<Pixels>,
+    from: &SharedString,
+    to: &SharedString,
+    t: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let shape = |text: &SharedString, window: &mut Window| {
+        window
+            .text_system()
+            .shape_line(text.clone(), size, &[style.to_run(text.len())], None)
+    };
+    let (from, to) = (shape(from, window), shape(to, window));
+    let line = bounds.size.height;
+    let baseline = bounds.top() + (line - to.ascent - to.descent) / 2. + to.ascent;
+    let text = window.text_system();
+    let cap = text.cap_height(text.resolve_font(&style.font()), size);
+    let digits = Bounds::from_corners(
+        point(bounds.left(), baseline - cap),
+        point(bounds.right(), baseline),
+    );
+    let clip = Bounds::from_corners(
+        point(
+            bounds.left(),
+            (digits.top() - px(DIGIT_EDGE)).max(bounds.top()),
+        ),
+        point(
+            bounds.right(),
+            (digits.bottom() + px(DIGIT_EDGE)).min(bounds.bottom()),
+        ),
+    );
+    #[cfg(test)]
+    test_motion::CLIPS.with(|c| {
+        c.borrow_mut().push(test_motion::Clip {
+            bounds,
+            clip,
+            digits,
+        })
+    });
+    let travel = clip.size.height;
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for (shaped, dy) in [(&from, -travel * t), (&to, travel * (1. - t))] {
+            let at = point(bounds.left(), bounds.top() + dy);
+            let _ = shaped.paint(at, line, TextAlign::Left, None, window, cx);
+        }
+    });
 }
 
 fn ease_out_cubic(t: f32) -> f32 {

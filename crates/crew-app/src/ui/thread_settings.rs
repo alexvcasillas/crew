@@ -9,7 +9,7 @@ use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::common::{elapsed, monogram, now_ms, runtime_badge_for, runtime_chip};
+use super::common::{elapsed, monogram, now_ms, rolling_text, runtime_badge_for, runtime_chip};
 use super::folder::{
     BRANCH_ICON, FolderMode, IN_PLACE_WARNING, folder_mode, ordinal, small_icon, warning_note,
     write_queue, writers,
@@ -63,6 +63,8 @@ struct Participant {
     chip: Option<(Runtime, String)>,
     status: String,
     token: &'static str,
+    /// How long its run has worked, while it works.
+    working: Option<i64>,
 }
 
 impl Workspace {
@@ -84,13 +86,13 @@ impl Workspace {
                 let waits = pending.iter().any(|a| mine.iter().any(|r| r.id == a.run));
                 let working = mine.iter().find(|r| r.status == RunStatus::Working);
                 let queued = mine.iter().any(|r| r.status == RunStatus::Queued);
+                let working_ms = working
+                    .filter(|_| !waits)
+                    .map(|run| now_ms() - run.started_at);
                 let (status, token) = if waits {
                     ("Waiting for you".to_string(), "warning")
-                } else if let Some(run) = working {
-                    (
-                        format!("Working · {}", elapsed(now_ms() - run.started_at)),
-                        "accent-blue",
-                    )
+                } else if let Some(ms) = working_ms {
+                    (format!("Working · {}", elapsed(ms)), "accent-blue")
                 } else if queued {
                     ("Queued".to_string(), "text-tertiary")
                 } else {
@@ -103,6 +105,7 @@ impl Workspace {
                     chip: spec.map(|s| (s.runtime.clone(), runtime_chip(s))),
                     status,
                     token,
+                    working: working_ms,
                 }
             })
             .collect()
@@ -293,7 +296,30 @@ impl Workspace {
                                     p.chip.map(|(runtime, text)| runtime_badge_for(&runtime, text)),
                                 )
                                 .child(div().flex_1())
-                                .child(div().text_color(color(p.token)).child(p.status))
+                                .child(match p.working {
+                                    Some(ms) => div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(ui_px(4.))
+                                        .text_color(color(p.token))
+                                        .child(
+                                            div()
+                                                .id(format!("participant-lead-{}", p.agent))
+                                                .child("Working ·")
+                                                .test_support(),
+                                        )
+                                        .child(
+                                            rolling_text(
+                                                format!("participant-elapsed-{}", p.agent),
+                                                &elapsed(ms - 1000),
+                                                &elapsed(ms),
+                                            )
+                                            .font_family(code_family())
+                                            .text_size(scale::mono(12.))
+                                            .test_support(),
+                                        ),
+                                    None => div().text_color(color(p.token)).child(p.status),
+                                })
                                 .test_support()
                                 .into_any_element()
                         })
@@ -448,13 +474,24 @@ impl Workspace {
                             .aria_label(format!("{who} is writing"))
                             .child(ringed(monogram(&who, 18.)))
                             .child(div().text_color(color("text-primary")).child(who))
-                            .child(div().flex_1().child("is writing"))
                             .child(
                                 div()
-                                    .font_family(code_family())
-                                    .text_color(color("accent-blue"))
-                                    .child(elapsed(now_ms() - run.started_at)),
+                                    .id(("working-writer-word", ix))
+                                    .flex_1()
+                                    .child("is writing")
+                                    .test_support(),
                             )
+                            .child({
+                                let ms = now_ms() - run.started_at;
+                                rolling_text(
+                                    format!("working-writer-elapsed-{ix}"),
+                                    &elapsed(ms - 1000),
+                                    &elapsed(ms),
+                                )
+                                .font_family(code_family())
+                                .text_color(color("accent-blue"))
+                                .test_support()
+                            })
                             .test_support(),
                     );
                 }

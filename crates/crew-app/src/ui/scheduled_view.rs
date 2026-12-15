@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::approval_card::input_text;
-use super::common::{chip, clock, elapsed, monogram, now_ms, spinner, switch};
+use super::common::{chip, clock, elapsed, monogram, now_ms, rolling_text, spinner, switch};
 use super::job_runs::{Tick, days_after, ended_words, first_line, local_format, tick, tick_mark};
 use super::running_view::local_midnight;
 use super::workspace::Workspace;
@@ -66,7 +66,8 @@ enum Last {
     },
     State {
         tick: Option<Tick>,
-        spinning: bool,
+        /// How long a run still going has run.
+        running: Option<i64>,
         text: String,
         token: &'static str,
         /// The line under it; backticks mark code.
@@ -340,7 +341,7 @@ impl Workspace {
             };
             let last = Last::State {
                 tick: None,
-                spinning: false,
+                running: None,
                 text: reason.clone(),
                 token: "text-secondary",
                 detail,
@@ -373,7 +374,7 @@ impl Workspace {
                 }
                 let last = Last::State {
                     tick: Some(Tick::Waiting),
-                    spinning: false,
+                    running: None,
                     text: "Waiting on you".into(),
                     token: "warning",
                     detail: parts.join(" · "),
@@ -383,7 +384,7 @@ impl Workspace {
             RunStatus::Queued | RunStatus::Working => {
                 let last = Last::State {
                     tick: None,
-                    spinning: true,
+                    running: Some(now - run.started_at),
                     text: format!("Running · {}", elapsed(now - run.started_at)),
                     token: "accent-blue",
                     detail: format!("Started {}", clock(run.started_at)),
@@ -393,7 +394,7 @@ impl Workspace {
             RunStatus::Failed => {
                 let last = Last::State {
                     tick: Some(Tick::Failed),
-                    spinning: false,
+                    running: None,
                     text: format!("Failed · {}", clock(ended)),
                     token: "danger",
                     detail: self.failure(run),
@@ -412,7 +413,7 @@ impl Workspace {
                 let last = if run.missed > 0 {
                     Last::State {
                         tick: Some(if found { Tick::Found } else { Tick::Quiet }),
-                        spinning: false,
+                        running: None,
                         text: format!("{text} · {}", clock(ended)),
                         token: if green { "success" } else { "text-secondary" },
                         detail: missed_line(run.missed),
@@ -859,7 +860,7 @@ fn render_last(row: &JobRow) -> impl IntoElement {
         }
         Last::State {
             tick,
-            spinning,
+            running,
             text,
             token,
             detail,
@@ -873,7 +874,7 @@ fn render_last(row: &JobRow) -> impl IntoElement {
                     .gap(ui_px(6.))
                     .text_color(color(token))
                     .aria_label(text.clone())
-                    .when(*spinning, |line| {
+                    .when(running.is_some(), |line| {
                         line.child(spinner(
                             SharedString::from(format!("job-spinner-{id}")),
                             12.,
@@ -881,14 +882,25 @@ fn render_last(row: &JobRow) -> impl IntoElement {
                         ))
                     })
                     .children(tick.map(tick_mark))
-                    .map(|line| match text.split_once(" · ").filter(|_| *spinning) {
-                        Some((word, time)) => line.child(format!("{word} · ")).child(
-                            div()
+                    .map(|line| match (text.split_once(" · "), running) {
+                        (Some((word, time)), Some(ms)) => line
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("job-word-{id}")))
+                                    .child(format!("{word} · "))
+                                    .test_support(),
+                            )
+                            .child(
+                                rolling_text(
+                                    SharedString::from(format!("job-elapsed-{id}")),
+                                    &elapsed(ms - 1000),
+                                    time,
+                                )
                                 .font_family(code_family())
                                 .text_size(scale::mono(12.))
-                                .child(time.to_string()),
-                        ),
-                        None => line.child(text.clone()),
+                                .test_support(),
+                            ),
+                        _ => line.child(text.clone()),
                     })
                     .test_support(),
             )
