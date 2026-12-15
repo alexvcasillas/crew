@@ -1870,3 +1870,15 @@ async fn build_folders_are_not_freed_under_a_running_agent() {
     assert!(err.contains("Forge"), "{err}");
     assert!(wt.join("target").is_dir());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_leftover_stays_listed_after_it_changes() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let (_s, _, leftover) = worktree_and_leftover(&d, &mut c).await;
+    std::fs::remove_file(leftover.join("notes.txt")).unwrap();
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    assert!(entries.iter().any(|e| e.path == leftover), "{entries:?}");
+}

@@ -11,7 +11,7 @@ use crate::service::{Reply, Service, blocking, json};
 
 const BUILD_FOLDERS: [&str; 2] = ["target", "node_modules"];
 
-/// A folder changed this recently may be a checkout Crew is still making.
+/// A folder made this recently may be a checkout Crew is still making.
 const SETTLING: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A folder some thread owns.
@@ -199,7 +199,7 @@ fn tracks_any(parent: &Path, name: &str) -> bool {
 
 fn settling(dir: &Path) -> bool {
     fs::metadata(dir)
-        .and_then(|m| m.modified())
+        .and_then(|m| m.created())
         .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < SETTLING))
 }
 
