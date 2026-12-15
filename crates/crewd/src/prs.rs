@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
-use crew_core::store::{Author, Cleanup, PrState, StoredProject, ThreadPr};
+use crew_core::store::{Author, Cleanup, PrState, PrWatch, RunFilter, StoredProject, ThreadPr};
 use crew_core::worktree;
 use crew_proto::{
-    CleanUpAnswer, GhStatus, MergeMethod, PrAction, PrDetails, ReviewVerdict, ServerMsg,
+    CheckState, CleanUpAnswer, GhStatus, MergeMethod, Mergeable, PrAction, PrDetails,
+    ReviewVerdict, ServerMsg,
 };
 use serde::Deserialize;
 use tokio::task::JoinHandle;
@@ -432,6 +433,11 @@ fn merged_with(
         head_sha: found.head_sha,
         cleanup: same.and_then(|k| k.cleanup.clone()),
         checked_at: now,
+        // A new pull request starts its watch over, with the thread's Auto-fix choice.
+        watch: same.map(|k| k.watch.clone()).unwrap_or_else(|| PrWatch {
+            auto_fix: known.is_some_and(|k| k.watch.auto_fix),
+            ..PrWatch::default()
+        }),
     }
 }
 
@@ -597,6 +603,9 @@ impl Service {
                 now,
             );
             self.save_pr(&pr, target.known.as_ref());
+            if pr.state == PrState::Open {
+                self.watch_pr(&target.src, pr).await;
+            }
         }
         self.check_reviews(all).await;
         self.clean_up_merged(&watched).await;
@@ -683,6 +692,7 @@ impl Service {
                     seen_open: true,
                     cleanup: None,
                     checked_at: r.checked_at,
+                    watch: PrWatch::default(),
                 })
             };
             let pr = own
@@ -1258,6 +1268,188 @@ impl Service {
     }
 }
 
+/// Times the PR watch wakes a thread's agent before leaving it to you.
+const AUTO_FIX_TRIES: u32 = 3;
+
+impl Service {
+    /// Tells the thread what changed on its open PR since the last look: failed checks on the
+    /// newest commit, comments by others, a new conflict. The first look only takes note.
+    async fn watch_pr(&self, src: &Path, pr: ThreadPr) {
+        let view = match self.gh().view(src, pr.number).await {
+            Ok(view) => view,
+            Err(e) => {
+                log(format!("couldn't watch #{}: {e}", pr.number));
+                return;
+            }
+        };
+        let viewer = self.gh_viewer().await;
+        let mut watch = pr.watch.clone();
+        let mut told = Vec::new();
+        let n = pr.number;
+        let done = !view.checks.is_empty()
+            && view
+                .checks
+                .iter()
+                .all(|c| !matches!(c.state, CheckState::Running | CheckState::Queued));
+        if done && watch.checks_sha != pr.head_sha {
+            let failed: Vec<&str> = view
+                .checks
+                .iter()
+                .filter(|c| c.state == CheckState::Failed)
+                .map(|c| c.name.as_str())
+                .collect();
+            if !failed.is_empty() {
+                let sha7 = pr.head_sha.get(..7).unwrap_or(&pr.head_sha);
+                told.push(Told::Checks(format!(
+                    "checks failed on #{n} at {sha7}: {}.",
+                    failed.join(", ")
+                )));
+                watch.checks_sha = pr.head_sha.clone();
+            }
+        }
+        for c in view.comments.iter().filter(|c| c.at > watch.comment_at) {
+            if c.author != viewer {
+                let line = c
+                    .body
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                told.push(Told::Comment(format!(
+                    "{} commented on #{n}: “{line}”",
+                    c.author
+                )));
+            }
+        }
+        watch.comment_at = view
+            .comments
+            .iter()
+            .map(|c| c.at)
+            .fold(watch.comment_at, i64::max);
+        let conflict = view.mergeable == Mergeable::Conflicts;
+        if conflict && !watch.conflict {
+            told.push(Told::Conflict(format!(
+                "#{n} conflicts with {} now.",
+                pr.base
+            )));
+        }
+        watch.conflict = conflict;
+        if !watch.seeded {
+            told.clear();
+            watch.seeded = true;
+        }
+        if !told.is_empty() && watch.auto_fix && watch.woken < AUTO_FIX_TRIES {
+            watch.woken += 1;
+            self.wake(&pr, &told);
+        } else if !told.is_empty() && watch.auto_fix {
+            let what: Vec<String> = told.iter().map(Told::sentence).collect();
+            self.note(
+                pr.thread,
+                &format!(
+                    "Auto-fix stopped after {AUTO_FIX_TRIES} tries on #{n}. Over to you: {}",
+                    what.join(" ")
+                ),
+            );
+        } else {
+            for t in &told {
+                self.note(pr.thread, &t.sentence());
+            }
+        }
+        if watch != pr.watch {
+            let updated = ThreadPr {
+                watch,
+                ..pr.clone()
+            };
+            self.save_pr(&updated, Some(&pr));
+        }
+    }
+
+    /// Wakes the agent that last worked in the thread, as crewd.
+    fn wake(&self, pr: &ThreadPr, told: &[Told]) {
+        let agent = {
+            let db = self.db();
+            db.store
+                .runs(RunFilter {
+                    status: None,
+                    thread: Some(pr.thread),
+                })
+                .ok()
+                .and_then(|runs| runs.into_iter().max_by_key(|r| r.started_at))
+                .and_then(|r| db.store.agent(r.agent).ok())
+                .map(|a| a.spec.name)
+        };
+        let what: Vec<String> = told.iter().map(|t| t.ask(&pr.base)).collect();
+        let Some(agent) = agent else {
+            for t in told {
+                self.note(pr.thread, &t.sentence());
+            }
+            return;
+        };
+        let body = format!("@{agent} {}", what.join(" "));
+        if let Err(e) = self.post_as(pr.thread, Author::System, &body, None, None) {
+            log(format!("couldn't wake {agent} for #{}: {e}", pr.number));
+        }
+    }
+
+    pub(crate) fn set_auto_fix(&self, thread: ThreadId, repo: &str, on: bool) -> Reply {
+        let known = self
+            .db()
+            .store
+            .thread_prs_of(thread)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|pr| pr.repo == repo)
+            .ok_or("This thread has no pull request.")?;
+        let mut pr = known.clone();
+        pr.watch.auto_fix = on;
+        // Turning it on again gives it fresh tries.
+        pr.watch.woken = 0;
+        self.save_pr(&pr, Some(&known));
+        Ok(serde_json::Value::Null)
+    }
+}
+
+/// Something the watch saw, in lowercase so it reads after a mention.
+enum Told {
+    Checks(String),
+    Comment(String),
+    Conflict(String),
+}
+
+impl Told {
+    fn text(&self) -> &str {
+        match self {
+            Told::Checks(t) | Told::Comment(t) | Told::Conflict(t) => t,
+        }
+    }
+
+    /// As a note of its own. A comment starts with a login, which keeps its case.
+    fn sentence(&self) -> String {
+        let t = self.text();
+        if matches!(self, Told::Comment(_)) {
+            return t.to_string();
+        }
+        let mut chars = t.chars();
+        chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    }
+
+    /// What it asks of the agent.
+    fn ask(&self, base: &str) -> String {
+        match self {
+            Told::Checks(t) => {
+                format!(
+                    "{t} Read the failing job with `gh run view --log-failed`, fix it and push."
+                )
+            }
+            Told::Comment(t) => format!("{t} Answer or address it, and push any fix."),
+            Told::Conflict(t) => format!("{t} Rebase onto {base}, fix the conflicts and push."),
+        }
+    }
+}
+
 fn action_note(action: &PrAction, number: u64) -> String {
     let method = |m: &MergeMethod| match m {
         MergeMethod::Squash => "squash",
@@ -1309,6 +1501,7 @@ mod tests {
             seen_open: true,
             cleanup: None,
             checked_at,
+            watch: PrWatch::default(),
         }
     }
 

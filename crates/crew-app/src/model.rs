@@ -699,6 +699,7 @@ impl State {
                 seen_open: true,
                 cleanup: None,
                 checked_at: r.checked_at,
+                watch: Default::default(),
             })
             .into_iter()
             .collect()
@@ -2667,6 +2668,7 @@ pub(crate) mod tests {
             seen_open: true,
             cleanup: None,
             checked_at: 1,
+            watch: Default::default(),
         }
     }
 

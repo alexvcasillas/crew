@@ -676,6 +676,7 @@ mod tests {
             seen_open: true,
             cleanup: None,
             checked_at: 0,
+            watch: Default::default(),
         };
         assert_eq!(super::pr_label(&pr), "#42 → development");
         assert_eq!(super::pr_state_word(PrState::Open), "open");

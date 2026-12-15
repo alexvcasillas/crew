@@ -26,12 +26,12 @@ pub use approval::{
 };
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
-pub use pr::{Cleanup, PrState, ThreadPr};
+pub use pr::{Cleanup, PrState, PrWatch, ThreadPr};
 pub use review::ThreadReview;
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_VERSION: i64 = 22;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -54,6 +54,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v19.sql"),
     include_str!("migrate_v20.sql"),
     include_str!("migrate_v21.sql"),
+    include_str!("migrate_v22.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

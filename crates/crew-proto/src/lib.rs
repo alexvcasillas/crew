@@ -252,6 +252,16 @@ pub enum Request {
     DropDraft {
         draft: DraftId,
     },
+    /// Whether the PR watch wakes the thread's agent, rather than only leaving a note.
+    SetAutoFix {
+        thread: ThreadId,
+        repo: String,
+        on: bool,
+    },
+    /// Posts a review thread's drafts in the thread that opened the PR, waking its agent.
+    SendFindings {
+        thread: ThreadId,
+    },
     ApproveDraft {
         draft: DraftId,
         approved: bool,
@@ -2082,6 +2092,7 @@ mod tests {
                 reason: "1 uncommitted file".into(),
             }),
             checked_at: 9,
+            watch: Default::default(),
         };
         for req in [
             Request::CheckPrs,
