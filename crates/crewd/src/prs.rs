@@ -9,7 +9,7 @@ use crew_core::project_kind::WorkMode;
 use crew_core::store::{Author, Cleanup, PrState, PrWatch, RunFilter, StoredProject, ThreadPr};
 use crew_core::worktree;
 use crew_proto::{
-    CheckState, CleanUpAnswer, GhStatus, MergeMethod, Mergeable, PrAction, PrDetails,
+    CheckState, CleanUpAnswer, GhStatus, MergeMethod, Mergeable, PrAction, PrDetails, ReviewState,
     ReviewVerdict, ServerMsg,
 };
 use serde::Deserialize;
@@ -436,6 +436,7 @@ fn merged_with(
         // A new pull request starts its watch over, with the thread's Auto-fix choice.
         watch: same.map(|k| k.watch.clone()).unwrap_or_else(|| PrWatch {
             auto_fix: known.is_some_and(|k| k.watch.auto_fix),
+            seeded: true,
             ..PrWatch::default()
         }),
     }
@@ -1175,6 +1176,20 @@ impl Service {
 
     pub(crate) fn save_pr(&self, pr: &ThreadPr, known: Option<&ThreadPr>) {
         let mut db = self.db();
+        // Auto-fix flipped since `known` was read wins over this older copy.
+        let mut pr = pr.clone();
+        if let Some(k) = known
+            && let Ok(saved) = db.store.thread_prs_of(pr.thread)
+            && let Some(saved) = saved
+                .into_iter()
+                .find(|s| s.repo == pr.repo && s.number == pr.number)
+            && saved.watch.auto_fix != k.watch.auto_fix
+        {
+            pr.watch.auto_fix = saved.watch.auto_fix;
+            pr.watch.woken = saved.watch.woken;
+            pr.watch.gave_up = saved.watch.gave_up;
+        }
+        let pr = &pr;
         if let Err(e) = db.store.upsert_thread_pr(pr) {
             log(format!("couldn't save pull request #{}: {e}", pr.number));
             return;
@@ -1307,41 +1322,65 @@ impl Service {
                 watch.checks_sha = pr.head_sha.clone();
             }
         }
-        for c in view.comments.iter().filter(|c| c.at > watch.comment_at) {
-            if c.author != viewer {
-                let line = c
-                    .body
+        // Without your login every comment would look like someone else's: wait a round.
+        if !viewer.is_empty() {
+            let comments = view
+                .comments
+                .iter()
+                .map(|c| (c.at, &c.author, "commented on", &c.body));
+            let reviews = view
+                .reviews
+                .iter()
+                .filter(|r| !r.body.trim().is_empty())
+                .filter_map(|r| match r.state {
+                    ReviewState::ChangesRequested => {
+                        Some((r.at, &r.author, "asked for changes on", &r.body))
+                    }
+                    ReviewState::Commented => Some((r.at, &r.author, "reviewed", &r.body)),
+                    _ => None,
+                });
+            let mut news: Vec<_> = comments
+                .chain(reviews)
+                .filter(|(at, ..)| *at > watch.comment_at)
+                .collect();
+            news.sort_by_key(|(at, ..)| *at);
+            for (at, author, did, body) in news {
+                watch.comment_at = watch.comment_at.max(at);
+                if *author == viewer {
+                    continue;
+                }
+                let line = body
                     .lines()
                     .map(str::trim)
                     .find(|l| !l.is_empty())
                     .unwrap_or("");
                 told.push(Told::Comment(format!(
-                    "{} commented on #{n}: “{line}”",
-                    c.author
+                    "{author} {did} #{n}: “{}”",
+                    quiet_mentions(line)
                 )));
             }
         }
-        watch.comment_at = view
-            .comments
-            .iter()
-            .map(|c| c.at)
-            .fold(watch.comment_at, i64::max);
-        let conflict = view.mergeable == Mergeable::Conflicts;
-        if conflict && !watch.conflict {
-            told.push(Told::Conflict(format!(
-                "#{n} conflicts with {} now.",
-                pr.base
-            )));
+        // GitHub says "unknown" for a while after each push: that isn't news either way.
+        if view.mergeable != Mergeable::Unknown {
+            let conflict = view.mergeable == Mergeable::Conflicts;
+            if conflict && !watch.conflict {
+                told.push(Told::Conflict(format!(
+                    "#{n} conflicts with {} now.",
+                    pr.base
+                )));
+            }
+            watch.conflict = conflict;
         }
-        watch.conflict = conflict;
         if !watch.seeded {
             told.clear();
             watch.seeded = true;
         }
         if !told.is_empty() && watch.auto_fix && watch.woken < AUTO_FIX_TRIES {
-            watch.woken += 1;
-            self.wake(&pr, &told);
-        } else if !told.is_empty() && watch.auto_fix {
+            if self.wake(&pr, &told) {
+                watch.woken += 1;
+            }
+        } else if !told.is_empty() && watch.auto_fix && !watch.gave_up {
+            watch.gave_up = true;
             let what: Vec<String> = told.iter().map(Told::sentence).collect();
             self.note(
                 pr.thread,
@@ -1365,7 +1404,7 @@ impl Service {
     }
 
     /// Wakes the agent that last worked in the thread, as crewd.
-    fn wake(&self, pr: &ThreadPr, told: &[Told]) {
+    fn wake(&self, pr: &ThreadPr, told: &[Told]) -> bool {
         let agent = {
             let db = self.db();
             db.store
@@ -1383,12 +1422,14 @@ impl Service {
             for t in told {
                 self.note(pr.thread, &t.sentence());
             }
-            return;
+            return false;
         };
         let body = format!("@{agent} {}", what.join(" "));
         if let Err(e) = self.post_as(pr.thread, Author::System, &body, None, None) {
             log(format!("couldn't wake {agent} for #{}: {e}", pr.number));
+            return false;
         }
+        true
     }
 
     pub(crate) fn set_auto_fix(&self, thread: ThreadId, repo: &str, on: bool) -> Reply {
@@ -1404,9 +1445,15 @@ impl Service {
         pr.watch.auto_fix = on;
         // Turning it on again gives it fresh tries.
         pr.watch.woken = 0;
+        pr.watch.gave_up = false;
         self.save_pr(&pr, Some(&known));
         Ok(serde_json::Value::Null)
     }
+}
+
+/// Text from outside Crew, with every `@` kept from waking an agent.
+pub(crate) fn quiet_mentions(text: &str) -> String {
+    text.replace('@', "@\u{200B}")
 }
 
 /// Something the watch saw, in lowercase so it reads after a mention.

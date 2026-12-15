@@ -62,6 +62,8 @@ pub struct PrWatch {
     pub comment_at: i64,
     /// It conflicted with its base when last looked at.
     pub conflict: bool,
+    /// "Auto-fix stopped" was said, so later news comes as plain notes.
+    pub gave_up: bool,
     /// Times Auto-fix woke the agent for this pull request.
     pub woken: u32,
 }

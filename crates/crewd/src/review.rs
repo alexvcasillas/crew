@@ -754,7 +754,7 @@ impl Service {
                         i + 1,
                         d.path,
                         d.line,
-                        first_paragraph(&d.body)
+                        crate::prs::quiet_mentions(&first_paragraph(&d.body))
                     )
                 })
                 .collect();
@@ -804,11 +804,12 @@ fn findings_target(
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|pr| pr.number == review.number && pr.repo == review.repo)
-        .find(|pr| {
+        .filter(|pr| {
             store
                 .project_of_thread(pr.thread)
                 .is_ok_and(|p| p.id == project)
         })
+        .max_by_key(|pr| store.thread(pr.thread).map_or(0, |t| t.created_at))
         .map(|pr| pr.thread)
         .ok_or_else(|| {
             format!(

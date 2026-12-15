@@ -1517,6 +1517,14 @@ impl World {
         std::fs::write(self.state().join("demo__view_7.json"), json).unwrap();
     }
 
+    /// Rewrites the fake view of #7 with `from` changed to `to`.
+    fn edit_view7(&self, from: &str, to: &str) {
+        let path = self.state().join("demo__view_7.json");
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(json.contains(from), "{from} not in the view");
+        std::fs::write(path, json.replacen(from, to, 1)).unwrap();
+    }
+
     async fn watched_pr(&mut self) {
         self.push();
         self.set_pr(7, "OPEN", "main", &self.head());
@@ -1624,4 +1632,121 @@ async fn auto_fix_wakes_the_agent_and_stops_after_three_tries() {
         w.notes().last().unwrap(),
         "Auto-fix stopped after 3 tries on #7. Over to you: nick commented on #7: “Still broken.”"
     );
+    // Said once: after that, news comes as plain notes.
+    w.set_view7(
+        &[("check", "FAILURE")],
+        &[("nick", "Any news?", "2026-12-15T11:30:00Z")],
+        false,
+    );
+    w.check().await;
+    w.said(w.thread, "nick commented on #7: “Any news?”").await;
+    assert_eq!(
+        w.notes()
+            .iter()
+            .filter(|n| n.starts_with("Auto-fix stopped"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_merge_state_does_not_retell_a_conflict() {
+    let mut w = World::start().await;
+    w.watched_pr().await;
+    w.set_view7(&[("check", "SUCCESS")], &[], true);
+    w.check().await;
+    w.said(w.thread, "#7 conflicts").await;
+    w.edit_view7("\"CONFLICTING\"", "\"UNKNOWN\"");
+    w.check().await;
+    w.set_view7(&[("check", "SUCCESS")], &[], true);
+    w.check().await;
+    w.check().await;
+    let told = w
+        .notes()
+        .iter()
+        .filter(|n| n.contains("conflicts with"))
+        .count();
+    assert_eq!(told, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_wait_until_your_login_is_known() {
+    let mut w = World::start().await;
+    std::fs::write(w.state().join("viewer_fails"), "").unwrap();
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    w.set_view7(
+        &[("check", "SUCCESS")],
+        &[
+            ("alex", "My own note.", "2026-12-15T10:05:00Z"),
+            ("nick", "Looks close.", "2026-12-15T10:06:00Z"),
+        ],
+        false,
+    );
+    w.check().await;
+    w.told().await;
+    w.check().await;
+    assert!(!w.notes().iter().any(|n| n.contains("commented")));
+
+    std::fs::remove_file(w.state().join("viewer_fails")).unwrap();
+    w.check().await;
+    w.said(w.thread, "nick commented on #7").await;
+    assert!(!w.notes().iter().any(|n| n.starts_with("alex commented")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pr_crew_opens_tells_its_first_failure() {
+    let mut w = World::start().await;
+    w.push();
+    w.set_pr(7, "OPEN", "main", &w.head());
+    w.set_view7(&[("check", "FAILURE")], &[], false);
+    w.check().await;
+    w.said(w.thread, "Checks failed on #7").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_asking_for_changes_is_told() {
+    let mut w = World::start().await;
+    w.watched_pr().await;
+    w.set_view7(&[("check", "SUCCESS")], &[], false);
+    w.edit_view7(
+        "\"comments\":[",
+        r#""latestReviews":[{"author":{"login":"nick"},"state":"CHANGES_REQUESTED","body":"Please split this.","submittedAt":"2026-12-15T12:00:00Z"}],"comments":["#,
+    );
+    w.check().await;
+    w.said(
+        w.thread,
+        "nick asked for changes on #7: “Please split this.”",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_in_a_quoted_comment_wakes_nobody_else() {
+    let mut w = World::start().await;
+    w.watched_pr().await;
+    w.c.call(Request::SetAutoFix {
+        thread: w.thread,
+        repo: String::new(),
+        on: true,
+    })
+    .await
+    .unwrap();
+    w.c.until(|m| matches!(m, ServerMsg::ThreadPrChanged { pr } if pr.watch.auto_fix))
+        .await;
+    w.set_view7(
+        &[("check", "SUCCESS")],
+        &[(
+            "nick",
+            "LGTM, but @Luna and @types/node should look.",
+            "2026-12-15T12:00:00Z",
+        )],
+        false,
+    );
+    w.check().await;
+    let woke = w.said(w.thread, "@Forge nick commented").await;
+    let (known, unknown) = crew_core::mention::parse_mentions(&woke.body, &["Forge", "Luna"]);
+    assert_eq!(known, ["Forge"]);
+    assert!(unknown.is_empty());
+    assert!(!w.notes().iter().any(|n| n.starts_with("No agent")));
 }

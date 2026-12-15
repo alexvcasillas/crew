@@ -2654,6 +2654,7 @@ fn a_prs_watch_round_trips() {
         checks_sha: "abc123".into(),
         comment_at: 42,
         conflict: true,
+        gave_up: true,
         woken: 2,
     };
     store.upsert_thread_pr(&saved).unwrap();

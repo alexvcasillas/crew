@@ -41,6 +41,7 @@ case "$1 $2" in
       echo "no pull requests found" >&2; exit 1
     fi;;
   "api user")
+    if [ -f "$S/viewer_fails" ]; then echo "network down" >&2; exit 1; fi
     if [ -f "$S/viewer" ]; then cat "$S/viewer"; else echo "alex"; fi;;
   "api graphql")
     # The operation is the name after `query`/`mutation` in the query.
