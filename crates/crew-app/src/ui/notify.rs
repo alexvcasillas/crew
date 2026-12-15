@@ -112,16 +112,29 @@ impl Workspace {
                 actions: Vec::new(),
             });
         }
+        // Every end is remembered, told or not: crewd sends an end again when its project is
+        // re-added, and a run that ended before Crew opened isn't news either.
+        if snapshot {
+            let done: Vec<RunId> = self
+                .state()
+                .all_runs()
+                .filter(|r| matches!(r.status, RunStatus::Done | RunStatus::Failed))
+                .map(|r| r.id)
+                .collect();
+            self.notified_runs.extend(done);
+        }
+        let fresh: Vec<RunId> = ended
+            .iter()
+            .copied()
+            .filter(|run| self.notified_runs.insert(*run))
+            .collect();
         if !tell || !self.notify_prefs.runs {
             return;
         }
-        for &run in ended {
+        for run in fresh {
             let Some(r) = self.state().run(run) else {
                 continue;
             };
-            if self.notified_runs.contains(&run) {
-                continue;
-            }
             let job = r.job.and_then(|j| self.state().job(j));
             if job.is_some_and(|job| {
                 quiet_job_run(crate::model::State::job_run_found(job, r), &r.status)
@@ -155,7 +168,6 @@ impl Workspace {
                 .unwrap_or_default();
             let thread = r.thread;
             let title = format!("{who} {verb} · {}", self.thread_title(thread));
-            self.notified_runs.insert(run);
             cx.show_system_notification(SystemNotification {
                 tag: run_tag(run, thread),
                 title: title.into(),

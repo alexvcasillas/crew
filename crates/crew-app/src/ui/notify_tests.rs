@@ -234,3 +234,34 @@ fn a_run_is_told_once_even_when_crewd_sends_its_end_again(cx: &mut TestAppContex
     settle(cx);
     assert_eq!(cx.shown_system_notifications().len(), 1);
 }
+
+#[gpui_kit::test]
+fn a_run_seen_ending_in_front_is_not_told_later(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update_window(s.window, |_, window, _| window.activate_window())
+        .unwrap();
+    let run = start_forge(cx, &s.ws, &s.w, "@Forge do it WAIT");
+    s.go();
+    wait_until(cx, "the run ended", |cx| {
+        s.ws.read_with(cx, |ws, _| {
+            ws.state()
+                .run(run)
+                .is_some_and(|r| r.status == crew_core::event::RunStatus::Done)
+        })
+    });
+    background(cx, s.window);
+    let root = s.tmp.path().join("repo");
+    let () = s.w.ask(crew_proto::Request::RemoveProject {
+        project: s.w.project,
+    });
+    let _: crew_core::ids::ProjectId = s.w.ask(crew_proto::Request::CreateProject {
+        name: "demo".into(),
+        root: root.to_string_lossy().into_owned(),
+        main_branch: "main".into(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    });
+    settle(cx);
+    assert!(cx.shown_system_notifications().is_empty());
+}
