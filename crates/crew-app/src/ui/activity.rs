@@ -242,6 +242,9 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
             Event::Usage { .. } => {}
             // What a run spent shows in today's runs.
             Event::Spend { .. } | Event::PlanLimits { .. } => {}
+            Event::Image { caption, .. } => {
+                rows.push(ActivityRow::Note(format!("Attached a picture: {caption}")))
+            }
             // Lines the parser didn't know stay in the store but aren't shown. Plain text is.
             Event::Raw { line } => {
                 if let Some(note) = raw_note(line) {

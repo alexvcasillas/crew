@@ -169,6 +169,8 @@ pub struct Workspace {
     _editor_events: Subscription,
     pub(super) channel_view: ChannelView,
     pub(super) dialog: Option<super::dialogs::OpenDialog>,
+    /// The pictures open in the viewer, and which one shows.
+    pub(super) pictures: Option<(Vec<super::images::Picture>, usize)>,
     pub(super) sidebar: super::sidebar::Sidebar,
     pub(super) page: Option<super::project_view::OpenPage>,
     /// Shown at once when a project opens again while a fresh one loads.
@@ -375,6 +377,7 @@ impl Workspace {
             _editor_events: editor_events,
             channel_view,
             dialog: None,
+            pictures: None,
             sidebar,
             page: None,
             overviews: HashMap::new(),

@@ -16,6 +16,17 @@ open /Applications/Crew.app
 The app starts its background service, crewd, with launchd. It runs the
 `claude` and `codex` on your login shell's `PATH`.
 
+## Checking a change by eye
+
+Tests don't show everything: a timer can spill out of its line and every test still passes. After a change you can see, start a throwaway Crew and look:
+
+```sh
+cargo build -p crewd -p crew-mcp && cargo build -p crew-app --features ui-control
+scripts/try-ui.sh
+```
+
+Drive it with `CREW_HOME=<work>/h target/debug/crew-mcp --control` (`ui_snapshot`, `ui_click`, `ui_screenshot`). An agent in Crew attaches what it saw to its reply with the `attach_image` tool, and the pictures show under the reply.
+
 ## Terminal sessions
 
 Crew also lists the Claude Code sessions you run in a terminal, so you can
