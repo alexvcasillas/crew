@@ -1750,3 +1750,31 @@ async fn a_mention_in_a_quoted_comment_wakes_nobody_else() {
     assert!(unknown.is_empty());
     assert!(!w.notes().iter().any(|n| n.starts_with("No agent")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_pr_does_not_replay_its_comments_after_an_unknown_login() {
+    let mut w = World::start().await;
+    std::fs::write(w.state().join("viewer_fails"), "").unwrap();
+    w.watched_pr().await;
+    // As a pull request watched before the watch existed.
+    let db = rusqlite::Connection::open(w.d.home.join("crew.db")).unwrap();
+    db.execute("UPDATE thread_prs SET watch = NULL", [])
+        .unwrap();
+    w.set_view7(
+        &[("check", "SUCCESS")],
+        &[
+            ("mara", "Old news.", "2026-12-01T10:00:00Z"),
+            ("nick", "Older still.", "2026-12-02T10:00:00Z"),
+        ],
+        false,
+    );
+    w.check().await;
+    std::fs::remove_file(w.state().join("viewer_fails")).unwrap();
+    w.check().await;
+    w.check().await;
+    assert!(
+        !w.notes().iter().any(|n| n.contains("commented")),
+        "{:?}",
+        w.notes()
+    );
+}

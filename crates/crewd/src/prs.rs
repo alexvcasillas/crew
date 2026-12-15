@@ -1290,6 +1290,18 @@ impl Service {
     /// Tells the thread what changed on its open PR since the last look: failed checks on the
     /// newest commit, comments by others, a new conflict. The first look only takes note.
     async fn watch_pr(&self, src: &Path, pr: ThreadPr) {
+        // Auto-fix may have been flipped since this round read the row.
+        let pr = self
+            .db()
+            .store
+            .thread_prs_of(pr.thread)
+            .ok()
+            .and_then(|saved| {
+                saved
+                    .into_iter()
+                    .find(|s| s.repo == pr.repo && s.number == pr.number)
+            })
+            .unwrap_or(pr);
         let view = match self.gh().view(src, pr.number).await {
             Ok(view) => view,
             Err(e) => {
@@ -1373,7 +1385,8 @@ impl Service {
         }
         if !watch.seeded {
             told.clear();
-            watch.seeded = true;
+            // Seen comments are only known once your login is.
+            watch.seeded = !viewer.is_empty();
         }
         if !told.is_empty() && watch.auto_fix && watch.woken < AUTO_FIX_TRIES {
             if self.wake(&pr, &told) {
