@@ -18,6 +18,7 @@ mod job_runs;
 mod job_thread;
 mod markdown_view;
 mod mention_menu;
+mod notify;
 pub mod palette;
 mod pr_view;
 mod project_view;
@@ -65,6 +66,8 @@ mod job_form_tests;
 mod job_thread_tests;
 #[cfg(test)]
 mod motion_tests;
+#[cfg(test)]
+mod notify_tests;
 #[cfg(test)]
 mod pages_tests;
 #[cfg(test)]

@@ -147,6 +147,10 @@ pub struct Workspace {
     pub(super) disk_loading: bool,
     pub(super) disk_task: Option<Task<()>>,
     pub(super) disk_freeing: HashSet<std::path::PathBuf>,
+    /// Asks a notification went out for, or that were already seen.
+    pub(super) notified: HashSet<(crew_core::ids::ApprovalId, ThreadId)>,
+    pub(super) notify_seeded: bool,
+    pub(in crate::ui) notify_prefs: crate::prefs::NotifyPrefs,
     pub(super) settings: Option<SettingsView>,
     pub(super) limits_error: Option<String>,
     pub(super) first_launch: Option<FirstLaunch>,
@@ -214,6 +218,9 @@ impl Workspace {
         let system_appearance = cx.observe_window_appearance(window, |_, window, cx| {
             crate::theme::system_appearance_changed(crate::theme::is_dark(window.appearance()), cx);
         });
+        cx.defer_in(window, |this, window, cx| {
+            this.listen_to_notifications(window, cx)
+        });
         // Coming back to the app is when a merge on GitHub matters.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -254,6 +261,7 @@ impl Workspace {
         let editor_events = cx.subscribe_in(&editor_select, window, Self::editor_picked);
         let channel_view = ChannelView::new(window, cx);
         let sidebar = super::sidebar::Sidebar::new(&conn.crew_home, window, cx);
+        let notify_prefs = crate::prefs::NotifyPrefs::load(&conn.crew_home);
         let hooks = dev_hooks();
         let bundled_crewd = std::env::current_exe()
             .ok()
@@ -348,6 +356,9 @@ impl Workspace {
             disk_loading: false,
             disk_task: None,
             disk_freeing: HashSet::new(),
+            notified: HashSet::new(),
+            notify_seeded: false,
+            notify_prefs,
             settings,
             limits_error: None,
             first_launch: None,
@@ -540,6 +551,7 @@ impl Workspace {
         let mut snapshot = false;
         let mut terminal_gone = false;
         let mut run_ended = false;
+        let mut runs_ended = Vec::new();
         let mut removed = Vec::new();
         let mut touched = Vec::new();
         let mut stale = Vec::new();
@@ -572,8 +584,11 @@ impl Workspace {
             if let ClientEvent::Msg(crew_proto::ServerMsg::ProjectRemoved { project }) = &event {
                 removed.push(*project);
             }
-            if let ClientEvent::Msg(crew_proto::ServerMsg::RunStatus { status, .. }) = &event {
+            if let ClientEvent::Msg(crew_proto::ServerMsg::RunStatus { status, run, .. }) = &event {
                 run_ended |= !matches!(status, RunStatus::Queued | RunStatus::Working);
+                if matches!(status, RunStatus::Done | RunStatus::Failed) {
+                    runs_ended.push(*run);
+                }
             }
             connected |= event == ClientEvent::Connected;
             snapshot |= matches!(
@@ -619,6 +634,7 @@ impl Workspace {
         for run in job_runs_ended {
             self.notify_found_run(run, window, cx);
         }
+        self.notify_after(&runs_ended, snapshot, window, cx);
         self.threads_touched(&touched, &stale, snapshot, cx);
         self.channel_touched(&touched, &stale, snapshot);
         self.page_touched(&touched, &stale, snapshot);

@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{control, field, segment, segmented};
+use crate::prefs::NotifyPrefs;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 use crate::ui::common::switch;
@@ -200,6 +201,56 @@ impl Workspace {
                     .child(PR_CLEANUP)
                     .test_support(),
             ),
+        ))
+        .into_any_element()
+    }
+
+    /// The Notifications row: which macOS notifications Crew sends while it isn't in front.
+    pub(super) fn render_notify_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let jump = self.jump(cx);
+        let prefs = self.notify_prefs;
+        let toggle =
+            |id: &'static str, label: &'static str, on: bool, flip: fn(&mut NotifyPrefs)| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .cursor_pointer()
+                    .text_size(scale::text(13.))
+                    .role(Role::Switch)
+                    .aria_label(label)
+                    .aria_description(if on { "on" } else { "off" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut next = this.notify_prefs;
+                        flip(&mut next);
+                        this.set_notify(next, cx);
+                    }))
+                    .child(switch(on))
+                    .child(label)
+                    .test_support()
+            };
+        board_row(field(
+            &jump,
+            "field-general-notifications",
+            "Notifications",
+            Some("Sent while Crew isn't in front. Clicking one opens its thread."),
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui_px(10.))
+                .child(div().flex().child(toggle(
+                    "settings-notify-asks",
+                    "When an agent needs me",
+                    prefs.asks,
+                    |p| p.asks = !p.asks,
+                )))
+                .child(div().flex().child(toggle(
+                    "settings-notify-runs",
+                    "When a run finishes or fails",
+                    prefs.runs,
+                    |p| p.runs = !p.runs,
+                ))),
         ))
         .into_any_element()
     }
