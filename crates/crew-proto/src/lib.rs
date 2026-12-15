@@ -1,6 +1,7 @@
 //! Each frame is a big-endian `u32` length followed by that many bytes of JSON.
 
 use std::io;
+use std::path::PathBuf;
 
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
@@ -469,6 +470,19 @@ pub enum Request {
     /// over a second, the answer says only which CLIs were found, and
     /// `ServerMsg::RuntimesChanged` follows with the rest.
     Runtimes,
+    /// What each worktree and review checkout under crewd's home takes on
+    /// disk, largest first. Slow: every folder is measured. Answered with
+    /// a `Vec<DiskEntry>`.
+    DiskUsage,
+    /// Frees disk under crewd's home. `BuildFolders` deletes the build
+    /// folders inside `path`, which the next build makes again; `Folder`
+    /// deletes a leftover folder no thread owns. Refused for a thread
+    /// with a live run, and for a `Folder` some thread still owns.
+    /// Answered with null.
+    FreeDisk {
+        path: PathBuf,
+        what: FreeWhat,
+    },
     /// The skills Claude Code and Codex can run in the project: answered
     /// with `Vec<SkillInfo>`, hidden ones included with `shown: false`.
     /// Skills are found once per project and kept; `force_reload` looks
@@ -1218,6 +1232,51 @@ pub struct CleanUpAnswer {
     /// What would be lost, when nothing was removed because of it.
     #[serde(default)]
     pub blocked: Option<String>,
+}
+
+/// One folder in [`Request::DiskUsage`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskEntry {
+    pub path: PathBuf,
+    pub kind: DiskKind,
+    /// The project's name, or the folder's parent's name for a leftover.
+    pub project: String,
+    #[serde(default)]
+    pub thread: Option<ThreadId>,
+    /// The thread's title, or the folder's name for a leftover.
+    pub title: String,
+    pub state: DiskState,
+    /// Everything in the folder. A cloned build folder counts in full,
+    /// though it shares blocks with the one it was cloned from.
+    pub bytes: u64,
+    /// The build folders inside, such as `target` and `node_modules`.
+    pub build_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskKind {
+    Worktree,
+    Review,
+    /// A folder no thread owns any more.
+    Leftover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskState {
+    /// A run is live in the thread.
+    Working,
+    Active,
+    Archived,
+    Leftover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreeWhat {
+    BuildFolders,
+    Folder,
 }
 
 /// One agent CLI crewd can find. The answer to [`Request::Runtimes`] is a

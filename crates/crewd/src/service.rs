@@ -497,6 +497,8 @@ impl Service {
             Request::SuggestCommitMessage { thread } => self.suggest_commit(thread).await,
             Request::SuggestPr { thread } => self.suggest_pr(thread).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
+            Request::DiskUsage => self.disk_usage().await,
+            Request::FreeDisk { path, what } => self.free_disk(path, what).await,
             Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
             Request::PrThreads { thread, repo } => self.pr_threads(thread, repo).await,
             Request::PrAct {
@@ -746,6 +748,7 @@ impl Service {
             | Request::SuggestCommitMessage { .. }
             | Request::SuggestPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
+            Request::DiskUsage | Request::FreeDisk { .. } => unreachable!("handled in `handle`"),
             Request::PrDetails { .. } | Request::PrThreads { .. } => {
                 unreachable!("handled in `handle`")
             }
@@ -2196,6 +2199,7 @@ impl Service {
             return Err(RunOutcome::Failed(msg));
         }
         let (root, dest, files) = (project.root.clone(), wt.path.clone(), project.copy_files);
+        let repos: Vec<String> = wt.repos.iter().map(|r| r.repo.clone()).collect();
         let skipped = blocking(move || {
             let files: Vec<String> = if retry {
                 files
@@ -2205,7 +2209,16 @@ impl Service {
             } else {
                 files
             };
-            worktree::copy_files(&root, &dest, &files)
+            let skipped = worktree::copy_files(&root, &dest, &files)?;
+            if !retry {
+                if repos.is_empty() {
+                    worktree::clone_build_folders(&root, &dest);
+                }
+                for repo in &repos {
+                    worktree::clone_build_folders(&root.join(repo), &dest.join(repo));
+                }
+            }
+            Ok::<_, worktree::WorktreeError>(skipped)
         })
         .await
         .map_err(|e| failed("Couldn't copy files into the worktree", &e))?;

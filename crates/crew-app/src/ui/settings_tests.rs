@@ -1314,3 +1314,78 @@ fn jumping_to_model_keeps_the_picked_model(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(other_focused, Some(false), "Other model isn't focused");
 }
+
+#[gpui_kit::test]
+fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let folders = home.path().join("worktrees/demo");
+    let spike = folders.join("old-spike");
+    std::fs::create_dir_all(spike.join("target")).unwrap();
+    std::fs::write(spike.join("target/big"), vec![7u8; 1 << 20]).unwrap();
+    std::fs::write(spike.join("notes.txt"), "keep me").unwrap();
+    std::fs::write(spike.join(".gitignore"), "target/\n").unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&spike)
+        .status();
+    assert!(git.unwrap().success());
+    let scratch = folders.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("a.txt"), "a").unwrap();
+    // Leftovers changed in the last minute may still be in the making.
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for dir in [&spike, &scratch] {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::File::open(&path)
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+        }
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+
+    let (window, ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, "Welcome to Crew");
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-disk");
+    assert_eq!(page(cx, &ws), Some(Page::Disk));
+    wait_until(cx, "the folders measured", |cx| {
+        has(cx, window, "disk-row-demo/old-spike")
+    });
+    let summary = label_of(cx, window, "disk-summary").unwrap();
+    assert!(summary.starts_with("2 folders · "), "{summary}");
+    let row = label_of(cx, window, "disk-row-demo/old-spike").unwrap();
+    assert!(row.starts_with("old-spike, demo, Leftover, 1."), "{row}");
+    assert!(row.ends_with("in build folders"), "{row}");
+    assert!(
+        !has(cx, window, "disk-free-demo/scratch"),
+        "nothing to free"
+    );
+
+    click(cx, window, "disk-free-demo/old-spike");
+    wait_until(cx, "the build folder freed", |cx| {
+        !spike.join("target").exists() && !has(cx, window, "disk-free-demo/old-spike")
+    });
+    assert!(spike.join("notes.txt").is_file());
+
+    click(cx, window, "disk-delete-demo/scratch");
+    wait_until(cx, "the dialog", |cx| {
+        has(cx, window, "delete-folder-dialog")
+    });
+    assert_eq!(
+        label_of(cx, window, "delete-folder-dialog").as_deref(),
+        Some(
+            "Delete scratch? No thread owns this folder. Everything in it is deleted, and it can't be recovered."
+        )
+    );
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the leftover gone", |cx| {
+        !scratch.exists() && !has(cx, window, "disk-row-demo/scratch")
+    });
+    assert!(spike.is_dir(), "only the one asked for");
+}

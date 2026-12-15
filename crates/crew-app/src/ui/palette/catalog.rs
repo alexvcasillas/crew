@@ -257,6 +257,16 @@ static SETTINGS: &[SettingEntry] = &[
         &[],
     ),
     entry(
+        Page::Disk,
+        Scope::Global,
+        "field-disk-folders",
+        "Disk use",
+        &[
+            "disk", "space", "storage", "worktree", "build", "target", "clean", "free",
+        ],
+        &[],
+    ),
+    entry(
         Page::Limits,
         Scope::Global,
         "field-limits-max-runs",

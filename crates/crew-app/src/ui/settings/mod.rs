@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod appearance;
 pub mod colour_picker;
+pub mod disk;
 pub mod general;
 pub mod limits;
 pub mod projects;
@@ -72,10 +73,11 @@ pub enum Page {
     Runtimes,
     Limits,
     Projects,
+    Disk,
     Shortcuts,
 }
 
-const PAGES: [(Page, &str, &str); 9] = [
+const PAGES: [(Page, &str, &str); 10] = [
     (Page::General, "settings-nav-general", "General"),
     (Page::Appearance, "settings-nav-appearance", "Appearance"),
     (Page::Themes, "settings-nav-themes", "Themes"),
@@ -84,6 +86,7 @@ const PAGES: [(Page, &str, &str); 9] = [
     (Page::Runtimes, "settings-nav-runtimes", "Runtimes"),
     (Page::Limits, "settings-nav-limits", "Handoffs and limits"),
     (Page::Projects, "settings-nav-projects", "Projects"),
+    (Page::Disk, "settings-nav-disk", "Disk"),
     (Page::Shortcuts, "settings-nav-shortcuts", "Shortcuts"),
 ];
 
@@ -415,6 +418,7 @@ impl Workspace {
             Page::Appearance => self.appearance_page_opened(window, cx),
             Page::Skills => self.skills_page_opened(window, cx),
             Page::General => self.general_page_opened(window, cx),
+            Page::Disk => self.disk_page_opened(cx),
             _ => {}
         }
     }
@@ -465,6 +469,7 @@ impl Workspace {
             Page::Agents => self.render_agents_page(cx),
             Page::Projects => self.render_projects_page(cx),
             Page::Runtimes => self.render_runtimes_page(cx),
+            Page::Disk => self.render_disk_page(cx),
             Page::Limits => self.render_limits_page(cx),
             Page::Shortcuts => render_shortcuts(&self.jump(cx)).into_any_element(),
             Page::Themes => self.render_themes_page(cx),

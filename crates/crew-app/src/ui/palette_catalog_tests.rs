@@ -62,6 +62,7 @@ fn every_settings_field_has_a_catalog_entry(cx: &mut TestAppContext) {
         (Page::Runtimes, "runtimes"),
         (Page::Limits, "limits"),
         (Page::Projects, "projects"),
+        (Page::Disk, "disk"),
     ];
     for (page, nav) in pages {
         click(cx, window, format!("settings-nav-{nav}"));
