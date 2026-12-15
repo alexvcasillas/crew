@@ -30,7 +30,7 @@ pub fn size_text(bytes: u64) -> String {
 
 pub fn state_word(state: DiskState) -> (&'static str, &'static str) {
     match state {
-        DiskState::Working => ("Working", "accent"),
+        DiskState::Working => ("Working", "accent-blue"),
         DiskState::Active => ("Active", "text-secondary"),
         DiskState::Archived => ("Archived", "text-tertiary"),
         DiskState::Leftover => ("Leftover", "warning"),
@@ -274,8 +274,16 @@ impl Workspace {
                         )
                     }),
             )
-            .children(free)
-            .children(delete)
+            .child(
+                div()
+                    .flex_none()
+                    .w(ui_px(232.))
+                    .flex()
+                    .justify_end()
+                    .gap(ui_px(4.))
+                    .children(free)
+                    .children(delete),
+            )
             .test_support()
             .into_any_element()
     }
@@ -295,6 +303,14 @@ mod tests {
         assert_eq!(size_text(1 << 20), "1.0 MB");
         assert_eq!(size_text(14_200_000_000), "14.2 GB");
         assert_eq!(size_text(999_960_000), "1.0 GB");
+    }
+
+    #[test]
+    fn every_state_has_a_colour() {
+        use crew_proto::DiskState::*;
+        for state in [Working, Active, Archived, Leftover] {
+            crate::theme::color(super::state_word(state).1);
+        }
     }
 
     #[test]
