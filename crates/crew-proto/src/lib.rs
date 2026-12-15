@@ -258,6 +258,10 @@ pub enum Request {
         repo: String,
         on: bool,
     },
+    /// Where [`Request::SendFindings`] would post: a [`FindingsTarget`], or null.
+    FindingsTarget {
+        thread: ThreadId,
+    },
     /// Posts a review thread's drafts in the thread that opened the PR, waking its agent.
     SendFindings {
         thread: ThreadId,
@@ -1001,6 +1005,14 @@ pub struct PrSnapshot {
     pub verdicts: Vec<ReviewVerdictDraft>,
     #[serde(default)]
     pub ai_approval: bool,
+}
+
+/// The thread that opened a reviewed PR, where its findings go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingsTarget {
+    pub thread: ThreadId,
+    pub agent: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

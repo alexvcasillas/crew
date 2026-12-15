@@ -801,3 +801,53 @@ fn approve_takes_the_text_you_saw(cx: &mut TestAppContext) {
         "approved text you never saw"
     );
 }
+
+#[gpui_kit::test]
+fn findings_are_sent_to_the_thread_that_opened_the_pr(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    super::pr_tests::open_pr_42(&s, cx, window, &ws);
+    nick_pr(&s, 42, "sync.txt");
+    let review = start_review(cx, window, &ws, &s, 42);
+    click(cx, window, "inspector-tab-changes");
+    wait_until(cx, "the files", |cx| {
+        has(cx, window, ("change-file", 0usize))
+    });
+    click(cx, window, "changes-review");
+    wait_until(cx, "the diff", |cx| {
+        has(cx, window, ("review-file", 0usize))
+    });
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| drafts(cx, &ws, review).len() == 1);
+
+    assert_eq!(
+        label_of(cx, window, "review-send-findings").as_deref(),
+        Some("Send to Forge")
+    );
+    assert_eq!(
+        label_of(cx, window, "review-send-findings-hint").as_deref(),
+        Some("Posts this finding in “fix the login” and wakes Forge.")
+    );
+    click(cx, window, "review-send-findings");
+    let author = s.w.thread;
+    wait_until(cx, "the findings in the author thread", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .messages(author)
+                .iter()
+                .any(|m| m.body.starts_with("@Forge findings from the review of #42"))
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn findings_of_someone_elses_pr_have_nowhere_to_go(cx: &mut TestAppContext) {
+    let (_s, window, ws, thread) = reviewing_7(cx, false);
+    draft_on(cx, window, &ws, 1, "Why this?");
+    wait_until(cx, "the draft", |cx| drafts(cx, &ws, thread).len() == 1);
+    assert!(!has(cx, window, "review-send-findings"));
+    assert_eq!(
+        label_of(cx, window, "review-send-findings-hint").as_deref(),
+        Some("Only for PRs Crew opened from a thread.")
+    );
+}

@@ -396,7 +396,7 @@ const REMOVED: &str = "PR #42 merged into development · worktree and branch rem
 
 /// Forge's work is pushed and its pull request #42 into `development` is
 /// seen open. Returns the branch, its head and the worktree's folder.
-fn open_pr_42(
+pub(super) fn open_pr_42(
     s: &Setup,
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -971,4 +971,35 @@ fn the_window_is_seen_and_driven_through_its_socket(cx: &mut TestAppContext) {
 
     let _: serde_json::Value = s.w.ask(Request::SetControl { on: false });
     wait_until(cx, "the socket to go", |_| !socket.exists());
+}
+
+#[gpui_kit::test]
+fn auto_fix_is_switched_in_the_pr_tab(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    set_view(&s, PASSED, "");
+    open_pr_42(&s, cx, window, &ws);
+    click(cx, window, "inspector-tab-pr");
+    wait_until(cx, "the switch", |cx| has(cx, window, "pr-auto-fix"));
+    assert_eq!(
+        label_of(cx, window, "pr-auto-fix").as_deref(),
+        Some("Auto-fix")
+    );
+    assert_eq!(
+        description_of(cx, window, "pr-auto-fix").as_deref(),
+        Some("off")
+    );
+    click(cx, window, "pr-auto-fix");
+    let thread = s.w.thread;
+    wait_until(cx, "on", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_prs(thread)
+                .iter()
+                .any(|pr| pr.watch.auto_fix)
+        })
+    });
+    wait_until(cx, "drawn on", |cx| {
+        description_of(cx, window, "pr-auto-fix").as_deref() == Some("on")
+    });
 }

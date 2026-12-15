@@ -250,6 +250,25 @@ impl Workspace {
         true
     }
 
+    pub(super) fn load_findings_target(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        let answer = self.client.request(Request::FindingsTarget { thread });
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = answer.await else {
+                return;
+            };
+            let found: Option<crew_proto::FindingsTarget> =
+                serde_json::from_value(found).ok().flatten();
+            this.update(cx, |this, cx| {
+                if let Some(review) = this.review.as_mut().filter(|r| r.thread == thread) {
+                    review.findings_to = found;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn send_draft_request(&mut self, req: Request, cx: &mut Context<Self>) {
         let answer = self.client.request(req);
         cx.spawn(async move |this, cx| {
@@ -631,6 +650,33 @@ impl Workspace {
                         this.open_send_review(thread, window, cx);
                     })),
             )
+            .when(!review.drafts.is_empty(), |col| {
+                let n = review.drafts.len();
+                match review.findings_to.clone() {
+                    Some(to) => {
+                        let what = if n == 1 {
+                            "this finding".to_string()
+                        } else {
+                            format!("these {n} findings")
+                        };
+                        let hint =
+                            format!("Posts {what} in “{}” and wakes {}.", to.title, to.agent);
+                        col.child(
+                            Button::new("review-send-findings")
+                                .outline()
+                                .w_full()
+                                .label(format!("Send to {}", to.agent))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send_draft_request(Request::SendFindings { thread }, cx);
+                                })),
+                        )
+                        .child(findings_hint(hint))
+                    }
+                    None => col.child(findings_hint(
+                        "Only for PRs Crew opened from a thread.".to_string(),
+                    )),
+                }
+            })
             .when(left > 0, |col| {
                 let text = match left {
                     1 => "1 draft not approved stays in Crew.".to_string(),
@@ -729,4 +775,13 @@ impl Workspace {
         ))
         .into_any_element()
     }
+}
+
+fn findings_hint(text: String) -> impl IntoElement {
+    div()
+        .id("review-send-findings-hint")
+        .text_color(color("text-tertiary"))
+        .aria_label(text.clone())
+        .child(text)
+        .test_support()
 }

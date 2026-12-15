@@ -128,6 +128,8 @@ pub(super) struct Review {
     pub(super) summary: Entity<TextareaState>,
     pub(super) summary_synced: String,
     pub(super) draft_error: Option<String>,
+    /// The thread that opened the reviewed PR, if Crew did.
+    pub(super) findings_to: Option<crew_proto::FindingsTarget>,
     left: Option<(String, usize)>,
     message: Entity<TextareaState>,
     draft: String,
@@ -564,6 +566,7 @@ impl Workspace {
             }),
             summary_synced: summary,
             draft_error: None,
+            findings_to: None,
             left: None,
             message,
             draft,
@@ -584,6 +587,9 @@ impl Workspace {
             hidden: HashSet::new(),
             window: window.window_handle(),
         });
+        if self.state().thread_review(thread).is_some() {
+            self.load_findings_target(thread, cx);
+        }
         // What the thread already knows of its changes shows at once;
         // the read below then brings them up to date.
         if self.inspector.diff_thread == Some(thread)

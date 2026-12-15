@@ -1,7 +1,9 @@
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{Author, PrState, RunFilter, StoredProject, ThreadReview};
 use crew_core::worktree;
-use crew_proto::{CheckState, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges};
+use crew_proto::{
+    CheckState, FindingsTarget, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges,
+};
 
 use crate::prs::GhError;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
@@ -733,38 +735,11 @@ impl Service {
                 .thread_review(thread)
                 .map_err(|e| e.to_string())?
                 .ok_or("This isn't a review thread.")?;
-            let project = store
-                .project_of_thread(thread)
-                .map_err(|e| e.to_string())?
-                .id;
-            let author = store
-                .thread_prs()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .filter(|pr| pr.number == review.number && pr.repo == review.repo)
-                .find(|pr| {
-                    store
-                        .project_of_thread(pr.thread)
-                        .is_ok_and(|p| p.id == project)
-                })
-                .map(|pr| pr.thread)
-                .ok_or_else(|| {
-                    format!(
-                        "#{} wasn't opened from a Crew thread, so there's no agent to send to.",
-                        review.number
-                    )
-                })?;
-            let agent = store
-                .runs(RunFilter {
-                    status: None,
-                    thread: Some(author),
-                })
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .max_by_key(|r| r.started_at)
-                .and_then(|r| store.agent(r.agent).ok())
-                .map(|a| a.spec.name)
-                .ok_or("No agent has worked in the thread that opened this PR.")?;
+            let FindingsTarget {
+                thread: author,
+                agent,
+                ..
+            } = findings_target(store, &review)?;
             let drafts = store.drafts(thread).map_err(|e| e.to_string())?;
             if drafts.is_empty() {
                 return Err("There are no findings to send.".into());
@@ -801,6 +776,63 @@ impl Service {
         );
         Ok(serde_json::Value::Null)
     }
+}
+
+impl Service {
+    pub(crate) fn findings_target_of(&self, thread: ThreadId) -> Reply {
+        let db = self.db();
+        let review = db
+            .store
+            .thread_review(thread)
+            .map_err(|e| e.to_string())?
+            .ok_or("This isn't a review thread.")?;
+        json(findings_target(&db.store, &review).ok())
+    }
+}
+
+/// The thread in the review's project that opened the reviewed PR, and its latest agent.
+fn findings_target(
+    store: &crew_core::store::Store,
+    review: &ThreadReview,
+) -> Result<FindingsTarget, String> {
+    let project = store
+        .project_of_thread(review.thread)
+        .map_err(|e| e.to_string())?
+        .id;
+    let author = store
+        .thread_prs()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|pr| pr.number == review.number && pr.repo == review.repo)
+        .find(|pr| {
+            store
+                .project_of_thread(pr.thread)
+                .is_ok_and(|p| p.id == project)
+        })
+        .map(|pr| pr.thread)
+        .ok_or_else(|| {
+            format!(
+                "#{} wasn't opened from a Crew thread, so there's no agent to send to.",
+                review.number
+            )
+        })?;
+    let agent = store
+        .runs(RunFilter {
+            status: None,
+            thread: Some(author),
+        })
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .max_by_key(|r| r.started_at)
+        .and_then(|r| store.agent(r.agent).ok())
+        .map(|a| a.spec.name)
+        .ok_or("No agent has worked in the thread that opened this PR.")?;
+    let title = store.thread(author).map_err(|e| e.to_string())?.title;
+    Ok(FindingsTarget {
+        thread: author,
+        agent,
+        title,
+    })
 }
 
 fn first_paragraph(body: &str) -> String {

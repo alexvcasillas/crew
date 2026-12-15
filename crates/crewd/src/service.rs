@@ -514,6 +514,7 @@ impl Service {
             } => self.start_review(channel, pr, message).await,
             Request::UpdateReview { thread } => self.update_review(thread).await,
             Request::SendFindings { thread } => self.send_findings(thread),
+            Request::FindingsTarget { thread } => self.findings_target_of(thread),
             Request::SetAutoFix { thread, repo, on } => self.set_auto_fix(thread, &repo, on),
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
             req @ (Request::AddDraft { .. }
@@ -758,6 +759,7 @@ impl Service {
             Request::LookUpPr { .. } => unreachable!("handled in `handle`"),
             Request::StartReview { .. }
             | Request::SendFindings { .. }
+            | Request::FindingsTarget { .. }
             | Request::SetAutoFix { .. } => {
                 unreachable!("handled in `handle`")
             }
