@@ -1,8 +1,274 @@
 //! The Running page's Usage tab and the plan limits: what runs cost, by agent, thread and day.
 
-use crew_core::event::Spend;
+use crew_core::agent::Runtime;
+use crew_core::event::{PlanWindow, Spend};
 use crew_core::ids::{AgentId, ThreadId};
-use crew_proto::RunUsage;
+use crew_proto::{Request, RunUsage, RuntimeLimits};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::common::now_ms;
+use super::running_view::{RunningView, Section, local_midnight, token_count};
+use super::workspace::Workspace;
+use crate::theme::color;
+use crate::theme::scale::{self, ui_px, weight};
+
+/// A window this full is close to its limit.
+const CLOSE_TO_LIMIT: u8 = 80;
+const TOP_THREADS: usize = 5;
+pub(super) const USAGE_NOTE: &str = "Cost is at API prices. Plan limits stay with each provider.";
+/// Bar colours, by each agent's rank in what it spent.
+const AGENT_COLORS: [&str; 6] = [
+    "accent-blue",
+    "warning",
+    "success",
+    "accent-purple",
+    "brand-cyan",
+    "brand-claude",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum UsageRange {
+    Today,
+    #[default]
+    Week,
+    Month,
+}
+
+impl UsageRange {
+    fn days(self) -> usize {
+        match self {
+            UsageRange::Today => 1,
+            UsageRange::Week => 7,
+            UsageRange::Month => 30,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            UsageRange::Today => "Today",
+            UsageRange::Week => "7 days",
+            UsageRange::Month => "30 days",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            UsageRange::Today => "today",
+            UsageRange::Week => "week",
+            UsageRange::Month => "month",
+        }
+    }
+}
+
+/// The last `days` local midnights, oldest first.
+pub(super) fn day_starts(now: i64, days: usize) -> Vec<i64> {
+    let mut starts = vec![local_midnight(now)];
+    while starts.len() < days {
+        let earlier = local_midnight(starts[0] - 1);
+        starts.insert(0, earlier);
+    }
+    starts
+}
+
+/// "$2.84", "<$0.01".
+pub(super) fn money(micros: u64) -> String {
+    if micros > 0 && micros < 10_000 {
+        "<$0.01".to_string()
+    } else {
+        format!("${:.2}", micros as f64 / 1e6)
+    }
+}
+
+pub(super) fn tokens_of(spend: &Spend) -> u64 {
+    spend.input_total() + spend.output_tokens
+}
+
+/// "1.5k tokens · $0.25", or `None` when nothing was spent.
+pub(super) fn spend_short(spend: &Spend) -> Option<String> {
+    if spend.is_empty() {
+        return None;
+    }
+    let tokens = format!("{} tokens", token_count(tokens_of(spend)));
+    Some(match spend.cost_micros {
+        Some(cost) => format!("{tokens} · {}", money(cost)),
+        None => tokens,
+    })
+}
+
+fn runtime_key(runtime: &Runtime) -> &'static str {
+    match runtime {
+        Runtime::ClaudeCode => "claude",
+        Runtime::Codex => "codex",
+    }
+}
+
+fn runtime_name(runtime: &Runtime) -> &'static str {
+    match runtime {
+        Runtime::ClaudeCode => "Claude Code",
+        Runtime::Codex => "Codex",
+    }
+}
+
+fn window_name(runtime: &Runtime, minutes: u32) -> String {
+    match (minutes, runtime) {
+        (300, _) => "5-hour".into(),
+        (10080, Runtime::ClaudeCode) => "7-day".into(),
+        (10080, Runtime::Codex) => "weekly".into(),
+        (m, _) if m % 60 == 0 => format!("{}-hour", m / 60),
+        (m, _) => format!("{m}-minute"),
+    }
+}
+
+/// "resets 23:00" today, else "resets Fri 09:00".
+fn resets(at: Option<i64>, now: i64) -> String {
+    use chrono::{Local, TimeZone as _};
+    let Some(at) = at.and_then(|ms| Local.timestamp_millis_opt(ms).single()) else {
+        return String::new();
+    };
+    let today = Local
+        .timestamp_millis_opt(now)
+        .single()
+        .map(|t| t.date_naive());
+    if Some(at.date_naive()) == today {
+        format!(" · resets {}", at.format("%H:%M"))
+    } else {
+        format!(" · resets {}", at.format("%a %H:%M"))
+    }
+}
+
+/// The status bar's word: Claude's 5-hour window, else the first one known.
+pub(super) fn plan_chip(limits: &[RuntimeLimits]) -> Option<(String, bool)> {
+    let pick = |rt: Runtime| {
+        limits
+            .iter()
+            .filter(|l| l.runtime == rt)
+            .flat_map(|l| l.windows.iter().map(|w| (l.runtime.clone(), *w)))
+            .min_by_key(|(_, w)| w.minutes)
+    };
+    let (rt, w) = pick(Runtime::ClaudeCode).or_else(|| pick(Runtime::Codex))?;
+    let who = match rt {
+        Runtime::ClaudeCode => "Claude",
+        Runtime::Codex => "Codex",
+    };
+    let hours = if w.minutes % 60 == 0 && w.minutes < 1440 {
+        format!("{}h", w.minutes / 60)
+    } else {
+        window_name(&rt, w.minutes)
+    };
+    Some((
+        format!("{who} {}% · {hours}", w.used_percent),
+        w.used_percent >= CLOSE_TO_LIMIT,
+    ))
+}
+
+fn bar(used: u8, warn: bool) -> Div {
+    div()
+        .h(ui_px(4.))
+        .w(ui_px(120.))
+        .flex_none()
+        .rounded(ui_px(2.))
+        .bg(color("surface-300"))
+        .child(
+            div()
+                .h_full()
+                .rounded(ui_px(2.))
+                .w(ui_px(120. * f32::from(used.min(100)) / 100.))
+                .bg(color(if warn { "warning" } else { "accent-blue" })),
+        )
+}
+
+fn window_row(runtime: &Runtime, w: &PlanWindow, now: i64) -> impl IntoElement {
+    let warn = w.used_percent >= CLOSE_TO_LIMIT;
+    let name = format!(
+        "{} {}",
+        runtime_name(runtime),
+        window_name(runtime, w.minutes)
+    );
+    let detail = format!("{}%{}", w.used_percent, resets(w.resets_at_ms, now));
+    div()
+        .id(SharedString::from(format!(
+            "plan-limits-{}-{}",
+            runtime_key(runtime),
+            w.minutes
+        )))
+        .flex()
+        .items_center()
+        .gap(ui_px(10.))
+        .h(scale::row(22.))
+        .text_size(scale::text(12.))
+        .aria_label(name)
+        .aria_description(detail.clone())
+        .child(
+            div()
+                .w(ui_px(70.))
+                .flex_none()
+                .text_color(color("text-secondary"))
+                .child(window_name(runtime, w.minutes)),
+        )
+        .child(bar(w.used_percent, warn))
+        .child(
+            div()
+                .text_color(color(if warn { "warning" } else { "text-tertiary" }))
+                .child(detail),
+        )
+        .test_support()
+}
+
+/// What each runtime last said about its plan, or nothing before any run reported.
+pub(super) fn render_plan_limits(limits: &[RuntimeLimits]) -> Option<AnyElement> {
+    if limits.is_empty() {
+        return None;
+    }
+    let now = now_ms();
+    let mut sorted: Vec<&RuntimeLimits> = limits.iter().collect();
+    sorted.sort_by_key(|l| runtime_key(&l.runtime));
+    Some(
+        div()
+            .id("plan-limits")
+            .flex()
+            .flex_wrap()
+            .gap(ui_px(32.))
+            .p(ui_px(12.))
+            .mb(scale::row(16.))
+            .rounded(ui_px(8.))
+            .border_1()
+            .border_color(color("border-100"))
+            .bg(color("surface-100"))
+            .children(sorted.into_iter().map(|l| {
+                let mut windows = l.windows.clone();
+                windows.sort_by_key(|w| w.minutes);
+                let close = windows.iter().any(|w| w.used_percent >= CLOSE_TO_LIMIT);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_px(2.))
+                    .child(
+                        div()
+                            .text_size(scale::text(12.))
+                            .font_weight(weight(FontWeight::MEDIUM))
+                            .child(runtime_name(&l.runtime)),
+                    )
+                    .children(windows.iter().map(|w| window_row(&l.runtime, w, now)))
+                    .when(close, |col| {
+                        let text = "Close to the limit: new runs may wait";
+                        col.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "plan-limits-{}-warning",
+                                    runtime_key(&l.runtime)
+                                )))
+                                .text_size(scale::text(12.))
+                                .text_color(color("warning"))
+                                .aria_label(text)
+                                .child(text)
+                                .test_support(),
+                        )
+                    })
+            }))
+            .into_any_element(),
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct AgentTotal {
@@ -72,7 +338,7 @@ pub(super) fn top_threads(runs: &[RunUsage], n: usize) -> Vec<ThreadTotal> {
             }
         })
         .collect();
-    top.sort_by(|a, b| b.cost_micros.cmp(&a.cost_micros));
+    top.sort_by_key(|t| std::cmp::Reverse(t.cost_micros));
     top.truncate(n);
     top
 }
@@ -98,12 +364,360 @@ pub(super) fn by_day(runs: &[RunUsage], starts: &[i64]) -> Vec<Vec<(AgentId, u64
     days
 }
 
+impl Workspace {
+    /// Asks for the range's runs. A failed ask keeps what was shown.
+    pub(super) fn load_usage_runs(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.running.as_ref() else {
+            return;
+        };
+        if view.section != Section::Usage || !self.connected() {
+            return;
+        }
+        let since_ms = day_starts(now_ms(), view.usage_range.days())[0];
+        let answer = self.client.request(Request::UsageRuns { since_ms });
+        let task = cx.spawn(async move |this, cx| {
+            let runs = answer.await.and_then(|v| {
+                serde_json::from_value::<Vec<RunUsage>>(v).map_err(|e| e.to_string())
+            });
+            let _ = this.update(cx, |this, cx| {
+                if let Some(view) = this.running.as_mut() {
+                    match runs {
+                        Ok(runs) => {
+                            view.usage_runs = Some(runs);
+                            view.usage_error = None;
+                        }
+                        Err(e) => view.usage_error = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        });
+        if let Some(view) = self.running.as_mut() {
+            view.usage_runs_task = Some(task);
+        }
+    }
+
+    fn set_usage_range(&mut self, range: UsageRange, cx: &mut Context<Self>) {
+        if let Some(view) = self.running.as_mut() {
+            view.usage_range = range;
+        }
+        self.load_usage_runs(cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_usage_tab(
+        &self,
+        view: &RunningView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = self.state();
+        let shown_project = self.running_project(view);
+        let runs: Vec<RunUsage> = view
+            .usage_runs
+            .iter()
+            .flatten()
+            .filter(|r| shown_project.is_none_or(|p| state.thread_project(r.thread) == Some(p)))
+            .cloned()
+            .collect();
+        let agents = by_agent(&runs);
+        let name = |agent: AgentId| {
+            state
+                .agent(agent)
+                .map_or_else(|| "Deleted agent".to_string(), |a| a.spec.name.clone())
+        };
+        let colour = |agent: AgentId| {
+            let rank = agents.iter().position(|a| a.agent == agent).unwrap_or(0);
+            AGENT_COLORS[rank % AGENT_COLORS.len()]
+        };
+        let cost: u64 = runs.iter().filter_map(|r| r.spend.cost_micros).sum();
+        let plural = |n: usize| if n == 1 { "run" } else { "runs" };
+        let total = format!("{} · {} {}", money(cost), runs.len(), plural(runs.len()));
+        let ranges = [UsageRange::Today, UsageRange::Week, UsageRange::Month].map(|range| {
+            let on = view.usage_range == range;
+            let label = if on {
+                format!("{} (selected)", range.label())
+            } else {
+                range.label().to_string()
+            };
+            div()
+                .id(SharedString::from(format!("usage-range-{}", range.key())))
+                .flex()
+                .items_center()
+                .h(scale::row(24.))
+                .px(ui_px(10.))
+                .rounded(ui_px(12.))
+                .border_1()
+                .border_color(color(if on { "primary" } else { "border-200" }))
+                .when(on, |c| c.bg(color("surface-300")))
+                .cursor_pointer()
+                .text_size(scale::text(12.))
+                .aria_label(label)
+                .child(range.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_usage_range(range, cx)))
+                .test_support()
+        });
+        let starts = day_starts(now_ms(), view.usage_range.days());
+        let days = by_day(&runs, &starts);
+        let most = days
+            .iter()
+            .map(|d| d.iter().map(|(_, c)| c).sum::<u64>())
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let chart = (view.usage_range != UsageRange::Today && cost > 0).then(|| {
+            use chrono::{Local, TimeZone as _};
+            let day_name = |ms: i64| {
+                Local
+                    .timestamp_millis_opt(ms)
+                    .single()
+                    .map_or_else(String::new, |t| t.format("%b %-d").to_string())
+            };
+            let bars = days
+                .iter()
+                .zip(&starts)
+                .enumerate()
+                .map(|(i, (day, start))| {
+                    let sum: u64 = day.iter().map(|(_, c)| c).sum();
+                    let label = format!("{} · {}", day_name(*start), money(sum));
+                    div()
+                        .id(SharedString::from(format!("usage-day-{i}")))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_end()
+                        .flex_1()
+                        .h_full()
+                        .gap(ui_px(4.))
+                        .aria_label(label.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(label.clone())
+                                .build(window, cx)
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col_reverse()
+                                .w(ui_px(18.))
+                                .h(ui_px(140. * sum as f32 / most as f32))
+                                .rounded_t(ui_px(3.))
+                                .overflow_hidden()
+                                .children(day.iter().map(|(agent, c)| {
+                                    div()
+                                        .w_full()
+                                        .h(relative(*c as f32 / sum.max(1) as f32))
+                                        .bg(color(colour(*agent)))
+                                })),
+                        )
+                        .test_support()
+                });
+            div()
+                .id("usage-chart")
+                .flex()
+                .items_end()
+                .gap(ui_px(4.))
+                .h(ui_px(150.))
+                .mb(scale::row(8.))
+                .children(bars)
+        });
+        let legend = div()
+            .flex()
+            .flex_wrap()
+            .gap(ui_px(12.))
+            .mb(scale::row(16.))
+            .children(
+                agents
+                    .iter()
+                    .filter(|a| a.spend.cost_micros.is_some())
+                    .map(|a| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui_px(6.))
+                            .text_size(scale::text(12.))
+                            .text_color(color("text-secondary"))
+                            .child(
+                                div()
+                                    .size(ui_px(8.))
+                                    .rounded(ui_px(2.))
+                                    .bg(color(colour(a.agent))),
+                            )
+                            .child(name(a.agent))
+                    }),
+            );
+        let heading = |text: &'static str| {
+            div()
+                .text_size(scale::text(12.))
+                .font_weight(weight(FontWeight::MEDIUM))
+                .text_color(color("text-secondary"))
+                .mb(scale::row(6.))
+                .child(text)
+        };
+        let row = |id: String, left: String, right: String| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_px(12.))
+                .h(scale::row(28.))
+                .px(ui_px(8.))
+                .rounded(ui_px(4.))
+                .text_size(scale::text(13.))
+                .aria_label(left.clone())
+                .aria_description(right.clone())
+                .child(div().truncate().child(left))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(color("text-tertiary"))
+                        .child(right),
+                )
+        };
+        let agent_rows = agents
+            .iter()
+            .map(|a| {
+                let n = a.runs as usize;
+                let mut right = format!(
+                    "{n} {} · {} tokens",
+                    plural(n),
+                    token_count(tokens_of(&a.spend))
+                );
+                if let Some(cost) = a.spend.cost_micros {
+                    right.push_str(&format!(" · {}", money(cost)));
+                }
+                row(format!("usage-agent-{}", a.agent), name(a.agent), right)
+                    .test_support()
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let thread_rows = top_threads(&runs, TOP_THREADS)
+            .into_iter()
+            .map(|t| {
+                let title = state
+                    .thread(t.thread)
+                    .map_or_else(|| "Removed thread".to_string(), |th| th.title.clone());
+                let thread = t.thread;
+                row(
+                    format!("usage-thread-{}", t.thread),
+                    title,
+                    format!("{} · {}", name(t.agent), money(t.cost_micros)),
+                )
+                .cursor_pointer()
+                .hover(|r| r.bg(color("surface-200")))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_thread(thread, window, cx)),
+                )
+                .test_support()
+                .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let empty = view.usage_runs.is_some() && runs.is_empty();
+        div()
+            .id("running-main")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(ui_px(32.))
+            .py(ui_px(24.))
+            .child(
+                div()
+                    .text_size(scale::text(20.))
+                    .line_height(scale::line(28.))
+                    .font_weight(weight(FontWeight::SEMIBOLD))
+                    .child("Usage"),
+            )
+            .child(
+                div()
+                    .mb(ui_px(16.))
+                    .child(self.render_running_bar(view, cx)),
+            )
+            .children(render_plan_limits(state.plan_limits()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .mb(scale::row(16.))
+                    .children(ranges)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("usage-total")
+                            .text_size(scale::text(13.))
+                            .font_weight(weight(FontWeight::MEDIUM))
+                            .aria_label(total.clone())
+                            .child(total)
+                            .test_support(),
+                    ),
+            )
+            .when_some(view.usage_error.clone(), |main, e| {
+                main.child(
+                    div()
+                        .mb(ui_px(12.))
+                        .text_color(color("danger"))
+                        .child(format!("Couldn't load usage. {e}")),
+                )
+            })
+            .when(empty, |main| {
+                main.child(
+                    div()
+                        .id("usage-empty")
+                        .text_color(color("text-tertiary"))
+                        .aria_label("No runs in this range.")
+                        .child("No runs in this range.")
+                        .test_support(),
+                )
+            })
+            .children(chart)
+            .child(legend)
+            .when(!runs.is_empty(), |main| {
+                main.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(ui_px(32.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(ui_px(280.))
+                                .child(heading("By agent"))
+                                .children(agent_rows),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(ui_px(280.))
+                                .child(heading("Threads that cost the most"))
+                                .children(thread_rows),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .mt(scale::row(24.))
+                    .text_size(scale::text(12.))
+                    .text_color(color("text-tertiary"))
+                    .child(USAGE_NOTE),
+            )
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crew_core::agent::Runtime;
-    use crew_core::ids::RunId;
+    use crew_core::event::Spend;
+    use crew_core::ids::{AgentId, RunId, ThreadId};
+    use crew_proto::RunUsage;
 
-    use super::*;
+    use super::{ThreadTotal, by_agent, by_day, top_threads};
 
     const DAY: i64 = 24 * 60 * 60 * 1000;
 

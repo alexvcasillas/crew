@@ -464,6 +464,20 @@ impl Workspace {
                     .when_some(counts.filter(|_| !skill), |row, counts| {
                         row.child(counts_line(run, n, added, removed, counts))
                     })
+                    .when_some(
+                        stored.and_then(|r| super::usage_view::spend_short(&r.spend)),
+                        |row, spent| {
+                            row.child(
+                                div()
+                                    .id(format!("run-spend-{run}"))
+                                    .flex_none()
+                                    .text_color(color("text-tertiary"))
+                                    .aria_label(spent.clone())
+                                    .child(spent)
+                                    .test_support(),
+                            )
+                        },
+                    )
                     .child(div().flex_1())
                     .child(
                         Button::new(format!("review-{run}"))

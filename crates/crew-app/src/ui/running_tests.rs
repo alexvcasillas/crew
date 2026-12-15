@@ -789,3 +789,86 @@ fn the_tabs_sit_as_far_below_the_title_in_history(cx: &mut TestAppContext) {
         "{running} under the summary, {history} under History"
     );
 }
+
+/// A run that says how much of the plan is used and costs $0.25.
+fn costly_claude(dir: &Path) -> PathBuf {
+    let lines = [
+        r#"{"type":"system","subtype":"init","session_id":"s-1","model":"m","cwd":"/work/demo"}"#,
+        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.37,"resetsAt":1797375600},"seven_day":{"utilization":0.86,"resetsAt":1797454800}}}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}],"usage":{"input_tokens":1000,"output_tokens":500}}}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","duration_ms":1,"num_turns":1,"total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":1000,"outputTokens":500,"contextWindow":200000}},"session_id":"s-1"}"#,
+    ];
+    let quoted: Vec<String> = lines.iter().map(|l| format!("'{l}'")).collect();
+    fake_claude(dir, &format!("printf '%s\\n' {}", quoted.join(" ")))
+}
+
+#[gpui_kit::test]
+fn usage_shows_what_runs_cost_and_how_much_of_the_plan_is_used(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), costly_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let forge = w.agents[0];
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    w.post("@Forge read the file");
+    let run = run_in(cx, &ws, w.thread, forge, RunStatus::Done);
+
+    wait_label(cx, window, "status-plan".into(), "Claude 37% · 5h");
+    let reply = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .messages(w.thread)
+            .iter()
+            .find(|m| m.run == Some(run) && matches!(m.author, crew_core::store::Author::Agent(_)))
+            .map(|m| m.id)
+    });
+    let reply = reply.expect("Forge's reply");
+    wait_until(cx, "the reply's spend", |cx| {
+        label_of(cx, window, format!("message-time-{reply}"))
+            .is_some_and(|t| t.ends_with(" · 1.5k tokens · $0.25"))
+    });
+
+    press(cx, window, "cmd-2");
+    wait_label(
+        cx,
+        window,
+        "plan-limits-claude-300".into(),
+        "Claude Code 5-hour",
+    );
+    let five = description_of(cx, window, "plan-limits-claude-300").unwrap_or_default();
+    assert!(five.starts_with("37% · resets "), "{five}");
+    let week = description_of(cx, window, "plan-limits-claude-10080").unwrap_or_default();
+    assert!(week.starts_with("86% · resets "), "{week}");
+    assert_eq!(
+        label_of(cx, window, "plan-limits-claude-warning").as_deref(),
+        Some("Close to the limit: new runs may wait")
+    );
+
+    click(cx, window, "running-tab-usage");
+    wait_label(cx, window, format!("usage-agent-{forge}"), "Forge");
+    assert_eq!(
+        description_of(cx, window, format!("usage-agent-{forge}")).as_deref(),
+        Some("1 run · 1.5k tokens · $0.25")
+    );
+    assert_eq!(
+        label_of(cx, window, format!("usage-thread-{}", w.thread)).as_deref(),
+        Some("fix the login")
+    );
+    assert_eq!(
+        description_of(cx, window, format!("usage-thread-{}", w.thread)).as_deref(),
+        Some("Forge · $0.25")
+    );
+    assert_eq!(
+        label_of(cx, window, "usage-range-week").as_deref(),
+        Some("7 days (selected)")
+    );
+    assert_eq!(
+        label_of(cx, window, "usage-total").as_deref(),
+        Some("$0.25 · 1 run")
+    );
+    click(cx, window, "usage-range-today");
+    wait_label(cx, window, "usage-range-today".into(), "Today (selected)");
+    assert_eq!(
+        label_of(cx, window, "usage-total").as_deref(),
+        Some("$0.25 · 1 run")
+    );
+}
