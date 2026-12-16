@@ -1,10 +1,11 @@
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{Author, PrState, RunFilter, StoredProject, ThreadReview};
-use crew_core::worktree;
+use crew_core::{build_folders, worktree};
 use crew_proto::{
     CheckState, FindingsTarget, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges,
 };
 
+use crate::build_folders::for_repo;
 use crate::prs::GhError;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
 
@@ -243,6 +244,7 @@ impl Service {
         let number = found.details.number;
         let dir = self.worktrees().join(slug);
         let src = src(&project, &found.repo);
+        let (chosen, repo) = (self.chosen_build_folders(project.id), found.repo.clone());
         let base = found.details.base.clone();
         let (name, expected) = (found.name.clone(), found.details.head_sha.clone());
         let (path, head) = blocking(move || {
@@ -255,7 +257,7 @@ impl Service {
             }
             let path = free_path(&dir, number);
             worktree::add_detached(&src, &path, &head).map_err(|e| e.to_string())?;
-            worktree::clone_build_folders(&src, &path);
+            build_folders::clone(&src, &path, &for_repo(&src, chosen.as_deref(), &repo));
             Ok::<_, String>((path, head))
         })
         .await
@@ -325,6 +327,7 @@ impl Service {
         );
         let ours = review.checked_out;
         let name = repo_of_url(&review.url);
+        let (chosen, repo) = (self.chosen_build_folders(project.id), review.repo.clone());
         let (head, path) = blocking(move || {
             let from = worktree::remote_named(&src, &name);
             let head = worktree::fetch_pull_with_base(&src, &from, number, &base)?;
@@ -344,7 +347,7 @@ impl Service {
                 path
             };
             worktree::add_detached(&src, &path, &head)?;
-            worktree::clone_build_folders(&src, &path);
+            build_folders::clone(&src, &path, &for_repo(&src, chosen.as_deref(), &repo));
             Ok::<_, worktree::WorktreeError>((head, path))
         })
         .await

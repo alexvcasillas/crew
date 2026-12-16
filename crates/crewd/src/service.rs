@@ -22,7 +22,7 @@ use crew_core::store::{
     ApprovalStatus, Author, RunFilter, Store, StoreError, StoredApproval, StoredProject, StoredRun,
     ThreadWorktree, TitleMode, TitleModel, TitleSettings,
 };
-use crew_core::worktree;
+use crew_core::{build_folders, worktree};
 use crew_proto::{
     Limits, PermissionAnswer, Request, ServerMsg, SkillInfo, SkillRef, SkillSource, skill_key,
 };
@@ -31,6 +31,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use uuid::Uuid;
 
+use crate::build_folders::for_repo;
 use crate::codex_runner::{CodexInvocation, Hooks, Resume, spawn_codex_run};
 use crate::overview::{ChangeCache, LiveEdit};
 use crate::runner::{RunHandle, RunOutcome, spawn_run, spawn_setup};
@@ -529,6 +530,10 @@ impl Service {
             Request::SuggestPr { thread } => self.suggest_pr(thread).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
             Request::DiskUsage => self.disk_usage().await,
+            Request::BuildFolders { project } => self.build_folders(project).await,
+            Request::SetBuildFolders { project, folders } => {
+                self.set_build_folders(project, folders)
+            }
             Request::PrsToTry { project } => self.prs_to_try(project).await,
             Request::StartTestBuild {
                 project,
@@ -867,6 +872,8 @@ impl Service {
             | Request::SuggestPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
             Request::DiskUsage
+            | Request::BuildFolders { .. }
+            | Request::SetBuildFolders { .. }
             | Request::FreeDisk { .. }
             | Request::PrsToTry { .. }
             | Request::StartTestBuild { .. }
@@ -2368,6 +2375,7 @@ impl Service {
         }
         let (root, dest, files) = (project.root.clone(), wt.path.clone(), project.copy_files);
         let repos: Vec<String> = wt.repos.iter().map(|r| r.repo.clone()).collect();
+        let chosen = self.chosen_build_folders(project.id);
         let skipped = blocking(move || {
             let files: Vec<String> = if retry {
                 files
@@ -2379,11 +2387,15 @@ impl Service {
             };
             let skipped = worktree::copy_files(&root, &dest, &files)?;
             if !retry {
-                if repos.is_empty() {
-                    worktree::clone_build_folders(&root, &dest);
-                }
+                let repos = if repos.is_empty() {
+                    vec![String::new()]
+                } else {
+                    repos
+                };
                 for repo in &repos {
-                    worktree::clone_build_folders(&root.join(repo), &dest.join(repo));
+                    let (from, to) = (root.join(repo), dest.join(repo));
+                    let folders = for_repo(&from, chosen.as_deref(), repo);
+                    build_folders::clone(&from, &to, &folders);
                 }
             }
             Ok::<_, worktree::WorktreeError>(skipped)

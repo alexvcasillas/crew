@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 
+use crate::build_folders::for_repo;
 use crate::pr_details::{Check, check_state, review_decision};
 use crate::runner::{RunOutcome, spawn_command};
 use crate::service::{Reply, Service, json, log, now_ms, project_slug};
@@ -415,8 +416,10 @@ impl Service {
         let combining = {
             let (root, base, folder, prs) =
                 (root.clone(), base.clone(), folder.clone(), prs.clone());
+            let chosen = self.chosen_build_folders(project);
             tokio::task::spawn_blocking(move || {
-                worktree::combine(&root, &base, &prs, &folder, &mut |step| {
+                let folders = for_repo(&root, chosen.as_deref(), "");
+                worktree::combine(&root, &base, &prs, &folder, &folders, &mut |step| {
                     let _ = tx.send(step);
                 })
             })

@@ -535,6 +535,26 @@ impl Store {
         self.set_setting(&format!("test_command:{project}"), command)
     }
 
+    /// `None` until someone edits the list: Crew clones what it detects.
+    pub fn build_folders(&self, project: ProjectId) -> Result<Option<Vec<String>>> {
+        match self.setting(&format!("build_folders:{project}"))? {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_build_folders(&self, project: ProjectId, folders: Option<&[String]>) -> Result<()> {
+        let key = format!("build_folders:{project}");
+        match folders {
+            Some(folders) => self.set_setting(&key, &serde_json::to_string(folders)?),
+            None => {
+                self.conn
+                    .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+                Ok(())
+            }
+        }
+    }
+
     pub fn skill_shown(&self, key: &str) -> Result<bool> {
         Ok(self.setting(&format!("skill_shown:{key}"))?.as_deref() != Some("0"))
     }
