@@ -1902,11 +1902,16 @@ async fn disk_usage_walks_each_repo_of_a_multi_repo_folder() {
     let deep = api.join("packages/web/node_modules");
     std::fs::create_dir_all(&deep).unwrap();
     std::fs::write(deep.join("big"), vec![1u8; 1 << 20]).unwrap();
+    let nested = multi.join("services/payments/api");
+    repo(&nested);
+    std::fs::write(nested.join(".gitignore"), "target/\n").unwrap();
+    std::fs::create_dir_all(nested.join("target")).unwrap();
+    std::fs::write(nested.join("target/big"), vec![1u8; 1 << 20]).unwrap();
     age(&multi);
 
     let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
     let entry = entries.iter().find(|e| e.path == multi).unwrap();
-    assert!(entry.build_bytes >= 1 << 20, "{entry:?}");
+    assert!(entry.build_bytes >= 2 << 20, "{entry:?}");
     let _: serde_json::Value = c
         .ok(Request::FreeDisk {
             path: multi.clone(),
@@ -1914,6 +1919,7 @@ async fn disk_usage_walks_each_repo_of_a_multi_repo_folder() {
         })
         .await;
     assert!(!deep.exists());
+    assert!(!nested.join("target").exists());
     assert!(api.join("a.txt").is_file());
 }
 

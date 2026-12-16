@@ -70,13 +70,18 @@ pub fn copy_lines(text: &str) -> Vec<String> {
 
 /// The detected folders in any order: the project keeps following detection.
 pub fn follows_detection(lines: &[String], detected: &[String]) -> bool {
-    let set = |l: &[String]| {
-        let mut l = l.to_vec();
-        l.sort();
-        l.dedup();
-        l
-    };
-    set(lines) == set(detected)
+    folder_set(lines) == folder_set(detected)
+}
+
+fn folder_set(lines: &[String]) -> Vec<&str> {
+    let mut set: Vec<&str> = lines
+        .iter()
+        .map(|f| f.trim().trim_end_matches('/'))
+        .filter(|f| !f.is_empty())
+        .collect();
+    set.sort();
+    set.dedup();
+    set
 }
 
 /// A channel name: what you typed without a leading `#`, by the rules
@@ -938,6 +943,10 @@ mod tests {
             &detected
         ));
         assert!(!follows_detection(&["target".into()], &detected));
+        assert!(follows_detection(
+            &["target/".into(), " node_modules//".into()],
+            &detected
+        ));
     }
 
     #[test]

@@ -219,9 +219,10 @@ fn build_folders(dir: &Path) -> Vec<PathBuf> {
     let repos = if dir.join(".git").exists() {
         vec![dir.to_path_buf()]
     } else {
-        subdirs(dir)
+        crew_core::project_kind::find_repos(dir)
             .into_iter()
-            .filter(|d| d.join(".git").exists() && !d.is_symlink())
+            .map(|r| dir.join(r))
+            .filter(|r| !r.is_symlink())
             .collect()
     };
     let mut found = Vec::new();
