@@ -1692,7 +1692,7 @@ fn reduce_motion_makes_every_change_instant(cx: &mut TestAppContext) {
 }
 
 /// About `mib` MiB of Claude Code lines, a cent of input each.
-fn big_claude_log(logs: &Logs, mib: usize) {
+fn big_claude_log(logs: &Logs, kib: usize) {
     let now = now_ms();
     let line = |i: usize| {
         claude_line(
@@ -1706,16 +1706,18 @@ fn big_claude_log(logs: &Logs, mib: usize) {
         )
     };
     let per = line(0).len() + 1;
-    let lines: Vec<String> = (0..mib * 1024 * 1024 / per).map(line).collect();
+    let lines: Vec<String> = (0..kib * 1024 / per).map(line).collect();
     logs.put_claude("big.jsonl", &lines);
 }
 
+/// Sixteen chunks with a pause after each, so a scan lasts as long on a
+/// loaded runner as on a quiet one, give or take the parsing.
 fn scanning(logs: &Logs, pause_ms: u64) -> Daemon {
     logs.start_with(
         None,
         crewd::UsageOptions {
             index: crewd::IndexOptions {
-                chunk_bytes: 1024 * 1024,
+                chunk_bytes: 64 * 1024,
                 pause: Duration::from_millis(pause_ms),
                 progress_from_bytes: 0,
             },
@@ -1730,7 +1732,7 @@ fn the_first_scan_shows_progress_and_numbers_fill_in(cx: &mut TestAppContext) {
     const ROW: &str = "usage-scan-claude";
     const FILL: &str = "usage-scan-claude-bar-fill";
     let logs = Logs::new();
-    big_claude_log(&logs, 8);
+    big_claude_log(&logs, 1024);
     let _daemon = scanning(&logs, 400);
     let (window, _ws) = open_usage(cx, logs.home.path());
     wait_until(cx, "the scan row", |cx| {
@@ -1769,7 +1771,7 @@ fn no_scan_row_when_nothing_is_pending(cx: &mut TestAppContext) {
 fn reduce_motion_sets_the_bar_without_easing(cx: &mut TestAppContext) {
     const FILL: &str = "usage-scan-claude-bar-fill";
     let logs = Logs::new();
-    big_claude_log(&logs, 8);
+    big_claude_log(&logs, 1024);
     let _daemon = scanning(&logs, 400);
     reduce_motion(cx, true);
     let (window, _ws) = open_usage(cx, logs.home.path());
