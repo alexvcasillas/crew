@@ -84,6 +84,8 @@ mod palette_catalog_tests;
 #[cfg(test)]
 mod palette_tests;
 #[cfg(test)]
+mod pr_chip_tests;
+#[cfg(test)]
 mod pr_tests;
 #[cfg(test)]
 mod queued_tests;

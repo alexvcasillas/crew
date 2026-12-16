@@ -286,7 +286,7 @@ pub fn pr_state_word(state: PrState) -> &'static str {
     }
 }
 
-pub fn pr_chip(id: SharedString, pr: &ThreadPr) -> impl IntoElement + use<> {
+pub fn pr_chip(id: SharedString, pr: &ThreadPr, cx: &App) -> impl IntoElement + use<> {
     let label = pr_label(pr);
     let token = match pr.state {
         PrState::Open => "success",
@@ -294,22 +294,98 @@ pub fn pr_chip(id: SharedString, pr: &ThreadPr) -> impl IntoElement + use<> {
         PrState::Closed => "text-tertiary",
     };
     let url = pr.url.clone();
-    chip_frame()
-        .id(id)
-        .cursor_pointer()
-        .text_color(color(token))
-        .hover(|chip| chip.bg(color("border-200")))
-        .aria_label(label.clone())
-        .aria_description(pr_state_word(pr.state))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            if url.starts_with("https://") {
-                cx.open_url(&url);
-            }
-        })
-        .child(label)
-        .test_support()
+    pr_ref_chip(
+        chip_frame(),
+        id,
+        pr.number,
+        format!("→ {}", pr.base),
+        label.clone(),
+        cx,
+    )
+    .cursor_pointer()
+    .text_color(color(token))
+    .hover(|chip| chip.bg(color("border-200")))
+    .aria_label(label)
+    .aria_description(pr_state_word(pr.state))
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        if url.starts_with("https://") {
+            cx.open_url(&url);
+        }
+    })
+    .test_support()
 }
+
+const PR_CHIP_MAX: f32 = 280.;
+const PR_BRANCH_MIN: f32 = 48.;
+
+/// `#57` stays whole and the chip gives way before its neighbours: the
+/// branch is cut with an ellipsis, and wraps onto a hidden line when even
+/// a few letters of it don't fit.
+pub fn pr_ref_chip(
+    frame: Div,
+    id: SharedString,
+    number: u64,
+    branch: String,
+    full: String,
+    cx: &App,
+) -> Stateful<Div> {
+    let number = format!("#{number}");
+    let mono = |text: &str| text_width(cx, font(code_family()), scale::mono(11.), text);
+    // Both sides' padding, and a border if the frame has one.
+    let edges = ui_px(6.) * 2. + px(2.);
+    let gap = ui_px(4.);
+    let branch_width = mono(&branch);
+    let whole = mono(&number) + gap + branch_width + edges + px(1.);
+    frame
+        .id(id.clone())
+        .flex()
+        .flex_wrap()
+        .flex_basis(whole.min(ui_px(PR_CHIP_MAX)))
+        .flex_shrink(GIVES_WAY_FIRST)
+        .min_w(mono(&number) + edges)
+        .h(scale::mono(16.))
+        .overflow_hidden()
+        .gap_x(gap)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-number")))
+                .flex_none()
+                .aria_label(number.clone())
+                .child(number)
+                .test_support(),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-branch")))
+                .flex_grow(1.)
+                .flex_basis(branch_width.min(ui_px(PR_BRANCH_MIN)))
+                .min_w_0()
+                .truncate()
+                .child(branch)
+                .test_support(),
+        )
+}
+
+/// The width of `text`'s first line, rounded up.
+pub fn text_width(cx: &App, face: Font, size: Pixels, text: &str) -> Pixels {
+    let system = cx.text_system();
+    let id = system.resolve_font(&face);
+    text.lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter_map(|c| system.advance(id, size, c).ok())
+        .fold(px(0.), |width, advance| width + advance.width)
+        .ceil()
+}
+
+/// A flex shrink so much bigger than the rest's that the element shrinks
+/// to its minimum before they shrink at all.
+pub const GIVES_WAY_FIRST: f32 = 1_000_000.;
 
 pub fn pr_chip_id(base: &str, pr: &ThreadPr) -> SharedString {
     match pr.repo.as_str() {

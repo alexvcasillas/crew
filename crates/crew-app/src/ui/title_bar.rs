@@ -79,15 +79,32 @@ impl Workspace {
                             .test_support(),
                     )
                     .child(
+                        // A part that doesn't fit whole wraps onto a hidden line, and
+                        // the parts after it with it.
                         div()
+                            .id("title-breadcrumb")
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(ui_px(8.))
                             .min_w_0()
+                            .h(crumb_line() + ui_px(RING) * 2.)
                             .overflow_hidden()
+                            .ml(-(ui_px(8.) + px(1.)))
                             .py(ui_px(RING))
                             .pr(ui_px(RING))
-                            .children(self.render_breadcrumb(cx)),
+                            // Taffy breaks no line after zero width.
+                            .child(div().flex_none().w(px(1.)).h(crumb_line()))
+                            .children(self.render_breadcrumb(cx).into_iter().map(|part| {
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap(ui_px(8.))
+                                    .h(crumb_line())
+                                    .pl(ui_px(8.))
+                                    .children(part)
+                            }))
+                            .test_support(),
                     ),
             )
             .child(render_search_button(search, cx))
@@ -130,6 +147,12 @@ impl Workspace {
             (false, 0) => "Nothing running".to_string(),
             (false, _) => builds_text.clone(),
         };
+        // Crowded, the counts stand alone; the label still says it all.
+        let crowded = search_width(self.window_width) < ui_px(SEARCH_WIDTH);
+        let (running_text, needs_text) = match crowded {
+            true => (running.to_string(), needs.to_string()),
+            false => (format!("{running} running"), format!("{needs} need you")),
+        };
         let mut actions = vec![
             div()
                 .id("title-running")
@@ -148,13 +171,27 @@ impl Workspace {
                 .hover(|s| s.bg(color("surface-100")))
                 .role(Role::Button)
                 .aria_label(label)
+                .when(crowded && live, |pill| {
+                    let tip = format!("Blue: {running} running. Amber: {needs} need you.");
+                    pill.tooltip(move |window, cx| {
+                        let tip = tip.clone();
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                            div()
+                                .id("title-running-tip")
+                                .aria_label(tip.clone())
+                                .child(tip.clone())
+                                .test_support()
+                        })
+                        .build(window, cx)
+                    })
+                })
                 .map(|button| match (live, builds) {
                     (true, _) => button
                         .child(dot("accent-blue"))
-                        .child(format!("{running} running"))
+                        .child(running_text)
                         .child(div().text_color(color("text-tertiary")).child("·"))
                         .child(dot("warning"))
-                        .child(format!("{needs} need you"))
+                        .child(needs_text)
                         .when(builds > 0, |b| {
                             b.child(div().text_color(color("text-tertiary")).child("·"))
                                 .child(builds_text.clone())
@@ -183,7 +220,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_breadcrumb(&self, cx: &mut Context<Self>) -> Vec<Vec<AnyElement>> {
         let state = self.state();
         let slash = || {
             div()
@@ -207,15 +244,15 @@ impl Workspace {
                 .into_any_element()
         };
         if self.scheduled.is_some() {
-            return vec![
+            return vec![vec![
                 slash(),
                 named("title-scheduled", "Scheduled".into())
                     .on_click(cx.listener(|this, _, window, cx| this.show_scheduled(window, cx)))
                     .into_any_element(),
-            ];
+            ]];
         }
         if let Some(project) = self.page_project().and_then(|p| state.project(p)) {
-            return vec![
+            return vec![vec![
                 slash(),
                 crumb(
                     "title-project",
@@ -223,23 +260,27 @@ impl Workspace {
                     Place::Project(project.id),
                     cx,
                 ),
-            ];
+            ]];
         }
         if let Some(agent) = self.page_agent().filter(|a| state.agent(*a).is_some()) {
             return vec![
-                slash(),
-                named("title-agents", "Agents".into())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(Page::Agents, window, cx);
-                    }))
-                    .into_any_element(),
-                slash(),
-                crumb(
-                    "title-agent",
-                    super::project_view::agent_name(self, agent),
-                    Place::Agent(agent),
-                    cx,
-                ),
+                vec![
+                    slash(),
+                    named("title-agents", "Agents".into())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(Page::Agents, window, cx);
+                        }))
+                        .into_any_element(),
+                ],
+                vec![
+                    slash(),
+                    crumb(
+                        "title-agent",
+                        super::project_view::agent_name(self, agent),
+                        Place::Agent(agent),
+                        cx,
+                    ),
+                ],
             ];
         }
         let Some(channel) = self.nav.channel.and_then(|c| state.channel(c)) else {
@@ -260,49 +301,55 @@ impl Workspace {
         let path = cut_start(&full, f32::from(ui_px(PATH_MAX_WIDTH - CHIP_INSET)), width);
         let channel_id = channel.id;
         vec![
-            slash(),
-            crumb(
-                "title-project",
-                project.name.clone(),
-                Place::Project(project.id),
-                cx,
-            ),
-            slash(),
-            link("title-channel")
-                .hover(|s| s.underline())
-                .items_stretch()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .gap(ui_px(2.))
-                .font_weight(weight(FontWeight::MEDIUM))
-                .accessibility_label(format!("#{}", channel.name))
-                .child(
-                    div()
-                        .font_family(code_family())
-                        .text_size(scale::mono(13.))
-                        .text_color(color("text-tertiary"))
-                        .child("#"),
-                )
-                .child(channel.name.clone())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_place(Place::Channel(channel_id), window, cx);
-                }))
-                .into_any_element(),
-            // When even the cut path doesn't fit, its start is clipped.
-            chip(div().flex_none().child(path))
-                .id("title-path")
-                .flex()
-                .justify_end()
-                .flex_shrink(1.)
-                .min_w_0()
-                .max_w(ui_px(PATH_MAX_WIDTH))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .aria_label(full)
-                .test_support()
-                .into_any_element(),
+            vec![
+                slash(),
+                crumb(
+                    "title-project",
+                    project.name.clone(),
+                    Place::Project(project.id),
+                    cx,
+                ),
+            ],
+            vec![
+                slash(),
+                link("title-channel")
+                    .hover(|s| s.underline())
+                    .items_stretch()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .gap(ui_px(2.))
+                    .font_weight(weight(FontWeight::MEDIUM))
+                    .accessibility_label(format!("#{}", channel.name))
+                    .child(
+                        div()
+                            .font_family(code_family())
+                            .text_size(scale::mono(13.))
+                            .text_color(color("text-tertiary"))
+                            .child("#"),
+                    )
+                    .child(channel.name.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_place(Place::Channel(channel_id), window, cx);
+                    }))
+                    .into_any_element(),
+            ],
+            vec![
+                chip(div().flex_none().child(path))
+                    .id("title-path")
+                    .flex()
+                    .flex_none()
+                    .max_w(ui_px(PATH_MAX_WIDTH))
+                    .whitespace_nowrap()
+                    .aria_label(full)
+                    .test_support()
+                    .into_any_element(),
+            ],
         ]
     }
+}
+
+fn crumb_line() -> Pixels {
+    scale::line(21.)
 }
 
 /// Keeps whole trailing folders where it can: `…/demo/repo`.

@@ -13,8 +13,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{
-    clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
-    runtime_badge_for, runtime_chip, thread_title_text, with_fill, with_font_probe,
+    GIVES_WAY_FIRST, clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id,
+    pr_ref_chip, pulsing, runtime_badge, runtime_badge_for, runtime_chip, text_width,
+    thread_title_text, with_fill, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
@@ -178,7 +179,26 @@ impl Workspace {
 
         let header_line = scale::line(20.);
         let label_drop = baseline_gap(cx, header_line);
-        let live_count = live_count(live.len() - queued.len(), queued.len());
+        let mut bold = font(ui_family());
+        bold.weight = weight(FontWeight::SEMIBOLD);
+        let title_width = text_width(cx, bold, scale::text(14.), &t.title);
+        let label_width = |text: &str| text_width(cx, font(ui_family()), scale::text(12.), text);
+        let room = self.header_width() - scale::chrome(CONTROLS_ROOM);
+        // The run card and the sidebar show it too.
+        let live_count = live_count(live.len() - queued.len(), queued.len()).filter(|count| {
+            room >= label_width(count) + ui_px(10.) + title_width.min(px(TITLE_FLOOR))
+        });
+        // Beside the title: the channel label, which may shrink to nothing, and the status.
+        let beside = ui_px(10.)
+            + live_count
+                .as_ref()
+                .map_or(px(0.), |count| label_width(count) + ui_px(10.));
+        let title_min = title_width
+            .min(scale::chrome(TITLE_MIN))
+            .min((room - beside).max(px(0.)));
+        let floor_gone = title_min < title_width.min(scale::chrome(TITLE_MIN));
+        let channel_label = format!("Thread in #{channel_name}");
+        let channel_width = label_width(&channel_label);
         let (job_tag, run_now) = state
             .thread_job(thread)
             .map(|job| self.render_job_header(job, cx))
@@ -212,22 +232,22 @@ impl Workspace {
                     )
                     .child(
                         // Title and channel share one line, as on the board.
-                        // A long title is cut with an ellipsis first; the
-                        // channel label is cut only when big text leaves no
-                        // room at all. Both sit in boxes of the same line
+                        // The channel label, also in the breadcrumb, is cut
+                        // before the title. Both sit in boxes of the same line
                         // height, tops aligned, and the label drops by the
                         // gap between the two baselines.
                         div()
                             .flex()
                             .items_start()
                             .gap(ui_px(10.))
-                            .flex_1()
-                            .min_w_0()
+                            .flex_grow(1.)
+                            .flex_shrink(TITLE_ROW_GIVES_WAY)
+                            .flex_basis(auto())
+                            .min_w(title_min + beside)
                             .child(
                                 div()
                                     .id("thread-title")
-                                    .flex_shrink(GIVES_WAY_FIRST)
-                                    .min_w_0()
+                                    .min_w(title_min)
                                     .truncate()
                                     .text_size(scale::text(14.))
                                     .line_height(header_line)
@@ -257,6 +277,7 @@ impl Workspace {
                                 ),
                                 None => row.child(
                                     link("thread-channel")
+                                        .flex_shrink(GIVES_WAY_FIRST)
                                         .pt(label_drop)
                                         .text_size(scale::text(12.))
                                         .line_height(header_line)
@@ -265,11 +286,23 @@ impl Workspace {
                                             s.text_color(color("text-secondary")).underline()
                                         })
                                         .accessibility_label(format!("Thread in #{channel_name}"))
+                                        .flex_basis(channel_width + px(1.))
+                                        // A few letters or none: too narrow, the
+                                        // text wraps onto a hidden line.
+                                        .flex_wrap()
+                                        .h(label_drop + header_line)
+                                        .overflow_hidden()
+                                        // Taffy breaks no line after zero width.
+                                        .child(div().flex_none().w(px(1.)).h(header_line))
                                         .child(
                                             div()
+                                                .id("thread-channel-text")
+                                                .flex_grow(1.)
+                                                .flex_basis(channel_width.min(ui_px(LABEL_MIN)))
                                                 .min_w_0()
                                                 .truncate()
-                                                .child(format!("Thread in #{channel_name}")),
+                                                .child(channel_label)
+                                                .test_support(),
                                         )
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_place(Place::Channel(channel_id), window, cx);
@@ -300,7 +333,9 @@ impl Workspace {
                                 header.child(self.render_activity_toggle(cx))
                             })
                         } else {
-                            header.children(self.render_thread_controls(thread, policy, cx))
+                            header.children(
+                                self.render_thread_controls(thread, policy, floor_gone, cx),
+                            )
                         }
                     }),
             )
@@ -323,10 +358,18 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn header_width(&self) -> Pixels {
+        match self.inspector_shown {
+            true => self.main_width() - scale::chrome(super::inspector::INSPECTOR_WIDTH),
+            false => self.main_width(),
+        }
+    }
+
     fn render_thread_controls(
         &self,
         thread: ThreadId,
         policy: Option<HandoffPolicy>,
+        floor_gone: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let handoffs = format!(
@@ -337,7 +380,7 @@ impl Workspace {
             .state()
             .thread_prs(thread)
             .iter()
-            .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr).into_any_element())
+            .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr, cx).into_any_element())
             .collect();
         if let Some(reason) = self.state().cleanup_waiting(thread) {
             controls.push(self.render_clean_up("thread-clean-up".into(), thread, cx));
@@ -355,7 +398,7 @@ impl Workspace {
             }));
         }
         if let Some(review) = self.state().thread_review(thread) {
-            controls.insert(0, review_chip(review).into_any_element());
+            controls.insert(0, review_chip(review, cx).into_any_element());
         }
         controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
@@ -363,6 +406,13 @@ impl Workspace {
         controls.push(
             div()
                 .id("thread-handoffs")
+                // The policy shows nowhere else; it goes before the title only once
+                // the title's floor is gone.
+                .flex_shrink(if floor_gone {
+                    GIVES_WAY_BEFORE_TITLE
+                } else {
+                    1.
+                })
                 .min_w_0()
                 .truncate()
                 .text_size(scale::text(12.))
@@ -809,6 +859,20 @@ fn live_count(working: usize, queued: usize) -> Option<String> {
 }
 
 const AVATAR: f32 = 32.;
+/// Narrower, the header's controls give way instead of the title.
+const TITLE_MIN: f32 = 160.;
+/// What the back button and the controls need at least; under big text
+/// and zoom, the title gives way to them.
+const CONTROLS_ROOM: f32 = 420.;
+/// Narrower, the status leaves the header.
+const TITLE_FLOOR: f32 = 40.;
+const LABEL_MIN: f32 = 40.;
+/// After the PR chip, the channel label and the title down to its floor,
+/// before Handoffs.
+const TITLE_ROW_GIVES_WAY: f32 = 1_000.;
+/// After the PR chip, before the title row.
+const GIVES_WAY_BEFORE_TITLE: f32 = 10_000.;
+
 /// How far the 12 px channel label's baseline sits above the 14 px semibold title's. GPUI gives a
 /// text box no baseline, so Taffy aligns at each box's bottom edge; this lines them up.
 fn baseline_gap(cx: &App, line: Pixels) -> Pixels {
@@ -822,9 +886,6 @@ fn baseline_gap(cx: &App, line: Pixels) -> Pixels {
     (title - label).max(px(0.))
 }
 
-/// A flex shrink so much bigger than the rest's that the element shrinks
-/// to nothing before they shrink at all.
-const GIVES_WAY_FIRST: f32 = 1000.;
 const RING_GAP: f32 = 2.;
 const RING_WIDTH: f32 = 2.;
 
@@ -1063,30 +1124,37 @@ fn code_spans(body: &str) -> Vec<Range<usize>> {
 
 /// The header's chip of a review thread: `#1766 ← nick/fix-sync`, purple,
 /// opening the pull request.
-fn review_chip(review: &crew_core::store::ThreadReview) -> impl IntoElement + use<> {
+fn review_chip(review: &crew_core::store::ThreadReview, cx: &App) -> impl IntoElement + use<> {
     let label = format!("#{} ← {}", review.number, review.head_ref);
     let url = review.url.clone();
-    div()
-        .id("thread-header-review")
-        .flex_none()
+    let frame = div()
         .px(ui_px(6.))
         .rounded(ui_px(4.))
         .border_1()
         .border_color(color("accent-purple"))
         .font_family(code_family())
         .text_size(scale::mono(11.))
-        .text_color(color("accent-purple"))
-        .cursor_pointer()
-        .aria_label(label.clone())
-        .aria_description("reviewing")
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            if url.starts_with("https://") {
-                cx.open_url(&url);
-            }
-        })
-        .child(label)
-        .test_support()
+        .line_height(scale::mono(16.))
+        .text_color(color("accent-purple"));
+    pr_ref_chip(
+        frame,
+        "thread-header-review".into(),
+        review.number,
+        format!("← {}", review.head_ref),
+        label.clone(),
+        cx,
+    )
+    .h(scale::mono(16.) + px(2.))
+    .cursor_pointer()
+    .aria_label(label)
+    .aria_description("reviewing")
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        if url.starts_with("https://") {
+            cx.open_url(&url);
+        }
+    })
+    .test_support()
 }
 
 #[cfg(test)]
