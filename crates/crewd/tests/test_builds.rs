@@ -569,10 +569,16 @@ async fn after_a_crash_the_next_crewd_ends_and_removes_the_build_by_its_project(
 
     assert_gone(grouped).await;
     assert_gone(escaped).await;
+    // The folder goes before the refs; the record goes last.
+    let record = w.home.join(format!("test-builds/{}.json", w.project));
     let deadline = Instant::now() + WAIT;
-    while folder.exists() && Instant::now() < deadline {
+    while record.exists() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    assert!(
+        !record.exists(),
+        "the next crewd never finished cleaning up"
+    );
     assert!(!folder.exists());
     assert_eq!(w.worktree_count(), 1);
     assert_eq!(w.try_refs(), "");
