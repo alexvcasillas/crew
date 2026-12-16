@@ -133,6 +133,9 @@ impl Service {
                 .ok_or_else(|| format!("Choose how to add {}.", m.name))?
                 .clone();
             let Fetched { file, hash } = lib.member_file(&m.slug)?;
+            if hash != choice.hash {
+                return Err(crew_proto::LIBRARY_CHANGED.into());
+            }
             let spec = spec_of(
                 file,
                 None,

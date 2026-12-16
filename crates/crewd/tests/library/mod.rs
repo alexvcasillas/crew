@@ -41,6 +41,8 @@ pub struct FixtureFetcher {
     pub files: Mutex<HashMap<String, Vec<u8>>>,
     pub requests: Mutex<Vec<(String, Option<String>)>>,
     offline: AtomicBool,
+    /// URLs that take this long to answer.
+    pub slow: Mutex<HashMap<String, Duration>>,
 }
 
 impl FixtureFetcher {
@@ -87,6 +89,10 @@ impl Fetcher for FixtureFetcher {
             .push((url.into(), accept.map(str::to_string)));
         if self.offline.load(Ordering::SeqCst) {
             return Err(FetchError::Offline);
+        }
+        let delay = self.slow.lock().unwrap().get(url).copied();
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
         }
         self.files
             .lock()
@@ -308,7 +314,7 @@ pub struct Client {
 }
 
 impl Client {
-    async fn read(&mut self) -> ServerMsg {
+    pub async fn read(&mut self) -> ServerMsg {
         timeout(WAIT, read_frame(&mut self.stream))
             .await
             .expect("timed out waiting for crewd")
@@ -333,4 +339,16 @@ impl Client {
     pub async fn ok<T: serde::de::DeserializeOwned>(&mut self, req: Request) -> T {
         serde_json::from_value(self.call(req).await.unwrap()).unwrap()
     }
+}
+
+/// The hash the repo's library gives `slug`, as a preview would show it.
+pub fn library_hash(slug: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/index.json");
+    let index: Index = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    index
+        .items
+        .into_iter()
+        .find(|e| e.slug == slug)
+        .unwrap()
+        .hash
 }

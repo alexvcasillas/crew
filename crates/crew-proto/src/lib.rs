@@ -414,8 +414,7 @@ pub enum Request {
         #[serde(default)]
         bundled: bool,
         /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
-        #[serde(default)]
-        hash: Option<String>,
+        hash: String,
     },
     /// Answered with `Vec<LibraryUpdate>`, from the saved index, without the network.
     LibraryUpdates,
@@ -425,10 +424,14 @@ pub enum Request {
         agent: AgentId,
         #[serde(default)]
         replace_edits: bool,
+        /// [`LibraryUpdate::hash`] as shown; a different one fails with [`LIBRARY_CHANGED`].
+        hash: String,
     },
     /// Answered with null. Hides the update until the library changes again.
     KeepLibraryVersion {
         agent: AgentId,
+        /// [`LibraryUpdate::hash`] as shown; a different one fails with [`LIBRARY_CHANGED`].
+        hash: String,
     },
     /// Answered with `Vec<InstalledSkill>` after a [`ServerMsg::LibrarySkillFile`] per file. Installs
     /// into each CLI's global skills folder, under `name` when given. Fails with
@@ -442,8 +445,7 @@ pub enum Request {
         #[serde(default)]
         replace: bool,
         /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
-        #[serde(default)]
-        hash: Option<String>,
+        hash: String,
     },
     /// Answered with `Vec<TeamTemplateInfo>`: the three that come with Crew, then the ones added.
     TeamTemplates,
@@ -1703,7 +1705,7 @@ pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
 pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
 
 pub const LIBRARY_NAME_TAKEN: &str = "An agent with that name already exists.";
-pub const LIBRARY_CHANGED: &str = "The library has a newer version. Look it over again.";
+pub const LIBRARY_CHANGED: &str = "The library changed. Have another look.";
 pub const LIBRARY_SKILL_EXISTS: &str = "A skill with that name is already installed.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1726,6 +1728,8 @@ pub struct TeamTemplateInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberChoice {
     pub slug: String,
+    /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
+    pub hash: String,
     pub runtime: Runtime,
     pub model: String,
     pub permission_mode: PermissionMode,
@@ -1745,6 +1749,8 @@ pub const LIBRARY_EDITS_WOULD_BE_REPLACED: &str = "Your edits would be replaced.
 pub struct LibraryUpdate {
     pub agent: AgentId,
     pub slug: String,
+    /// The library version this update shows.
+    pub hash: String,
     /// The agent's name now.
     pub name: String,
     /// The instructions differ from what was added.
@@ -1796,6 +1802,9 @@ pub enum ServerMsg {
         id: u64,
         result: Result<serde_json::Value, String>,
     },
+    /// The files of agents with a newer library version are downloaded: `LibraryUpdates` may
+    /// list more now.
+    LibraryUpdatesReady,
     /// Only to the connection installing the skill: file `index` of `total` was written.
     LibrarySkillFile {
         slug: String,
@@ -2506,28 +2515,31 @@ mod tests {
                 model: "gpt-5.5".into(),
                 permission_mode: PermissionMode::ReadOnly,
                 bundled: true,
-                hash: Some("h".into()),
+                hash: "h".into(),
             },
             Request::LibraryUpdates,
             Request::ApplyLibraryUpdate {
                 agent: AgentId::new(),
                 replace_edits: true,
+                hash: "h".into(),
             },
             Request::KeepLibraryVersion {
                 agent: AgentId::new(),
+                hash: "h".into(),
             },
             Request::InstallLibrarySkill {
                 slug: "release-notes".into(),
                 runtimes: vec![Runtime::ClaudeCode, Runtime::Codex],
                 name: Some("release-notes-2".into()),
                 replace: false,
-                hash: None,
+                hash: "h".into(),
             },
             Request::TeamTemplates,
             Request::AddLibraryTeam {
                 slug: "security-pass".into(),
                 members: vec![MemberChoice {
                     slug: "security-engineer".into(),
+                    hash: "h".into(),
                     runtime: Runtime::ClaudeCode,
                     model: "opus".into(),
                     permission_mode: PermissionMode::ReadOnly,

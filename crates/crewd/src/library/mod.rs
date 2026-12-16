@@ -94,6 +94,13 @@ fn shown(items: Vec<IndexEntry>) -> Vec<IndexEntry> {
                 .as_deref()
                 .is_none_or(|m| version_at_least(running, m))
         })
+        .map(|mut e| {
+            // The index may only add the mark: any file but Markdown runs code.
+            if e.kind == Kind::Skill && e.files.iter().any(|f| !f.path.ends_with(".md")) {
+                e.runs_code = true;
+            }
+            e
+        })
         .collect()
 }
 
@@ -208,7 +215,11 @@ pub(crate) fn plain_slug(slug: &str) -> bool {
 
 /// Every rule an entry's file list must pass before anything is fetched.
 fn entry_is_safe(e: &IndexEntry) -> bool {
-    if !plain_slug(&e.slug) || e.files.is_empty() {
+    if !plain_slug(&e.slug)
+        || e.files.is_empty()
+        || !cache::is_sha256(&e.hash)
+        || !e.files.iter().all(|f| cache::is_sha256(&f.sha256))
+    {
         return false;
     }
     let paths_ok = e.files.iter().all(|f| {
@@ -290,7 +301,7 @@ impl Library {
         }
         let mut out = Vec::with_capacity(entry.files.len());
         for f in &entry.files {
-            let bytes = match self.cache.file(&f.sha256) {
+            let bytes = match self.cache.file(&f.sha256, f.bytes) {
                 Some(bytes) => bytes,
                 None => {
                     let bytes = self
@@ -300,7 +311,7 @@ impl Library {
                             log(format!("couldn't download {}: {e}", f.path));
                             failed()
                         })?;
-                    if sha256_hex(&bytes) != f.sha256 {
+                    if bytes.len() as u64 != f.bytes || sha256_hex(&bytes) != f.sha256 {
                         log(format!("{} doesn't match the library index", f.path));
                         return Err(failed());
                     }
@@ -349,7 +360,7 @@ impl Library {
         runtimes: &[crew_core::agent::Runtime],
         name: Option<&str>,
         replace: bool,
-        seen_hash: Option<&str>,
+        seen_hash: &str,
         progress: &mut dyn FnMut(&str, u32, u32),
     ) -> Result<Vec<crew_proto::InstalledSkill>, String> {
         let name = name
@@ -363,7 +374,7 @@ impl Library {
             return Err("Pick Claude Code, Codex or both.".into());
         }
         let (commit, entry) = self.entry(Kind::Skill, slug)?;
-        if seen_hash.is_some_and(|h| h != entry.hash) {
+        if seen_hash != entry.hash {
             return Err(crew_proto::LIBRARY_CHANGED.into());
         }
         let prefix = format!("skills/{slug}/");
@@ -384,6 +395,7 @@ impl Library {
         skills::install(
             &self.skill_roots,
             &self.cache.manifest_path(),
+            &self.cache.staging(),
             runtimes,
             replace,
             &skills::SkillToInstall {
@@ -419,7 +431,7 @@ impl crate::service::Service {
         runtimes: Vec<crew_core::agent::Runtime>,
         name: Option<String>,
         replace: bool,
-        hash: Option<String>,
+        hash: String,
         progress: tokio::sync::mpsc::Sender<crew_proto::ServerMsg>,
     ) -> crate::service::Reply {
         let svc = self.clone();
@@ -430,7 +442,7 @@ impl crate::service::Service {
                 &runtimes,
                 name.as_deref(),
                 replace,
-                hash.as_deref(),
+                &hash,
                 &mut |path, index, total| {
                     let _ = progress.blocking_send(crew_proto::ServerMsg::LibrarySkillFile {
                         slug: slug.clone(),
@@ -457,7 +469,12 @@ impl crate::service::Service {
             match req {
                 Request::LibraryIndex { refresh } => {
                     let info = lib.index(refresh)?;
-                    svc.prefetch_updates(lib);
+                    let later = svc.clone();
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(lib) = later.library() {
+                            later.prefetch_updates(lib);
+                        }
+                    });
                     json(info)
                 }
                 Request::LibraryItem { kind, slug } => json(lib.contents(kind, &slug)?),
@@ -485,9 +502,10 @@ impl crate::service::Service {
                 Request::ApplyLibraryUpdate {
                     agent,
                     replace_edits,
-                } => json(svc.apply_library_update(lib, agent, replace_edits)?),
-                Request::KeepLibraryVersion { agent } => {
-                    json(svc.keep_library_version(lib, agent)?)
+                    hash,
+                } => json(svc.apply_library_update(lib, agent, replace_edits, &hash)?),
+                Request::KeepLibraryVersion { agent, hash } => {
+                    json(svc.keep_library_version(lib, agent, &hash)?)
                 }
                 Request::TeamTemplates => json(svc.team_templates()?),
                 Request::AddLibraryTeam { slug, members } => {

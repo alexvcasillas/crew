@@ -714,6 +714,7 @@ async fn watch(
             // Responses are read elsewhere, the rest only reach SubscribeAll.
             ServerMsg::Response { .. }
             | ServerMsg::LibrarySkillFile { .. }
+            | ServerMsg::LibraryUpdatesReady
             | ServerMsg::Snapshot { .. }
             | ServerMsg::ProjectChanged { .. }
             | ServerMsg::ProjectRemoved { .. }

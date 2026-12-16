@@ -16,7 +16,7 @@ fn install_req(runtimes: &[Runtime], name: Option<&str>, replace: bool) -> Reque
         runtimes: runtimes.to_vec(),
         name: name.map(str::to_string),
         replace,
-        hash: None,
+        hash: library_hash(SKILL),
     }
 }
 
@@ -285,9 +285,15 @@ async fn replace_needs_the_marker_and_the_manifest_to_match() {
     c.call(Request::LibraryIndex { refresh: true })
         .await
         .unwrap();
-    install(&mut c, &[Runtime::ClaudeCode], None, true)
-        .await
-        .unwrap();
+    c.call(Request::InstallLibrarySkill {
+        slug: SKILL.into(),
+        runtimes: vec![Runtime::ClaudeCode],
+        name: None,
+        replace: true,
+        hash: skill_hash(&s),
+    })
+    .await
+    .unwrap();
     for (rel, bytes) in library_files(&s) {
         assert_eq!(std::fs::read(dir.join(&rel)).unwrap(), bytes, "{rel}");
     }
@@ -385,7 +391,7 @@ async fn an_install_with_no_cli_or_an_unknown_skill_writes_nothing() {
             runtimes: vec![Runtime::ClaudeCode],
             name: None,
             replace: false,
-            hash: None,
+            hash: "x".into(),
         })
         .await
         .is_err()
@@ -404,7 +410,7 @@ async fn an_install_is_pinned_to_the_version_the_user_saw() {
         runtimes: vec![Runtime::ClaudeCode],
         name: None,
         replace: false,
-        hash: Some(hash.into()),
+        hash: hash.into(),
     };
     assert_eq!(
         c.call(pinned("0000")).await.unwrap_err(),

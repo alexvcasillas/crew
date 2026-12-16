@@ -377,7 +377,7 @@ fn add_req(slug: &str, name: Option<&str>, bundled: bool) -> Request {
         model: "gpt-5.5".into(),
         permission_mode: PermissionMode::ReadOnly,
         bundled,
-        hash: None,
+        hash: library_hash(slug),
     }
 }
 
@@ -415,6 +415,19 @@ async fn library_changes(s: &Setup, c: &mut support::Client, slug: &str, line: &
         .edit(&format!("agents/{slug}.md"), |t| format!("{t}\n{line}\n"));
     s.fixture.publish();
     open(c, true).await.unwrap();
+    let hash = s
+        .fixture
+        .index()
+        .items
+        .into_iter()
+        .find(|e| e.slug == slug)
+        .unwrap()
+        .hash;
+    let started = std::time::Instant::now();
+    while !updates(c).await.iter().any(|u| u.hash == hash) {
+        assert!(started.elapsed() < WAIT, "the update never showed");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -599,6 +612,7 @@ async fn update_shows_when_the_library_changes() {
     c.call(Request::ApplyLibraryUpdate {
         agent: id,
         replace_edits: false,
+        hash: u.hash.clone(),
     })
     .await
     .unwrap();
@@ -637,6 +651,7 @@ async fn update_an_edited_agent_is_flagged_and_not_replaced_without_consent() {
         c.call(Request::ApplyLibraryUpdate {
             agent: id,
             replace_edits: false,
+            hash: list[0].hash.clone(),
         })
         .await
         .unwrap_err(),
@@ -646,6 +661,7 @@ async fn update_an_edited_agent_is_flagged_and_not_replaced_without_consent() {
     c.call(Request::ApplyLibraryUpdate {
         agent: id,
         replace_edits: true,
+        hash: list[0].hash.clone(),
     })
     .await
     .unwrap();
@@ -669,10 +685,14 @@ async fn keep_mine_hides_the_notice_until_the_library_changes_again() {
     let mut c = d.client().await;
     let id = add(&mut c, "security-engineer", None).await.unwrap();
     library_changes(&s, &mut c, "security-engineer", "One.").await;
-    assert_eq!(updates(&mut c).await.len(), 1);
-    c.call(Request::KeepLibraryVersion { agent: id })
-        .await
-        .unwrap();
+    let shown = updates(&mut c).await;
+    assert_eq!(shown.len(), 1);
+    c.call(Request::KeepLibraryVersion {
+        agent: id,
+        hash: shown[0].hash.clone(),
+    })
+    .await
+    .unwrap();
     assert!(updates(&mut c).await.is_empty());
     open(&mut c, true).await.unwrap();
     assert!(updates(&mut c).await.is_empty());
@@ -695,6 +715,7 @@ async fn update_a_deleted_agent_leaves_no_update() {
         c.call(Request::ApplyLibraryUpdate {
             agent: id,
             replace_edits: true,
+            hash: library_hash("security-engineer"),
         })
         .await
         .is_err()
@@ -705,6 +726,7 @@ async fn update_a_deleted_agent_leaves_no_update() {
 fn choice(slug: &str) -> MemberChoice {
     MemberChoice {
         slug: slug.into(),
+        hash: library_hash(slug),
         runtime: Runtime::ClaudeCode,
         model: "sonnet".into(),
         permission_mode: PermissionMode::EditFiles,
@@ -1028,7 +1050,7 @@ async fn agent_adding_is_pinned_to_the_version_the_user_saw() {
         model: "gpt-5.5".into(),
         permission_mode: PermissionMode::ReadOnly,
         bundled,
-        hash: Some(hash.into()),
+        hash: hash.into(),
     };
     assert_eq!(
         c.call(pinned("security-engineer", "0000", false))
@@ -1051,5 +1073,166 @@ async fn agent_adding_is_pinned_to_the_version_the_user_saw() {
     let forge = crew_library::sha256_hex(crew_library::starter_text("forge").unwrap().as_bytes());
     c.call(pinned("forge", &forge, true)).await.unwrap();
     assert_eq!(agents(&mut c).await.len(), 2);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_a_hash_that_is_a_path_is_refused_without_reading_it() {
+    let s = Setup::new();
+    let fifo = s.tmp.path().join("pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut index = s.fixture.index();
+    let e = index
+        .items
+        .iter_mut()
+        .find(|e| e.slug == "security-engineer")
+        .unwrap();
+    e.files[0].sha256 = fifo.to_str().unwrap().into();
+    e.hash = e.files[0].sha256.clone();
+    s.fixture.serve_index(&index);
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let got = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        item(&mut c, Kind::Agent, "security-engineer"),
+    )
+    .await
+    .expect("crewd read the pipe");
+    assert!(got.is_err());
+    assert_eq!(s.fixture.fetcher.file_requests(), 0);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn update_and_keep_mine_refuse_when_the_library_moved_since_the_screen() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let id = add(&mut c, "security-engineer", None).await.unwrap();
+    library_changes(&s, &mut c, "security-engineer", "One.").await;
+    let shown = updates(&mut c).await;
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].hash,
+        s.fixture
+            .index()
+            .items
+            .iter()
+            .find(|e| e.slug == "security-engineer")
+            .unwrap()
+            .hash
+    );
+    library_changes(&s, &mut c, "security-engineer", "Two.").await;
+    let before = agents(&mut c).await[0].spec.clone();
+    assert_eq!(
+        c.call(Request::ApplyLibraryUpdate {
+            agent: id,
+            replace_edits: true,
+            hash: shown[0].hash.clone(),
+        })
+        .await
+        .unwrap_err(),
+        crew_proto::LIBRARY_CHANGED
+    );
+    assert_eq!(
+        c.call(Request::KeepLibraryVersion {
+            agent: id,
+            hash: shown[0].hash.clone(),
+        })
+        .await
+        .unwrap_err(),
+        crew_proto::LIBRARY_CHANGED
+    );
+    assert_eq!(agents(&mut c).await[0].spec, before);
+    assert_eq!(updates(&mut c).await.len(), 1);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn team_a_member_that_changed_since_the_preview_adds_nothing() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let stale = MemberChoice {
+        hash: "0".repeat(64),
+        ..choice("security-engineer")
+    };
+    assert_eq!(
+        add_team(&mut c, "security-pass", vec![stale, choice("sentinel")])
+            .await
+            .unwrap_err(),
+        crew_proto::LIBRARY_CHANGED
+    );
+    assert!(agents(&mut c).await.is_empty());
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn a_card_says_runs_code_when_the_files_include_a_script() {
+    let s = Setup::new();
+    let script = "#!/bin/sh\necho hi\n";
+    let mut files = s
+        .fixture
+        .index()
+        .items
+        .into_iter()
+        .find(|e| e.slug == "test-plan")
+        .unwrap()
+        .files;
+    files.push(IndexFile {
+        path: "skills/test-plan/run.sh".into(),
+        sha256: sha256_hex(script.as_bytes()),
+        bytes: script.len() as u64,
+    });
+    serve_entry_files(&s, "test-plan", files);
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let info = open(&mut c, false).await.unwrap();
+    let card = info.items.iter().find(|e| e.slug == "test-plan").unwrap();
+    assert!(card.runs_code);
+    s.advance(2 * HOUR);
+    s.fixture.fetcher.offline(true);
+    let cached = open(&mut c, false).await.unwrap();
+    assert!(
+        cached
+            .items
+            .iter()
+            .find(|e| e.slug == "test-plan")
+            .unwrap()
+            .runs_code
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn update_opening_answers_before_updated_files_download() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    add(&mut c, "security-engineer", None).await.unwrap();
+    c.call(Request::SubscribeAll).await.unwrap();
+    s.fixture.edit("agents/security-engineer.md", |t| {
+        format!("{t}\nOne more.\n")
+    });
+    s.fixture.publish();
+    s.fixture.fetcher.slow.lock().unwrap().insert(
+        format!("{RAW_BASE}/{SHA}/library/agents/security-engineer.md"),
+        std::time::Duration::from_secs(3),
+    );
+    let started = std::time::Instant::now();
+    open(&mut c, true).await.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+    loop {
+        if let crew_proto::ServerMsg::LibraryUpdatesReady = c.read().await {
+            break;
+        }
+    }
+    assert_eq!(updates(&mut c).await.len(), 1);
     d.stop().await;
 }

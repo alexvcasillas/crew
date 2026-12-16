@@ -787,10 +787,21 @@ impl Store {
         Ok(())
     }
 
-    /// Inside another transaction, `f` joins it.
+    /// Inside another transaction, `f` runs in a savepoint: a failure undoes only its writes.
     pub fn in_transaction<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
         if !self.conn.is_autocommit() {
-            return f(self);
+            self.conn.execute_batch("SAVEPOINT nested")?;
+            return match f(self) {
+                Ok(out) => {
+                    self.conn.execute_batch("RELEASE nested")?;
+                    Ok(out)
+                }
+                Err(e) => {
+                    self.conn
+                        .execute_batch("ROLLBACK TO nested; RELEASE nested")?;
+                    Err(e)
+                }
+            };
         }
         let tx = self.conn.unchecked_transaction()?;
         let out = f(self)?;

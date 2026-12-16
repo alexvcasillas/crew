@@ -3284,3 +3284,27 @@ fn library_channel_agents_keep_their_order_and_replace_on_set() {
     store.set_channel_agents(channel, &[b, c]).unwrap();
     assert_eq!(store.channel_agents(channel).unwrap(), vec![b, c]);
 }
+
+#[test]
+fn library_a_failed_inner_transaction_undoes_only_its_own_writes() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .in_transaction(|s| {
+            s.create_agent(&spec("Outer"))?;
+            let inner = s.in_transaction(|s| {
+                s.create_agent(&spec("Inner"))?;
+                Err::<(), _>(StoreError::Invalid("no".into()))
+            });
+            assert!(inner.is_err());
+            s.create_agent(&spec("After"))?;
+            Ok(())
+        })
+        .unwrap();
+    let names: Vec<String> = store
+        .agents()
+        .unwrap()
+        .into_iter()
+        .map(|(_, s)| s.name)
+        .collect();
+    assert_eq!(names, ["Outer", "After"]);
+}

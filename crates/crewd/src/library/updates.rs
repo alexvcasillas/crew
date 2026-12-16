@@ -4,7 +4,9 @@ use crew_core::agent::{AgentSpec, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runti
 use crew_core::ids::AgentId;
 use crew_core::store::{LibraryItem, StoreError};
 use crew_library::{AgentFile, IndexEntry, Kind, estimate_tokens, parse_agent_text, sha256_hex};
-use crew_proto::{LIBRARY_EDITS_WOULD_BE_REPLACED, LIBRARY_NAME_TAKEN, LibraryUpdate};
+use crew_proto::{
+    LIBRARY_CHANGED, LIBRARY_EDITS_WOULD_BE_REPLACED, LIBRARY_NAME_TAKEN, LibraryUpdate,
+};
 
 use super::{Library, LibraryError};
 use crate::service::{Service, log};
@@ -16,7 +18,7 @@ pub(crate) struct NewAgent {
     pub model: String,
     pub permission_mode: PermissionMode,
     pub bundled: bool,
-    pub hash: Option<String>,
+    pub hash: String,
 }
 
 /// The parsed file and the hash it is known by.
@@ -64,7 +66,7 @@ impl Library {
     /// The library's text for an entry, only from what is already on disk.
     fn cached_instructions(&self, entry: &IndexEntry) -> Option<String> {
         let f = entry.files.first()?;
-        let bytes = self.cache.file(&f.sha256)?;
+        let bytes = self.cache.file(&f.sha256, f.bytes)?;
         parse(&entry.slug, &entry.name, &bytes)
             .ok()
             .map(|a| a.instructions)
@@ -139,7 +141,7 @@ impl Service {
             self.name_is_free(name)?;
         }
         let Fetched { file, hash } = lib.agent_file(&new.slug, new.bundled)?;
-        if new.hash.as_ref().is_some_and(|h| *h != hash) {
+        if new.hash != hash {
             return Err(crew_proto::LIBRARY_CHANGED.into());
         }
         let spec = spec_of(file, wanted, new.runtime, new.model, new.permission_mode);
@@ -166,7 +168,14 @@ impl Service {
 
     /// Downloads, for agents with a newer version, the file the update screen will show, so
     /// listing updates needs no network.
+    /// Every client then hears [`crew_proto::ServerMsg::LibraryUpdatesReady`].
     pub(crate) fn prefetch_updates(&self, lib: &Library) {
+        self.download_updates(lib);
+        let mut db = self.db();
+        self.publish_global(&mut db, crew_proto::ServerMsg::LibraryUpdatesReady);
+    }
+
+    fn download_updates(&self, lib: &Library) {
         let Some(cached) = lib.cache.load() else {
             return;
         };
@@ -216,6 +225,7 @@ impl Service {
             out.push(LibraryUpdate {
                 agent,
                 slug: item.slug.clone(),
+                hash: entry.hash.clone(),
                 name: spec.name.clone(),
                 edited: spec.instructions != item.text,
                 added_at_ms: item.added_at_ms,
@@ -234,6 +244,7 @@ impl Service {
         lib: &Library,
         agent: AgentId,
         replace_edits: bool,
+        shown: &str,
     ) -> Result<(), String> {
         let (item, spec) = {
             let db = self.db();
@@ -252,6 +263,9 @@ impl Service {
             return Err(LIBRARY_EDITS_WOULD_BE_REPLACED.into());
         }
         let (commit, entry) = lib.entry(Kind::Agent, &item.slug)?;
+        if entry.hash != shown {
+            return Err(LIBRARY_CHANGED.into());
+        }
         let Fetched { file, hash } = lib.agent_at(&commit, &entry)?;
         let mut db = self.db();
         let now = db.store.agent(agent).map_err(|e| e.to_string())?;
@@ -280,7 +294,12 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn keep_library_version(&self, lib: &Library, agent: AgentId) -> Result<(), String> {
+    pub(crate) fn keep_library_version(
+        &self,
+        lib: &Library,
+        agent: AgentId,
+        shown: &str,
+    ) -> Result<(), String> {
         let item = self
             .db()
             .store
@@ -292,11 +311,14 @@ impl Service {
             .into_iter()
             .find(|e| e.slug == item.slug)
         else {
-            return Ok(());
+            return Err(LIBRARY_CHANGED.into());
         };
+        if entry.hash != shown {
+            return Err(LIBRARY_CHANGED.into());
+        }
         self.db()
             .store
-            .library_dismiss(agent, &entry.hash)
+            .library_dismiss(agent, shown)
             .map_err(|e| e.to_string())
     }
 }

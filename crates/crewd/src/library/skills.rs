@@ -150,6 +150,54 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Where an install is written before it moves into `skills`: Crew's own folder when it is on
+/// the same volume, so the move stays atomic, else the CLI's home, which neither CLI reads skills
+/// from.
+fn staging_for(skills: &Path, crew: &Path, root: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    mkdirs(crew)?;
+    let dev = fs::metadata(skills)?.dev();
+    let mut candidates = vec![crew.to_path_buf(), root.to_path_buf()];
+    if let Some(parent) = fs::canonicalize(skills)?.parent() {
+        candidates.push(parent.to_path_buf());
+    }
+    candidates
+        .into_iter()
+        .find(|c| fs::metadata(c).is_ok_and(|m| m.dev() == dev))
+        .ok_or_else(|| std::io::Error::other("no folder on the same volume as the skills"))
+}
+
+/// Swaps the new install in only if the folder is still Crew's, checked just before and, against
+/// a change in between, again just after; swapped back otherwise.
+fn swap_ours(
+    tmp: &Path,
+    dir: &Path,
+    slug: &str,
+    runtime: &Runtime,
+    manifest_path: &Path,
+) -> std::io::Result<()> {
+    let taken = || std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    let rows = read_manifest(manifest_path).map_err(std::io::Error::other)?;
+    if !ours(dir, slug, runtime, &rows) {
+        return Err(taken());
+    }
+    rename_with(tmp, dir, libc::RENAME_SWAP)?;
+    let marker_ok = fs::read(tmp.join(MARKER))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Marker>(&b).ok())
+        .is_some_and(|m| {
+            m.slug == slug
+                && rows
+                    .iter()
+                    .any(|r| Path::new(&r.path) == dir && r.hash == m.hash)
+        });
+    if !marker_ok {
+        rename_with(tmp, dir, libc::RENAME_SWAP)?;
+        return Err(taken());
+    }
+    Ok(())
+}
+
 /// Removes temp folders an install left when crewd stopped part way. Only ones with Crew's
 /// marker: a `.crew-tmp-*` folder someone else made stays.
 fn sweep(skills: &Path) {
@@ -180,6 +228,7 @@ struct Target<'a> {
 pub(crate) fn install(
     roots: &SkillRoots,
     manifest_path: &Path,
+    staging: &Path,
     runtimes: &[Runtime],
     replace: bool,
     skill: &SkillToInstall,
@@ -198,8 +247,11 @@ pub(crate) fn install(
     if runtimes.is_empty() {
         return Err("Pick Claude Code, Codex or both.".into());
     }
+    sweep(staging);
     for runtime in &runtimes {
-        sweep(&roots.of(runtime).join("skills"));
+        let root = roots.of(runtime);
+        sweep(root);
+        sweep(&root.join("skills"));
     }
     let manifest = read_manifest(manifest_path)?;
     let mut targets = Vec::new();
@@ -219,14 +271,21 @@ pub(crate) fn install(
         });
     }
     let io = |e: std::io::Error| format!("Couldn't install {}: {e}", skill.name);
+    let marker = serde_json::to_vec(&Marker {
+        slug: skill.slug.into(),
+        hash: skill.hash.into(),
+    })
+    .map_err(|e| e.to_string())?;
     for t in &mut targets {
         let skills = t.dir.parent().expect("a folder in skills/");
         mkdirs(skills).map_err(io)?;
         let tmp = tempfile::Builder::new()
             .prefix(".crew-tmp-")
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in(skills)
+            .tempdir_in(staging_for(skills, staging, t._root).map_err(io)?)
             .map_err(io)?;
+        // First, so whatever a crash leaves is known as Crew's.
+        write_file(&tmp.path().join(MARKER), &marker).map_err(io)?;
         t.tmp = Some(tmp);
     }
     let total = skill.files.len() as u32;
@@ -241,18 +300,6 @@ pub(crate) fn install(
             write_file(&tmp.join(rel), &bytes).map_err(io)?;
         }
         progress(rel, i as u32 + 1, total);
-    }
-    let marker = serde_json::to_vec(&Marker {
-        slug: skill.slug.into(),
-        hash: skill.hash.into(),
-    })
-    .map_err(|e| e.to_string())?;
-    for t in &targets {
-        write_file(
-            &t.tmp.as_ref().expect("made above").path().join(MARKER),
-            &marker,
-        )
-        .map_err(io)?;
     }
 
     let new_rows: Vec<ManifestRow> = targets
@@ -276,7 +323,7 @@ pub(crate) fn install(
     for (i, t) in targets.iter().enumerate() {
         let tmp = t.tmp.as_ref().expect("made above").path();
         let moved = if t.replace {
-            rename_with(tmp, &t.dir, libc::RENAME_SWAP)
+            swap_ours(tmp, &t.dir, skill.slug, &t.runtime, manifest_path)
         } else {
             rename_with(tmp, &t.dir, libc::RENAME_EXCL)
         };
@@ -360,6 +407,10 @@ mod tests {
         (tmp, roots, manifest)
     }
 
+    fn staging(manifest: &Path) -> PathBuf {
+        manifest.parent().unwrap().join("tmp")
+    }
+
     fn skill<'a>(name: &'a str, files: &'a [(String, Vec<u8>)]) -> SkillToInstall<'a> {
         SkillToInstall {
             slug: "probe",
@@ -376,6 +427,7 @@ mod tests {
         install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode],
             false,
             &skill("probe", &files),
@@ -398,6 +450,7 @@ mod tests {
         let got = install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode, Runtime::Codex],
             false,
             &skill("probe", &files),
@@ -420,6 +473,7 @@ mod tests {
         let got = install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode],
             false,
             &skill("probe", &files),
@@ -460,6 +514,7 @@ mod tests {
         let got = install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode],
             false,
             &skill("probe", &files),
@@ -490,6 +545,7 @@ mod tests {
         install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode],
             false,
             &skill("probe", &files),
@@ -507,6 +563,7 @@ mod tests {
         install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode],
             false,
             &skill("probe", &files),
@@ -525,6 +582,7 @@ mod tests {
         install(
             &roots,
             &manifest,
+            &staging(&manifest),
             &[Runtime::ClaudeCode],
             true,
             &next,
@@ -532,6 +590,98 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_manifest(&manifest).unwrap(), [row(&dir, "h3")]);
+    }
+
+    #[test]
+    fn the_temp_folder_is_outside_the_skills_folder_and_marked_from_the_start() {
+        let (_tmp, roots, manifest) = setup();
+        let files = files();
+        let skills = roots.claude.join("skills");
+        let mut seen = false;
+        install(
+            &roots,
+            &manifest,
+            &staging(&manifest),
+            &[Runtime::ClaudeCode],
+            false,
+            &skill("probe", &files),
+            &mut |_, index, _| {
+                if index == 1 {
+                    assert_eq!(fs::read_dir(&skills).unwrap().count(), 0);
+                    let temps: Vec<PathBuf> = fs::read_dir(staging(&manifest))
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.path())
+                        .collect();
+                    assert_eq!(temps.len(), 1);
+                    assert!(temps[0].join(MARKER).is_file());
+                    seen = true;
+                }
+            },
+        )
+        .unwrap();
+        assert!(seen);
+        assert_eq!(fs::read_dir(staging(&manifest)).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn leftovers_in_crews_own_temp_folder_are_swept() {
+        let (_tmp, roots, manifest) = setup();
+        let left = staging(&manifest).join(".crew-tmp-old");
+        fs::create_dir_all(left.join("scripts")).unwrap();
+        fs::write(left.join(MARKER), r#"{"slug":"probe","hash":"h0"}"#).unwrap();
+        let files = files();
+        install(
+            &roots,
+            &manifest,
+            &staging(&manifest),
+            &[Runtime::ClaudeCode],
+            false,
+            &skill("probe", &files),
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_users_folder_put_in_place_during_a_replace_is_never_swapped_out() {
+        let (_tmp, roots, manifest) = setup();
+        let files = files();
+        let st = staging(&manifest);
+        install(
+            &roots,
+            &manifest,
+            &st,
+            &[Runtime::ClaudeCode],
+            false,
+            &skill("probe", &files),
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        let dir = roots.claude.join("skills/probe");
+        let next = SkillToInstall {
+            hash: "h2",
+            ..skill("probe", &files)
+        };
+        let got = install(
+            &roots,
+            &manifest,
+            &st,
+            &[Runtime::ClaudeCode],
+            true,
+            &next,
+            &mut |_, index, _| {
+                if index == 1 {
+                    fs::remove_dir_all(&dir).unwrap();
+                    fs::create_dir_all(&dir).unwrap();
+                    fs::write(dir.join("SKILL.md"), "mine").unwrap();
+                }
+            },
+        );
+        assert_eq!(got.unwrap_err(), LIBRARY_SKILL_EXISTS);
+        assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), "mine");
+        assert!(!dir.join(MARKER).exists());
     }
 
     #[test]

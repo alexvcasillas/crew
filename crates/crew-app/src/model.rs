@@ -415,6 +415,7 @@ impl State {
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
             | ServerMsg::LibrarySkillFile { .. }
+            | ServerMsg::LibraryUpdatesReady
             | ServerMsg::Resync
             | ServerMsg::RuntimesChanged { .. }
             | ServerMsg::ChannelOverviewStale { .. } => {}

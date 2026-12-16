@@ -236,7 +236,11 @@ impl Workspace {
                         model: spec.model,
                         permission_mode: spec.permission_mode,
                         bundled: true,
-                        hash: None,
+                        hash: crew_library::sha256_hex(
+                            crew_library::starter_text(crew_library::STARTER_SLUGS[i])
+                                .unwrap_or_default()
+                                .as_bytes(),
+                        ),
                     })
                     .await
                     .and_then(|v| serde_json::from_value::<AgentId>(v).map_err(|e| e.to_string()));
