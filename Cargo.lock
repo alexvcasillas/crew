@@ -1292,6 +1292,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crew-core",
+ "crew-library",
  "crew-proto",
  "crewd",
  "futures",
@@ -1321,6 +1322,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "crew-library"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,5 @@
+{
+  "name": "Ship a feature",
+  "description": "Forge builds it, Sentinel reviews it before you merge.",
+  "agents": ["forge", "sentinel"]
+}

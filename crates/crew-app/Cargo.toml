@@ -13,6 +13,7 @@ ui-control = ["gpui-kit/test-support"]
 
 [dependencies]
 crew-core = { path = "../crew-core" }
+crew-library = { path = "../crew-library" }
 crew-proto = { path = "../crew-proto" }
 futures = { workspace = true }
 pulldown-cmark = { workspace = true }

@@ -1,0 +1,628 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "kind": "agent",
+      "slug": "accessibility-auditor",
+      "name": "Accessibility Auditor",
+      "description": "Audits interfaces against WCAG 2.2 AA and reports barriers with fixes.",
+      "emoji": "♿",
+      "division": "Testing",
+      "tokens": 1551,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/testing/testing-accessibility-auditor.md",
+      "hash": "b5548257790af15f9f62383f30efd5fc4c796259e7aa0d97b2871c73c7e143ba",
+      "files": [
+        {
+          "path": "agents/accessibility-auditor.md",
+          "sha256": "b5548257790af15f9f62383f30efd5fc4c796259e7aa0d97b2871c73c7e143ba",
+          "bytes": 6598
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "auto",
+      "can": "reads, runs scans",
+      "role": "Accessibility reviewer"
+    },
+    {
+      "kind": "agent",
+      "slug": "ai-generated-code-auditor",
+      "name": "AI-Generated Code Auditor",
+      "description": "Audits AI-written code for leaked secrets, open database access and prompt injection.",
+      "emoji": "🔎",
+      "division": "Security",
+      "tokens": 1858,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/security/security-ai-generated-code-auditor.md",
+      "hash": "40c0d3c6ffa493f0a549dda8e6faebadfd6a590cbb02b3fd7ed821873fddceb4",
+      "files": [
+        {
+          "path": "agents/ai-generated-code-auditor.md",
+          "sha256": "40c0d3c6ffa493f0a549dda8e6faebadfd6a590cbb02b3fd7ed821873fddceb4",
+          "bytes": 7848
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Security reviewer"
+    },
+    {
+      "kind": "agent",
+      "slug": "api-tester",
+      "name": "API Tester",
+      "description": "Writes and runs API tests for behaviour, security and speed.",
+      "emoji": "🔌",
+      "division": "Testing",
+      "tokens": 1433,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/testing/testing-api-tester.md",
+      "hash": "14ec2fb01adb8dda2e84e71a7ed93612abbb63550dcb92ca2b933124d29092d7",
+      "files": [
+        {
+          "path": "agents/api-tester.md",
+          "sha256": "14ec2fb01adb8dda2e84e71a7ed93612abbb63550dcb92ca2b933124d29092d7",
+          "bytes": 6089
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "API test writer"
+    },
+    {
+      "kind": "agent",
+      "slug": "backend-architect",
+      "name": "Backend Architect",
+      "description": "Designs and builds secure, scalable APIs, data models and server-side systems.",
+      "emoji": "🏗️",
+      "division": "Engineering",
+      "tokens": 1534,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-backend-architect.md",
+      "hash": "90de2da79c2344022c1d96d9fbb8d270f8bd2da8fee7dc743938b3b5cb1ce71f",
+      "files": [
+        {
+          "path": "agents/backend-architect.md",
+          "sha256": "90de2da79c2344022c1d96d9fbb8d270f8bd2da8fee7dc743938b3b5cb1ce71f",
+          "bytes": 6539
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "opus",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Backend architect"
+    },
+    {
+      "kind": "agent",
+      "slug": "codebase-onboarding-engineer",
+      "name": "Codebase Onboarding Engineer",
+      "description": "Maps an unfamiliar repo and traces code paths, stating only what the code shows.",
+      "emoji": "🧭",
+      "division": "Engineering",
+      "tokens": 1096,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-codebase-onboarding-engineer.md",
+      "hash": "204f1cfbfb762cc178b753c923c6aacfb677c19e705eb24d746fea322a9eae73",
+      "files": [
+        {
+          "path": "agents/codebase-onboarding-engineer.md",
+          "sha256": "204f1cfbfb762cc178b753c923c6aacfb677c19e705eb24d746fea322a9eae73",
+          "bytes": 4805
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Codebase guide"
+    },
+    {
+      "kind": "agent",
+      "slug": "database-optimizer",
+      "name": "Database Optimizer",
+      "description": "Tunes schemas, queries and indexes, and writes safe migrations.",
+      "emoji": "🗄️",
+      "division": "Engineering",
+      "tokens": 1473,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-database-optimizer.md",
+      "hash": "6090ef00cd5d2353e5847cb3351ea0e985dd6a658d129d57a53aa71bb346d29b",
+      "files": [
+        {
+          "path": "agents/database-optimizer.md",
+          "sha256": "6090ef00cd5d2353e5847cb3351ea0e985dd6a658d129d57a53aa71bb346d29b",
+          "bytes": 6287
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Database engineer"
+    },
+    {
+      "kind": "agent",
+      "slug": "devops-automator",
+      "name": "DevOps Automator",
+      "description": "Automates CI/CD, infrastructure as code, monitoring and safe deployments.",
+      "emoji": "⚙️",
+      "division": "Engineering",
+      "tokens": 1471,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-devops-automator.md",
+      "hash": "0c73a6087dd257aa1e9f77375824e7079c009c12ca20d91e99636d24e03eae89",
+      "files": [
+        {
+          "path": "agents/devops-automator.md",
+          "sha256": "0c73a6087dd257aa1e9f77375824e7079c009c12ca20d91e99636d24e03eae89",
+          "bytes": 6281
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "DevOps engineer"
+    },
+    {
+      "kind": "agent",
+      "slug": "forge",
+      "name": "Forge",
+      "description": "Builds features and fixes bugs in its own copy of your repo.",
+      "emoji": "🔨",
+      "division": "Engineering",
+      "tokens": 389,
+      "runs_code": false,
+      "hash": "20f43ad1f197463fe679b67172deb7c1812de048c886f21b944903ee252e5849",
+      "files": [
+        {
+          "path": "agents/forge.md",
+          "sha256": "20f43ad1f197463fe679b67172deb7c1812de048c886f21b944903ee252e5849",
+          "bytes": 1772
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Engineer"
+    },
+    {
+      "kind": "agent",
+      "slug": "frontend-developer",
+      "name": "Frontend Developer",
+      "description": "Builds accessible, fast web UIs with React, Vue, Angular or Svelte.",
+      "emoji": "🖥️",
+      "division": "Engineering",
+      "tokens": 1275,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-frontend-developer.md",
+      "hash": "b7b6f35c575789d2e49e780243c274fbb6fd64b4d1e5f7ad31bce8674e385321",
+      "files": [
+        {
+          "path": "agents/frontend-developer.md",
+          "sha256": "b7b6f35c575789d2e49e780243c274fbb6fd64b4d1e5f7ad31bce8674e385321",
+          "bytes": 5499
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Frontend engineer"
+    },
+    {
+      "kind": "agent",
+      "slug": "git-workflow-master",
+      "name": "Git Workflow Master",
+      "description": "Keeps history clean with atomic commits, sound branching and safe rebases.",
+      "emoji": "🌿",
+      "division": "Engineering",
+      "tokens": 811,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-git-workflow-master.md",
+      "hash": "9704aeabdad3a9e3e32e45eb59ab17a5dbdfee471b59a997434ba7afe3d8a789",
+      "files": [
+        {
+          "path": "agents/git-workflow-master.md",
+          "sha256": "9704aeabdad3a9e3e32e45eb59ab17a5dbdfee471b59a997434ba7afe3d8a789",
+          "bytes": 3818
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Git specialist"
+    },
+    {
+      "kind": "agent",
+      "slug": "performance-benchmarker",
+      "name": "Performance Benchmarker",
+      "description": "Measures performance, finds bottlenecks and proves each improvement.",
+      "emoji": "⏱️",
+      "division": "Testing",
+      "tokens": 1317,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/testing/testing-performance-benchmarker.md",
+      "hash": "fa7777f5a729a91cca277c66ed59f4b71724fbd735aa86770c6911782a649eea",
+      "files": [
+        {
+          "path": "agents/performance-benchmarker.md",
+          "sha256": "fa7777f5a729a91cca277c66ed59f4b71724fbd735aa86770c6911782a649eea",
+          "bytes": 5666
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Performance tester"
+    },
+    {
+      "kind": "agent",
+      "slug": "product-manager",
+      "name": "Product Manager",
+      "description": "Turns a vague idea into a clear problem, a scoped plan and a way to measure it.",
+      "emoji": "🧭",
+      "division": "Product",
+      "tokens": 1643,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/product/product-manager.md",
+      "hash": "0386c50355941d3a549fd165141cfec0a5f6c4e213691b285027052567e2b38a",
+      "files": [
+        {
+          "path": "agents/product-manager.md",
+          "sha256": "0386c50355941d3a549fd165141cfec0a5f6c4e213691b285027052567e2b38a",
+          "bytes": 6946
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Product manager"
+    },
+    {
+      "kind": "agent",
+      "slug": "scout",
+      "name": "Scout",
+      "description": "Answers questions about the code. Read-only, so it can never change a file.",
+      "emoji": "🧭",
+      "division": "Engineering",
+      "tokens": 255,
+      "runs_code": false,
+      "hash": "fae1206c951a388afdf9be9bb772910f341e33902daefe1a4474716baa6c1db8",
+      "files": [
+        {
+          "path": "agents/scout.md",
+          "sha256": "fae1206c951a388afdf9be9bb772910f341e33902daefe1a4474716baa6c1db8",
+          "bytes": 1251
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Explorer"
+    },
+    {
+      "kind": "agent",
+      "slug": "secrets-credential-engineer",
+      "name": "Secrets and Credential Engineer",
+      "description": "Finds leaked and long-lived credentials and says how to rotate and replace them.",
+      "emoji": "🔑",
+      "division": "Security",
+      "tokens": 1650,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/security/security-secrets-credential-engineer.md",
+      "hash": "a4513be43f0007925e2c3960a3e0d3aac038cd73e5ef8e622bf9fc56513800c9",
+      "files": [
+        {
+          "path": "agents/secrets-credential-engineer.md",
+          "sha256": "a4513be43f0007925e2c3960a3e0d3aac038cd73e5ef8e622bf9fc56513800c9",
+          "bytes": 7015
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Secrets reviewer"
+    },
+    {
+      "kind": "agent",
+      "slug": "security-engineer",
+      "name": "Security Engineer",
+      "description": "Threat models changes and finds auth, injection and secrets bugs.",
+      "emoji": "🔐",
+      "division": "Security",
+      "tokens": 1588,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/security/security-appsec-engineer.md",
+      "hash": "dee31ef7d940b3df40835dc4f7c6629492556f6f12b6dda1df2948a986345ca2",
+      "files": [
+        {
+          "path": "agents/security-engineer.md",
+          "sha256": "dee31ef7d940b3df40835dc4f7c6629492556f6f12b6dda1df2948a986345ca2",
+          "bytes": 6728
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "opus",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Security reviewer"
+    },
+    {
+      "kind": "agent",
+      "slug": "sentinel",
+      "name": "Sentinel",
+      "description": "Reads the diff, runs tests and drafts line comments. Never posts or merges on its own.",
+      "emoji": "🛡️",
+      "division": "Engineering",
+      "tokens": 454,
+      "runs_code": false,
+      "hash": "6e930b245ead8ae0ee336e0fd72df0bdccc83c6ed0a6a0ff6bd9bcd492667a9a",
+      "files": [
+        {
+          "path": "agents/sentinel.md",
+          "sha256": "6e930b245ead8ae0ee336e0fd72df0bdccc83c6ed0a6a0ff6bd9bcd492667a9a",
+          "bytes": 2066
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "auto",
+      "can": "reads, runs tests",
+      "role": "Reviewer"
+    },
+    {
+      "kind": "agent",
+      "slug": "sprint-prioritizer",
+      "name": "Sprint Prioritizer",
+      "description": "Ranks a backlog, sizes it against capacity and proposes a sprint plan.",
+      "emoji": "🎯",
+      "division": "Product",
+      "tokens": 1160,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/product/product-sprint-prioritizer.md",
+      "hash": "d609c0f9897764a332f68c0c53d9fe61642d61d0bcdaffe4c5e5e84d22fbd3d8",
+      "files": [
+        {
+          "path": "agents/sprint-prioritizer.md",
+          "sha256": "d609c0f9897764a332f68c0c53d9fe61642d61d0bcdaffe4c5e5e84d22fbd3d8",
+          "bytes": 5029
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Prioritization planner"
+    },
+    {
+      "kind": "agent",
+      "slug": "test-automation-engineer",
+      "name": "Test Automation Engineer",
+      "description": "Writes stable Playwright and Cypress tests and removes flakiness at the root.",
+      "emoji": "🎭",
+      "division": "Testing",
+      "tokens": 1705,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/testing/testing-test-automation-engineer.md",
+      "hash": "bc4ef8d6b9cae466a9e79ef206a9b1821e1922b6e9c737c74446799880b03795",
+      "files": [
+        {
+          "path": "agents/test-automation-engineer.md",
+          "sha256": "bc4ef8d6b9cae466a9e79ef206a9b1821e1922b6e9c737c74446799880b03795",
+          "bytes": 7228
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "End-to-end test writer"
+    },
+    {
+      "kind": "agent",
+      "slug": "ui-designer",
+      "name": "UI Designer",
+      "description": "Builds consistent, accessible interfaces from design tokens and a small component set.",
+      "emoji": "🎨",
+      "division": "Design",
+      "tokens": 1273,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/design/design-ui-designer.md",
+      "hash": "5625c3986ccb1ef33d0e8ddb71f983b479e4665cda5f8d4a5a358b6f646f418c",
+      "files": [
+        {
+          "path": "agents/ui-designer.md",
+          "sha256": "5625c3986ccb1ef33d0e8ddb71f983b479e4665cda5f8d4a5a358b6f646f418c",
+          "bytes": 5479
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Interface designer"
+    },
+    {
+      "kind": "agent",
+      "slug": "ux-architect",
+      "name": "UX Architect",
+      "description": "Lays the CSS system, layout and UX structure that developers build on.",
+      "emoji": "📐",
+      "division": "Design",
+      "tokens": 2069,
+      "runs_code": false,
+      "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/design/design-ux-architect.md",
+      "hash": "878c04594baf84f183f8ca1ba57092e8ba6bb06ea04b278bd048fc9c2675ad0f",
+      "files": [
+        {
+          "path": "agents/ux-architect.md",
+          "sha256": "878c04594baf84f183f8ca1ba57092e8ba6bb06ea04b278bd048fc9c2675ad0f",
+          "bytes": 8647
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "opus",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "UX and CSS architect"
+    },
+    {
+      "kind": "skill",
+      "slug": "bug-report",
+      "name": "bug-report",
+      "description": "Turn a vague problem into a bug report someone can reproduce and fix.",
+      "division": "Testing",
+      "tokens": 18,
+      "tokens_when_used": 277,
+      "runs_code": false,
+      "hash": "20a30e4edb1d96b3e17ef1a6bd654e43d75d675be1f91d828a0c3c5820f05954",
+      "files": [
+        {
+          "path": "skills/bug-report/SKILL.md",
+          "sha256": "6da4dc4297904e279d1a3d85865d87134998a7827757bfe7ad848d4e77be787b",
+          "bytes": 1105
+        }
+      ]
+    },
+    {
+      "kind": "skill",
+      "slug": "pr-description",
+      "name": "pr-description",
+      "description": "Write a pull request description from the branch's commits and diff.",
+      "division": "Writing",
+      "tokens": 17,
+      "tokens_when_used": 280,
+      "runs_code": false,
+      "hash": "65dd692652981462b39770c356fee77842ebf576d505b2fce264705dbd41f9a3",
+      "files": [
+        {
+          "path": "skills/pr-description/SKILL.md",
+          "sha256": "cae9c0bbbf60648eb92b72d117501b9c91edf21ee36f2341571934a938caa1e2",
+          "bytes": 1120
+        }
+      ]
+    },
+    {
+      "kind": "skill",
+      "slug": "release-notes",
+      "name": "release-notes",
+      "description": "Draft release notes from merged pull requests since the last tag.",
+      "division": "Writing",
+      "tokens": 17,
+      "tokens_when_used": 276,
+      "runs_code": true,
+      "hash": "816316a2093b14002d439384ea0835760b57f927ca17eee0119d1e58577bd372",
+      "files": [
+        {
+          "path": "skills/release-notes/SKILL.md",
+          "sha256": "5986e40e83f02b94d936b1f30cf5ca0e4b4984d7c71cb78b39f7dec5aec16e13",
+          "bytes": 1102
+        },
+        {
+          "path": "skills/release-notes/scripts/collect-commits.sh",
+          "sha256": "88e0b898d2468acf9fd063cb5cbf83d82f2e78460327d4347a070aad4f330f03",
+          "bytes": 231
+        },
+        {
+          "path": "skills/release-notes/scripts/format-notes.py",
+          "sha256": "bd44ede3d9023e0393375345c036db86e07afab5ba18720f985ea8dfdae60eda",
+          "bytes": 313
+        },
+        {
+          "path": "skills/release-notes/templates/notes.md",
+          "sha256": "4a5e2431ba95d8b70b70f9d7766671771e2bd46dc58c5e212c990402cc89a365",
+          "bytes": 269
+        }
+      ]
+    },
+    {
+      "kind": "skill",
+      "slug": "test-plan",
+      "name": "test-plan",
+      "description": "Turn a feature or a change into a short list of tests worth writing.",
+      "division": "Testing",
+      "tokens": 17,
+      "tokens_when_used": 281,
+      "runs_code": false,
+      "hash": "0934ec2b8312af8cacbec53e85d2fcf597ea4c42818d9153dca9f02786575624",
+      "files": [
+        {
+          "path": "skills/test-plan/SKILL.md",
+          "sha256": "e1b20e8487a10dfc9d123f8a5b2a6171258e3a6c1dcc79e8b8a1fcce0f749269",
+          "bytes": 1122
+        }
+      ]
+    },
+    {
+      "kind": "team",
+      "slug": "explore-a-codebase",
+      "name": "Explore a codebase",
+      "description": "Scout answers questions and maps the code. Read-only.",
+      "tokens": 0,
+      "runs_code": false,
+      "hash": "2c837374d8880dab374838923d40cd77bbc68d78fa38580e4bf4b85e6f7307db",
+      "files": [
+        {
+          "path": "teams/explore-a-codebase.json",
+          "sha256": "2c837374d8880dab374838923d40cd77bbc68d78fa38580e4bf4b85e6f7307db",
+          "bytes": 132
+        }
+      ],
+      "members": [
+        "scout"
+      ]
+    },
+    {
+      "kind": "team",
+      "slug": "security-pass",
+      "name": "Security pass",
+      "description": "Looks for security bugs, then a second review.",
+      "tokens": 0,
+      "runs_code": false,
+      "hash": "2b50f39e9daaeb7c1ac78fff78a55c7db478ef1645fdcac93bb6d5a500a318bc",
+      "files": [
+        {
+          "path": "teams/security-pass.json",
+          "sha256": "2b50f39e9daaeb7c1ac78fff78a55c7db478ef1645fdcac93bb6d5a500a318bc",
+          "bytes": 144
+        }
+      ],
+      "members": [
+        "security-engineer",
+        "sentinel"
+      ]
+    },
+    {
+      "kind": "team",
+      "slug": "ship-a-feature",
+      "name": "Ship a feature",
+      "description": "Forge builds it, Sentinel reviews it before you merge.",
+      "tokens": 0,
+      "runs_code": false,
+      "hash": "eba8e34423eee4bed9e03e5742bda5e08a065485ac6a02085720b102595bad4f",
+      "files": [
+        {
+          "path": "teams/ship-a-feature.json",
+          "sha256": "eba8e34423eee4bed9e03e5742bda5e08a065485ac6a02085720b102595bad4f",
+          "bytes": 141
+        }
+      ],
+      "members": [
+        "forge",
+        "sentinel"
+      ]
+    }
+  ]
+}
