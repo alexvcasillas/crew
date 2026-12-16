@@ -186,6 +186,7 @@ async fn setup(d: &Daemon, c: &mut Client) -> ThreadId {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     for name in ["Forge", "Scout"] {

@@ -66,6 +66,21 @@ impl Daemon {
                         .gh_bin
                         .clone()
                         .or_else(|| Some(PathBuf::from("/nonexistent/gh"))),
+                    // Never GitHub, and never the real skill folders.
+                    library: crewd::LibraryOptions {
+                        fetcher: opts
+                            .library
+                            .fetcher
+                            .clone()
+                            .or_else(|| Some(std::sync::Arc::new(Offline))),
+                        skill_roots: opts.library.skill_roots.clone().or_else(|| {
+                            Some(crewd::SkillRoots {
+                                claude: PathBuf::from("/nonexistent/claude-home"),
+                                codex: PathBuf::from("/nonexistent/codex-home"),
+                            })
+                        }),
+                        ..opts.library.clone()
+                    },
                     ..opts
                 };
                 let shutdown = async move {
@@ -405,5 +420,14 @@ pub fn holding_overview_proxy(front: &Path, back: PathBuf) -> OverviewHold {
         hold_full,
         fail_full,
         lights,
+    }
+}
+
+#[derive(Debug)]
+struct Offline;
+
+impl crewd::Fetcher for Offline {
+    fn get(&self, _url: &str, _accept: Option<&str>) -> Result<Vec<u8>, crewd::FetchError> {
+        Err(crewd::FetchError::Offline)
     }
 }

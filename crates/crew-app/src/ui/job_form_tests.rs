@@ -124,6 +124,7 @@ fn create_sends_the_job(cx: &mut TestAppContext) {
     let watchers: ChannelId = w.ask(Request::CreateChannel {
         project: w.project,
         name: "watchers".into(),
+        agents: Vec::new(),
     });
     let (window, ws) = open_world(cx, home.path(), &w);
     // The channel you are in is where the job goes.

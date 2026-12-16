@@ -62,6 +62,7 @@ impl Setup {
             Request::CreateChannel {
                 project,
                 name: "general".into(),
+                agents: Vec::new(),
             },
         );
         let _: crew_core::ids::ThreadId = ask(

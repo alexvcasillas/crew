@@ -6,6 +6,7 @@ pub mod codex_runner;
 mod disk;
 mod folders;
 mod jobs;
+mod library;
 mod overview;
 mod peer;
 mod power;
@@ -30,6 +31,9 @@ mod usage;
 mod usage_index;
 mod usage_limits;
 
+pub use library::{
+    CurlFetcher, FetchError, Fetcher, LibraryOptions, LibrarySource, NowMs, SkillRoots, local_url,
+};
 pub use server::{AlreadyRunning, ServeOptions, claude_home_from, serve, serve_until};
 pub use usage::UsageOptions;
 pub use usage_index::{IndexOptions, StoreLock, UsageRoots, lower_priority, scan_pass};

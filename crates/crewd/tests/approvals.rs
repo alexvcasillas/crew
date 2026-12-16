@@ -284,6 +284,7 @@ async fn setup(d: &Daemon, c: &mut Client, forge_minutes: u32) -> Chat {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let forge = c

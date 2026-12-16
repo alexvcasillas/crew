@@ -56,6 +56,7 @@ pub struct ServeOptions {
     /// How long one `gh` call may take. `None` is 20 seconds.
     pub gh_timeout: Option<Duration>,
     pub usage: crate::UsageOptions,
+    pub library: crate::LibraryOptions,
 }
 
 /// Claude Code's home: `CREW_CLAUDE_HOME`, else `CLAUDE_CONFIG_DIR` (where
@@ -89,6 +90,7 @@ impl Default for ServeOptions {
             gh_bin: None,
             gh_timeout: None,
             usage: crate::UsageOptions::off(),
+            library: crate::LibraryOptions::default(),
         }
     }
 }
@@ -184,7 +186,7 @@ pub async fn serve_until(
             no_title_runs: opts.no_title_runs,
         },
         abs_home.join(WORKTREES_DIR),
-        usable_crew_mcp(opts.crew_mcp_bin).map(|bin| (bin, abs_home)),
+        usable_crew_mcp(opts.crew_mcp_bin).map(|bin| (bin, abs_home.clone())),
         opts.minute,
         opts.notice_buffer,
     );
@@ -204,6 +206,11 @@ pub async fn serve_until(
     if let Some(home) = &opts.claude_home {
         service.set_claude_home(home.clone());
     }
+    service.set_library(crate::library::Library::new(
+        opts.library,
+        &abs_home,
+        opts.claude_home.as_deref(),
+    ));
     let terminal = opts
         .claude_home
         .map(|claude_home| service.watch_terminal(claude_home, terminal_stopped));
@@ -488,6 +495,8 @@ async fn requests_and_notices(
     let mut controlled = false;
     // Answers to requests handled in their own tasks.
     let (answer_tx, mut answer_rx) = mpsc::channel::<(u64, Reply)>(8);
+    // Messages for this connection only, and the answer after them, in order.
+    let (frame_tx, mut frame_rx) = mpsc::channel::<ServerMsg>(32);
     let mut asks = Asks {
         service: service.clone(),
         waiting: HashMap::new(),
@@ -529,6 +538,7 @@ async fn requests_and_notices(
                 asks.waiting.remove(&id);
                 respond(wr, id, result).await?;
             }
+            Some(msg) = frame_rx.recv() => write_frame(wr, &msg).await?,
             msg = req_rx.recv() => {
                 let Some(ClientMsg::Request { id, req }) = msg else {
                     return Ok(());
@@ -634,6 +644,15 @@ async fn requests_and_notices(
                             Err(e) => respond(wr, id, Err(e)).await?,
                         }
                     }
+                    Request::InstallLibrarySkill { slug, runtimes, name, replace, hash } => {
+                        let (svc, tx) = (service.clone(), frame_tx.clone());
+                        tokio::spawn(async move {
+                            let result = svc
+                                .install_library_skill(slug, runtimes, name, replace, hash, tx.clone())
+                                .await;
+                            let _ = tx.send(ServerMsg::Response { id, result }).await;
+                        });
+                    }
                     req @ (Request::ThreadDiff { .. }
                     | Request::Commit { .. }
                     | Request::Discard { .. }
@@ -666,7 +685,13 @@ async fn requests_and_notices(
                     | Request::SendReview { .. }
                     | Request::EditQueued { .. }
                     | Request::TakeBack { .. }
-                    | Request::SteerNow { .. }) => {
+                    | Request::SteerNow { .. }
+                    // These wait for GitHub.
+                    | Request::LibraryIndex { .. }
+                    | Request::LibraryItem { .. }
+                    | Request::AddLibraryAgent { .. }
+                    | Request::ApplyLibraryUpdate { .. }
+                    | Request::AddLibraryTeam { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

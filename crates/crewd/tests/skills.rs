@@ -330,6 +330,7 @@ async fn world(login_exit: i32) -> World {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let _: AgentId = c

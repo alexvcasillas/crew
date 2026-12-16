@@ -750,6 +750,7 @@ fn stat_tiles_do_not_roll_from_another_channel(cx: &mut TestAppContext) {
     let other: ChannelId = w.ask(Request::CreateChannel {
         project: w.project,
         name: "other".into(),
+        agents: Vec::new(),
     });
     let _: ThreadId = w.ask(Request::CreateThread {
         channel: other,

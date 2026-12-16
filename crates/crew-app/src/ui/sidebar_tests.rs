@@ -34,6 +34,7 @@ fn add_channel(w: &World, project: ProjectId, name: &str) -> ChannelId {
     w.ask(Request::CreateChannel {
         project,
         name: name.into(),
+        agents: Vec::new(),
     })
 }
 

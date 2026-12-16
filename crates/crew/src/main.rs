@@ -353,6 +353,7 @@ async fn init_demo(c: &mut Client) -> Result<()> {
             c.ask(Request::CreateChannel {
                 project,
                 name: "general".into(),
+                agents: Vec::new(),
             })
             .await?
         }
@@ -712,6 +713,8 @@ async fn watch(
             ServerMsg::MessageRemoved { .. } | ServerMsg::RunRemoved { .. } => {}
             // Responses are read elsewhere, the rest only reach SubscribeAll.
             ServerMsg::Response { .. }
+            | ServerMsg::LibrarySkillFile { .. }
+            | ServerMsg::LibraryUpdatesReady
             | ServerMsg::Snapshot { .. }
             | ServerMsg::ProjectChanged { .. }
             | ServerMsg::ProjectRemoved { .. }

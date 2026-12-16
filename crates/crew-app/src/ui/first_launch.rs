@@ -229,7 +229,19 @@ impl Workspace {
                     return;
                 }
                 let made = client
-                    .request(Request::CreateAgent { spec })
+                    .request(Request::AddLibraryAgent {
+                        slug: crew_library::STARTER_SLUGS[i].to_string(),
+                        name: None,
+                        runtime: spec.runtime,
+                        model: spec.model,
+                        permission_mode: spec.permission_mode,
+                        bundled: true,
+                        hash: crew_library::sha256_hex(
+                            crew_library::starter_text(crew_library::STARTER_SLUGS[i])
+                                .unwrap_or_default()
+                                .as_bytes(),
+                        ),
+                    })
                     .await
                     .and_then(|v| serde_json::from_value::<AgentId>(v).map_err(|e| e.to_string()));
                 let failed = made.is_err();
@@ -338,6 +350,7 @@ impl Workspace {
                     .request(Request::CreateChannel {
                         project,
                         name: FIRST_CHANNEL.into(),
+                        agents: Vec::new(),
                     })
                     .await
                     .and_then(|v| {

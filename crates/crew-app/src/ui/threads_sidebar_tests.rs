@@ -609,6 +609,7 @@ fn the_project_switcher_picks_a_project_and_its_channels(cx: &mut TestAppContext
         w.ask(Request::CreateChannel {
             project,
             name: name.into(),
+            agents: Vec::new(),
         })
     };
     let general = channel(shop, "general");
@@ -788,6 +789,7 @@ fn changes_ask_again_for_their_channels_only_once_they_pause(cx: &mut TestAppCon
     let bugs: ChannelId = w.ask(Request::CreateChannel {
         project: w.project,
         name: "bugs".into(),
+        agents: Vec::new(),
     });
     let crash = thread(&w, bugs, "fix the crash");
     let (window, ws) = open(cx, home.path());

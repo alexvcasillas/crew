@@ -8,9 +8,9 @@ use crew_core::policy::HandoffPolicy;
 use crew_core::project_kind::{ProjectKind, WorkMode};
 use crew_core::schedule::Repeat;
 use crew_core::store::{
-    ApprovalKind, ApprovalStatus, Author, JobPatch, Limits, Missed, NewJob, OnAsk, RepoWorktree,
-    RunFilter, Store, StoreError, Tell, ThreadWorktree, TitleMode, TitleModel, TitleSettings,
-    TitleSource,
+    ApprovalKind, ApprovalStatus, Author, JobPatch, LibraryItem, Limits, Missed, NewJob, OnAsk,
+    RepoWorktree, RunFilter, Store, StoreError, StoredTeam, Tell, ThreadWorktree, TitleMode,
+    TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{FileStat, ScanProgress, UsageChunk};
 use crew_core::usage::{TokenCounts, Tool, UsageEvent};
@@ -419,7 +419,7 @@ fn migrates_v1_db_to_latest_keeping_rows() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -834,7 +834,7 @@ fn migrates_v2_db_to_v3_keeping_agents() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let broken: Vec<String> = migrated
         .prepare("PRAGMA foreign_key_check")
         .unwrap()
@@ -888,7 +888,7 @@ fn migrates_v3_db_to_v4_runs_were_claude_runs() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -921,7 +921,7 @@ fn migrates_v4_db_to_v5_with_runs_by_session() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     assert!(index_names(&migrated).contains(&"runs_by_session".to_string()));
     let mut stmt = migrated
         .prepare("EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM runs WHERE session_id = 'x')")
@@ -993,7 +993,7 @@ fn migrates_v5_db_to_v6_dropping_the_old_run_limit() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1032,7 +1032,7 @@ fn migrates_v6_db_to_v7_keeping_data_and_adding_settings() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1335,7 +1335,7 @@ fn migrates_v7_db_to_v8_keeping_threads_and_channels() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1484,7 +1484,7 @@ fn migrates_v8_db_to_v9_keeping_runs() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1779,7 +1779,7 @@ fn migrates_v9_db_to_v10_as_a_repo_with_its_own_copies() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1853,7 +1853,7 @@ fn migrates_v10_db_to_v11_with_no_pins() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1910,7 +1910,7 @@ fn migrates_v11_db_to_v12_with_runs_of_no_skill() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -1964,7 +1964,7 @@ fn migrates_v12_db_to_v13_with_runs_asked_by_no_message() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -2029,7 +2029,7 @@ fn migrates_v13_db_to_v14_with_titles_from_the_first_line() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
 
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
@@ -2439,7 +2439,7 @@ fn v14_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2486,7 +2486,7 @@ fn v15_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2583,7 +2583,7 @@ fn v16_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2610,7 +2610,7 @@ fn v17_database_migrates() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2731,7 +2731,7 @@ fn v18_database_migrates_to_v19() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2804,7 +2804,7 @@ fn v20_database_migrates_to_v21() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2826,7 +2826,7 @@ fn v19_database_migrates_to_v20() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2896,7 +2896,7 @@ fn v21_database_migrates_to_v22() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2920,7 +2920,7 @@ fn v22_database_migrates_to_v23() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -2966,7 +2966,7 @@ fn v23_database_migrates_to_v24() {
     let version: i64 = migrated
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 24);
+    assert_eq!(version, 25);
     let fresh_path = dir.path().join("fresh.db");
     drop(Store::open(&fresh_path).unwrap());
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
@@ -3144,4 +3144,167 @@ fn pending_lists_unread_files_newest_first_and_progress_adds_up() {
         }]
     );
     assert_eq!(store.usage_first_ms().unwrap(), None);
+}
+
+const SCHEMA_V24: &str = include_str!("../src/store/schema_v24.sql");
+
+#[test]
+fn v24_database_migrates_to_v25() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crew.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA_V24).unwrap();
+        conn.pragma_update(None, "user_version", 24).unwrap();
+    }
+    drop(Store::open(&path).unwrap());
+    let migrated = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = migrated
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 25);
+    let fresh_path = dir.path().join("fresh.db");
+    drop(Store::open(&fresh_path).unwrap());
+    let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
+    assert_eq!(index_names(&migrated), index_names(&fresh));
+    assert_eq!(table_shapes(&migrated), table_shapes(&fresh));
+}
+
+fn library_item(slug: &str, hash: &str) -> LibraryItem {
+    LibraryItem {
+        slug: slug.into(),
+        hash: hash.into(),
+        text: format!("{slug} text"),
+        added_at_ms: 1_000,
+        dismissed_hash: None,
+    }
+}
+
+#[test]
+fn library_provenance_round_trips_and_upserts() {
+    let store = Store::open_in_memory().unwrap();
+    let forge = store.create_agent(&spec("Forge")).unwrap();
+    assert_eq!(store.library_item(forge).unwrap(), None);
+    store
+        .library_item_set(forge, &library_item("forge", "h1"))
+        .unwrap();
+    assert_eq!(
+        store.library_item(forge).unwrap(),
+        Some(library_item("forge", "h1"))
+    );
+    store
+        .library_item_set(forge, &library_item("forge", "h2"))
+        .unwrap();
+    assert_eq!(
+        store.library_items().unwrap(),
+        vec![(forge, library_item("forge", "h2"))]
+    );
+}
+
+#[test]
+fn library_deleting_an_agent_removes_its_provenance_and_channel_membership() {
+    let store = Store::open_in_memory().unwrap();
+    let project = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let channel = store.create_channel(project, "general").unwrap();
+    let forge = store.create_agent(&spec("Forge")).unwrap();
+    let scout = store.create_agent(&spec("Scout")).unwrap();
+    store
+        .library_item_set(forge, &library_item("forge", "h"))
+        .unwrap();
+    store
+        .library_item_set(scout, &library_item("scout", "h"))
+        .unwrap();
+    store.set_channel_agents(channel, &[forge, scout]).unwrap();
+
+    store.delete_agent(forge).unwrap();
+
+    assert_eq!(store.library_item(forge).unwrap(), None);
+    assert_eq!(
+        store.library_items().unwrap(),
+        vec![(scout, library_item("scout", "h"))]
+    );
+    assert_eq!(store.channel_agents(channel).unwrap(), vec![scout]);
+}
+
+#[test]
+fn library_dismissing_keeps_the_hash_it_hid() {
+    let store = Store::open_in_memory().unwrap();
+    let forge = store.create_agent(&spec("Forge")).unwrap();
+    store
+        .library_item_set(forge, &library_item("forge", "h1"))
+        .unwrap();
+    store.library_dismiss(forge, "h2").unwrap();
+    let item = store.library_item(forge).unwrap().unwrap();
+    assert_eq!(item.dismissed_hash.as_deref(), Some("h2"));
+    assert_eq!(item.hash, "h1");
+}
+
+#[test]
+fn library_team_templates_round_trip_in_order() {
+    let store = Store::open_in_memory().unwrap();
+    let team = |slug: &str, agents: &[&str]| StoredTeam {
+        slug: slug.into(),
+        name: format!("{slug} name"),
+        description: "one line".into(),
+        agents: agents.iter().map(|a| a.to_string()).collect(),
+    };
+    store
+        .team_template_put(&team("web-team", &["frontend-developer", "sentinel"]))
+        .unwrap();
+    store
+        .team_template_put(&team("api-team", &["forge"]))
+        .unwrap();
+    store
+        .team_template_put(&team("web-team", &["sentinel", "frontend-developer"]))
+        .unwrap();
+    assert_eq!(
+        store.team_templates().unwrap(),
+        vec![
+            team("web-team", &["sentinel", "frontend-developer"]),
+            team("api-team", &["forge"]),
+        ]
+    );
+}
+
+#[test]
+fn library_channel_agents_keep_their_order_and_replace_on_set() {
+    let store = Store::open_in_memory().unwrap();
+    let project = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let channel = store.create_channel(project, "general").unwrap();
+    let a = store.create_agent(&spec("A")).unwrap();
+    let b = store.create_agent(&spec("B")).unwrap();
+    let c = store.create_agent(&spec("C")).unwrap();
+    assert!(store.channel_agents(channel).unwrap().is_empty());
+    store.set_channel_agents(channel, &[c, a]).unwrap();
+    assert_eq!(store.channel_agents(channel).unwrap(), vec![c, a]);
+    store.set_channel_agents(channel, &[b, c]).unwrap();
+    assert_eq!(store.channel_agents(channel).unwrap(), vec![b, c]);
+}
+
+#[test]
+fn library_a_failed_inner_transaction_undoes_only_its_own_writes() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .in_transaction(|s| {
+            s.create_agent(&spec("Outer"))?;
+            let inner = s.in_transaction(|s| {
+                s.create_agent(&spec("Inner"))?;
+                Err::<(), _>(StoreError::Invalid("no".into()))
+            });
+            assert!(inner.is_err());
+            s.create_agent(&spec("After"))?;
+            Ok(())
+        })
+        .unwrap();
+    let names: Vec<String> = store
+        .agents()
+        .unwrap()
+        .into_iter()
+        .map(|(_, s)| s.name)
+        .collect();
+    assert_eq!(names, ["Outer", "After"]);
 }

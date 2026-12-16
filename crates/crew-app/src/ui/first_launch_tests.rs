@@ -78,6 +78,19 @@ fn first_launch_adds_the_three_starters_in_order(cx: &mut TestAppContext) {
     );
     wait_until(cx, "the three agents", |cx| names(cx, &ws).len() == 3);
     assert_eq!(names(cx, &ws), ["Forge", "Sentinel", "Scout"]);
+    let store = crew_core::store::Store::open(&home.path().join("crew.db")).unwrap();
+    let slugs: Vec<String> = store
+        .library_items()
+        .unwrap()
+        .into_iter()
+        .map(|(_, item)| item.slug)
+        .collect();
+    assert_eq!(slugs, ["forge", "sentinel", "scout"]);
+    let (client, _events) = client::spawn(ConnectionConfig {
+        crew_home: home.path().to_path_buf(),
+    });
+    let updates: Vec<crew_proto::LibraryUpdate> = ask(&client, Request::LibraryUpdates);
+    assert!(updates.is_empty());
     ws.read_with(cx, |ws, _| {
         for (agent, file) in ws.state().agents().iter().zip(crew_library::starters()) {
             assert_eq!(agent.spec.instructions, file.instructions);

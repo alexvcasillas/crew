@@ -324,6 +324,7 @@ async fn crew_run_session(c: &mut Client, project: ProjectId) -> String {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let spec = AgentSpec {

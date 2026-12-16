@@ -32,7 +32,28 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
         std::env::var_os("HOME"),
     );
     opts.usage = crewd::UsageOptions::from_env(&|k| std::env::var_os(k));
+    opts.library.source = library_source();
     Ok((home, opts))
+}
+
+/// For end-to-end runs against a local copy of the library. Anything but a local URL is ignored.
+fn library_source() -> Option<crewd::LibrarySource> {
+    let var = |k: &str| {
+        let v = std::env::var(k).ok().filter(|v| !v.is_empty())?;
+        if crewd::local_url(&v) {
+            Some(v)
+        } else {
+            eprintln!("crewd: ignoring {k}, it isn't a local URL");
+            None
+        }
+    };
+    let commit_url = var("CREW_LIBRARY_COMMIT_URL");
+    let raw_base = var("CREW_LIBRARY_RAW_URL");
+    let defaults = crewd::LibrarySource::default();
+    (commit_url.is_some() || raw_base.is_some()).then(|| crewd::LibrarySource {
+        commit_url: commit_url.unwrap_or(defaults.commit_url),
+        raw_base: raw_base.unwrap_or(defaults.raw_base),
+    })
 }
 
 #[tokio::main]

@@ -1,6 +1,7 @@
 mod approval;
 mod draft;
 mod job;
+mod library;
 mod pr;
 mod review;
 mod usage;
@@ -29,13 +30,14 @@ pub use approval::{
 };
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
+pub use library::{LibraryItem, StoredTeam};
 pub use pr::{Cleanup, PrState, PrWatch, ThreadPr};
 pub use review::ThreadReview;
 pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -61,6 +63,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v22.sql"),
     include_str!("migrate_v23.sql"),
     include_str!("migrate_v24.sql"),
+    include_str!("migrate_v25.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -784,7 +787,22 @@ impl Store {
         Ok(())
     }
 
+    /// Inside another transaction, `f` runs in a savepoint: a failure undoes only its writes.
     pub fn in_transaction<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            self.conn.execute_batch("SAVEPOINT nested")?;
+            return match f(self) {
+                Ok(out) => {
+                    self.conn.execute_batch("RELEASE nested")?;
+                    Ok(out)
+                }
+                Err(e) => {
+                    self.conn
+                        .execute_batch("ROLLBACK TO nested; RELEASE nested")?;
+                    Err(e)
+                }
+            };
+        }
         let tx = self.conn.unchecked_transaction()?;
         let out = f(self)?;
         tx.commit()?;
@@ -930,14 +948,25 @@ impl Store {
     }
 
     pub fn delete_agent(&self, a: AgentId) -> Result<()> {
-        let changed = self.conn.execute(
-            "UPDATE agents SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
-            params![a.to_string(), now_ms()],
-        )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound("agent"));
-        }
-        Ok(())
+        self.in_transaction(|s| {
+            let changed = s.conn.execute(
+                "UPDATE agents SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                params![a.to_string(), now_ms()],
+            )?;
+            if changed == 0 {
+                return Err(StoreError::NotFound("agent"));
+            }
+            // Agents are soft-deleted, so the foreign keys' cascade never fires.
+            s.conn.execute(
+                "DELETE FROM library_items WHERE agent_id = ?1",
+                [a.to_string()],
+            )?;
+            s.conn.execute(
+                "DELETE FROM channel_agents WHERE agent_id = ?1",
+                [a.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn agent(&self, a: AgentId) -> Result<StoredAgent> {

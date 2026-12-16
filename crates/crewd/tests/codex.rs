@@ -332,6 +332,7 @@ async fn setup(c: &mut Client, root: &Path, mode: PermissionMode) -> ThreadId {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let _: crew_core::ids::AgentId = c.ok(Request::CreateAgent { spec: forge(mode) }).await;
@@ -984,6 +985,7 @@ async fn switching_to_codex_starts_a_fresh_thread() {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let claude_spec = AgentSpec {
@@ -1298,6 +1300,7 @@ async fn in_a_folder_of_repos_codex_writes_only_its_thread_folder() {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let _: crew_core::ids::AgentId = c

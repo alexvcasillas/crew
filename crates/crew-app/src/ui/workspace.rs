@@ -2291,6 +2291,7 @@ mod gpui_tests {
             let channel = serde_json::from_value(ask(Request::CreateChannel {
                 project,
                 name: "general".into(),
+                agents: Vec::new(),
             }))
             .unwrap();
             (project, channel)
@@ -2364,6 +2365,7 @@ mod gpui_tests {
         let channel: ChannelId = serde_json::from_value(ask(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         }))
         .unwrap();
         let thread: ThreadId = serde_json::from_value(ask(Request::CreateThread {

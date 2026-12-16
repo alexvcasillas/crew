@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use crew_core::agent::{AgentSpec, Runtime};
+use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, PlanWindow, RunStatus};
 use crew_core::ids::{
@@ -28,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 20;
+pub const PROTO_VERSION: u32 = 21;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -63,9 +63,16 @@ pub enum Request {
     InspectFolder {
         path: String,
     },
+    /// `agents` are the channel's own agents, in order; ids of agents that are gone are skipped.
     CreateChannel {
         project: ProjectId,
         name: String,
+        #[serde(default)]
+        agents: Vec<AgentId>,
+    },
+    /// Answered with `Vec<AgentId>`: the channel's own agents, in order, without deleted ones.
+    ChannelAgents {
+        channel: ChannelId,
     },
     CreateAgent {
         spec: AgentSpec,
@@ -380,6 +387,80 @@ pub enum Request {
     UsageFirst,
     /// Answered with `UsageLimitsView`. Refreshes live limits when they are stale.
     UsageLimits,
+    /// Answered with [`LibraryIndexInfo`]: the library at one commit of `main`, from the cache when
+    /// it is under an hour old and `refresh` is false, or when GitHub can't be reached. Fails with
+    /// [`LIBRARY_UNREACHABLE`] with neither.
+    LibraryIndex {
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Answered with [`LibraryContents`], every file checked against the index. Fails with
+    /// "Couldn't download <name>, try again." when a file is missing, unsafe or doesn't match.
+    LibraryItem {
+        kind: LibraryKind,
+        slug: String,
+    },
+    /// Answered with the new agent's id. crewd writes the library's name, role and instructions
+    /// with the runtime, model and permission chosen here, and remembers where they came from.
+    /// `bundled` takes a starter's text from Crew itself, without the network. Fails with
+    /// [`LIBRARY_NAME_TAKEN`] and writes nothing when the name is taken.
+    AddLibraryAgent {
+        slug: String,
+        #[serde(default)]
+        name: Option<String>,
+        runtime: Runtime,
+        model: String,
+        permission_mode: PermissionMode,
+        #[serde(default)]
+        bundled: bool,
+        /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
+        hash: String,
+    },
+    /// Answered with `Vec<LibraryUpdate>`, from the saved index, without the network.
+    LibraryUpdates,
+    /// Answered with null. Replaces only the instructions. Refused when the user has edited them,
+    /// unless `replace_edits`.
+    ApplyLibraryUpdate {
+        agent: AgentId,
+        #[serde(default)]
+        replace_edits: bool,
+        /// [`LibraryUpdate::hash`] as shown; a different one fails with [`LIBRARY_CHANGED`].
+        hash: String,
+    },
+    /// Answered with null. Hides the update until the library changes again.
+    KeepLibraryVersion {
+        agent: AgentId,
+        /// [`LibraryUpdate::hash`] as shown; a different one fails with [`LIBRARY_CHANGED`].
+        hash: String,
+    },
+    /// Answered with `Vec<InstalledSkill>` after a [`ServerMsg::LibrarySkillFile`] per file. Installs
+    /// into each CLI's global skills folder, under `name` when given. Fails with
+    /// [`LIBRARY_SKILL_EXISTS`] and writes nothing when a folder of that name is there, unless
+    /// `replace` and Crew made it.
+    InstallLibrarySkill {
+        slug: String,
+        runtimes: Vec<Runtime>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        replace: bool,
+        /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
+        hash: String,
+    },
+    /// Answered with `Vec<TeamTemplateInfo>`: the three that come with Crew, then the ones added.
+    TeamTemplates,
+    /// Answered with the team's agents in order. Adds each member not in the crew yet, as its
+    /// `members` choice says; a team from the library is remembered as a template. All or nothing.
+    AddLibraryTeam {
+        slug: String,
+        #[serde(default)]
+        members: Vec<MemberChoice>,
+    },
+    /// Answered with a `Vec<TeamMember>`, one per slug: the agent added from that slug, else one
+    /// with the library's name, else none.
+    ResolveTeam {
+        agents: Vec<String>,
+    },
     /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
     SetLiveLimits {
         on: bool,
@@ -1619,12 +1700,117 @@ pub struct JobHistory {
     pub job_notes: Vec<StoredMessage>,
 }
 
+pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
+
+pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
+
+pub const LIBRARY_NAME_TAKEN: &str = "An agent with that name already exists.";
+pub const LIBRARY_CHANGED: &str = "The library changed. Have another look.";
+pub const LIBRARY_SKILL_EXISTS: &str = "A skill with that name is already installed.";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstalledSkill {
+    pub runtime: Runtime,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamTemplateInfo {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    /// Library agent slugs.
+    pub agents: Vec<String>,
+    /// Comes with Crew.
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberChoice {
+    pub slug: String,
+    /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
+    pub hash: String,
+    pub runtime: Runtime,
+    pub model: String,
+    pub permission_mode: PermissionMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub slug: String,
+    /// The library's name for it.
+    pub name: String,
+    pub agent: Option<AgentId>,
+}
+
+pub const LIBRARY_EDITS_WOULD_BE_REPLACED: &str = "Your edits would be replaced.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryUpdate {
+    pub agent: AgentId,
+    pub slug: String,
+    /// The library version this update shows.
+    pub hash: String,
+    /// The agent's name now.
+    pub name: String,
+    /// The instructions differ from what was added.
+    pub edited: bool,
+    pub added_at_ms: i64,
+    /// What was added.
+    pub old_text: String,
+    /// What the library has now.
+    pub new_text: String,
+    /// The agent's instructions now.
+    pub mine_text: String,
+    pub old_tokens: u32,
+    pub new_tokens: u32,
+}
+
+pub fn library_download_failed(name: &str) -> String {
+    format!("Couldn't download {name}, try again.")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryFileText {
+    /// Relative to `library/`.
+    pub path: String,
+    pub text: String,
+    /// Worked out from the file itself, never taken from the index.
+    pub runs_code: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryContents {
+    pub entry: IndexEntry,
+    pub files: Vec<LibraryFileText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryIndexInfo {
+    pub commit: String,
+    pub fetched_at_ms: i64,
+    /// Fetching failed and this is the saved copy.
+    pub from_cache: bool,
+    /// Without the items that need a newer Crew.
+    pub items: Vec<IndexEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
     Response {
         id: u64,
         result: Result<serde_json::Value, String>,
+    },
+    /// The files of agents with a newer library version are downloaded: `LibraryUpdates` may
+    /// list more now.
+    LibraryUpdatesReady,
+    /// Only to the connection installing the skill: file `index` of `total` was written.
+    LibrarySkillFile {
+        slug: String,
+        path: String,
+        index: u32,
+        total: u32,
     },
     /// Something a run did, with its sequence number in that run.
     Event {
@@ -2310,6 +2496,104 @@ mod tests {
         assert_eq!(
             skill_key(&Runtime::ClaudeCode, &SkillSource::Project, "lint", project),
             format!("claude_code:project:{project}:lint")
+        );
+    }
+
+    #[test]
+    fn library_requests_round_trip_as_json() {
+        let reqs = [
+            Request::LibraryIndex { refresh: true },
+            Request::LibraryIndex { refresh: false },
+            Request::LibraryItem {
+                kind: LibraryKind::Skill,
+                slug: "release-notes".into(),
+            },
+            Request::AddLibraryAgent {
+                slug: "forge".into(),
+                name: Some("Forge 2".into()),
+                runtime: Runtime::Codex,
+                model: "gpt-5.5".into(),
+                permission_mode: PermissionMode::ReadOnly,
+                bundled: true,
+                hash: "h".into(),
+            },
+            Request::LibraryUpdates,
+            Request::ApplyLibraryUpdate {
+                agent: AgentId::new(),
+                replace_edits: true,
+                hash: "h".into(),
+            },
+            Request::KeepLibraryVersion {
+                agent: AgentId::new(),
+                hash: "h".into(),
+            },
+            Request::InstallLibrarySkill {
+                slug: "release-notes".into(),
+                runtimes: vec![Runtime::ClaudeCode, Runtime::Codex],
+                name: Some("release-notes-2".into()),
+                replace: false,
+                hash: "h".into(),
+            },
+            Request::TeamTemplates,
+            Request::AddLibraryTeam {
+                slug: "security-pass".into(),
+                members: vec![MemberChoice {
+                    slug: "security-engineer".into(),
+                    hash: "h".into(),
+                    runtime: Runtime::ClaudeCode,
+                    model: "opus".into(),
+                    permission_mode: PermissionMode::ReadOnly,
+                }],
+            },
+            Request::ResolveTeam {
+                agents: vec!["forge".into()],
+            },
+            Request::CreateChannel {
+                project: ProjectId::new(),
+                name: "ship".into(),
+                agents: vec![AgentId::new()],
+            },
+            Request::ChannelAgents {
+                channel: ChannelId::new(),
+            },
+        ];
+        for req in reqs {
+            let json = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        }
+        let info = LibraryIndexInfo {
+            commit: "a".repeat(40),
+            fetched_at_ms: 1,
+            from_cache: true,
+            items: Vec::new(),
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert_eq!(
+            serde_json::from_str::<LibraryIndexInfo>(&json).unwrap(),
+            info
+        );
+        let progress = ServerMsg::LibrarySkillFile {
+            slug: "release-notes".into(),
+            path: "SKILL.md".into(),
+            index: 1,
+            total: 4,
+        };
+        let json = serde_json::to_string(&progress).unwrap();
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), progress);
+        let project = ProjectId::new();
+        let old = serde_json::json!({"type": "create_channel", "project": project, "name": "x"});
+        assert_eq!(
+            serde_json::from_value::<Request>(old).unwrap(),
+            Request::CreateChannel {
+                project,
+                name: "x".into(),
+                agents: Vec::new(),
+            }
+        );
+        let bare = serde_json::json!({"type": "library_index"});
+        assert_eq!(
+            serde_json::from_value::<Request>(bare).unwrap(),
+            Request::LibraryIndex { refresh: false }
         );
     }
 

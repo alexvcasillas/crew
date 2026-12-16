@@ -124,6 +124,7 @@ async fn start_long_run(c: &mut Client, dir: &Path) -> ThreadId {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let _: AgentId = c

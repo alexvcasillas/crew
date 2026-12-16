@@ -219,6 +219,7 @@ impl Client {
         self.ok(Request::CreateChannel {
             project,
             name: name.into(),
+            agents: Vec::new(),
         })
         .await
     }
@@ -831,6 +832,7 @@ async fn removing_a_project_drops_its_queue_and_keeps_its_files() {
         Request::CreateChannel {
             project: p,
             name: "more".into(),
+            agents: Vec::new(),
         },
         Request::RenameThread {
             thread: busy,
