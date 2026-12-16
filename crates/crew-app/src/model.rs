@@ -194,6 +194,8 @@ pub struct State {
     control: bool,
     /// `None` until crewd answers.
     usage_limits: Option<crew_proto::UsageLimitsView>,
+    /// A first scan's progress per tool; empty once it ends.
+    usage_scan: Vec<crew_core::store::ScanProgress>,
     sent_live_limits: Option<bool>,
     /// Each thread's placement and the revision it was worked out at.
     placements: RefCell<HashMap<ThreadId, (u64, Rc<Placement>)>>,
@@ -384,7 +386,7 @@ impl State {
             ServerMsg::PlanLimitsChanged { limits } => self.set_plan_limits(vec![limits]),
             ServerMsg::UsageLimitsChanged { limits } => self.set_usage_limits(limits),
             // The Usage tab asks for a new summary itself.
-            ServerMsg::UsageChanged { .. } => {}
+            ServerMsg::UsageChanged { scan } => self.usage_scan = scan,
             ServerMsg::TestBuildChanged { build } => self.set_test_build(*build),
             ServerMsg::TestBuildGone { project } => {
                 self.test_builds.retain(|b| b.project != project);
@@ -867,6 +869,14 @@ impl State {
 
     pub fn usage_limits(&self) -> Option<&crew_proto::UsageLimitsView> {
         self.usage_limits.as_ref()
+    }
+
+    pub fn usage_scan(&self) -> &[crew_core::store::ScanProgress] {
+        &self.usage_scan
+    }
+
+    pub fn set_usage_scan(&mut self, scan: Vec<crew_core::store::ScanProgress>) {
+        self.usage_scan = scan;
     }
 
     pub fn set_usage_limits(&mut self, limits: crew_proto::UsageLimitsView) {

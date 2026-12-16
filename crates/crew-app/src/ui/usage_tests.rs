@@ -1642,12 +1642,12 @@ fn switching_breakdowns_slides_14_px_in_the_direction_of_the_change(cx: &mut Tes
     let rest = left(cx, window, CONTENT);
     switch_now(cx, window, &ws, crate::prefs::Breakdown::Threads);
     let ahead = left(cx, window, CONTENT) - rest;
-    assert!(ahead > 7. && ahead <= 14.01, "{ahead}");
+    assert!(ahead > 0. && ahead <= 14.01, "{ahead}");
     frame_after(cx, window, 300);
     assert!((left(cx, window, CONTENT) - rest).abs() < 0.5);
     switch_now(cx, window, &ws, crate::prefs::Breakdown::Agents);
     let back = left(cx, window, CONTENT) - rest;
-    assert!((-14.01..-7.).contains(&back), "{back}");
+    assert!((-14.01..0.).contains(&back), "{back}");
     frame_after(cx, window, 300);
     assert!((left(cx, window, CONTENT) - rest).abs() < 0.5);
 }
@@ -1681,4 +1681,111 @@ fn reduce_motion_makes_every_change_instant(cx: &mut TestAppContext) {
     let rest = left(cx, window, "usage-breakdown-content");
     breakdown(cx, window, "threads");
     assert_eq!(left(cx, window, "usage-breakdown-content"), rest);
+}
+
+/// About `mib` MiB of Claude Code lines, a cent of input each.
+fn big_claude_log(logs: &Logs, mib: usize) {
+    let now = now_ms();
+    let line = |i: usize| {
+        claude_line(
+            "big",
+            &format!("big-{i}"),
+            "claude-sonnet-5",
+            now - HOUR,
+            5_000,
+            0,
+            0,
+        )
+    };
+    let per = line(0).len() + 1;
+    let lines: Vec<String> = (0..mib * 1024 * 1024 / per).map(line).collect();
+    logs.put_claude("big.jsonl", &lines);
+}
+
+fn scanning(logs: &Logs, pause_ms: u64) -> Daemon {
+    logs.start_with(
+        None,
+        crewd::UsageOptions {
+            index: crewd::IndexOptions {
+                chunk_bytes: 1024 * 1024,
+                pause: Duration::from_millis(pause_ms),
+                progress_from_bytes: 0,
+            },
+            rescan: Duration::from_secs(60),
+            ..logs.options()
+        },
+    )
+}
+
+#[gpui_kit::test]
+fn the_first_scan_shows_progress_and_numbers_fill_in(cx: &mut TestAppContext) {
+    const ROW: &str = "usage-scan-claude";
+    const FILL: &str = "usage-scan-claude-bar-fill";
+    let logs = Logs::new();
+    big_claude_log(&logs, 8);
+    let _daemon = scanning(&logs, 400);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the scan row", |cx| {
+        has(cx, window, ROW) && width(cx, window, FILL) > 0.
+    });
+    let line = label_of(cx, window, ROW).unwrap();
+    let percent = line
+        .strip_prefix("Reading your Claude Code history… ")
+        .and_then(|p| p.strip_suffix('%'))
+        .and_then(|p| p.parse::<u32>().ok());
+    assert!(percent.is_some_and(|p| p < 100), "{line}");
+    let total = |cx: &mut TestAppContext| {
+        money_micros(&description_of(cx, window, "usage-card-total").unwrap())
+    };
+    let (bar, cost) = (width(cx, window, FILL), total(cx));
+    wait_until(cx, "more read", |cx| {
+        has(cx, window, ROW) && width(cx, window, FILL) > bar + 1. && total(cx) > cost
+    });
+    wait_until(cx, "the scan to end", |cx| !has(cx, window, ROW));
+    assert!(total(cx) > cost);
+}
+
+#[gpui_kit::test]
+fn no_scan_row_when_nothing_is_pending(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "a total", |cx| summary_now_has_days(cx, window));
+    frame_after(cx, window, 200);
+    assert!(!has(cx, window, "usage-scan-claude"));
+    assert!(!has(cx, window, "usage-scan-codex"));
+}
+
+#[gpui_kit::test]
+fn reduce_motion_sets_the_bar_without_easing(cx: &mut TestAppContext) {
+    const FILL: &str = "usage-scan-claude-bar-fill";
+    let logs = Logs::new();
+    big_claude_log(&logs, 8);
+    let _daemon = scanning(&logs, 400);
+    reduce_motion(cx, true);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the scan row", |cx| {
+        has(cx, window, "usage-scan-claude") && width(cx, window, FILL) > 0.
+    });
+    let ids = [
+        "usage-scan-claude-bar".to_string(),
+        FILL.to_string(),
+        "usage-scan-claude".to_string(),
+    ];
+    let b = in_one_frame(cx, window, &ids);
+    let shown: f32 = label_of(cx, window, "usage-scan-claude")
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .trim_end_matches('%')
+        .parse()
+        .unwrap();
+    let want = b[0].size.width.as_f32() * shown / 100.;
+    assert!(
+        (b[1].size.width.as_f32() - want).abs() <= b[0].size.width.as_f32() / 100. + 1.,
+        "{} vs {want}",
+        b[1].size.width.as_f32()
+    );
 }

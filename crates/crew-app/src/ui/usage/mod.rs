@@ -7,6 +7,7 @@ mod chart;
 mod controls;
 mod limits;
 mod motion;
+mod scan;
 mod split;
 
 #[cfg(test)]
@@ -398,11 +399,13 @@ impl Workspace {
                 Err(e) => Err(e.clone()),
             };
             let _ = this.update(cx, |this, cx| {
+                let mut scan = None;
                 let again = this.running.as_mut().is_some_and(|view| {
                     let tab = &mut view.usage_tab;
                     tab.task = None;
                     match summary {
                         Ok(summary) => {
+                            scan = Some(summary.scan.clone());
                             tab.summary = Some(summary);
                             tab.shown = range;
                             tab.first_ms = first.ok().flatten();
@@ -412,6 +415,9 @@ impl Workspace {
                     }
                     std::mem::take(&mut tab.again)
                 });
+                if let Some(scan) = scan {
+                    this.state_mut().set_usage_scan(scan);
+                }
                 if again {
                     this.load_usage(cx);
                 }
@@ -527,6 +533,7 @@ impl Workspace {
                         .test_support(),
                 )
             })
+            .children(scan::render_scan(state.usage_scan(), m))
             .child(cards::render(summary, tab.prefs.unit, limits, now, m))
             .child(limits::render_limits(limits, now, m))
             .child({

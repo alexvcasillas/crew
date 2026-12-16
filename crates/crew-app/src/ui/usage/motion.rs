@@ -33,6 +33,15 @@ fn real_ms() -> i64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as i64
 }
 
+/// Content comes in from the right when the new tab is to the right.
+pub(super) fn direction(was: usize, now: usize) -> f32 {
+    match now.cmp(&was) {
+        std::cmp::Ordering::Greater => 1.,
+        std::cmp::Ordering::Less => -1.,
+        std::cmp::Ordering::Equal => 0.,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Change {
     from: f32,
@@ -255,12 +264,9 @@ impl Motion {
         let now = self.now();
         let slide = match self.slide {
             None => (index, 0., now, 0),
-            Some((was, _, _, generation)) if was != index => (
-                index,
-                if index > was { 1. } else { -1. },
-                now,
-                generation + 1,
-            ),
+            Some((was, _, _, generation)) if was != index => {
+                (index, direction(was, index), now, generation + 1)
+            }
             Some(s) => s,
         };
         self.slide = Some(slide);
@@ -285,7 +291,14 @@ impl Motion {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{EASE, Motion, STAGGER, progress};
+    use super::{EASE, Motion, SLIDE_PX, STAGGER, direction, progress};
+
+    #[test]
+    fn breakdowns_slide_from_the_side_of_the_change() {
+        assert_eq!(SLIDE_PX * direction(1, 3), 14.);
+        assert_eq!(SLIDE_PX * direction(3, 1), -14.);
+        assert_eq!(direction(2, 2), 0.);
+    }
 
     fn at(m: &mut Motion, now: Instant, reduced: bool) {
         m.reduced = reduced;
