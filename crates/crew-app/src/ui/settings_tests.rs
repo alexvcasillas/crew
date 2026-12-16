@@ -1521,3 +1521,51 @@ fn the_project_form_fills_a_wide_window(cx: &mut TestAppContext) {
     let (window, _keep) = wide_page(cx, "settings-nav-projects");
     assert_grown(cx, window, "field-project-files");
 }
+
+const NARROW: f32 = 900.;
+
+#[gpui_kit::test]
+fn a_narrow_agent_form_gives_the_runtime_cards_room(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_sized_tall(cx, home.path(), NARROW, 900.);
+    wait_until(cx, "the agent", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().agents().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-agents");
+    let form = bounds_of(cx, window, "agent-form").unwrap();
+    let card = bounds_of(cx, window, "runtime-claude").unwrap();
+    assert!(
+        f32::from(card.size.width) > 250.,
+        "the card isn't squeezed: {card:?} in {form:?}"
+    );
+    assert!(card.right() <= form.right(), "{card:?} stays in {form:?}");
+}
+
+#[gpui_kit::test]
+fn a_narrow_project_form_keeps_the_channel_row_inside(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_sized_tall(cx, home.path(), NARROW, 900.);
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().projects().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-projects");
+    let field = bounds_of(cx, window, "field-project-channels").unwrap();
+    for id in [
+        format!("channel-policy-{}-per-agent", w.channel),
+        format!("channel-budget-{}", w.channel),
+    ] {
+        let b = bounds_of(cx, window, id.clone()).unwrap();
+        assert!(
+            f32::from(b.right()) <= f32::from(field.right()) + 0.5,
+            "{id} stays inside the row: {b:?} in {field:?}"
+        );
+    }
+}

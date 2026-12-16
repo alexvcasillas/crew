@@ -22,6 +22,7 @@ use crate::ui::workspace::Workspace;
 
 const DEFAULT_BUDGET: u32 = 3;
 
+const CHANNEL_POLICY_MIN_WIDTH: f32 = 260.;
 const CHANNEL_POLICIES: [(HandoffPolicy, &str); 3] = [
     (HandoffPolicy::AskFirst, "ask"),
     (HandoffPolicy::Budget, "budget"),
@@ -747,6 +748,7 @@ impl Workspace {
         div()
             .id(SharedString::from(format!("channel-settings-{id}")))
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(ui_px(8.))
             .aria_label(format!("#{}", channel.name))
@@ -758,7 +760,12 @@ impl Workspace {
                     .font_family(code_family())
                     .child(format!("#{}", channel.name)),
             )
-            .child(div().flex_1().child(segmented(segments)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(ui_px(CHANNEL_POLICY_MIN_WIDTH))
+                    .child(segmented(segments)),
+            )
             .child(
                 Button::new(SharedString::from(format!("channel-budget-down-{id}")))
                     .outline()

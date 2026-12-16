@@ -52,6 +52,7 @@ const JUMP_MARGIN: f32 = 24.;
 const SETTINGS_CONTEXT: &str = "Settings";
 const NAV_WIDTH: f32 = 220.;
 pub(super) const LABEL_WIDTH: f32 = 200.;
+const FIELD_MIN_WIDTH: f32 = 280.;
 
 pub fn bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![KeyBinding::new(
@@ -715,7 +716,9 @@ pub(crate) fn field(
         .relative()
         .children(jump.mark(id))
         .flex()
-        .gap(ui_px(24.))
+        .flex_wrap()
+        .gap_x(ui_px(24.))
+        .gap_y(ui_px(8.))
         .py(scale::row(12.))
         .border_b_1()
         .border_color(color("border-100"))
@@ -736,11 +739,13 @@ pub(crate) fn field(
                     )
                 }),
         )
+        // Too narrow for this beside the label, it wraps under it.
         .child(
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
+                .flex_grow(1.)
+                .flex_basis(ui_px(FIELD_MIN_WIDTH))
                 .min_w_0()
                 .gap(ui_px(6.))
                 .child(content),
