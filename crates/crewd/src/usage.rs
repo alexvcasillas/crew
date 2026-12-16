@@ -35,6 +35,9 @@ pub struct UsageOptions {
     pub codex_home: Option<PathBuf>,
     pub credentials: Option<Arc<dyn Credentials>>,
     pub http: Option<Arc<dyn HttpGet>>,
+    /// Whether to index the logs under the roots. `CREW_USAGE_SCAN=off`
+    /// turns it off for the `crewd` binary.
+    pub scan: bool,
     /// How long to wait between passes over the logs.
     pub rescan: Duration,
     pub index: IndexOptions,
@@ -53,6 +56,7 @@ impl UsageOptions {
             codex_home: None,
             credentials: None,
             http: None,
+            scan: true,
             rescan: Duration::from_secs(30),
             index: IndexOptions::default(),
         }
@@ -86,6 +90,7 @@ impl UsageOptions {
             codex_home,
             credentials: live.then(|| Arc::new(SecurityCli::default()) as Arc<dyn Credentials>),
             http: live.then(|| Arc::new(Curl::default()) as Arc<dyn HttpGet>),
+            scan: set("CREW_USAGE_SCAN").is_none_or(|v| v != "off"),
             index,
             ..Self::off()
         }
@@ -212,7 +217,7 @@ impl Service {
             claude: opts.claude_roots,
             codex_home: opts.codex_home.clone(),
         };
-        if !roots.claude.is_empty() || roots.codex_home.is_some() {
+        if opts.scan && (!roots.claude.is_empty() || roots.codex_home.is_some()) {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             tasks.wake = Some(tx);
             let svc = self.clone();
@@ -291,10 +296,14 @@ impl Service {
                 let not_before = lock(&self.usage().polled)[i].not_before_ms;
                 if not_before.is_none_or(|t| now >= t) {
                     lock(&self.usage().polled)[i].last_attempt_ms = Some(now);
+                    // Its own thread, not the blocking pool: a Keychain
+                    // prompt or curl that hangs must not hold up shutdown.
+                    let (tx, rx) = tokio::sync::oneshot::channel();
                     let p = poller.clone();
-                    let fetched = tokio::task::spawn_blocking(move || p.fetch(tool, now))
-                        .await
-                        .ok();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(p.fetch(tool, now));
+                    });
+                    let fetched = rx.await.ok();
                     let problem = fetched
                         .as_ref()
                         .map_or(Some(LimitProblem::Unreachable), |f| f.limits.problem);

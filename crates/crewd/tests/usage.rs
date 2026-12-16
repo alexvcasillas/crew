@@ -14,8 +14,8 @@ use crew_proto::{
     UsageSummary, read_frame, write_frame,
 };
 use crewd::{
-    CredentialError, Credentials, HttpError, HttpGet, HttpReply, IndexOptions, ServeOptions,
-    UsageOptions, serve_until,
+    CredentialError, Credentials, HttpError, HttpGet, HttpReply, IndexOptions, SecurityCli,
+    ServeOptions, UsageOptions, serve_until,
 };
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
@@ -738,6 +738,7 @@ fn usage_options_from_env_follow_the_folder_rules() {
     assert_eq!(o.claude_roots, [PathBuf::from("/h/.claude")]);
     assert_eq!(o.codex_home, Some(PathBuf::from("/h/.codex")));
     assert!(o.credentials.is_some() && o.http.is_some());
+    assert!(o.scan);
 
     let o = UsageOptions::from_env(&env(&[
         ("HOME", "/h"),
@@ -758,6 +759,14 @@ fn usage_options_from_env_follow_the_folder_rules() {
     assert_eq!(o.claude_roots, [PathBuf::from("/c")]);
     assert_eq!(o.codex_home, None);
 
+    let o = UsageOptions::from_env(&env(&[
+        ("HOME", "/h"),
+        ("CREW_USAGE_SCAN", "off"),
+        ("CREW_LIVE_LIMITS", "off"),
+    ]));
+    assert!(!o.scan);
+    assert!(o.credentials.is_none() && o.http.is_none());
+
     let o = UsageOptions::off();
     assert!(o.claude_roots.is_empty() && o.codex_home.is_none());
     assert!(o.credentials.is_none() && o.http.is_none());
@@ -766,4 +775,60 @@ fn usage_options_from_env_follow_the_folder_rules() {
 #[test]
 fn the_protocol_version_is_20() {
     assert_eq!(PROTO_VERSION, 20);
+}
+
+/// A `security` that never answers, as when macOS waits on a Keychain
+/// prompt nobody sees.
+#[test]
+fn a_hanging_keychain_never_holds_up_requests_or_shutdown() {
+    let started = Instant::now();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let mut s = Setup::new();
+        let stub = s.path("security");
+        std::fs::write(&stub, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        s.usage.credentials = Some(Arc::new(SecurityCli::with_binary(
+            stub,
+            Duration::from_secs(30),
+        )));
+        s.usage.http = Some(Arc::new(FakeHttp::default()));
+        let d = Daemon::start(&s.path("crew"), s.options()).await;
+        let mut c = d.client().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for req in [
+            Request::ListProjects,
+            Request::UsageLimits,
+            summary_req(vec![OCT_20], OCT_20 + DAY),
+            Request::SetLiveLimits { on: false },
+            Request::SetLiveLimits { on: true },
+        ] {
+            let asked = Instant::now();
+            c.call(req.clone()).await.unwrap();
+            assert!(asked.elapsed() < Duration::from_secs(1), "{req:?} was slow");
+        }
+        d.stop().await;
+    });
+    drop(rt);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_scan_off_no_log_is_read() {
+    let mut s = Setup::new();
+    s.usage.scan = false;
+    s.put(
+        "claude/projects/-work-demo/sess-0001.jsonl",
+        &fixture("claude-session.jsonl"),
+    );
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let first: Option<i64> = c.ok(Request::UsageFirst).await;
+    assert_eq!(first, None);
+    d.stop().await;
 }

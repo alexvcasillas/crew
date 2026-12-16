@@ -436,3 +436,19 @@ fn curl_writes_into_a_private_temp_folder() {
     }
     assert_ne!(outputs[0].parent(), outputs[1].parent());
 }
+
+#[test]
+fn a_hanging_curl_is_stopped_at_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = stub(dir.path(), "curl", "cat > /dev/null\nexec sleep 30");
+    let start = Instant::now();
+    let got = Curl::with_binary(bin)
+        .deadline(Duration::from_millis(300))
+        .get("https://example.invalid/", &[]);
+    assert!(got.is_err());
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}

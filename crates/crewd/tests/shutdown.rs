@@ -203,6 +203,9 @@ async fn sigterm_stops_agents_and_marks_runs_interrupted() {
     let home = tmp.path().join("crew");
     let pid_file = tmp.path().join("agent.pid");
     let mut crewd = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
+        // Never the real logs, Keychain or network.
+        .env("CREW_USAGE_SCAN", "off")
+        .env("CREW_LIVE_LIMITS", "off")
         .env("CREW_HOME", &home)
         .env("CREW_CLAUDE_BIN", sleeping_script(tmp.path(), &pid_file))
         // Never the real claude home.
@@ -291,6 +294,9 @@ async fn a_second_crewd_exits_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     let _first = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
+        // Never the real logs, Keychain or network.
+        .env("CREW_USAGE_SCAN", "off")
+        .env("CREW_LIVE_LIMITS", "off")
         .env("CREW_HOME", &home)
         .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
         .kill_on_drop(true)
@@ -301,6 +307,9 @@ async fn a_second_crewd_exits_cleanly() {
     let second = timeout(
         WAIT,
         tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
+            // Never the real logs, Keychain or network.
+            .env("CREW_USAGE_SCAN", "off")
+            .env("CREW_LIVE_LIMITS", "off")
             .env("CREW_HOME", &home)
             .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
             .output(),

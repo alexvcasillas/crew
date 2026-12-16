@@ -109,6 +109,8 @@ impl Credentials for SecurityCli {
 #[derive(Debug)]
 pub struct Curl {
     binary: PathBuf,
+    /// Past this curl is stopped, even if its own `--max-time` didn't.
+    deadline: Duration,
 }
 
 impl Default for Curl {
@@ -119,7 +121,14 @@ impl Default for Curl {
 
 impl Curl {
     pub fn with_binary(binary: PathBuf) -> Self {
-        Curl { binary }
+        Curl {
+            binary,
+            deadline: Duration::from_secs(20),
+        }
+    }
+
+    pub fn deadline(self, deadline: Duration) -> Self {
+        Curl { deadline, ..self }
     }
 }
 
@@ -158,6 +167,9 @@ impl HttpGet for Curl {
             .map_err(|e| HttpError(e.to_string()))?;
         let body_path = dir.path().join("body");
         let head_path = dir.path().join("head");
+        let out_path = dir.path().join("out");
+        let err_path = dir.path().join("err");
+        let file = |p: &Path| std::fs::File::create(p).map_err(|e| HttpError(e.to_string()));
         let mut child = Command::new(&self.binary)
             .args([
                 "-q",
@@ -174,8 +186,8 @@ impl HttpGet for Curl {
             .arg(&head_path)
             .args(["--write-out", "%{http_code}"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(file(&out_path)?)
+            .stderr(file(&err_path)?)
             .spawn()
             .map_err(|e| HttpError(e.to_string()))?;
         let mut config = format!("url = {}\n", config_quote(url));
@@ -192,17 +204,22 @@ impl HttpGet for Curl {
             let _ = child.wait();
             return Err(HttpError(e.to_string()));
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| HttpError(e.to_string()))?;
-        let status: u16 = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0);
+        let until = Instant::now() + self.deadline;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(HttpError("curl took too long".into()));
+                }
+            }
+        }
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        let status: u16 = read(&out_path).trim().parse().unwrap_or(0);
         if status == 0 {
-            return Err(HttpError(
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ));
+            return Err(HttpError(read(&err_path).trim().to_string()));
         }
         let head = std::fs::read_to_string(&head_path).unwrap_or_default();
         Ok(HttpReply {

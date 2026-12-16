@@ -42,6 +42,8 @@ git init -q -b main "$E/demo"
 git -C "$E/demo" -c user.name=crew -c user.email=crew@example.com commit -q --allow-empty -m start
 
 export CREW_HOME="$E/h" CREW_CLAUDE_BIN="$E/bin/claude"
+# Your real Claude Code and Codex logs, Keychain and limits stay out unless you say so.
+export CREW_USAGE_SCAN="${CREW_USAGE_SCAN:-off}" CREW_LIVE_LIMITS="${CREW_LIVE_LIMITS:-off}"
 "$BIN/crewd" > "$E/crewd.log" 2>&1 &
 CREWD=$!
 APP=""
