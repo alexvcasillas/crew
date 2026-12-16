@@ -378,7 +378,8 @@ pub enum Request {
         day_starts_ms: Vec<i64>,
         until_ms: i64,
     },
-    /// The start of the first 15 minutes with any usage. Answered with
+    /// The start of the first 15 minutes with any usage, or the end of the
+    /// first finished Crew run if that is older. Answered with
     /// `Option<i64>`.
     UsageFirst,
     /// Answered with `UsageLimitsView`. Refreshes live limits when they are stale.

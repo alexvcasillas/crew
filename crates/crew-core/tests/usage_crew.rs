@@ -515,3 +515,26 @@ fn a_split_bucket_never_rounds_crew_past_the_total() {
         s.totals.cost_micros
     );
 }
+
+#[test]
+fn all_starts_at_the_oldest_crew_run_when_its_logs_are_gone() {
+    let mut w = World::new();
+    recorded(&w);
+    assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0 + 2 * HOUR_MS));
+    w.put(
+        Tool::Codex,
+        "terminal",
+        "gpt-5.6-sol",
+        T0 + 3 * DAY_MS,
+        input(1_000),
+    );
+    assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0 + 2 * HOUR_MS));
+}
+
+#[test]
+fn a_log_older_than_every_run_still_comes_first() {
+    let mut w = World::new();
+    w.put(Tool::Codex, "terminal", "gpt-5.6-sol", T0, input(1_000));
+    w.run(w.ada, "s", T0 + DAY_MS, Some(T0 + DAY_MS + HOUR_MS));
+    assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0));
+}
