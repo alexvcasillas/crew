@@ -37,9 +37,14 @@ impl Library {
         Ok((team, false))
     }
 
-    fn member_file(&self, slug: &str) -> Result<Fetched, String> {
+    /// The copy the user previewed: a starter's bundled file when that is what they saw, so it
+    /// needs no network, else the library's.
+    fn member_file(&self, slug: &str, previewed: &str) -> Result<Fetched, String> {
         if STARTER_SLUGS.contains(&slug) {
-            return self.agent_file(slug, true);
+            let bundled = self.agent_file(slug, true)?;
+            if bundled.hash == previewed {
+                return Ok(bundled);
+            }
         }
         self.agent_file(slug, false)
     }
@@ -132,7 +137,7 @@ impl Service {
                 .find(|c| c.slug == m.slug)
                 .ok_or_else(|| format!("Choose how to add {}.", m.name))?
                 .clone();
-            let Fetched { file, hash } = lib.member_file(&m.slug)?;
+            let Fetched { file, hash } = lib.member_file(&m.slug, &choice.hash)?;
             if hash != choice.hash {
                 return Err(crew_proto::LIBRARY_CHANGED.into());
             }

@@ -1236,3 +1236,46 @@ async fn update_opening_answers_before_updated_files_download() {
     assert_eq!(updates(&mut c).await.len(), 1);
     d.stop().await;
 }
+
+#[tokio::test]
+async fn team_a_starter_is_added_as_the_library_has_it_now() {
+    let s = Setup::new();
+    s.fixture.edit("agents/sentinel.md", |t| {
+        format!("{t}\nA rule added on main.\n")
+    });
+    s.fixture.publish();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    open(&mut c, false).await.unwrap();
+    let previewed = s
+        .fixture
+        .index()
+        .items
+        .into_iter()
+        .find(|e| e.slug == "sentinel")
+        .unwrap()
+        .hash;
+    assert_ne!(previewed, library_hash("sentinel"));
+    let ids = add_team(
+        &mut c,
+        "ship-a-feature",
+        vec![
+            choice("forge"),
+            MemberChoice {
+                hash: previewed.clone(),
+                ..choice("sentinel")
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let all = agents(&mut c).await;
+    let sentinel = all.iter().find(|a| a.id == ids[1]).unwrap();
+    assert_eq!(sentinel.spec.instructions, instructions_of(&s, "sentinel"));
+    assert!(sentinel.spec.instructions.contains("A rule added on main."));
+    d.stop().await;
+    assert_eq!(
+        store(&s).library_item(ids[1]).unwrap().unwrap().hash,
+        previewed
+    );
+}

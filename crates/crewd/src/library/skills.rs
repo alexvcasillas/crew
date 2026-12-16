@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use super::cache::write_atomic;
 
 pub const MARKER: &str = ".crew-library";
+pub const SKILLS_ON_ANOTHER_DISK: &str =
+    "The skills folder is on another disk, so Crew can't install there.";
 
 /// Skills install into `<claude>/skills/<name>` and `<codex>/skills/<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,19 +154,27 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Where an install is written before it moves into `skills`: Crew's own folder when it is on
 /// the same volume, so the move stays atomic, else the CLI's home, which neither CLI reads skills
-/// from.
+/// from. Neither on the volume: refused.
 fn staging_for(skills: &Path, crew: &Path, root: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::MetadataExt as _;
     mkdirs(crew)?;
-    let dev = fs::metadata(skills)?.dev();
-    let mut candidates = vec![crew.to_path_buf(), root.to_path_buf()];
-    if let Some(parent) = fs::canonicalize(skills)?.parent() {
-        candidates.push(parent.to_path_buf());
-    }
-    candidates
+    staging_among(skills, crew, root, &|p| {
+        fs::metadata(p).ok().map(|m| m.dev())
+    })
+}
+
+fn staging_among(
+    skills: &Path,
+    crew: &Path,
+    root: &Path,
+    dev: &dyn Fn(&Path) -> Option<u64>,
+) -> std::io::Result<PathBuf> {
+    let wanted = dev(skills).ok_or_else(|| std::io::Error::other("the skills folder is gone"))?;
+    [crew, root]
         .into_iter()
-        .find(|c| fs::metadata(c).is_ok_and(|m| m.dev() == dev))
-        .ok_or_else(|| std::io::Error::other("no folder on the same volume as the skills"))
+        .find(|c| dev(c) == Some(wanted))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| std::io::Error::other(SKILLS_ON_ANOTHER_DISK))
 }
 
 /// Swaps the new install in only if the folder is still Crew's, checked just before and, against
@@ -282,7 +292,13 @@ pub(crate) fn install(
         let tmp = tempfile::Builder::new()
             .prefix(".crew-tmp-")
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in(staging_for(skills, staging, t._root).map_err(io)?)
+            .tempdir_in(staging_for(skills, staging, t._root).map_err(|e| {
+                if e.to_string() == SKILLS_ON_ANOTHER_DISK {
+                    SKILLS_ON_ANOTHER_DISK.to_string()
+                } else {
+                    io(e)
+                }
+            })?)
             .map_err(io)?;
         // First, so whatever a crash leaves is known as Crew's.
         write_file(&tmp.path().join(MARKER), &marker).map_err(io)?;
@@ -682,6 +698,25 @@ mod tests {
         assert_eq!(got.unwrap_err(), LIBRARY_SKILL_EXISTS);
         assert_eq!(fs::read_to_string(dir.join("SKILL.md")).unwrap(), "mine");
         assert!(!dir.join(MARKER).exists());
+    }
+
+    #[test]
+    fn a_skills_folder_on_another_disk_is_refused_with_a_plain_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (crew, root) = (tmp.path().join("crew"), tmp.path().join("claude"));
+        let elsewhere = tmp.path().join("other-disk/skills");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("skills")).unwrap();
+        let other = fs::canonicalize(tmp.path().join("other-disk")).unwrap();
+        let dev = |p: &Path| {
+            let p = fs::canonicalize(p).ok()?;
+            Some(if p.starts_with(&other) { 2 } else { 1 })
+        };
+        let got = staging_among(&root.join("skills"), &crew, &root, &dev);
+        assert_eq!(got.unwrap_err().to_string(), SKILLS_ON_ANOTHER_DISK);
+        fs::create_dir_all(&crew).unwrap();
+        assert_eq!(staging_among(&root, &crew, &root, &dev).unwrap(), crew);
     }
 
     #[test]
