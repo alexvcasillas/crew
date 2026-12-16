@@ -3,6 +3,9 @@ mod draft;
 mod job;
 mod pr;
 mod review;
+mod usage;
+mod usage_crew;
+mod usage_summary;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,10 +31,11 @@ pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use pr::{Cleanup, PrState, PrWatch, ThreadPr};
 pub use review::ThreadReview;
+pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -56,6 +60,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v21.sql"),
     include_str!("migrate_v22.sql"),
     include_str!("migrate_v23.sql"),
+    include_str!("migrate_v24.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
