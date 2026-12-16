@@ -71,3 +71,17 @@ fn dedupe_hash_is_stable() {
     );
     assert_eq!(dedupe_hash(Tool::Claude, "msg_1"), -3340960669985078828);
 }
+
+#[test]
+fn the_models_in_use_have_a_price() {
+    let t = PriceTable::bundled();
+    for model in [
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-sonnet-5",
+        "gpt-6.2-sol",
+    ] {
+        let cost = t.cost(model, &tokens()).map(|p| p.total_micros());
+        assert!(cost.is_some_and(|c| c > 0), "{model}: {cost:?}");
+    }
+}
