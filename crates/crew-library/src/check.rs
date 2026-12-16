@@ -528,7 +528,7 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
 
 fn has_absolute_path(text: &str) -> Option<String> {
     for needle in ["/Users/", "/home/", "file://"] {
-        if let Some(at) = text.find(needle) {
+        for (at, _) in text.match_indices(needle) {
             let before = text[..at].chars().next_back();
             if needle == "file://"
                 || !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '~')

@@ -275,3 +275,16 @@ fn bad_min_crew_and_based_on_are_refused() {
     assert!(has(&p, "`min_crew`"), "{p:?}");
     assert!(has(&p, "`based_on`"), "{p:?}");
 }
+
+#[test]
+fn an_absolute_path_after_a_harmless_match_is_refused() {
+    for text in ["src/Users/x then /Users/x/", "foo/home/bar then /home/x/"] {
+        let dir = valid();
+        write(
+            dir.path(),
+            "skills/notes/SKILL.md",
+            format!("---\nname: notes\ndescription: x\n---\n{text}\n"),
+        );
+        assert!(has(&problems(dir.path()), "absolute path"), "{text}");
+    }
+}

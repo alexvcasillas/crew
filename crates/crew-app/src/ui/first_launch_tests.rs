@@ -200,3 +200,21 @@ fn a_failed_create_shows_the_reason_and_a_retry(cx: &mut TestAppContext) {
     all.sort();
     assert_eq!(all, ["Forge", "Scout", "Sentinel"]);
 }
+
+#[gpui_kit::test]
+fn skipping_while_adding_still_adds_all_three(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let (window, ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, TITLE);
+    wait_until(cx, "Forge added", |cx| {
+        label_of(cx, window, "first-launch-card-forge").as_deref() == Some("Forge Added")
+    });
+    click(cx, window, "first-launch-skip");
+    ws.read_with(cx, |ws, _| assert!(ws.first_launch.is_none()));
+    wait_until(cx, "the other two", |cx| {
+        cx.executor().advance_clock(STARTER_GAP);
+        names(cx, &ws).len() == 3
+    });
+    assert_eq!(names(cx, &ws), ["Forge", "Sentinel", "Scout"]);
+}

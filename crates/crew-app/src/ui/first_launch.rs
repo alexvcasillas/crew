@@ -221,6 +221,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Starters still being added finish in the background.
+    fn end_first_launch(&mut self) {
+        if let Some(task) = self.first_launch.take().and_then(|f| f.adding) {
+            task.detach();
+        }
+    }
+
     fn retry_starters(&mut self, cx: &mut Context<Self>) {
         if let Some(first) = self.first_launch.as_mut() {
             for s in &mut first.starters {
@@ -250,7 +257,7 @@ impl Workspace {
                 self.finish_first_launch(window, cx);
             }
             _ => {
-                self.first_launch = None;
+                self.end_first_launch();
                 let place = match channel {
                     Some(channel) => Place::Channel(channel),
                     None => Place::Project(project),
@@ -299,7 +306,7 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| match made {
                 Ok(channel) => {
-                    this.first_launch = None;
+                    this.end_first_launch();
                     this.select_channel(channel, window, cx);
                     this.new_thread(window, cx);
                 }
@@ -318,7 +325,7 @@ impl Workspace {
     }
 
     fn skip_first_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.first_launch = None;
+        self.end_first_launch();
         self.open_settings(Page::Projects, window, cx);
     }
 
