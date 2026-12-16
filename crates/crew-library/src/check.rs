@@ -485,8 +485,15 @@ pub fn runs_code(skill: &SkillFile) -> bool {
         if !f.path.ends_with(".md") {
             return true;
         }
-        let text = String::from_utf8_lossy(&f.bytes);
-        has_shell_fence(&text) || pipes_to_shell(&text) || has_script_url(&text)
+        let text = String::from_utf8_lossy(&f.bytes)
+            .replace("\\\r\n", " ")
+            .replace("\\\n", " ");
+        has_shell_fence(&text)
+            || pipes_to_shell(&text)
+            || fenced_blocks(&text)
+                .iter()
+                .any(|b| pipes_to_shell(&b.replace('\n', " ")))
+            || has_script_url(&text)
     })
 }
 
@@ -562,6 +569,26 @@ const RUNNERS: [&str; 18] = [
     "powershell",
 ];
 
+/// The text inside each ``` or ~~~ block.
+fn fenced_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut open: Option<String> = None;
+    for line in text.lines() {
+        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        match (&mut open, fence) {
+            (None, true) => open = Some(String::new()),
+            (Some(_), true) => blocks.extend(open.take()),
+            (Some(block), false) => {
+                block.push_str(line);
+                block.push('\n');
+            }
+            (None, false) => {}
+        }
+    }
+    blocks.extend(open);
+    blocks
+}
+
 /// A download and a shell or `eval` on the same line: `curl … | sh`, `sh -c "$(curl …)"`,
 /// `bash <(curl …)`, `iex (irm …)` and the like, in or out of a code block.
 fn pipes_to_shell(text: &str) -> bool {
@@ -602,31 +629,41 @@ fn has_script_url(text: &str) -> bool {
     false
 }
 
-const SECRET_PREFIXES: [(&str, usize, &str); 24] = [
-    ("AKIA", 16, "AWS access key"),
-    ("ASIA", 16, "AWS access key"),
-    ("ghp_", 36, "GitHub token"),
-    ("gho_", 36, "GitHub token"),
-    ("ghs_", 36, "GitHub token"),
-    ("ghu_", 36, "GitHub token"),
-    ("ghr_", 36, "GitHub token"),
-    ("glpat-", 20, "GitLab token"),
-    ("npm_", 36, "npm token"),
-    ("sk_live_", 24, "Stripe key"),
-    ("rk_live_", 24, "Stripe key"),
-    ("github_pat_", 22, "GitHub token"),
-    ("sk-ant-", 20, "Anthropic key"),
-    ("sk-proj-", 20, "OpenAI key"),
-    ("sk-", 20, "OpenAI key"),
-    ("xoxa-", 10, "Slack token"),
-    ("xoxb-", 10, "Slack token"),
-    ("xoxo-", 10, "Slack token"),
-    ("xoxp-", 10, "Slack token"),
-    ("xoxr-", 10, "Slack token"),
-    ("xoxs-", 10, "Slack token"),
-    ("xoxe-", 10, "Slack token"),
-    ("xoxe.", 10, "Slack token"),
-    ("AIza", 35, "Google API key"),
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    /// Letters, digits, `_` and `-`.
+    Token,
+    /// Letters and digits only.
+    Alnum,
+    /// A token with at least one digit.
+    WithDigit,
+}
+
+const SECRET_PREFIXES: [(&str, usize, &str, Run); 24] = [
+    ("AKIA", 16, "AWS access key", Run::Token),
+    ("ASIA", 16, "AWS access key", Run::Token),
+    ("ghp_", 36, "GitHub token", Run::Token),
+    ("gho_", 36, "GitHub token", Run::Token),
+    ("ghs_", 36, "GitHub token", Run::Token),
+    ("ghu_", 36, "GitHub token", Run::Token),
+    ("ghr_", 36, "GitHub token", Run::Token),
+    ("glpat-", 20, "GitLab token", Run::Token),
+    ("npm_", 36, "npm token", Run::Alnum),
+    ("sk_live_", 24, "Stripe key", Run::Token),
+    ("rk_live_", 24, "Stripe key", Run::Token),
+    ("github_pat_", 22, "GitHub token", Run::Token),
+    ("sk-ant-", 20, "Anthropic key", Run::Token),
+    ("sk-proj-", 20, "OpenAI key", Run::Token),
+    ("sk-", 20, "OpenAI key", Run::WithDigit),
+    ("xoxa-", 10, "Slack token", Run::Token),
+    ("xoxb-", 10, "Slack token", Run::Token),
+    ("xoxo-", 10, "Slack token", Run::Token),
+    ("xoxp-", 10, "Slack token", Run::Token),
+    ("xoxr-", 10, "Slack token", Run::Token),
+    ("xoxs-", 10, "Slack token", Run::Token),
+    ("xoxe-", 10, "Slack token", Run::Token),
+    ("xoxe.", 10, "Slack token", Run::Token),
+    ("AIza", 35, "Google API key", Run::Token),
 ];
 
 pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
@@ -634,7 +671,7 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
         return Some("private key");
     }
     let token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    for (prefix, min, kind) in SECRET_PREFIXES {
+    for (prefix, min, kind, rule) in SECRET_PREFIXES {
         for (at, _) in text.match_indices(prefix) {
             if text[..at]
                 .chars()
@@ -643,11 +680,15 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
             {
                 continue;
             }
-            let run = text[at + prefix.len()..]
+            let run: String = text[at + prefix.len()..]
                 .chars()
-                .take_while(|c| token_char(*c))
-                .count();
-            if run >= min {
+                .take_while(|c| match rule {
+                    Run::Alnum => c.is_ascii_alphanumeric(),
+                    _ => token_char(*c),
+                })
+                .collect();
+            let digits = rule != Run::WithDigit || run.chars().any(|c| c.is_ascii_digit());
+            if run.chars().count() >= min && digits {
                 return Some(kind);
             }
         }
@@ -673,9 +714,8 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
 
 /// First folders of absolute paths on macOS, Linux and in containers. Paths like `/api/users`
 /// are URL routes, not files, and stay allowed.
-const ROOTS: [&str; 22] = [
+const ROOTS: [&str; 18] = [
     "Users",
-    "home",
     "root",
     "etc",
     "usr",
@@ -685,18 +725,35 @@ const ROOTS: [&str; 22] = [
     "private",
     "bin",
     "sbin",
-    "lib",
     "Library",
     "System",
     "Applications",
     "Volumes",
-    "dev",
     "proc",
     "mnt",
     "srv",
     "nix",
-    "workspace",
 ];
+
+/// Also common as URL routes, so they count only with a folder below them.
+const NESTED_ROOTS: [&str; 3] = ["home", "dev", "workspace"];
+
+/// Standard streams and devices every shell script uses.
+const DEVICES: [&str; 8] = [
+    "null", "stdin", "stdout", "stderr", "tty", "zero", "random", "urandom",
+];
+
+/// `rest` is the text after the leading `/`, starting with `segment`.
+fn deeper(segment: &str, rest: &str) -> bool {
+    let Some(below) = rest[segment.len()..].strip_prefix('/') else {
+        return false;
+    };
+    let next: String = below
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    !next.is_empty() && !(segment == "dev" && DEVICES.contains(&next.as_str()))
+}
 
 fn path_start(before: Option<char>) -> bool {
     before.is_none_or(|c| {
@@ -738,7 +795,8 @@ fn has_absolute_path(text: &str) -> Option<String> {
                         && after == Some('/'))
             }
             _ => {
-                ROOTS.iter().any(|r| r.eq_ignore_ascii_case(&segment))
+                (ROOTS.contains(&segment.as_str())
+                    || (NESTED_ROOTS.contains(&segment.as_str()) && deeper(&segment, rest)))
                     && after.is_none_or(|c| {
                         c == '/' || c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')')
                     })
