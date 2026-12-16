@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::agents::AUTOSAVE_PAUSE;
-use super::{control, field, form_error, help, segment, segmented};
+use super::{control, editor_field, form_error, help, segment, segmented};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::thread_settings::policy_name;
@@ -653,7 +653,7 @@ impl Workspace {
                     .when_some(form.error.clone(), |col, e| {
                         col.child(form_error("project-error", e))
                     })
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-project-channels",
                         "Channels",
@@ -686,14 +686,14 @@ impl Workspace {
                                 col.child(form_error("project-channel-error", e))
                             }),
                     ))
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-project-setup",
                         "Setup command",
                         Some("Runs in a new worktree before its first run."),
                         control("project-setup", Input::new(&form.setup)),
                     ))
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-project-files",
                         "Files to copy",

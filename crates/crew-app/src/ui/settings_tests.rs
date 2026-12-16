@@ -1569,3 +1569,45 @@ fn a_narrow_project_form_keeps_the_channel_row_inside(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// At 1224 px the Appearance form beside its preview is at its narrowest:
+/// its fields still sit beside their labels, as on main.
+#[gpui_kit::test]
+fn appearance_fields_stay_beside_their_labels_next_to_the_preview(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_sized_tall(cx, home.path(), 1224., 900.);
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().projects().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-appearance");
+    let field = bounds_of(cx, window, "field-appearance-ui-size").unwrap();
+    let option = bounds_of(cx, window, "appearance-ui-size-13").unwrap();
+    assert!(
+        f32::from(option.left()) >= f32::from(field.left()) + 200.,
+        "the sizes sit beside the label: {option:?} in {field:?}"
+    );
+}
+
+/// Columns of settings keep their width caps; stretched, labels and
+/// controls drift apart.
+#[gpui_kit::test]
+fn form_pages_keep_their_width_on_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-general");
+    for (nav, row, cap) in [
+        ("settings-nav-general", "field-general-pull-requests", 720.),
+        ("settings-nav-appearance", "field-appearance-zoom", 720.),
+        ("settings-nav-limits", "field-limits-max-runs", 760.),
+        ("settings-nav-shortcuts", "shortcut-Quit", 560.),
+    ] {
+        click(cx, window, nav);
+        let b = bounds_of(cx, window, row).unwrap();
+        assert!(
+            f32::from(b.size.width) <= cap,
+            "{row} keeps its {cap} px cap: {b:?}"
+        );
+    }
+}

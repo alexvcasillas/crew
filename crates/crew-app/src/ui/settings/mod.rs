@@ -711,14 +711,36 @@ pub(crate) fn field(
     help: Option<&'static str>,
     content: impl IntoElement,
 ) -> impl IntoElement + Styled {
+    field_row(jump, id, label, help, content, false)
+}
+
+/// A field for the Agents and Projects editors, which can get narrow beside
+/// their list: there it wraps under its label instead of squeezing.
+pub(super) fn editor_field(
+    jump: &Jump,
+    id: &'static str,
+    label: &'static str,
+    help: Option<&'static str>,
+    content: impl IntoElement,
+) -> impl IntoElement + Styled {
+    field_row(jump, id, label, help, content, true)
+}
+
+fn field_row(
+    jump: &Jump,
+    id: &'static str,
+    label: &'static str,
+    help: Option<&'static str>,
+    content: impl IntoElement,
+    stacks: bool,
+) -> impl IntoElement + Styled {
     div()
         .id(id)
         .relative()
         .children(jump.mark(id))
         .flex()
-        .flex_wrap()
-        .gap_x(ui_px(24.))
-        .gap_y(ui_px(8.))
+        .gap(ui_px(24.))
+        .when(stacks, |row| row.flex_wrap().gap_y(ui_px(8.)))
         .py(scale::row(12.))
         .border_b_1()
         .border_color(color("border-100"))
@@ -739,13 +761,12 @@ pub(crate) fn field(
                     )
                 }),
         )
-        // Too narrow for this beside the label, it wraps under it.
         .child(
             div()
                 .flex()
                 .flex_col()
-                .flex_grow(1.)
-                .flex_basis(ui_px(FIELD_MIN_WIDTH))
+                .flex_1()
+                .when(stacks, |col| col.flex_basis(ui_px(FIELD_MIN_WIDTH)))
                 .min_w_0()
                 .gap(ui_px(6.))
                 .child(content),

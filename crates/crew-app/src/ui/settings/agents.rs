@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::runtimes::runtime_state;
-use super::{control, field, form_error, help, segment, segmented};
+use super::{control, editor_field, form_error, help, segment, segmented};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{monogram, provider_icon, runtime_badge, runtime_chip};
@@ -1191,7 +1191,7 @@ impl Workspace {
                                 .child(form_error("agent-error", error)),
                         )
                     })
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-agent-name",
                         "Name and role",
@@ -1210,14 +1210,14 @@ impl Workspace {
                                     .child(control("agent-role", Input::new(&form.role))),
                             ),
                     ))
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-agent-runtime",
                         "Runtime",
                         Some("The CLI that runs this agent."),
                         self.render_runtime_cards(&form.runtime, cx),
                     ))
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-agent-model",
                         "Model",
@@ -1229,7 +1229,7 @@ impl Workspace {
                             .child(models)
                             .child(control("agent-other-model", Input::new(&form.other_model))),
                     ))
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-agent-instructions",
                         "Instructions",
@@ -1239,7 +1239,7 @@ impl Workspace {
                             Textarea::new(&form.instructions),
                         )),
                     ))
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-agent-permission",
                         "What it can do",
@@ -1261,7 +1261,7 @@ impl Workspace {
                     ))
                     // Codex has no such list; it asks through its sandbox.
                     .when(form.runtime == Runtime::ClaudeCode, |col| {
-                        col.child(field(
+                        col.child(editor_field(
                             &jump,
                             "field-agent-tools",
                             "Always allow these tools",
@@ -1269,7 +1269,7 @@ impl Workspace {
                             control("agent-tools", Input::new(&form.allowed_tools)),
                         ))
                     })
-                    .child(field(
+                    .child(editor_field(
                         &jump,
                         "field-agent-handoffs",
                         "Bringing in other agents",
