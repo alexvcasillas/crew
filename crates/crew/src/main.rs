@@ -721,6 +721,8 @@ async fn watch(
             | ServerMsg::RuntimesChanged { .. }
             | ServerMsg::LimitsChanged { .. }
             | ServerMsg::PlanLimitsChanged { .. }
+            | ServerMsg::TestBuildChanged { .. }
+            | ServerMsg::TestBuildGone { .. }
             | ServerMsg::JobChanged { .. }
             | ServerMsg::JobRemoved { .. }
             | ServerMsg::TitleSettingsChanged { .. }

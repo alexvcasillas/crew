@@ -142,6 +142,7 @@ struct Inner {
     plan_limits: Mutex<Vec<crew_proto::RuntimeLimits>>,
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
+    test_builds: crate::test_builds::TestBuilds,
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
     clock: crate::jobs::Clock,
@@ -247,6 +248,7 @@ impl Service {
             claude_listed: Mutex::new(HashMap::new()),
             plan_limits: Mutex::new(Vec::new()),
             prs: crate::prs::Prs::default(),
+            test_builds: crate::test_builds::TestBuilds::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
         }))
@@ -370,6 +372,10 @@ impl Service {
                 .count_delay_ms
                 .load(std::sync::atomic::Ordering::Relaxed),
         )
+    }
+
+    pub(crate) fn test_builds_state(&self) -> &crate::test_builds::TestBuilds {
+        &self.0.test_builds
     }
 
     pub(crate) fn pr_state(&self) -> &crate::prs::Prs {
@@ -500,6 +506,14 @@ impl Service {
             Request::SuggestPr { thread } => self.suggest_pr(thread).await,
             Request::CleanUp { thread, force } => self.clean_up(thread, force).await,
             Request::DiskUsage => self.disk_usage().await,
+            Request::PrsToTry { project } => self.prs_to_try(project).await,
+            Request::StartTestBuild {
+                project,
+                prs,
+                command,
+            } => self.start_test_build(project, prs, command).await,
+            Request::StopTestBuild { project } => self.stop_test_build(project).await,
+            Request::TestBuilds => self.list_test_builds(),
             Request::FreeDisk { path, what } => self.free_disk(path, what).await,
             Request::PrDetails { thread, repo } => self.pr_details(thread, repo).await,
             Request::PrThreads { thread, repo } => self.pr_threads(thread, repo).await,
@@ -607,6 +621,7 @@ impl Service {
             | Request::UpdateProject { project, .. }
             | Request::RenameProject { project, .. }
             | Request::RemoveProject { project }
+            | Request::StartTestBuild { project, .. }
             | Request::PinProject { project, .. } => db.store.ensure_project_open(*project),
             _ => Ok(()),
         };
@@ -756,7 +771,12 @@ impl Service {
             | Request::SuggestCommitMessage { .. }
             | Request::SuggestPr { .. } => unreachable!("handled in `handle`"),
             Request::CleanUp { .. } => unreachable!("handled in `handle`"),
-            Request::DiskUsage | Request::FreeDisk { .. } => unreachable!("handled in `handle`"),
+            Request::DiskUsage
+            | Request::FreeDisk { .. }
+            | Request::PrsToTry { .. }
+            | Request::StartTestBuild { .. }
+            | Request::StopTestBuild { .. }
+            | Request::TestBuilds => unreachable!("handled in `handle`"),
             Request::PrDetails { .. } | Request::PrThreads { .. } => {
                 unreachable!("handled in `handle`")
             }
@@ -890,6 +910,8 @@ impl Service {
             }
             Request::RemoveProject { project } => {
                 self.remove_project(project)?;
+                let svc = self.clone();
+                tokio::spawn(async move { svc.end_project_test_build(project).await });
                 Ok(serde_json::Value::Null)
             }
             Request::PinProject { project, pinned } => {
@@ -1851,6 +1873,7 @@ impl Service {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .abort_all();
+        self.end_all_test_builds().await;
         while watchers.join_next().await.is_some() {}
     }
 

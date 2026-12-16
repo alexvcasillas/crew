@@ -194,6 +194,7 @@ pub async fn serve_until(
     let refresher = service.clone();
     tokio::task::spawn_blocking(move || refresher.refresh_kinds());
     service.clean_snapshots();
+    service.clean_test_builds();
     let sweeper = service.sweep_blocked();
     let jobs = service.run_jobs();
     let pruner = service.prune_quiet();
@@ -648,6 +649,9 @@ async fn requests_and_notices(
                     | Request::CleanUp { .. }
                     | Request::DiskUsage
                     | Request::FreeDisk { .. }
+                    | Request::PrsToTry { .. }
+                    | Request::StartTestBuild { .. }
+                    | Request::StopTestBuild { .. }
                     | Request::PrDetails { .. }
                     | Request::PrThreads { .. }
                     | Request::PrAct { .. }

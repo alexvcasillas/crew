@@ -44,7 +44,7 @@ struct Commit {
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-struct Check {
+pub(crate) struct Check {
     name: String,
     workflow_name: String,
     status: String,
@@ -118,7 +118,16 @@ fn who(who: Option<Who>) -> String {
     who.map(Who::named).unwrap_or_default()
 }
 
-fn check_state(c: &Check) -> CheckState {
+pub(crate) fn review_decision(said: &str) -> Option<ReviewDecision> {
+    match said {
+        "APPROVED" => Some(ReviewDecision::Approved),
+        "CHANGES_REQUESTED" => Some(ReviewDecision::ChangesRequested),
+        "REVIEW_REQUIRED" => Some(ReviewDecision::ReviewRequired),
+        _ => None,
+    }
+}
+
+pub(crate) fn check_state(c: &Check) -> CheckState {
     // A commit status says it all in `state`.
     if !c.state.is_empty() {
         return match c.state.as_str() {
@@ -205,12 +214,7 @@ pub(crate) fn parse(json: &[u8], now: i64) -> Result<PrDetails, String> {
             .map(Who::named)
             .filter(|s| !s.is_empty())
             .collect(),
-        review_decision: match v.review_decision.as_str() {
-            "APPROVED" => Some(ReviewDecision::Approved),
-            "CHANGES_REQUESTED" => Some(ReviewDecision::ChangesRequested),
-            "REVIEW_REQUIRED" => Some(ReviewDecision::ReviewRequired),
-            _ => None,
-        },
+        review_decision: review_decision(&v.review_decision),
         mergeable: match v.mergeable.as_str() {
             "MERGEABLE" => Mergeable::Yes,
             "CONFLICTING" => Mergeable::Conflicts,

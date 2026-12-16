@@ -104,7 +104,7 @@ impl Gh {
         }
     }
 
-    async fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, GhError> {
+    pub(crate) async fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<Vec<u8>, GhError> {
         let mut cmd = tokio::process::Command::new(&self.bin);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
