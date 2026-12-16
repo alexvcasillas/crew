@@ -29,6 +29,7 @@ use super::terminal_view::TerminalView;
 use crate::app::{
     AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, NewThread,
     OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads, StopAll,
+    TryPrsTogether,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -609,6 +610,7 @@ impl Workspace {
         }
         if connected {
             self.load_plan_limits(cx);
+            self.load_test_builds(cx);
             self.watch_runtimes(cx);
             self.prs_checked = None;
             self.check_prs(cx);
@@ -1791,6 +1793,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewScheduledJob, window, cx| {
                 this.open_job_form(None, None, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &TryPrsTogether, window, cx| this.try_prs_here(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &AddProject, window, cx| this.open_add_project(window, cx)),
             )

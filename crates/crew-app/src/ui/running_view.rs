@@ -874,6 +874,7 @@ impl Workspace {
             })
             .child(self.render_running_bar(view, cx))
             .child(div().h(scale::row(16.)))
+            .children(self.render_test_builds(shown_project, cx))
             .children(super::usage_view::render_plan_limits(
                 self.state().plan_limits(),
             ));
