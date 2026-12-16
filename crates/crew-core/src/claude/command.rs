@@ -210,8 +210,9 @@ const FOREGROUND: &str = "Your run ends when your turn does, and anything you le
 
 const TESTS: &str = "Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.";
 
+/// Each worktree starts with a clone of the project's build folder (#42), so builds stay there.
 /// Crew sets `TMPDIR` to the thread's scratch folder for every run.
-const SCRATCH: &str = "Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp: Crew cleans it up. Before you end your turn, stop any app windows and servers you started.";
+const SCRATCH: &str = "Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.";
 
 /// The pull request a review thread's agent reviews.
 #[derive(Debug, Clone, PartialEq)]
@@ -950,7 +951,7 @@ mod tests {
                 "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
                  You are read-only: review and report, don't change files.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
-                 Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp: Crew cleans it up. Before you end your turn, stop any app windows and servers you started.\n\
+                 Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`.\n\
                  Other agents here:\n\
                  - Forge (Builds features, edits files)\n\
@@ -989,7 +990,7 @@ mod tests {
                  You can edit files in this thread's worktree.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
                  Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
-Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp: Crew cleans it up. Before you end your turn, stop any app windows and servers you started.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`."
             ]
         );
@@ -1003,7 +1004,7 @@ Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp
             "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
              You can edit files in this thread's worktree.\n\
              Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
-Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp: Crew cleans it up. Before you end your turn, stop any app windows and servers you started.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
              When you review changes, list each finding on its own line as `path:line: comment`.\n\
              Other agents here:\n\
              - Forge (Builds features, edits files)\n\
@@ -1132,7 +1133,7 @@ Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp
              You can edit files in this thread's worktree. Commands run without asking unless a safety check stops them.\n\
              Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
              Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
-Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp: Crew cleans it up. Before you end your turn, stop any app windows and servers you started.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
              When you review changes, list each finding on its own line as `path:line: comment`."
         );
     }
