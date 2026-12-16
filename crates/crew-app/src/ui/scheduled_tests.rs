@@ -415,7 +415,7 @@ fn page_lists_jobs_with_repeats_last_and_next(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(cx, window, format!("job-last-{s}")),
-        format!("Nothing new · {}", clock(stock_quiet.ended_at.unwrap()))
+        format!("Nothing new · {}", run_time(stock_quiet.ended_at.unwrap(), now))
     );
     assert_eq!(
         label(cx, window, format!("job-repeats-{}", audit.id)),
