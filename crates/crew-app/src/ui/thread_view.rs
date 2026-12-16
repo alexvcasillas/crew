@@ -196,6 +196,7 @@ impl Workspace {
         let title_min = title_width
             .min(scale::chrome(TITLE_MIN))
             .min((room - beside).max(px(0.)));
+        let floor_gone = title_min < title_width.min(scale::chrome(TITLE_MIN));
         let channel_label = format!("Thread in #{channel_name}");
         let channel_width = label_width(&channel_label);
         let (job_tag, run_now) = state
@@ -240,7 +241,7 @@ impl Workspace {
                             .items_start()
                             .gap(ui_px(10.))
                             .flex_grow(1.)
-                            .flex_shrink(1.)
+                            .flex_shrink(TITLE_ROW_GIVES_WAY)
                             .flex_basis(auto())
                             .min_w(title_min + beside)
                             .child(
@@ -332,7 +333,9 @@ impl Workspace {
                                 header.child(self.render_activity_toggle(cx))
                             })
                         } else {
-                            header.children(self.render_thread_controls(thread, policy, cx))
+                            header.children(
+                                self.render_thread_controls(thread, policy, floor_gone, cx),
+                            )
                         }
                     }),
             )
@@ -366,6 +369,7 @@ impl Workspace {
         &self,
         thread: ThreadId,
         policy: Option<HandoffPolicy>,
+        floor_gone: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let handoffs = format!(
@@ -402,7 +406,13 @@ impl Workspace {
         controls.push(
             div()
                 .id("thread-handoffs")
-                .flex_shrink(GIVES_WAY_BEFORE_TITLE)
+                // The policy shows nowhere else; it goes before the title only once
+                // the title's floor is gone.
+                .flex_shrink(if floor_gone {
+                    GIVES_WAY_BEFORE_TITLE
+                } else {
+                    1.
+                })
                 .min_w_0()
                 .truncate()
                 .text_size(scale::text(12.))
@@ -857,8 +867,11 @@ const CONTROLS_ROOM: f32 = 420.;
 /// Narrower, the status leaves the header.
 const TITLE_FLOOR: f32 = 40.;
 const LABEL_MIN: f32 = 40.;
-/// After the PR chip, before the title.
-const GIVES_WAY_BEFORE_TITLE: f32 = 100.;
+/// After the PR chip, the channel label and the title down to its floor,
+/// before Handoffs.
+const TITLE_ROW_GIVES_WAY: f32 = 1_000.;
+/// After the PR chip, before the title row.
+const GIVES_WAY_BEFORE_TITLE: f32 = 10_000.;
 
 /// How far the 12 px channel label's baseline sits above the 14 px semibold title's. GPUI gives a
 /// text box no baseline, so Taffy aligns at each box's bottom edge; this lines them up.

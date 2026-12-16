@@ -385,7 +385,7 @@ pub fn text_width(cx: &App, face: Font, size: Pixels, text: &str) -> Pixels {
 
 /// A flex shrink so much bigger than the rest's that the element shrinks
 /// to its minimum before they shrink at all.
-pub const GIVES_WAY_FIRST: f32 = 1000.;
+pub const GIVES_WAY_FIRST: f32 = 1_000_000.;
 
 pub fn pr_chip_id(base: &str, pr: &ThreadPr) -> SharedString {
     match pr.repo.as_str() {
