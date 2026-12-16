@@ -16,6 +16,7 @@ fn install_req(runtimes: &[Runtime], name: Option<&str>, replace: bool) -> Reque
         runtimes: runtimes.to_vec(),
         name: name.map(str::to_string),
         replace,
+        hash: None,
     }
 }
 
@@ -384,10 +385,33 @@ async fn an_install_with_no_cli_or_an_unknown_skill_writes_nothing() {
             runtimes: vec![Runtime::ClaudeCode],
             name: None,
             replace: false,
+            hash: None,
         })
         .await
         .is_err()
     );
     assert!(tree(&s.claude()).is_empty());
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn an_install_is_pinned_to_the_version_the_user_saw() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let pinned = |hash: &str| Request::InstallLibrarySkill {
+        slug: SKILL.into(),
+        runtimes: vec![Runtime::ClaudeCode],
+        name: None,
+        replace: false,
+        hash: Some(hash.into()),
+    };
+    assert_eq!(
+        c.call(pinned("0000")).await.unwrap_err(),
+        crew_proto::LIBRARY_CHANGED
+    );
+    assert!(tree(&s.claude()).is_empty());
+    c.call(pinned(&skill_hash(&s))).await.unwrap();
+    assert!(skill_dir(s.claude(), SKILL).exists());
     d.stop().await;
 }

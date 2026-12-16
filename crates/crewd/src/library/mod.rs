@@ -54,6 +54,8 @@ pub(crate) struct Library {
     now_ms: NowMs,
     /// One fetch of the index at a time.
     fetching: Mutex<()>,
+    /// One skill install at a time, so two never write `installed.json` at once.
+    installing: Mutex<()>,
 }
 
 fn system_now_ms() -> i64 {
@@ -110,6 +112,7 @@ impl Library {
             cache: Cache::new(crew_home.join("library")),
             now_ms: opts.now_ms.unwrap_or_else(|| Arc::new(system_now_ms)),
             fetching: Mutex::new(()),
+            installing: Mutex::new(()),
         }
     }
 
@@ -346,6 +349,7 @@ impl Library {
         runtimes: &[crew_core::agent::Runtime],
         name: Option<&str>,
         replace: bool,
+        seen_hash: Option<&str>,
         progress: &mut dyn FnMut(&str, u32, u32),
     ) -> Result<Vec<crew_proto::InstalledSkill>, String> {
         let name = name
@@ -359,6 +363,9 @@ impl Library {
             return Err("Pick Claude Code, Codex or both.".into());
         }
         let (commit, entry) = self.entry(Kind::Skill, slug)?;
+        if seen_hash.is_some_and(|h| h != entry.hash) {
+            return Err(crew_proto::LIBRARY_CHANGED.into());
+        }
         let prefix = format!("skills/{slug}/");
         let files: Vec<(String, Vec<u8>)> = self
             .fetch_verified(&commit, &entry)?
@@ -370,6 +377,10 @@ impl Library {
                 )
             })
             .collect();
+        let _one = self
+            .installing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         skills::install(
             &self.skill_roots,
             &self.cache.manifest_path(),
@@ -408,6 +419,7 @@ impl crate::service::Service {
         runtimes: Vec<crew_core::agent::Runtime>,
         name: Option<String>,
         replace: bool,
+        hash: Option<String>,
         progress: tokio::sync::mpsc::Sender<crew_proto::ServerMsg>,
     ) -> crate::service::Reply {
         let svc = self.clone();
@@ -418,6 +430,7 @@ impl crate::service::Service {
                 &runtimes,
                 name.as_deref(),
                 replace,
+                hash.as_deref(),
                 &mut |path, index, total| {
                     let _ = progress.blocking_send(crew_proto::ServerMsg::LibrarySkillFile {
                         slug: slug.clone(),
@@ -455,6 +468,7 @@ impl crate::service::Service {
                     model,
                     permission_mode,
                     bundled,
+                    hash,
                 } => json(svc.add_library_agent(
                     lib,
                     updates::NewAgent {
@@ -464,6 +478,7 @@ impl crate::service::Service {
                         model,
                         permission_mode,
                         bundled,
+                        hash,
                     },
                 )?),
                 Request::LibraryUpdates => json(svc.library_updates(lib)?),

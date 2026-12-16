@@ -1,6 +1,7 @@
 //! Only reads skill folders and the plugin manifest and enabled list. Never reads credentials, and never
 //! writes into a CLI's home.
 
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -166,7 +167,12 @@ fn scan_base(base: &Path, prefix: &str, source: &SkillSource) -> Vec<Found> {
     };
     let mut found: Vec<Found> = entries(base.join("skills"))
         .iter()
-        .filter(|p| p.is_dir())
+        .filter(|p| {
+            p.is_dir()
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.as_bytes().starts_with(b"."))
+        })
         .filter_map(|p| skill_in(p, prefix, source))
         .collect();
     for file in entries(base.join("commands")) {
@@ -339,6 +345,21 @@ pub async fn scan_codex(bin: &Path, root: &Path, force_reload: bool) -> Option<V
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn folders_starting_with_a_dot_are_not_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let tmp = home.path().join("skills/.crew-tmp-x");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("SKILL.md"),
+            "---\nname: probe\ndescription: d\n---\n",
+        )
+        .unwrap();
+        let project = tempfile::tempdir().unwrap();
+        assert!(super::scan_claude(Some(home.path()), project.path()).is_empty());
+    }
+
     use std::path::Path;
 
     use crew_core::agent::Runtime;

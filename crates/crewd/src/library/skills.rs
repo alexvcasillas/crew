@@ -150,6 +150,23 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Removes temp folders an install left when crewd stopped part way. Only ones with Crew's
+/// marker: a `.crew-tmp-*` folder someone else made stays.
+fn sweep(skills: &Path) {
+    for entry in fs::read_dir(skills).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let ours = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".crew-tmp-")
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+            && fs::symlink_metadata(path.join(MARKER)).is_ok_and(|m| m.is_file());
+        if ours && let Err(e) = fs::remove_dir_all(&path) {
+            crate::service::log(format!("couldn't remove {}: {e}", path.display()));
+        }
+    }
+}
+
 struct Target<'a> {
     runtime: Runtime,
     dir: PathBuf,
@@ -180,6 +197,9 @@ pub(crate) fn install(
     let runtimes = unique;
     if runtimes.is_empty() {
         return Err("Pick Claude Code, Codex or both.".into());
+    }
+    for runtime in &runtimes {
+        sweep(&roots.of(runtime).join("skills"));
     }
     let manifest = read_manifest(manifest_path)?;
     let mut targets = Vec::new();
@@ -235,20 +255,20 @@ pub(crate) fn install(
         .map_err(io)?;
     }
 
-    let mut rows: Vec<ManifestRow> = manifest
+    let new_rows: Vec<ManifestRow> = targets
         .iter()
-        .filter(|row| !targets.iter().any(|t| Path::new(&row.path) == t.dir))
-        .cloned()
-        .collect();
-    for t in &targets {
-        rows.push(ManifestRow {
+        .map(|t| ManifestRow {
             path: t.dir.to_string_lossy().into_owned(),
             slug: skill.slug.into(),
             hash: skill.hash.into(),
             runtime: t.runtime.clone(),
-        });
-    }
-    // Rows first: a row without a matching marker gives Crew no say over a folder.
+        })
+        .collect();
+    // The old rows stay until the move is done, so a crash in between leaves Crew in charge of
+    // both the old folder and the new one. A row without a matching marker gives no say.
+    let before = read_manifest(manifest_path)?;
+    let mut rows = before.clone();
+    rows.extend(new_rows.iter().filter(|r| !before.contains(r)).cloned());
     write_manifest(manifest_path, &rows)?;
 
     let mut placed: Vec<usize> = Vec::new();
@@ -281,10 +301,30 @@ pub(crate) fn install(
                 crate::service::log(format!("couldn't undo {}: {e}", t.dir.display()));
             }
         }
-        if let Err(e) = write_manifest(manifest_path, &manifest) {
+        let undo = read_manifest(manifest_path).and_then(|now| {
+            let kept: Vec<ManifestRow> = now
+                .into_iter()
+                .filter(|r| !new_rows.contains(r) || before.contains(r))
+                .collect();
+            write_manifest(manifest_path, &kept)
+        });
+        if let Err(e) = undo {
             crate::service::log(e);
         }
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(LIBRARY_SKILL_EXISTS.into());
+        }
         return Err(io(e));
+    }
+    let done = read_manifest(manifest_path).and_then(|now| {
+        let kept: Vec<ManifestRow> = now
+            .into_iter()
+            .filter(|r| new_rows.contains(r) || !new_rows.iter().any(|n| n.path == r.path))
+            .collect();
+        write_manifest(manifest_path, &kept)
+    });
+    if let Err(e) = done {
+        crate::service::log(e);
     }
     // Each temp folder now holds nothing, or the replaced install; dropping removes both.
     Ok(targets
@@ -399,6 +439,99 @@ mod tests {
         assert_eq!(left, ["probe"]);
         assert_eq!(fs::read_dir(skills.join("probe")).unwrap().count(), 0);
         assert!(read_manifest(&manifest).unwrap().is_empty());
+    }
+
+    fn row(path: &Path, hash: &str) -> ManifestRow {
+        ManifestRow {
+            path: path.to_string_lossy().into_owned(),
+            slug: "probe".into(),
+            hash: hash.into(),
+            runtime: Runtime::ClaudeCode,
+        }
+    }
+
+    #[test]
+    fn a_failed_install_keeps_rows_another_install_wrote_meanwhile() {
+        let (_tmp, roots, manifest) = setup();
+        let files = files();
+        let skills = roots.claude.join("skills");
+        let other = roots.claude.join("skills/other");
+        let mut made = false;
+        let got = install(
+            &roots,
+            &manifest,
+            &[Runtime::ClaudeCode],
+            false,
+            &skill("probe", &files),
+            &mut |_, _, _| {
+                if !made {
+                    fs::create_dir_all(skills.join("probe")).unwrap();
+                    let mut rows = read_manifest(&manifest).unwrap();
+                    rows.push(row(&other, "h9"));
+                    write_manifest(&manifest, &rows).unwrap();
+                    made = true;
+                }
+            },
+        );
+        assert_eq!(got.unwrap_err(), LIBRARY_SKILL_EXISTS);
+        assert_eq!(read_manifest(&manifest).unwrap(), [row(&other, "h9")]);
+    }
+
+    #[test]
+    fn leftovers_of_an_interrupted_install_are_swept_and_others_kept() {
+        let (_tmp, roots, manifest) = setup();
+        let skills = roots.claude.join("skills");
+        let ours = skills.join(".crew-tmp-abc");
+        fs::create_dir_all(ours.join("scripts")).unwrap();
+        fs::write(ours.join(MARKER), r#"{"slug":"probe","hash":"h0"}"#).unwrap();
+        let theirs = skills.join(".crew-tmp-mine");
+        fs::create_dir_all(&theirs).unwrap();
+        let files = files();
+        install(
+            &roots,
+            &manifest,
+            &[Runtime::ClaudeCode],
+            false,
+            &skill("probe", &files),
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert!(!ours.exists());
+        assert!(theirs.exists());
+    }
+
+    #[test]
+    fn a_manifest_left_mid_replace_keeps_crew_in_charge() {
+        let (_tmp, roots, manifest) = setup();
+        let files = files();
+        install(
+            &roots,
+            &manifest,
+            &[Runtime::ClaudeCode],
+            false,
+            &skill("probe", &files),
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        let dir = roots.claude.join("skills/probe");
+        // As a replace to h2 that stopped after writing its row and before the swap leaves it.
+        let mut rows = read_manifest(&manifest).unwrap();
+        rows.push(row(&dir, "h2"));
+        write_manifest(&manifest, &rows).unwrap();
+        let next = SkillToInstall {
+            hash: "h3",
+            ..skill("probe", &files)
+        };
+        install(
+            &roots,
+            &manifest,
+            &[Runtime::ClaudeCode],
+            true,
+            &next,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(read_manifest(&manifest).unwrap(), [row(&dir, "h3")]);
     }
 
     #[test]

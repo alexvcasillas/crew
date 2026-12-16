@@ -580,9 +580,10 @@ impl Service {
                 runtimes,
                 name,
                 replace,
+                hash,
             } => {
                 let (tx, _) = tokio::sync::mpsc::channel(1);
-                self.install_library_skill(slug, runtimes, name, replace, tx)
+                self.install_library_skill(slug, runtimes, name, replace, hash, tx)
                     .await
             }
             req @ (Request::UsageSummary { .. }

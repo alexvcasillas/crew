@@ -413,6 +413,9 @@ pub enum Request {
         permission_mode: PermissionMode,
         #[serde(default)]
         bundled: bool,
+        /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
+        #[serde(default)]
+        hash: Option<String>,
     },
     /// Answered with `Vec<LibraryUpdate>`, from the saved index, without the network.
     LibraryUpdates,
@@ -438,6 +441,9 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         replace: bool,
+        /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
+        #[serde(default)]
+        hash: Option<String>,
     },
     /// Answered with `Vec<TeamTemplateInfo>`: the three that come with Crew, then the ones added.
     TeamTemplates,
@@ -1697,6 +1703,7 @@ pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
 pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
 
 pub const LIBRARY_NAME_TAKEN: &str = "An agent with that name already exists.";
+pub const LIBRARY_CHANGED: &str = "The library has a newer version. Look it over again.";
 pub const LIBRARY_SKILL_EXISTS: &str = "A skill with that name is already installed.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2499,6 +2506,7 @@ mod tests {
                 model: "gpt-5.5".into(),
                 permission_mode: PermissionMode::ReadOnly,
                 bundled: true,
+                hash: Some("h".into()),
             },
             Request::LibraryUpdates,
             Request::ApplyLibraryUpdate {
@@ -2513,6 +2521,7 @@ mod tests {
                 runtimes: vec![Runtime::ClaudeCode, Runtime::Codex],
                 name: Some("release-notes-2".into()),
                 replace: false,
+                hash: None,
             },
             Request::TeamTemplates,
             Request::AddLibraryTeam {

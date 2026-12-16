@@ -377,6 +377,7 @@ fn add_req(slug: &str, name: Option<&str>, bundled: bool) -> Request {
         model: "gpt-5.5".into(),
         permission_mode: PermissionMode::ReadOnly,
         bundled,
+        hash: None,
     }
 }
 
@@ -1012,5 +1013,43 @@ async fn channel_without_agents_is_unchanged() {
         .await
         .is_err()
     );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn agent_adding_is_pinned_to_the_version_the_user_saw() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let pinned = |slug: &str, hash: &str, bundled: bool| Request::AddLibraryAgent {
+        slug: slug.into(),
+        name: None,
+        runtime: Runtime::Codex,
+        model: "gpt-5.5".into(),
+        permission_mode: PermissionMode::ReadOnly,
+        bundled,
+        hash: Some(hash.into()),
+    };
+    assert_eq!(
+        c.call(pinned("security-engineer", "0000", false))
+            .await
+            .unwrap_err(),
+        crew_proto::LIBRARY_CHANGED
+    );
+    assert!(agents(&mut c).await.is_empty());
+    let hash = s
+        .fixture
+        .index()
+        .items
+        .into_iter()
+        .find(|e| e.slug == "security-engineer")
+        .unwrap()
+        .hash;
+    c.call(pinned("security-engineer", &hash, false))
+        .await
+        .unwrap();
+    let forge = crew_library::sha256_hex(crew_library::starter_text("forge").unwrap().as_bytes());
+    c.call(pinned("forge", &forge, true)).await.unwrap();
+    assert_eq!(agents(&mut c).await.len(), 2);
     d.stop().await;
 }

@@ -236,6 +236,7 @@ impl Workspace {
                         model: spec.model,
                         permission_mode: spec.permission_mode,
                         bundled: true,
+                        hash: None,
                     })
                     .await
                     .and_then(|v| serde_json::from_value::<AgentId>(v).map_err(|e| e.to_string()));

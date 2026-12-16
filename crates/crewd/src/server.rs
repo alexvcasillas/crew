@@ -644,11 +644,11 @@ async fn requests_and_notices(
                             Err(e) => respond(wr, id, Err(e)).await?,
                         }
                     }
-                    Request::InstallLibrarySkill { slug, runtimes, name, replace } => {
+                    Request::InstallLibrarySkill { slug, runtimes, name, replace, hash } => {
                         let (svc, tx) = (service.clone(), frame_tx.clone());
                         tokio::spawn(async move {
                             let result = svc
-                                .install_library_skill(slug, runtimes, name, replace, tx.clone())
+                                .install_library_skill(slug, runtimes, name, replace, hash, tx.clone())
                                 .await;
                             let _ = tx.send(ServerMsg::Response { id, result }).await;
                         });

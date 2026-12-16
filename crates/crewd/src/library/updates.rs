@@ -16,6 +16,7 @@ pub(crate) struct NewAgent {
     pub model: String,
     pub permission_mode: PermissionMode,
     pub bundled: bool,
+    pub hash: Option<String>,
 }
 
 /// The parsed file and the hash it is known by.
@@ -138,6 +139,9 @@ impl Service {
             self.name_is_free(name)?;
         }
         let Fetched { file, hash } = lib.agent_file(&new.slug, new.bundled)?;
+        if new.hash.as_ref().is_some_and(|h| *h != hash) {
+            return Err(crew_proto::LIBRARY_CHANGED.into());
+        }
         let spec = spec_of(file, wanted, new.runtime, new.model, new.permission_mode);
         self.name_is_free(&spec.name)?;
         let item = LibraryItem {
