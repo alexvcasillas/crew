@@ -284,29 +284,65 @@ pub(super) fn render_tools(
         .into_any_element()
 }
 
-pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit, m: &mut Motion) -> AnyElement {
+pub(super) struct TypePart {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub token: &'static str,
+    pub cost: u64,
+    pub tokens: u64,
+    pub value: u64,
+}
+
+/// Each kind of token, and what only Crew's record knows (runs whose logs
+/// are gone), so the parts add up to the total.
+pub(super) fn type_parts(s: &UsageSummary, unit: UsageUnit) -> Vec<TypePart> {
     let c: &CostByType = &s.cost_by_type;
     let t = &s.totals.tokens;
-    let parts: [(&str, &str, &'static str, u64, u64); 4] = [
-        ("input", "Input", "accent-blue", c.input_micros, t.input),
-        (
+    let part = |key, name, token, cost, tokens| TypePart {
+        key,
+        name,
+        token,
+        cost,
+        tokens,
+        value: value_of(cost, tokens, unit),
+    };
+    let mut parts = vec![
+        part("input", "Input", "accent-blue", c.input_micros, t.input),
+        part(
             "cache-read",
             "Cache read",
             "success",
             c.cache_read_micros,
             t.cache_read,
         ),
-        (
+        part(
             "cache-write",
             "Cache write",
             "accent-purple",
             c.cache_write_micros,
             t.cache_write(),
         ),
-        ("output", "Output", "warning", c.output_micros, t.output),
+        part("output", "Output", "warning", c.output_micros, t.output),
     ];
-    let value = |cost: u64, tokens: u64| value_of(cost, tokens, unit);
-    let whole: u64 = parts.iter().map(|p| value(p.3, p.4)).sum();
+    let whole = value_of(s.totals.cost_micros, t.processed(), unit);
+    let known: u64 = parts.iter().map(|p| p.value).sum();
+    if whole > known {
+        let rest = whole - known;
+        parts.push(TypePart {
+            key: "record",
+            name: "From Crew's record",
+            token: "text-tertiary",
+            cost: rest,
+            tokens: 0,
+            value: rest,
+        });
+    }
+    parts
+}
+
+pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit, m: &mut Motion) -> AnyElement {
+    let parts = type_parts(s, unit);
+    let whole: u64 = parts.iter().map(|p| p.value).sum();
     let title_text = match unit {
         UsageUnit::Cost => "Cost by type",
         UsageUnit::Tokens => "Tokens by type",
@@ -325,26 +361,30 @@ pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit, m: &mut Mot
                 .rounded(ui_px(4.))
                 .overflow_hidden()
                 .bg(color("surface-300"))
-                .children(parts.iter().filter(|p| value(p.3, p.4) > 0).map(|p| {
+                .children(parts.iter().filter(|p| p.value > 0).map(|p| {
                     m.grow(
-                        &format!("usage-by-type-{}-fill", p.0),
-                        div().h_full().bg(color(p.2)),
-                        fraction(value(p.3, p.4), whole),
+                        &format!("usage-by-type-{}-fill", p.key),
+                        div().h_full().bg(color(p.token)),
+                        fraction(p.value, whole),
                     )
                 })),
         )
-        .children(parts.iter().map(|(key, name, token, cost, tokens)| {
-            let v = show(*cost, *tokens, unit);
+        .children(parts.iter().map(|p| {
+            let v = if p.key == "record" {
+                money(p.cost)
+            } else {
+                show(p.cost, p.tokens, unit)
+            };
             div()
-                .id(SharedString::from(format!("usage-by-type-{key}")))
+                .id(SharedString::from(format!("usage-by-type-{}", p.key)))
                 .flex()
                 .items_center()
                 .gap(ui_px(8.))
                 .text_size(scale::text(12.))
-                .aria_label(format!("{name} {v}"))
-                .aria_description(share(value(*cost, *tokens), whole))
-                .child(div().size(ui_px(7.)).rounded(ui_px(2.)).bg(color(token)))
-                .child(div().text_color(color("text-secondary")).child(*name))
+                .aria_label(format!("{} {v}", p.name))
+                .aria_description(share(p.value, whole))
+                .child(div().size(ui_px(7.)).rounded(ui_px(2.)).bg(color(p.token)))
+                .child(div().text_color(color("text-secondary")).child(p.name))
                 .child(div().flex_1())
                 .child(div().font_weight(weight(FontWeight::MEDIUM)).child(v))
                 .child(
@@ -353,7 +393,7 @@ pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit, m: &mut Mot
                         .flex()
                         .justify_end()
                         .text_color(color("text-tertiary"))
-                        .child(share(value(*cost, *tokens), whole)),
+                        .child(share(p.value, whole)),
                 )
                 .test_support()
         }))
@@ -473,9 +513,54 @@ pub(super) fn render_notes(s: &UsageSummary) -> Option<AnyElement> {
 }
 
 #[cfg(test)]
+pub(super) fn with_a_record_run() -> UsageSummary {
+    use crew_core::usage::{CrewUsage, TokenCounts};
+    UsageSummary {
+        cost_by_type: CostByType {
+            input_micros: 400_000,
+            cache_read_micros: 100_000,
+            cache_write_micros: 200_000,
+            output_micros: 300_000,
+        },
+        totals: Totals {
+            cost_micros: 1_250_000,
+            tokens: TokenCounts {
+                input: 3_000,
+                cache_read: 1_000,
+                cache_write_5m: 500,
+                output: 500,
+                ..TokenCounts::default()
+            },
+            ..Totals::default()
+        },
+        crew: CrewUsage {
+            from_record_micros: 250_000,
+            from_record_runs: 1,
+            ..CrewUsage::default()
+        },
+        ..UsageSummary::default()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::share;
-    use super::{from_record_line, unpriced_line};
+    use super::{from_record_line, type_parts, unpriced_line, with_a_record_run};
+    use crate::prefs::UsageUnit;
+
+    #[test]
+    fn cost_by_type_adds_up_to_the_total_with_crew_only_runs() {
+        let s = with_a_record_run();
+        let parts = type_parts(&s, UsageUnit::Cost);
+        let sum: u64 = parts.iter().map(|p| p.value).sum();
+        assert_eq!(sum, 1_250_000);
+        let record = parts.iter().find(|p| p.key == "record").unwrap();
+        assert_eq!(record.value, 250_000);
+        assert_eq!(share(record.value, sum), "20%");
+        let tokens = type_parts(&s, UsageUnit::Tokens);
+        assert_eq!(tokens.iter().map(|p| p.value).sum::<u64>(), 5_000);
+        assert!(tokens.iter().all(|p| p.key != "record"));
+    }
 
     #[test]
     fn shares_add_to_whole_numbers_or_say_less_than_one() {

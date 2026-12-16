@@ -22,6 +22,19 @@ const TABS: [(Breakdown, &str, &str); 5] = [
     (Breakdown::Jobs, "jobs", "Jobs"),
 ];
 
+fn model_value(m: &crew_core::usage::ModelUsage, unit: UsageUnit) -> u64 {
+    value_of(m.cost_micros.unwrap_or(0), m.tokens.processed(), unit)
+}
+
+/// Each model's value, and what only Crew's record holds, which together
+/// make the total.
+pub(super) fn model_values(s: &UsageSummary, unit: UsageUnit) -> (Vec<u64>, u64) {
+    let values: Vec<u64> = s.models.iter().map(|m| model_value(m, unit)).collect();
+    let whole = value_of(s.totals.cost_micros, s.totals.tokens.processed(), unit);
+    let known: u64 = values.iter().sum();
+    (values, whole.saturating_sub(known))
+}
+
 const FROM_RECORD: &str = " · from Crew's record";
 
 /// Each Monday from the days' starts, with the cost of its days in range.
@@ -369,11 +382,27 @@ impl Workspace {
 
     fn model_rows(&self, s: &UsageSummary, unit: UsageUnit) -> Vec<AnyElement> {
         let whole = value_of(s.totals.cost_micros, s.totals.tokens.processed(), unit);
+        let (_, record) = model_values(s, unit);
         let mut models: Vec<_> = s.models.iter().collect();
-        let value = |m: &crew_core::usage::ModelUsage| {
-            value_of(m.cost_micros.unwrap_or(0), m.tokens.processed(), unit)
-        };
+        let value = |m: &crew_core::usage::ModelUsage| model_value(m, unit);
         models.sort_by_key(|m| std::cmp::Reverse(value(m)));
+        let record_row = (record > 0).then(|| {
+            let v = show(record, unit);
+            row(Row {
+                id: "usage-model-record".into(),
+                name: "From Crew's record".into(),
+                description: format!("{v} · {}", share(record, whole)),
+                rank: None,
+                swatch: Some("text-tertiary"),
+                meta: "older Crew runs, model not logged".into(),
+                value: v,
+                part: record,
+                whole,
+                indent: false,
+            })
+            .test_support()
+            .into_any_element()
+        });
         models
             .into_iter()
             .enumerate()
@@ -404,6 +433,7 @@ impl Workspace {
                 .test_support()
                 .into_any_element()
             })
+            .chain(record_row)
             .collect()
     }
 
@@ -633,6 +663,37 @@ impl Workspace {
             }
         }
         rows
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use crew_core::usage::{ModelUsage, TokenCounts, Tool};
+
+    use super::model_values;
+    use crate::prefs::UsageUnit;
+
+    #[test]
+    fn model_shares_add_up_to_the_total_with_crew_only_runs() {
+        let mut s = super::super::split::with_a_record_run();
+        s.models = vec![ModelUsage {
+            tool: Tool::Claude,
+            model: "claude-opus-5".into(),
+            sessions: 1,
+            tokens: TokenCounts {
+                input: 2_000,
+                ..TokenCounts::default()
+            },
+            cost_micros: Some(1_000_000),
+        }];
+        let (values, record) = model_values(&s, UsageUnit::Cost);
+        assert_eq!(values, [1_000_000]);
+        assert_eq!(record, 250_000);
+        let (values, record) = model_values(&s, UsageUnit::Tokens);
+        assert_eq!(
+            values.iter().sum::<u64>() + record,
+            s.totals.tokens.processed()
+        );
     }
 }
 
