@@ -85,8 +85,6 @@ pub(crate) struct Pending {
     pub(crate) skill: Option<SkillRef>,
     pub(crate) model_override: Option<String>,
     pub(crate) message: MessageId,
-    /// The prompt to use if the run starts a new session.
-    pub(crate) fresh: String,
 }
 
 pub(crate) struct State {
@@ -105,6 +103,9 @@ pub(crate) struct State {
     /// Allow rules a queued run gets for itself only: the call you let a
     /// retry make.
     pub(crate) retry_rules: HashMap<RunId, Vec<String>>,
+    /// Live runs stopped to start a queued run now, with that run, and the queued runs to tell so.
+    pub(crate) steered: HashMap<RunId, RunId>,
+    pub(crate) steering: HashSet<RunId>,
     pub(crate) writers: HashMap<ProjectId, RunId>,
     pub(crate) changing: std::collections::HashSet<ProjectId>,
 }
@@ -225,6 +226,8 @@ impl Service {
                 timers: HashMap::new(),
                 timed_out: HashMap::new(),
                 retry_rules: HashMap::new(),
+                steered: HashMap::new(),
+                steering: HashSet::new(),
                 writers: HashMap::new(),
                 changing: std::collections::HashSet::new(),
             }),
@@ -518,6 +521,15 @@ impl Service {
             Request::SendFindings { thread } => self.send_findings(thread),
             Request::FindingsTarget { thread } => self.findings_target_of(thread),
             Request::SetAutoFix { thread, repo, on } => self.set_auto_fix(thread, &repo, on),
+            Request::EditQueued { run, body } => {
+                self.edit_queued(run, &body)?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::TakeBack { run } => json(self.take_back(run)?),
+            Request::SteerNow { run } => {
+                self.steer_now(run)?;
+                Ok(serde_json::Value::Null)
+            }
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
             req @ (Request::AddDraft { .. }
             | Request::EditDraft { .. }
@@ -769,6 +781,9 @@ impl Service {
                 unreachable!("handled in `handle`")
             }
             Request::UpdateReview { .. } | Request::ReviewTool { .. } => {
+                unreachable!("handled in `handle`")
+            }
+            Request::EditQueued { .. } | Request::TakeBack { .. } | Request::SteerNow { .. } => {
                 unreachable!("handled in `handle`")
             }
             Request::AddDraft { .. }
@@ -1647,15 +1662,6 @@ impl Service {
             } else {
                 None
             };
-            let context = render_context(
-                &earlier,
-                &db.store.agents_with_deleted().map_err(|e| e.to_string())?,
-            );
-            let fresh = if context.is_empty() {
-                body.to_string()
-            } else {
-                format!("{context}\n\n{body}")
-            };
             for agent in &called {
                 let run = db
                     .store
@@ -1682,7 +1688,6 @@ impl Service {
                         skill: skill.clone(),
                         model_override: model_override.clone(),
                         message: id,
-                        fresh: fresh.clone(),
                     },
                 );
             }
@@ -1785,6 +1790,7 @@ impl Service {
             Some(job) => {
                 state.pending.remove(&run);
                 state.retry_rules.remove(&run);
+                state.steering.remove(&run);
                 self.note_dropped(&[job], RunStatus::Stopped)
                     .map_err(|e| e.to_string())
             }
@@ -1812,6 +1818,7 @@ impl Service {
         for job in &dropped {
             state.pending.remove(&job.run);
             state.retry_rules.remove(&job.run);
+            state.steering.remove(&job.run);
         }
         self.note_dropped(&dropped, RunStatus::Stopped)
     }
@@ -1825,6 +1832,7 @@ impl Service {
         let dropped = state.scheduler.clear();
         state.pending.clear();
         state.retry_rules.clear();
+        state.steering.clear();
         self.note_dropped(&dropped, RunStatus::Stopped)
     }
 
@@ -1855,7 +1863,7 @@ impl Service {
     }
 
     /// Denies its pending permission asks at once, so nobody decides them while the run winds down.
-    fn stop_live(&self, state: &mut State, run: RunId) {
+    pub(crate) fn stop_live(&self, state: &mut State, run: RunId) {
         if let Some((_, handle)) = state.live.get(&run) {
             handle.stop();
         }
@@ -1961,12 +1969,15 @@ impl Service {
                 let db = self.db();
                 scheduler.next_ready_where(|job| self.may_write(&db, writers, changing, job))
             };
-            let Some(job) = job else { break };
+            let Some(mut job) = job else { break };
+            let pending = state.pending.remove(&job.run);
+            if state.steering.remove(&job.run) {
+                crate::queued::tell_steered(&mut job);
+            }
             let writes_in = self.in_place_writer(&self.db(), &job);
             if let Some(project) = writes_in {
                 state.writers.insert(project, job.run);
             }
-            let pending = state.pending.remove(&job.run);
             while state.watchers.try_join_next().is_some() {}
             // A run that writes in place first notes what the folder holds.
             if self.needs_worktree(&job) || self.ready_copy(&job).is_some() || writes_in.is_some() {
@@ -2418,9 +2429,20 @@ impl Service {
                 break;
             }
         }
+        // Read now, so a message taken back or edited since is told as it is.
         let fresh = match &pending {
-            Some(p) => p.fresh.clone(),
-            None if job_run => job.prompt.clone(),
+            _ if job_run => job.prompt.clone(),
+            Some(p) => {
+                let messages = db.store.messages(job.thread)?;
+                let earlier: Vec<_> = messages
+                    .into_iter()
+                    .take_while(|m| m.id != p.message)
+                    .collect();
+                match render_context(&earlier, &agents) {
+                    context if context.is_empty() => job.prompt.clone(),
+                    context => format!("{context}\n\n{}", job.prompt),
+                }
+            }
             None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
         };
         let resume = match previous {
@@ -2696,6 +2718,15 @@ impl Service {
         // A run that ended in its worktree setup never used its rule.
         state.retry_rules.remove(&run);
         let limit = state.timed_out.remove(&run);
+        let steered = match state.steered.remove(&run) {
+            Some(_) if matches!(outcome, RunOutcome::Stopped) => true,
+            // It ended on its own first: the next run wasn't anything's interruption.
+            Some(next) => {
+                state.steering.remove(&next);
+                false
+            }
+            None => false,
+        };
         let handed = state.handed.remove(&run).unwrap_or_default();
         state.scheduler.finished(thread);
         let mut db = self.db();
@@ -2720,6 +2751,11 @@ impl Service {
                     "{name} hit its {} min limit and was stopped. Its changes are kept.",
                     limit.unwrap_or_default()
                 ),
+            ),
+            RunOutcome::Stopped if steered => (
+                RunStatus::Stopped,
+                Author::System,
+                crate::queued::STEERED_AWAY.to_string(),
             ),
             RunOutcome::Done => (RunStatus::Done, Author::Agent(agent), reply.clone()),
             RunOutcome::Failed(msg) => (

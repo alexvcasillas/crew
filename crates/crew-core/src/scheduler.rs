@@ -92,6 +92,19 @@ impl Scheduler {
         Some(self.queue.remove(pos))
     }
 
+    pub fn queued_mut(&mut self, run: RunId) -> Option<&mut Job> {
+        self.queue.iter_mut().find(|j| j.run == run)
+    }
+
+    /// Moves the job to the front, so it is the next to start once its thread is free.
+    pub fn promote(&mut self, run: RunId) -> bool {
+        let Some(job) = self.remove(run) else {
+            return false;
+        };
+        self.queue.insert(0, job);
+        true
+    }
+
     /// Active runs are not touched.
     pub fn clear(&mut self) -> Vec<Job> {
         std::mem::take(&mut self.queue)
@@ -133,6 +146,19 @@ mod tests {
         assert_eq!(got.prompt, "free");
         assert_eq!(s.queued().len(), 1);
         assert_eq!(s.next_ready().unwrap().prompt, "blocked");
+    }
+
+    #[test]
+    fn a_promoted_job_starts_first() {
+        let mut s = Scheduler::new(1);
+        let t = ThreadId::new();
+        s.enqueue(job(t, "a"));
+        let b = job(t, "b");
+        let run = b.run;
+        s.enqueue(b);
+        assert!(s.promote(run));
+        assert_eq!(s.next_ready().unwrap().prompt, "b");
+        assert!(!s.promote(run));
     }
 
     #[test]

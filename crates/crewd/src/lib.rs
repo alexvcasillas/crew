@@ -13,6 +13,7 @@ mod pr_details;
 mod pr_threads;
 mod profile;
 mod prs;
+mod queued;
 mod review;
 mod review_drafts;
 pub mod runner;

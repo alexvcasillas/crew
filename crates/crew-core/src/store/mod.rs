@@ -31,7 +31,7 @@ pub use review::ThreadReview;
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -55,6 +55,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v20.sql"),
     include_str!("migrate_v21.sql"),
     include_str!("migrate_v22.sql"),
+    include_str!("migrate_v23.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +211,9 @@ pub struct StoredMessage {
     pub quiet: bool,
     #[serde(default)]
     pub job_message: bool,
+    /// Changed while its run was queued.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 /// Deleted agents stay, so their past messages and runs can still name them.
@@ -1329,37 +1333,55 @@ impl Store {
     }
 
     pub fn messages(&self, t: ThreadId) -> Result<Vec<StoredMessage>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, author_kind, author_agent, body, created_at, run_id, approval_id, quiet, job_message
-             FROM messages WHERE thread_id = ?1 ORDER BY ord",
-        )?;
-        let rows = stmt.query_map([t.to_string()], |r| {
-            let id = MessageId(uuid_col(r, 0)?);
-            let kind: String = r.get(1)?;
-            let author = match kind.as_str() {
-                "you" => Author::You,
-                "system" => Author::System,
-                _ => Author::Agent(AgentId(uuid_col(r, 2)?)),
-            };
-            Ok(StoredMessage {
-                id,
-                thread: t,
-                author,
-                body: r.get(3)?,
-                created_at: r.get(4)?,
-                run: r
-                    .get::<_, Option<String>>(5)?
-                    .map(|_| uuid_col(r, 5).map(RunId))
-                    .transpose()?,
-                approval: r
-                    .get::<_, Option<String>>(6)?
-                    .map(|_| uuid_col(r, 6).map(ApprovalId))
-                    .transpose()?,
-                quiet: r.get(7)?,
-                job_message: r.get(8)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY ord"
+        ))?;
+        let rows = stmt.query_map([t.to_string()], message_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn message(&self, id: MessageId) -> Result<StoredMessage> {
+        self.conn
+            .query_row(
+                &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+                [id.to_string()],
+                message_row,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound("message"))
+    }
+
+    pub fn edit_message(&self, id: MessageId, body: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE messages SET body = ?2, edited = 1 WHERE id = ?1",
+            params![id.to_string(), body],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("message"));
+        }
+        Ok(())
+    }
+
+    pub fn delete_message(&self, id: MessageId) -> Result<()> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM messages WHERE id = ?1", [id.to_string()])?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("message"));
+        }
+        Ok(())
+    }
+
+    /// Only a run that is still queued, so nothing else points to it yet.
+    pub fn delete_queued_run(&self, r: RunId) -> Result<()> {
+        let changed = self.conn.execute(
+            "DELETE FROM runs WHERE id = ?1 AND status = ?2",
+            params![r.to_string(), status_text(&RunStatus::Queued)?],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("queued run"));
+        }
+        Ok(())
     }
 
     pub fn create_run(&self, t: ThreadId, a: AgentId) -> Result<RunId> {
@@ -1933,4 +1955,35 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
             ..run
         })
     }))
+}
+
+const MESSAGE_COLUMNS: &str = "id, author_kind, author_agent, body, created_at, run_id, approval_id, quiet, \
+     job_message, thread_id, edited";
+
+fn message_row(r: &Row) -> rusqlite::Result<StoredMessage> {
+    let id = MessageId(uuid_col(r, 0)?);
+    let kind: String = r.get(1)?;
+    let author = match kind.as_str() {
+        "you" => Author::You,
+        "system" => Author::System,
+        _ => Author::Agent(AgentId(uuid_col(r, 2)?)),
+    };
+    Ok(StoredMessage {
+        id,
+        thread: ThreadId(uuid_col(r, 9)?),
+        author,
+        body: r.get(3)?,
+        created_at: r.get(4)?,
+        run: r
+            .get::<_, Option<String>>(5)?
+            .map(|_| uuid_col(r, 5).map(RunId))
+            .transpose()?,
+        approval: r
+            .get::<_, Option<String>>(6)?
+            .map(|_| uuid_col(r, 6).map(ApprovalId))
+            .transpose()?,
+        quiet: r.get(7)?,
+        job_message: r.get(8)?,
+        edited: r.get(10)?,
+    })
 }

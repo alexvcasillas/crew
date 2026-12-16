@@ -454,7 +454,7 @@ impl Service {
             run,
             thread: job.thread,
             agent: job.agent,
-            prompt: prompt.clone(),
+            prompt,
         });
         state.pending.insert(
             run,
@@ -462,7 +462,6 @@ impl Service {
                 skill,
                 model_override: job.model_override.clone(),
                 message,
-                fresh: prompt,
             },
         );
         Ok(run)

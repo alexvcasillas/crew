@@ -78,6 +78,24 @@ pub(crate) fn tools() -> Value {
             &[],
         ),
         tool(
+            "edit_queued",
+            "Changes the text of your message a queued run waits on, before the run starts.",
+            json!({"run": text_prop("The queued run's id."), "body": text_prop("The new text.")}),
+            &["run", "body"],
+        ),
+        tool(
+            "take_back",
+            "Removes your message a queued run waits on, with its queued runs, as if never sent. Answers with its text.",
+            json!({"run": text_prop("The queued run's id.")}),
+            &["run"],
+        ),
+        tool(
+            "steer_now",
+            "Stops the agent's live run in the thread, keeping its changes, and starts its next queued run at once in the same session.",
+            json!({"run": text_prop("The queued run's id.")}),
+            &["run"],
+        ),
+        tool(
             "decide",
             "Answers a pending approval: a handoff or a permission ask.",
             json!({"approval": text_prop("The approval's id."), "approve": {"type": "boolean"}, "brief": text_prop("For a handoff: a brief to use instead of the agent's.")}),
@@ -377,6 +395,11 @@ fn request_of(name: &str, args: &Value) -> Result<Request, String> {
                 read(json!({"type": "stop_thread", "thread": need("thread")?}))
             }
         }
+        "edit_queued" => {
+            read(json!({"type": "edit_queued", "run": need("run")?, "body": need("body")?}))
+        }
+        "take_back" => read(json!({"type": "take_back", "run": need("run")?})),
+        "steer_now" => read(json!({"type": "steer_now", "run": need("run")?})),
         "decide" => read(json!({
             "type": "decide", "approval": need("approval")?, "approve": need("approve")?,
             "brief": opt("brief"),

@@ -13,8 +13,8 @@ use serde::de::DeserializeOwned;
 use super::common::fill_probe::fill_of;
 use super::mention_menu::NO_AGENTS;
 use super::test_ui::{
-    assert_level, bounds_of, click, description_of, has, label_of, open, press, shows,
-    shows_within, type_text, wait_to_show, wait_until,
+    assert_level, bounds_of, click, has, hover, label_of, open, press, shows, shows_within,
+    type_text, wait_to_show, wait_until,
 };
 use super::workspace::{Place, Workspace};
 use crate::client::{self, ClientEvent, ClientHandle};
@@ -1021,12 +1021,9 @@ fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
         Some("1 working · 1 queued")
     );
 
-    // Stop on the queued line cancels it before it starts.
-    assert_eq!(
-        description_of(cx, window, format!("run-stop-{}", runs[2])).as_deref(),
-        Some("Stop this before it starts")
-    );
-    click(cx, window, format!("run-stop-{}", runs[2]));
+    // Take back on the queued line removes it before it starts.
+    hover(cx, window, format!("queued-{}", runs[2]));
+    click(cx, window, format!("queued-take-back-{}", runs[2]));
     wait_until(cx, "the queued line to go", |cx| {
         !has(cx, window, format!("queued-{}", runs[2]))
     });

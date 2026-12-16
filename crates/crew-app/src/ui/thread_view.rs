@@ -127,11 +127,21 @@ impl Workspace {
                 }
                 continue;
             }
-            let mut row = self.render_message(message, &names);
-            if let Some(action) = self.message_action(message, undoable, cx) {
-                row = row.group(format!("message-{}", message.id)).child(action);
+            let editor = self
+                .queued_edit
+                .as_ref()
+                .filter(|e| e.message == message.id)
+                .and_then(|_| self.render_queued_editor(cx));
+            match editor {
+                Some(editor) => items.push(editor),
+                None => {
+                    let mut row = self.render_message(message, &names);
+                    if let Some(action) = self.message_action(message, undoable, cx) {
+                        row = row.group(format!("message-{}", message.id)).child(action);
+                    }
+                    items.push(row.test_support().into_any_element());
+                }
             }
-            items.push(row.test_support().into_any_element());
             last_message = Some((message.id, items.len()));
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run) {
                 let pictures = super::images::pictures_of(events, run);
@@ -396,6 +406,9 @@ impl Workspace {
         if let Some(took) = message.run.and_then(|r| state.run(r)?.took_ms()) {
             time = format!("{time} · {}", elapsed(took));
         }
+        if message.edited {
+            time = format!("{time} · edited");
+        }
         if let Some(spent) = message
             .run
             .filter(|_| matches!(message.author, Author::Agent(_)))
@@ -639,27 +652,10 @@ impl Workspace {
                         .child(text)
                         .test_support(),
                 )
-                .child(
-                    div()
-                        .id(format!("run-stop-{id}"))
-                        .flex_none()
-                        .px(ui_px(4.))
-                        .cursor_pointer()
-                        .text_color(color("text-tertiary"))
-                        .group_hover(group, |s| s.text_color(color("text-secondary")))
-                        .hover(|s| s.text_color(color("danger")))
-                        .aria_label("Stop")
-                        .aria_description(STOP_QUEUED)
-                        .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(STOP_QUEUED)
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.stop_run(id, window, cx);
-                        }))
-                        .child("Stop")
-                        .test_support(),
-                )
+                .children(self.render_queued_actions(id, self.queued_actions(id), cx))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.hover_queued(id, *hovered, cx);
+                }))
                 .test_support(),
             color("surface-100"),
             || format!("queued-{id}"),
@@ -722,7 +718,6 @@ impl Workspace {
     }
 }
 
-const STOP_QUEUED: &str = "Stop this before it starts";
 /// Lucide's clock (ISC), not in gpui-kit's default icon set.
 const CLOCK_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>"#;
 

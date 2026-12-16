@@ -12,7 +12,9 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, TestAppConte
 use super::inspector_tests::{
     answer_of, ask_permission, hand_off, pending, run_of, start_forge, waiting_claude,
 };
-use super::test_ui::{assert_level, bounds_of, click, has, label_of, press, shows, wait_until};
+use super::test_ui::{
+    assert_level, bounds_of, click, has, hover, label_of, press, shows, wait_until,
+};
 use super::thread_tests::{World, agent, live_run, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
@@ -88,8 +90,9 @@ fn the_live_ring_hugs_the_avatar_while_working(cx: &mut TestAppContext) {
         "the working one keeps its own"
     );
 
+    hover(cx, window, format!("queued-{queued}"));
+    click(cx, window, format!("queued-take-back-{queued}"));
     click(cx, window, format!("run-stop-{run}"));
-    click(cx, window, format!("run-stop-{queued}"));
     wait_until(cx, "the runs to end", |cx| {
         !has(cx, window, format!("live-{run}")) && !has(cx, window, format!("live-{queued}"))
     });

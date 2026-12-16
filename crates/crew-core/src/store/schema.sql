@@ -60,7 +60,8 @@ CREATE TABLE messages (
     run_id TEXT REFERENCES runs(id),
     approval_id TEXT REFERENCES approvals(id),
     quiet INTEGER NOT NULL DEFAULT 0,
-    job_message INTEGER NOT NULL DEFAULT 0
+    job_message INTEGER NOT NULL DEFAULT 0,
+    edited INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX messages_by_thread ON messages(thread_id, ord);
 

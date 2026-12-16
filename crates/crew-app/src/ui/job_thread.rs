@@ -453,6 +453,7 @@ mod tests {
             approval: None,
             quiet,
             job_message: false,
+            edited: false,
         }
     }
 

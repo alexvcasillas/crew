@@ -708,6 +708,8 @@ async fn watch(
                     }
                 }
             },
+            // What was printed stays printed.
+            ServerMsg::MessageRemoved { .. } | ServerMsg::RunRemoved { .. } => {}
             // Responses are read elsewhere, the rest only reach SubscribeAll.
             ServerMsg::Response { .. }
             | ServerMsg::Snapshot { .. }
