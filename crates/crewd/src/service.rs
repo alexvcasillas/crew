@@ -565,9 +565,12 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
-            req @ (Request::LibraryIndex { .. } | Request::LibraryItem { .. }) => {
-                self.library_request(req).await
-            }
+            req @ (Request::LibraryIndex { .. }
+            | Request::LibraryItem { .. }
+            | Request::AddLibraryAgent { .. }
+            | Request::LibraryUpdates
+            | Request::ApplyLibraryUpdate { .. }
+            | Request::KeepLibraryVersion { .. }) => self.library_request(req).await,
             req @ (Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits
@@ -806,9 +809,12 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
-            Request::LibraryIndex { .. } | Request::LibraryItem { .. } => {
-                unreachable!("handled in `handle`")
-            }
+            Request::LibraryIndex { .. }
+            | Request::LibraryItem { .. }
+            | Request::AddLibraryAgent { .. }
+            | Request::LibraryUpdates
+            | Request::ApplyLibraryUpdate { .. }
+            | Request::KeepLibraryVersion { .. } => unreachable!("handled in `handle`"),
             Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits
@@ -1183,7 +1189,7 @@ impl Service {
         self.channel_changed(&mut db, channel)
     }
 
-    fn agent_changed(&self, db: &mut Db, agent: AgentId) -> Result<(), String> {
+    pub(crate) fn agent_changed(&self, db: &mut Db, agent: AgentId) -> Result<(), String> {
         let agent = db.store.agent(agent).map_err(|e| e.to_string())?;
         self.publish_global(db, ServerMsg::AgentChanged { agent });
         Ok(())

@@ -1,6 +1,7 @@
 mod cache;
 mod fetch;
 mod skills;
+mod updates;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -112,7 +113,7 @@ impl Library {
         }
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.now_ms)()
     }
 
@@ -354,6 +355,7 @@ fn info(
 
 impl crate::service::Service {
     pub(crate) async fn library_request(&self, req: crew_proto::Request) -> crate::service::Reply {
+        use crate::service::json;
         use crew_proto::Request;
         let svc = self.clone();
         let out = tokio::task::spawn_blocking(move || {
@@ -361,9 +363,37 @@ impl crate::service::Service {
                 return Err(LIBRARY_UNREACHABLE.to_string());
             };
             match req {
-                Request::LibraryIndex { refresh } => crate::service::json(lib.index(refresh)?),
-                Request::LibraryItem { kind, slug } => {
-                    crate::service::json(lib.contents(kind, &slug)?)
+                Request::LibraryIndex { refresh } => {
+                    let info = lib.index(refresh)?;
+                    svc.prefetch_updates(lib);
+                    json(info)
+                }
+                Request::LibraryItem { kind, slug } => json(lib.contents(kind, &slug)?),
+                Request::AddLibraryAgent {
+                    slug,
+                    name,
+                    runtime,
+                    model,
+                    permission_mode,
+                    bundled,
+                } => json(svc.add_library_agent(
+                    lib,
+                    updates::NewAgent {
+                        slug,
+                        name,
+                        runtime,
+                        model,
+                        permission_mode,
+                        bundled,
+                    },
+                )?),
+                Request::LibraryUpdates => json(svc.library_updates(lib)?),
+                Request::ApplyLibraryUpdate {
+                    agent,
+                    replace_edits,
+                } => json(svc.apply_library_update(lib, agent, replace_edits)?),
+                Request::KeepLibraryVersion { agent } => {
+                    json(svc.keep_library_version(lib, agent)?)
                 }
                 _ => unreachable!("not a library request"),
             }

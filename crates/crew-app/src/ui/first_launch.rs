@@ -229,7 +229,14 @@ impl Workspace {
                     return;
                 }
                 let made = client
-                    .request(Request::CreateAgent { spec })
+                    .request(Request::AddLibraryAgent {
+                        slug: crew_library::STARTER_SLUGS[i].to_string(),
+                        name: None,
+                        runtime: spec.runtime,
+                        model: spec.model,
+                        permission_mode: spec.permission_mode,
+                        bundled: true,
+                    })
                     .await
                     .and_then(|v| serde_json::from_value::<AgentId>(v).map_err(|e| e.to_string()));
                 let failed = made.is_err();

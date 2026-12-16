@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use crew_core::agent::{AgentSpec, Runtime};
+use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, PlanWindow, RunStatus};
 use crew_core::ids::{
@@ -392,6 +392,33 @@ pub enum Request {
     LibraryItem {
         kind: LibraryKind,
         slug: String,
+    },
+    /// Answered with the new agent's id. crewd writes the library's name, role and instructions
+    /// with the runtime, model and permission chosen here, and remembers where they came from.
+    /// `bundled` takes a starter's text from Crew itself, without the network. Fails with
+    /// [`LIBRARY_NAME_TAKEN`] and writes nothing when the name is taken.
+    AddLibraryAgent {
+        slug: String,
+        #[serde(default)]
+        name: Option<String>,
+        runtime: Runtime,
+        model: String,
+        permission_mode: PermissionMode,
+        #[serde(default)]
+        bundled: bool,
+    },
+    /// Answered with `Vec<LibraryUpdate>`, from the saved index, without the network.
+    LibraryUpdates,
+    /// Answered with null. Replaces only the instructions. Refused when the user has edited them,
+    /// unless `replace_edits`.
+    ApplyLibraryUpdate {
+        agent: AgentId,
+        #[serde(default)]
+        replace_edits: bool,
+    },
+    /// Answered with null. Hides the update until the library changes again.
+    KeepLibraryVersion {
+        agent: AgentId,
     },
     /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
     SetLiveLimits {
@@ -1636,6 +1663,28 @@ pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
 
 pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
 
+pub const LIBRARY_NAME_TAKEN: &str = "An agent with that name already exists.";
+pub const LIBRARY_EDITS_WOULD_BE_REPLACED: &str = "Your edits would be replaced.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryUpdate {
+    pub agent: AgentId,
+    pub slug: String,
+    /// The agent's name now.
+    pub name: String,
+    /// The instructions differ from what was added.
+    pub edited: bool,
+    pub added_at_ms: i64,
+    /// What was added.
+    pub old_text: String,
+    /// What the library has now.
+    pub new_text: String,
+    /// The agent's instructions now.
+    pub mine_text: String,
+    pub old_tokens: u32,
+    pub new_tokens: u32,
+}
+
 pub fn library_download_failed(name: &str) -> String {
     format!("Couldn't download {name}, try again.")
 }
@@ -2367,6 +2416,22 @@ mod tests {
             Request::LibraryItem {
                 kind: LibraryKind::Skill,
                 slug: "release-notes".into(),
+            },
+            Request::AddLibraryAgent {
+                slug: "forge".into(),
+                name: Some("Forge 2".into()),
+                runtime: Runtime::Codex,
+                model: "gpt-5.5".into(),
+                permission_mode: PermissionMode::ReadOnly,
+                bundled: true,
+            },
+            Request::LibraryUpdates,
+            Request::ApplyLibraryUpdate {
+                agent: AgentId::new(),
+                replace_edits: true,
+            },
+            Request::KeepLibraryVersion {
+                agent: AgentId::new(),
             },
         ];
         for req in reqs {
