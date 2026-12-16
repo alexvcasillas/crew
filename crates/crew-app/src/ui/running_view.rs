@@ -339,9 +339,23 @@ impl Workspace {
         {
             self.load_history(false, cx);
         }
-        self.load_usage(cx);
+        self.usage_opened(cx);
         self.sync(cx);
         cx.notify();
+    }
+
+    /// Showing the Usage tab loads its numbers and lets crewd recheck a
+    /// sign-in, which it does at most every few minutes.
+    fn usage_opened(&mut self, cx: &mut Context<Self>) {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|v| v.section == Section::Usage)
+            && self.connected()
+        {
+            self.load_usage_limits(cx);
+        }
+        self.load_usage(cx);
     }
 
     /// "Today" starts at local midnight. A failed ask keeps what was known.
@@ -526,7 +540,7 @@ impl Workspace {
     fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = self.running.as_mut() {
             view.section = section;
-            self.load_usage(cx);
+            self.usage_opened(cx);
             cx.notify();
         }
     }

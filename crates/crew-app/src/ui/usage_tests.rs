@@ -1807,3 +1807,39 @@ fn tool_bars_line_up(cx: &mut TestAppContext) {
     assert_eq!(tracks[0].left(), tracks[1].left());
     assert_eq!(tracks[0].size.width, tracks[1].size.width);
 }
+
+#[gpui_kit::test]
+fn coming_back_to_the_tab_reads_a_new_sign_in(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let now = now_ms();
+    let login = FakeLogin::new(Some(now - 1000), false);
+    let http = FakeHttp::new(
+        claude_usage((18., now + 3 * HOUR), (8., now + WEEK / 2)),
+        String::new(),
+    );
+    let _daemon = logs.start_with(
+        None,
+        crewd::UsageOptions {
+            credentials: Some(login.clone()),
+            http: Some(http),
+            open_recheck: Duration::ZERO,
+            ..logs.options()
+        },
+    );
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the sign-in line", |cx| {
+        label_of(cx, window, "usage-limit-source-claude")
+            .is_some_and(|l| l.starts_with("Open Claude Code to sign in again"))
+    });
+    *login.claude.lock().unwrap() = Ok(format!(
+        r#"{{"claudeAiOauth":{{"accessToken":"tok","expiresAt":{},"subscriptionType":"team"}}}}"#,
+        now + HOUR
+    ));
+    click(cx, window, "running-tab-history");
+    click(cx, window, "running-tab-usage");
+    wait_until(cx, "live limits", |cx| {
+        label_of(cx, window, "usage-limit-source-claude")
+            .is_some_and(|l| l.starts_with("Live from Claude Code"))
+    });
+}

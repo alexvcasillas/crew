@@ -1434,7 +1434,7 @@ impl Workspace {
         .detach();
     }
 
-    fn load_usage_limits(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_usage_limits(&mut self, cx: &mut Context<Self>) {
         let answer = self.client.request(Request::UsageLimits);
         cx.spawn(async move |this, cx| {
             let Ok(view) = answer.await.and_then(|v| {

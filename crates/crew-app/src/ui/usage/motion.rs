@@ -148,15 +148,12 @@ impl Motion {
         let Some(c) = self.change(id, to, first, delay) else {
             return set(el, to).into_any_element();
         };
-        let left = (c.delay + EASE).saturating_sub(self.now().saturating_duration_since(c.at));
-        let done_part = 1. - left.as_secs_f32() / (c.delay + EASE).as_secs_f32();
+        // gpui keeps its own start for this id across frames, so the value
+        // comes from the clock rather than from its `t`.
         el.with_animation(
             SharedString::from(format!("{id}-motion-{}", c.generation)),
-            Animation::new(left.max(Duration::from_millis(1))),
-            move |el, t| {
-                let elapsed = (c.delay + EASE).mul_f32(done_part + (1. - done_part) * t);
-                set(el, c.from + (c.to - c.from) * progress(elapsed, c.delay))
-            },
+            Animation::new(c.delay + EASE),
+            move |el, _| set(el, c.at(Instant::now())),
         )
         .into_any_element()
     }
@@ -331,6 +328,18 @@ mod tests {
         assert!(m.change("tick", 0.4, None, Duration::ZERO).is_none());
         let c = m.change("tick", 0.6, None, Duration::ZERO).unwrap();
         assert_eq!((c.from, c.to), (0.4, 0.6));
+    }
+
+    #[test]
+    fn an_ease_takes_its_full_time() {
+        let mut m = Motion::default();
+        let start = Instant::now();
+        at(&mut m, start, false);
+        let c = m.change("fill", 1., Some(0.), Duration::ZERO).unwrap();
+        let half = c.at(start + EASE / 2);
+        assert!((half - super::ease_out_cubic(0.5)).abs() < 1e-6, "{half}");
+        assert!(c.at(start + EASE * 9 / 10) < 1.);
+        assert_eq!(c.at(start + EASE), 1.);
     }
 
     #[test]
