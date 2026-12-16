@@ -49,6 +49,7 @@ fn fake_home() {
 #[derive(Debug)]
 struct FakeCredentials {
     secret: Mutex<Result<String, CredentialError>>,
+    reads: Mutex<u32>,
 }
 
 impl FakeCredentials {
@@ -57,12 +58,26 @@ impl FakeCredentials {
             secret: Mutex::new(Ok(format!(
                 r#"{{"claudeAiOauth":{{"accessToken":"tok","expiresAt":{expires_at_ms},"subscriptionType":"team"}}}}"#
             ))),
+            reads: Mutex::new(0),
         })
+    }
+
+    fn denied() -> Arc<Self> {
+        Arc::new(FakeCredentials {
+            secret: Mutex::new(Err(CredentialError::Denied)),
+            reads: Mutex::new(0),
+        })
+    }
+
+    /// Keychain reads so far.
+    fn reads(&self) -> u32 {
+        *self.reads.lock().unwrap()
     }
 }
 
 impl Credentials for FakeCredentials {
     fn keychain(&self, _service: &str) -> Result<String, CredentialError> {
+        *self.reads.lock().unwrap() += 1;
         self.secret.lock().unwrap().clone()
     }
     fn file(&self, _path: &Path) -> Result<Vec<u8>, CredentialError> {
@@ -74,6 +89,8 @@ impl Credentials for FakeCredentials {
 struct FakeHttp {
     calls: Mutex<u32>,
     open: std::sync::atomic::AtomicBool,
+    /// Status and `Retry-After` of every reply.
+    reply: Mutex<(u16, Option<u64>)>,
 }
 
 impl Default for FakeHttp {
@@ -81,6 +98,7 @@ impl Default for FakeHttp {
         FakeHttp {
             calls: Mutex::new(0),
             open: true.into(),
+            reply: Mutex::new((200, None)),
         }
     }
 }
@@ -97,9 +115,10 @@ impl HttpGet for FakeHttp {
             std::thread::sleep(Duration::from_millis(10));
         }
         *self.calls.lock().unwrap() += 1;
+        let (status, retry_after_secs) = *self.reply.lock().unwrap();
         Ok(HttpReply {
-            status: 200,
-            retry_after_secs: None,
+            status,
+            retry_after_secs,
             body: CLAUDE_USAGE.as_bytes().to_vec(),
         })
     }
@@ -535,7 +554,8 @@ async fn limits_fall_back_to_the_last_run_when_the_token_is_expired() {
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_live_limits_off_stops_the_calls() {
     let http = Arc::new(FakeHttp::default());
-    let s = Setup::new().live(FakeCredentials::claude(now_ms() + 3_600_000), http.clone());
+    let creds = FakeCredentials::claude(now_ms() + 3_600_000);
+    let s = Setup::new().live(creds.clone(), http.clone());
     let home = s.path("crew");
     let d = Daemon::start(&home, s.options()).await;
     let mut c = d.client().await;
@@ -544,25 +564,86 @@ async fn turning_live_limits_off_stops_the_calls() {
     })
     .await;
     c.call(Request::SetLiveLimits { on: false }).await.unwrap();
-    let calls = http.calls();
+    let (calls, reads) = (http.calls(), creds.reads());
     let view = c.limits().await;
     assert!(!view.live);
     assert_ne!(view.providers[0].source, LimitSource::Live);
     tokio::time::sleep(Duration::from_millis(300)).await;
     c.limits().await;
-    assert_eq!(http.calls(), calls);
+    assert_eq!((http.calls(), creds.reads()), (calls, reads));
     d.stop().await;
 
     let d = Daemon::start(&home, s.options()).await;
     let mut c = d.client().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!c.limits().await.live);
-    assert_eq!(http.calls(), calls);
+    assert_eq!((http.calls(), creds.reads()), (calls, reads));
     c.call(Request::SetLiveLimits { on: true }).await.unwrap();
     c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
         v.live && v.providers[0].source == LimitSource::Live
     })
     .await;
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_said_wait_is_never_called_early() {
+    let http = Arc::new(FakeHttp::default());
+    *http.reply.lock().unwrap() = (429, Some(900));
+    let creds = FakeCredentials::claude(now_ms() + 3_600_000);
+    let s = Setup::new().live(creds.clone(), http.clone());
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::RateLimited)
+    })
+    .await;
+    assert_eq!((http.calls(), creds.reads()), (1, 1));
+    for _ in 0..10 {
+        c.call(Request::SetLiveLimits { on: false }).await.unwrap();
+        c.call(Request::SetLiveLimits { on: true }).await.unwrap();
+        c.limits().await;
+    }
+    // A second app connecting asks for limits too.
+    let mut other = d.client().await;
+    other.limits().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!((http.calls(), creds.reads()), (1, 1));
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_denied_keychain_waits_for_the_switch_and_falls_back_quietly() {
+    let rate = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.37,"resetsAt":1797375600}}}}"#;
+    let http = Arc::new(FakeHttp::default());
+    let creds = FakeCredentials::denied();
+    let s = Setup::new()
+        .live(creds.clone(), http.clone())
+        .fake_claude(&[INIT, rate, RESULT], None);
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    one_run(&mut c, &s.path("repo")).await;
+    let view: UsageLimitsView = c
+        .wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+            v.providers[0].source == LimitSource::Runs
+        })
+        .await;
+    assert_eq!(view.providers[0].problem, None);
+    for _ in 0..5 {
+        c.limits().await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(creds.reads(), 1);
+    c.call(Request::SetLiveLimits { on: false }).await.unwrap();
+    c.call(Request::SetLiveLimits { on: true }).await.unwrap();
+    let start = Instant::now();
+    while creds.reads() < 2 {
+        assert!(start.elapsed() < WAIT, "no read after the switch");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(creds.reads(), 2);
+    assert_eq!(http.calls(), 0);
     d.stop().await;
 }
 

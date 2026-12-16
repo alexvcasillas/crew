@@ -51,11 +51,13 @@ fn codex_auth(token: &str) -> Vec<u8> {
 struct FakeCredentials {
     keychain: Mutex<Option<Result<String, CredentialError>>>,
     files: Mutex<HashMap<PathBuf, Result<Vec<u8>, CredentialError>>>,
+    reads: Mutex<u32>,
 }
 
 impl Credentials for FakeCredentials {
     fn keychain(&self, service: &str) -> Result<String, CredentialError> {
         assert_eq!(service, "Claude Code-credentials");
+        *self.reads.lock().unwrap() += 1;
         self.keychain
             .lock()
             .unwrap()
@@ -63,6 +65,7 @@ impl Credentials for FakeCredentials {
             .unwrap_or(Err(CredentialError::NotFound))
     }
     fn file(&self, path: &Path) -> Result<Vec<u8>, CredentialError> {
+        *self.reads.lock().unwrap() += 1;
         self.files
             .lock()
             .unwrap()
@@ -348,4 +351,88 @@ fn security_cli_maps_exit_codes() {
     let start = Instant::now();
     assert_eq!(read("sleep 5", 100), Err(CredentialError::Denied));
     assert!(start.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn a_denied_read_is_not_tried_again_until_reset() {
+    let http = FakeHttp::new(200, CLAUDE_USAGE);
+    let creds = Arc::new(FakeCredentials::default());
+    *creds.keychain.lock().unwrap() = Some(Err(CredentialError::Denied));
+    creds
+        .files
+        .lock()
+        .unwrap()
+        .insert(codex_home().join("auth.json"), Err(CredentialError::Denied));
+    let p = poller(&creds, &http);
+    for tool in [Tool::Claude, Tool::Codex] {
+        for _ in 0..3 {
+            let got = p.fetch(tool, NOW);
+            assert_eq!(got.limits.source, LimitSource::None);
+            assert_eq!(got.limits.problem, None);
+            assert!(!got.called);
+        }
+    }
+    assert_eq!(*creds.reads.lock().unwrap(), 2);
+    p.retry_denied();
+    p.fetch(Tool::Claude, NOW);
+    p.fetch(Tool::Codex, NOW);
+    assert_eq!(*creds.reads.lock().unwrap(), 4);
+    assert!(http.calls().is_empty());
+}
+
+#[test]
+fn a_missing_sign_in_is_read_again_each_time() {
+    let http = FakeHttp::new(200, CLAUDE_USAGE);
+    let creds = Arc::new(FakeCredentials::default());
+    let p = poller(&creds, &http);
+    p.fetch(Tool::Claude, NOW);
+    p.fetch(Tool::Claude, NOW);
+    assert_eq!(*creds.reads.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_fetch_says_whether_it_reached_the_network() {
+    let http = FakeHttp::new(429, "");
+    assert!(
+        poller(&claude_creds("tok", NOW + 3_600_000), &http)
+            .fetch(Tool::Claude, NOW)
+            .called
+    );
+    assert!(
+        !poller(&claude_creds("tok", NOW - 1), &http)
+            .fetch(Tool::Claude, NOW)
+            .called
+    );
+}
+
+#[test]
+fn curl_writes_into_a_private_temp_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display();
+    let bin = stub(
+        dir.path(),
+        "curl",
+        &format!(
+            "printf '%s\\n' \"$@\" > '{d}/argv'\nls -ld \"$(dirname \"$(sed -n '/^--output$/{{n;p;}}' '{d}/argv')\")\" > '{d}/mode'\ncat > /dev/null\nprintf 200"
+        ),
+    );
+    let curl = Curl::with_binary(bin);
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        curl.get("https://example.invalid/", &[]).unwrap();
+        let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+        let mut lines = argv.lines();
+        lines.find(|a| *a == "--output");
+        let out = PathBuf::from(lines.next().unwrap());
+        assert_ne!(
+            out.parent(),
+            Some(std::env::temp_dir().as_path()),
+            "{out:?}"
+        );
+        assert!(!out.parent().unwrap().exists(), "removed after the call");
+        let mode = std::fs::read_to_string(dir.path().join("mode")).unwrap();
+        assert!(mode.starts_with("drwx------"), "{mode}");
+        outputs.push(out);
+    }
+    assert_ne!(outputs[0].parent(), outputs[1].parent());
 }

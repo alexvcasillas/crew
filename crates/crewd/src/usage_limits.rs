@@ -4,7 +4,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -149,24 +148,16 @@ fn retry_after(headers: &str) -> Option<u64> {
     })
 }
 
-struct TempFiles(Vec<PathBuf>);
-
-impl Drop for TempFiles {
-    fn drop(&mut self) {
-        for p in &self.0 {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
 impl HttpGet for Curl {
     fn get(&self, url: &str, headers: &[(String, String)]) -> Result<HttpReply, HttpError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("crew-limits-{}-{n}", std::process::id()));
-        let body_path = base.with_extension("body");
-        let head_path = base.with_extension("head");
-        let _cleanup = TempFiles(vec![body_path.clone(), head_path.clone()]);
+        // A fresh folder only this user can open, removed when dropped.
+        let dir = tempfile::Builder::new()
+            .prefix("crew-limits-")
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .map_err(|e| HttpError(e.to_string()))?;
+        let body_path = dir.path().join("body");
+        let head_path = dir.path().join("head");
         let mut child = Command::new(&self.binary)
             .args([
                 "-q",
@@ -194,10 +185,12 @@ impl HttpGet for Curl {
                 config_quote(&format!("{name}: {value}"))
             ));
         }
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(config.as_bytes())
-                .map_err(|e| HttpError(e.to_string()))?;
+        if let Some(mut stdin) = child.stdin.take()
+            && let Err(e) = stdin.write_all(config.as_bytes())
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(HttpError(e.to_string()));
         }
         let out = child
             .wait_with_output()
@@ -224,6 +217,8 @@ impl HttpGet for Curl {
 pub struct Fetched {
     pub limits: ProviderLimits,
     pub retry_after_secs: Option<u64>,
+    /// Whether the provider was asked.
+    pub called: bool,
 }
 
 #[derive(Debug)]
@@ -232,6 +227,9 @@ pub struct LimitsPoller {
     http: Arc<dyn HttpGet>,
     codex_home: PathBuf,
     rejected: Mutex<HashSet<u64>>,
+    /// Tools whose sign-in macOS refused to give; not asked again until
+    /// [`LimitsPoller::retry_denied`].
+    denied: Mutex<HashSet<Tool>>,
 }
 
 struct Login {
@@ -258,13 +256,29 @@ impl LimitsPoller {
             http,
             codex_home,
             rejected: Mutex::default(),
+            denied: Mutex::default(),
         }
     }
 
+    fn note_denied<T>(&self, tool: Tool, r: Result<T, CredentialError>) -> Option<T> {
+        if matches!(r, Err(CredentialError::Denied)) {
+            self.denied.lock().unwrap().insert(tool);
+        }
+        r.ok()
+    }
+
+    pub fn retry_denied(&self) {
+        self.denied.lock().unwrap().clear();
+    }
+
     fn login(&self, tool: Tool) -> Option<Login> {
+        if self.denied.lock().unwrap().contains(&tool) {
+            return None;
+        }
         match tool {
             Tool::Claude => {
-                let secret = self.credentials.keychain(CLAUDE_KEYCHAIN_SERVICE).ok()?;
+                let secret =
+                    self.note_denied(tool, self.credentials.keychain(CLAUDE_KEYCHAIN_SERVICE))?;
                 let l = parse_claude_credentials(&secret)?;
                 Some(Login {
                     headers: vec![
@@ -277,10 +291,10 @@ impl LimitsPoller {
                 })
             }
             Tool::Codex => {
-                let json = self
-                    .credentials
-                    .file(&self.codex_home.join("auth.json"))
-                    .ok()?;
+                let json = self.note_denied(
+                    tool,
+                    self.credentials.file(&self.codex_home.join("auth.json")),
+                )?;
                 let l = parse_codex_auth(&json)?;
                 let mut headers =
                     vec![("Authorization".into(), format!("Bearer {}", l.access_token))];
@@ -298,21 +312,26 @@ impl LimitsPoller {
     }
 
     pub fn fetch(&self, tool: Tool, now_ms: i64) -> Fetched {
-        let problem = |problem: Option<LimitProblem>| Fetched {
+        let local = |problem: Option<LimitProblem>| Fetched {
             limits: ProviderLimits {
                 problem,
                 ..ProviderLimits::none(tool)
             },
             retry_after_secs: None,
+            called: false,
+        };
+        let problem = |problem| Fetched {
+            called: true,
+            ..local(problem)
         };
         let Some(login) = self.login(tool) else {
-            return problem(None);
+            return local(None);
         };
         let hash = token_hash(&login.token);
         if login.expires_at_ms.is_some_and(|at| at <= now_ms)
             || self.rejected.lock().unwrap().contains(&hash)
         {
-            return problem(Some(LimitProblem::SignInNeeded));
+            return local(Some(LimitProblem::SignInNeeded));
         }
         let url = match tool {
             Tool::Claude => CLAUDE_URL,
@@ -341,6 +360,7 @@ impl LimitsPoller {
                             problem: None,
                         },
                         retry_after_secs: None,
+                        called: true,
                     },
                     None => problem(Some(LimitProblem::Unreachable)),
                 }

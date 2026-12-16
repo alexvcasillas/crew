@@ -70,14 +70,25 @@ impl RefreshPolicy {
     pub const MAX_BACKOFF_SECS: u64 = 1800;
     pub const SIGN_IN_RECHECK_SECS: u64 = 30;
 
+    /// Seconds until the next try. `previous` is the last delay and
+    /// `previous_problem` what the try before this one ran into.
     pub fn next_delay(
         problem: Option<LimitProblem>,
+        previous_problem: Option<LimitProblem>,
         previous: u64,
         retry_after: Option<u64>,
     ) -> u64 {
         match problem {
             None => Self::MIN_SECS,
-            Some(LimitProblem::SignInNeeded) => Self::SIGN_IN_RECHECK_SECS,
+            Some(LimitProblem::SignInNeeded) => {
+                if previous_problem == Some(LimitProblem::SignInNeeded) {
+                    previous
+                        .saturating_mul(2)
+                        .clamp(Self::SIGN_IN_RECHECK_SECS, Self::MAX_BACKOFF_SECS)
+                } else {
+                    Self::SIGN_IN_RECHECK_SECS
+                }
+            }
             Some(LimitProblem::RateLimited | LimitProblem::Unreachable) => {
                 let doubled = previous
                     .saturating_mul(2)

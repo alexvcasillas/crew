@@ -198,19 +198,30 @@ fn a_window_past_its_reset_has_no_pace() {
 #[test]
 fn refresh_delays() {
     use LimitProblem::*;
-    assert_eq!(RefreshPolicy::next_delay(None, 300, None), 300);
-    assert_eq!(RefreshPolicy::next_delay(None, 1800, None), 300);
-    assert_eq!(RefreshPolicy::next_delay(Some(RateLimited), 300, None), 600);
+    let next = RefreshPolicy::next_delay;
+    assert_eq!(next(None, None, 300, None), 300);
+    assert_eq!(next(None, Some(RateLimited), 1800, None), 300);
+    assert_eq!(next(Some(RateLimited), None, 300, None), 600);
+    assert_eq!(next(Some(Unreachable), Some(Unreachable), 1000, None), 1800);
+    assert_eq!(next(Some(RateLimited), None, 300, Some(3000)), 3000);
+    assert_eq!(next(Some(Unreachable), Some(SignInNeeded), 30, None), 300);
+}
+
+#[test]
+fn sign_in_rechecks_back_off() {
+    use LimitProblem::*;
+    let next = RefreshPolicy::next_delay;
+    assert_eq!(next(Some(SignInNeeded), None, 600, None), 30);
+    assert_eq!(next(Some(SignInNeeded), Some(RateLimited), 1800, None), 30);
+    assert_eq!(next(Some(SignInNeeded), Some(SignInNeeded), 30, None), 60);
     assert_eq!(
-        RefreshPolicy::next_delay(Some(Unreachable), 1000, None),
+        next(Some(SignInNeeded), Some(SignInNeeded), 1200, None),
         1800
     );
     assert_eq!(
-        RefreshPolicy::next_delay(Some(RateLimited), 300, Some(3000)),
-        3000
+        next(Some(SignInNeeded), Some(SignInNeeded), 1800, None),
+        1800
     );
-    assert_eq!(RefreshPolicy::next_delay(Some(SignInNeeded), 600, None), 30);
-    assert_eq!(RefreshPolicy::next_delay(Some(Unreachable), 30, None), 300);
 }
 
 #[test]

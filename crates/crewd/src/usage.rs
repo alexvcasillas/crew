@@ -98,6 +98,10 @@ struct Polled {
     problem: Option<LimitProblem>,
     last_fetch_ms: Option<i64>,
     last_attempt_ms: Option<i64>,
+    /// No try starts before this, whatever wakes the poller.
+    not_before_ms: Option<i64>,
+    /// Whether the last try asked the provider.
+    last_called: bool,
 }
 
 #[derive(Default)]
@@ -279,33 +283,49 @@ impl Service {
     async fn poll(&self, tool: Tool, poller: Arc<LimitsPoller>) {
         let i = index_of(tool);
         let mut delay = RefreshPolicy::MIN_SECS;
+        let mut last_problem = None;
         loop {
+            let mut wait = Duration::from_secs(RefreshPolicy::MIN_SECS);
             if self.live_limits_on() {
                 let now = now_ms();
-                lock(&self.usage().polled)[i].last_attempt_ms = Some(now);
-                let p = poller.clone();
-                if let Ok(fetched) = tokio::task::spawn_blocking(move || p.fetch(tool, now)).await {
-                    let problem = fetched.limits.problem;
+                let not_before = lock(&self.usage().polled)[i].not_before_ms;
+                if not_before.is_none_or(|t| now >= t) {
+                    lock(&self.usage().polled)[i].last_attempt_ms = Some(now);
+                    let p = poller.clone();
+                    let fetched = tokio::task::spawn_blocking(move || p.fetch(tool, now))
+                        .await
+                        .ok();
+                    let problem = fetched
+                        .as_ref()
+                        .map_or(Some(LimitProblem::Unreachable), |f| f.limits.problem);
+                    let retry_after = fetched.as_ref().and_then(|f| f.retry_after_secs);
+                    delay = RefreshPolicy::next_delay(problem, last_problem, delay, retry_after);
+                    last_problem = problem;
                     {
                         let mut all = lock(&self.usage().polled);
                         let polled = &mut all[i];
-                        if fetched.limits.source == LimitSource::Live {
-                            polled.live = Some(fetched.limits);
-                            polled.problem = None;
-                            polled.last_fetch_ms = Some(now);
-                        } else if problem.is_some() {
-                            polled.problem = problem;
-                        } else {
-                            polled.live = None;
-                            polled.problem = None;
+                        polled.not_before_ms = Some(now + delay as i64 * 1000);
+                        polled.last_called = fetched.as_ref().is_some_and(|f| f.called);
+                        match fetched {
+                            Some(f) if f.limits.source == LimitSource::Live => {
+                                polled.live = Some(f.limits);
+                                polled.problem = None;
+                                polled.last_fetch_ms = Some(now);
+                            }
+                            _ if problem.is_some() => polled.problem = problem,
+                            _ => {
+                                polled.live = None;
+                                polled.problem = None;
+                            }
                         }
                     }
-                    delay = RefreshPolicy::next_delay(problem, delay, fetched.retry_after_secs);
+                    self.publish_usage_limits_if_changed();
                 }
-                self.publish_usage_limits_if_changed();
+                let not_before = lock(&self.usage().polled)[i].not_before_ms.unwrap_or(0);
+                wait = Duration::from_millis((not_before - now_ms()).max(0) as u64);
             }
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+                _ = tokio::time::sleep(wait) => {}
                 _ = self.usage().wake[i].notified() => {}
             }
         }
@@ -380,7 +400,15 @@ impl Service {
                     .store
                     .set_live_limits(on)
                     .map_err(|e| e.to_string())?;
-                if on {
+                if on && let Some(poller) = self.usage().poller.get() {
+                    // A try that never reached the provider may run again
+                    // at once; a provider's own wait still holds.
+                    poller.retry_denied();
+                    for p in lock(&self.usage().polled).iter_mut() {
+                        if !p.last_called {
+                            p.not_before_ms = None;
+                        }
+                    }
                     for wake in &self.usage().wake {
                         wake.notify_one();
                     }
