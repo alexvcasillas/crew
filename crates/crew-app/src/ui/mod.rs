@@ -12,6 +12,7 @@ mod dialogs;
 pub mod diff_view;
 mod first_launch;
 mod folder;
+mod images;
 mod inspector;
 mod job_panel;
 mod job_runs;
@@ -59,6 +60,8 @@ mod dialog_tests;
 mod diff_tests;
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod images_tests;
 #[cfg(test)]
 mod inspector_tests;
 #[cfg(test)]

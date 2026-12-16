@@ -169,7 +169,7 @@ async fn handshake_and_tools_list() {
     let tools = reply["result"]["tools"].as_array().unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["approve", "handoff"]);
+    assert_eq!(names, ["approve", "attach_image", "handoff"]);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(!tool["description"].as_str().unwrap().is_empty());
@@ -480,7 +480,7 @@ async fn tools_flag_limits_the_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["handoff"]);
+    assert_eq!(names, ["handoff", "attach_image"]);
     let reply = mcp
         .request(
             2,
@@ -498,7 +498,7 @@ async fn report_is_served_only_when_named() {
     let reply = mcp.request(1, "tools/list", json!({})).await;
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["handoff", "report"]);
+    assert_eq!(names, ["handoff", "report", "attach_image"]);
     let report = tools.iter().find(|t| t["name"] == "report").unwrap();
     assert_eq!(
         report["description"],
@@ -599,6 +599,7 @@ async fn a_review_run_gets_the_draft_tools() {
     let got = names(mcp.request(1, "tools/list", json!({})).await);
     let mut want = vec!["handoff".to_string(), "approve".to_string()];
     want.extend(REVIEW_TOOLS.iter().map(|t| t.to_string()));
+    want.push("attach_image".to_string());
     assert_eq!(got, want);
     // Approving drafts only when crewd let AI do that.
     let mut may = Mcp::start_with(&home, &["--tools", "handoff,review,approve_draft"]);

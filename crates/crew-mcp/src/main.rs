@@ -71,6 +71,9 @@ struct Ctx {
 
 impl Ctx {
     fn serves(&self, tool: &str) -> bool {
+        if tool == "attach_image" {
+            return true;
+        }
         // `review` names the draft tools as a group.
         if REVIEW_TOOLS.contains(&tool) {
             return self.tools.iter().any(|t| t == "review");
@@ -361,6 +364,18 @@ fn tools(ctx: &Ctx) -> Value {
                 "required": ["found"],
             },
         },
+        {
+            "name": "attach_image",
+            "description": "Attach a PNG or JPEG picture, such as a screenshot of what you changed, to your reply in Crew. The user sees it under your reply.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path of the picture."},
+                    "caption": {"type": "string", "description": "What it shows, in a few words."},
+                },
+                "required": ["path", "caption"],
+            },
+        },
     ]);
     let served = all
         .as_array()
@@ -400,6 +415,20 @@ async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
             match ask(&ctx.home, req).await {
                 Ok(Value::String(s)) => text(id, &s, false),
                 Ok(other) => text(id, &other.to_string(), false),
+                Err(e) => text(id, &e, true),
+            }
+        }
+        Some("attach_image") => {
+            let (Some(path), Some(caption)) = (str_arg("path"), str_arg("caption")) else {
+                return text(id, "attach_image needs a path and a caption.", true);
+            };
+            let req = Request::AttachImage {
+                run: ctx.run,
+                path,
+                caption,
+            };
+            match ask(&ctx.home, req).await {
+                Ok(_) => text(id, "Attached.", false),
                 Err(e) => text(id, &e, true),
             }
         }

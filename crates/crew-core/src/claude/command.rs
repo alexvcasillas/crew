@@ -14,6 +14,8 @@ pub const APPROVE_TOOL: &str = "mcp__crew_run__approve";
 
 /// Every wired agent may use it.
 pub const HANDOFF_TOOL: &str = "mcp__crew_run__handoff";
+pub const ATTACH_TOOL: &str = "mcp__crew_run__attach_image";
+const ATTACH_NOTE: &str = "After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.";
 
 pub const REPORT_TOOL: &str = "mcp__crew_run__report";
 
@@ -246,7 +248,7 @@ impl CrewContext {
     pub fn render(&self, agent: &AgentSpec, wired: bool) -> String {
         let handoff = wired.then(|| {
             format!(
-                "To bring in another agent, call the {HANDOFF_TOOL} tool with the agent's name and a short brief. Writing @Name in your final reply also works."
+                "To bring in another agent, call the {HANDOFF_TOOL} tool with the agent's name and a short brief. Writing @Name in your final reply also works.\n{ATTACH_NOTE}"
             )
         });
         self.render_with(agent, handoff, wired, true)
@@ -255,7 +257,7 @@ impl CrewContext {
     /// For a Codex agent, which sees crew-mcp's tools by server and tool name.
     pub fn render_codex(&self, agent: &AgentSpec, wired: bool) -> String {
         let handoff = wired.then(|| {
-            "To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.".to_string()
+            format!("To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.\n{ATTACH_NOTE}")
         });
         // Codex runs get no draft tools.
         self.render_with(agent, handoff, false, false)
@@ -476,7 +478,7 @@ pub fn build_claude(
             .iter()
             .map(|t| scoped_edit(t))
             .chain(extra.iter().copied())
-            .chain([HANDOFF_TOOL])
+            .chain([HANDOFF_TOOL, ATTACH_TOOL])
             .chain(mcp.report.then_some(REPORT_TOOL))
             .chain(REVIEW_TOOLS.iter().copied().filter(|_| mcp.review))
             .chain((mcp.review && mcp.approve_drafts).then_some("mcp__crew_run__approve_draft"))
@@ -731,7 +733,7 @@ mod tests {
                 "--append-system-prompt",
                 "Be brief.",
                 "--allowedTools",
-                "Read,Write(./**),Grep,Edit(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff",
+                "Read,Write(./**),Grep,Edit(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image",
                 "--mcp-config",
                 &config,
                 "--permission-prompt-tool",
@@ -778,7 +780,7 @@ mod tests {
                 "--append-system-prompt",
                 "Be brief.",
                 "--allowedTools",
-                "mcp__crew_run__handoff",
+                "mcp__crew_run__handoff,mcp__crew_run__attach_image",
                 "--mcp-config",
                 &config,
                 "--",
@@ -817,7 +819,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             allowed,
-            "Read,Edit(./**),Write(src/**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff"
+            "Read,Edit(./**),Write(src/**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image"
         );
 
         // Without wiring the agent's list is passed as it is.
@@ -944,6 +946,7 @@ mod tests {
                  - Forge (Builds features, edits files)\n\
                  - Scout (read-only)\n\
                  To bring in another agent, call the mcp__crew_run__handoff tool with the agent's name and a short brief. Writing @Name in your final reply also works.\n\
+                 After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.\n\
                  \n\
                  Be brief."
             ]
@@ -991,7 +994,8 @@ mod tests {
              Other agents here:\n\
              - Forge (Builds features, edits files)\n\
              - Scout (read-only)\n\
-             To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works."
+             To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.\n\
+             After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked."
         );
         let plain = context().render_codex(&a, false);
         assert!(!plain.contains("handoff"));
@@ -1033,7 +1037,7 @@ mod tests {
                 "--resume",
                 "abc",
                 "--allowedTools",
-                "Read,Bash(npm test),Edit(./**),Write(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff",
+                "Read,Bash(npm test),Edit(./**),Write(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image",
                 "--settings",
                 r#"{"permissions":{"allow":["Bash(rm -rf build)"]}}"#,
                 "--mcp-config",

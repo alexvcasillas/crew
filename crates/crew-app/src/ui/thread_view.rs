@@ -128,6 +128,13 @@ impl Workspace {
             }
             items.push(self.render_message(message, &names).into_any_element());
             last_message = Some((message.id, items.len()));
+            if let (Author::Agent(_), Some(run)) = (&message.author, message.run) {
+                let pictures = super::images::pictures_of(events, run);
+                if !pictures.is_empty() {
+                    items
+                        .push(indented(self.render_pictures(run, pictures, cx)).into_any_element());
+                }
+            }
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run)
                 && state.run(run).is_some_and(|r| r.status == RunStatus::Done)
             {

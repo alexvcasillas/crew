@@ -115,6 +115,11 @@ pub enum Event {
     Spend {
         spend: Spend,
     },
+    /// A picture the agent attached, kept under Crew's home.
+    Image {
+        path: String,
+        caption: String,
+    },
     Raw {
         line: String,
     },
