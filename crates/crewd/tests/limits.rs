@@ -474,7 +474,8 @@ async fn agent_priority_is_saved_told_to_every_client_and_lowers_new_runs() {
     .trim()
     .parse()
     .unwrap();
-    assert_eq!(nice(tmp.path()), own.max(10));
+    assert!(own < 20);
+    assert_eq!(nice(tmp.path()), (own + 10).min(20));
 
     c.call(Request::SetAgentPriority {
         priority: AgentPriority::Normal,

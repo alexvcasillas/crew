@@ -451,6 +451,12 @@ fn read_pid(path: &std::path::Path) -> i32 {
         .unwrap()
 }
 
+/// What Lower gives a run started by a process at nice `own`.
+fn lowered(own: i32) -> i32 {
+    assert!(own < 20, "the suite already runs at the lowest priority");
+    (own + 10).min(20)
+}
+
 /// The background tier runs at this base priority or below.
 const DARWIN_BG_PRI: i32 = 4;
 
@@ -474,7 +480,7 @@ async fn each_priority_reaches_the_run_and_what_it_starts() {
         let pids = [handle.pid().unwrap() as i32, read_pid(&pid_file)];
         for pid in pids {
             match priority {
-                AgentPriority::Lower => assert_eq!(ps(pid, "nice"), own.max(10), "{pid}"),
+                AgentPriority::Lower => assert_eq!(ps(pid, "nice"), lowered(own), "{pid}"),
                 AgentPriority::Normal => {
                     assert_eq!(ps(pid, "nice"), own, "{pid}");
                     assert!(ps(pid, "pri") > DARWIN_BG_PRI, "{pid}");
@@ -506,7 +512,7 @@ async fn a_command_runs_at_the_priority_given() {
         AgentPriority::Lower,
     );
     wait_for_pid_file(&pid_file).await;
-    assert_eq!(ps(read_pid(&pid_file), "nice"), own.max(10));
+    assert_eq!(ps(read_pid(&pid_file), "nice"), lowered(own));
 }
 
 fn assert_gone(pid: i32) {

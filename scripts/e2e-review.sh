@@ -64,10 +64,9 @@ CREWD=$!
 APP=""
 cleanup() {
   status=$?
-  [ -n "$APP" ] && kill "$APP" 2>/dev/null || true
-  kill "$CREWD" 2>/dev/null || true
+  [ -n "$APP" ] && "$ROOT/scripts/stop.sh" "$APP" 10
   # crewd stops its runs before it exits.
-  wait "$CREWD" 2>/dev/null || true
+  "$ROOT/scripts/stop.sh" "$CREWD" 15
   "$ROOT/scripts/leftovers.sh" "$E/" || status=1
   exit $status
 }

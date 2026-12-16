@@ -1,0 +1,66 @@
+#!/bin/sh
+# Checks scripts/test.sh: it leaves fakes of other runs alone, and Ctrl-C still checks for
+# leftovers and removes its temp folder.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+W=$(mktemp -d)
+W=$(cd "$W" && pwd -P)
+fail() { echo "FAIL: $*" >&2; exit 1; }
+detach() { perl -e 'use POSIX; fork and exit; POSIX::setsid(); exec @ARGV' "$@"; }
+pid_of() {
+  i=0
+  until [ -s "$1" ]; do
+    i=$((i + 1)); [ $i -gt 100 ] && fail "nothing wrote $1"
+    sleep 0.1
+  done
+  cat "$1"
+}
+
+# A cargo stand-in that notes its TMPDIR and pid, then waits.
+cat > "$W/cargo" <<EOF
+#!/bin/sh
+echo "\$TMPDIR" > '$W/tmpdir'
+echo \$\$ > '$W/cargo.pid'
+exec sleep "\${CARGO_SLEEP:-0}"
+EOF
+chmod +x "$W/cargo"
+
+echo "== a fake of this checkout outside the run is left alone"
+detach sh -c "echo \$\$ > '$W/outside.pid'; exec '$ROOT/crates/crewd/tests/fake/claude_sleeps.sh'"
+outside=$(pid_of "$W/outside.pid")
+CREW_TEST_CARGO="$W/cargo" "$ROOT/scripts/test.sh" > "$W/run1.log" 2>&1
+alive=0
+kill -0 "$outside" 2>/dev/null && alive=1
+kill -KILL -- "-$outside" 2>/dev/null
+[ $alive = 1 ] || fail "scripts/test.sh killed a fake it didn't start: $(cat "$W/run1.log")"
+
+echo "== Ctrl-C still checks and cleans up"
+rm -f "$W/tmpdir" "$W/cargo.pid"
+detach sh -c "echo \$\$ > '$W/run.pid'; CARGO_SLEEP=60 CREW_TEST_CARGO='$W/cargo' exec '$ROOT/scripts/test.sh' > '$W/run2.log' 2>&1"
+run=$(pid_of "$W/run.pid")
+pid_of "$W/cargo.pid" > /dev/null
+tmp=$(cat "$W/tmpdir")
+# A terminal sends it to the whole group.
+kill -INT -- "-$run"
+i=0
+while kill -0 "$run" 2>/dev/null; do
+  i=$((i + 1)); [ $i -gt 100 ] && { kill -KILL -- "-$run"; fail "scripts/test.sh didn't stop on Ctrl-C"; }
+  sleep 0.1
+done
+[ ! -e "$tmp" ] || fail "Ctrl-C left $tmp behind"
+grep -q "leftovers checked" "$W/run2.log" || fail "Ctrl-C skipped the leftover check: $(cat "$W/run2.log")"
+
+echo "== a process that ignores SIGTERM is killed after the time given"
+sh -c 'trap "" TERM; while :; do sleep 1; done' &
+stubborn=$!
+started=$(date +%s)
+"$ROOT/scripts/stop.sh" "$stubborn" 2 || fail "scripts/stop.sh failed"
+took=$(($(date +%s) - started))
+gone=1
+ps -o stat= -p "$stubborn" | grep -qv Z && gone=0
+kill -KILL "$stubborn" 2>/dev/null
+[ $gone = 1 ] || fail "scripts/stop.sh left $stubborn running"
+[ $took -le 5 ] || fail "scripts/stop.sh took ${took}s"
+
+rm -rf "$W"
+echo PASS

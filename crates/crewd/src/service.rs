@@ -312,6 +312,34 @@ impl Service {
         &self.0.clock
     }
 
+    /// The `TMPDIR` of a thread's runs, gone with its worktree. Short, so sockets made in it fit.
+    pub(crate) fn scratch(&self, thread: ThreadId) -> PathBuf {
+        let id: String = thread
+            .to_string()
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(12)
+            .collect();
+        let worktrees = self.worktrees();
+        worktrees.parent().unwrap_or(worktrees).join("tmp").join(id)
+    }
+
+    fn make_scratch(&self, thread: ThreadId) -> std::io::Result<PathBuf> {
+        let dir = self.scratch(thread);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    pub(crate) fn remove_scratch(&self, thread: ThreadId) {
+        let dir = self.scratch(thread);
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                log(format!("couldn't remove {}: {e}", dir.display()));
+            }
+            _ => {}
+        }
+    }
+
     /// For new runs, setup commands and test builds.
     pub(crate) fn agent_priority(&self) -> AgentPriority {
         self.db().store.agent_priority().unwrap_or_default()
@@ -783,7 +811,13 @@ impl Service {
                 if archived {
                     self.delete_thread_job(&mut db, thread)?;
                 }
+                // A thread with no worktree, as in place, has nothing else to take it.
+                let scratch_goes =
+                    archived && db.store.thread(thread).is_ok_and(|t| t.worktree.is_none());
                 drop(db);
+                if scratch_goes {
+                    self.remove_scratch(thread);
+                }
                 if archived {
                     self.forget_thread_snapshots(thread);
                     // A review's checkout goes with it.
@@ -1526,6 +1560,7 @@ impl Service {
             let mut cleared = db.store.set_thread_worktree(thread, None);
             if cleared.is_ok() {
                 self.thread_changed_or_log(&mut db, thread);
+                self.remove_scratch(thread);
             }
             if cleared.is_ok() && result == Ok(true) {
                 let body =
@@ -2199,6 +2234,13 @@ impl Service {
                     Invocation::Codex(inv) => &mut inv.env,
                 };
                 env.push(("CREW_RUN_ID".to_string(), job.run.to_string()));
+                match self.make_scratch(job.thread) {
+                    Ok(dir) => env.push(("TMPDIR".to_string(), format!("{}/", dir.display()))),
+                    Err(e) => log(format!(
+                        "couldn't make the scratch folder of thread {}: {e}",
+                        job.thread
+                    )),
+                }
                 let (handle, rx, join) = match inv {
                     Invocation::Claude(inv) => spawn_run_at(inv, priority),
                     Invocation::Codex(inv) => {

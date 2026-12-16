@@ -471,9 +471,9 @@ pub(crate) fn set_priority(cmd: &mut Command, priority: AgentPriority) {
         cmd.pre_exec(move || {
             match priority {
                 AgentPriority::Lower => {
-                    if libc::getpriority(libc::PRIO_PROCESS, 0) < LOWER_NICE {
-                        libc::setpriority(libc::PRIO_PROCESS, 0, LOWER_NICE);
-                    }
+                    let own = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let lowered = (own + LOWER_BY).min(libc::PRIO_MAX);
+                    libc::setpriority(libc::PRIO_PROCESS, 0, lowered);
                 }
                 AgentPriority::Background => {
                     libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
@@ -485,7 +485,8 @@ pub(crate) fn set_priority(cmd: &mut Command, priority: AgentPriority) {
     }
 }
 
-const LOWER_NICE: libc::c_int = 10;
+/// Added to crewd's own nice value, as `nice -n 10` does.
+const LOWER_BY: libc::c_int = 10;
 
 pub(crate) fn signal_group(pgid: Option<Pid>, signal: Signal) {
     if let Some(pgid) = pgid {

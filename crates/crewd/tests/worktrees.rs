@@ -46,6 +46,21 @@ fn writing_script(dir: &Path) -> PathBuf {
     path
 }
 
+/// Like [`writing_script`], and first notes its `TMPDIR` in `dir/tmpdir` and leaves a build there.
+fn scratch_script(dir: &Path) -> PathBuf {
+    let path = writing_script(dir);
+    let body = std::fs::read_to_string(&path).unwrap().replacen(
+        "#!/bin/sh\n",
+        &format!(
+            "#!/bin/sh\nprintf %s \"$TMPDIR\" > '{}'\nmkdir -p \"$TMPDIR/target\" && echo built > \"$TMPDIR/target/out\"\n",
+            dir.join("tmpdir").display()
+        ),
+        1,
+    );
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
 fn session_then_sleep_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude-session-sleeps.sh");
     std::fs::write(
@@ -736,6 +751,33 @@ async fn diff_then_commit() {
         .await
         .unwrap_err();
     assert_eq!(err, "Write a commit message.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_gets_a_scratch_tmpdir_that_goes_with_the_worktree() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(scratch_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let tmpdir = PathBuf::from(std::fs::read_to_string(scripts.path().join("tmpdir")).unwrap());
+    assert!(
+        tmpdir.starts_with(d.home.canonicalize().unwrap().join("tmp")),
+        "{}",
+        tmpdir.display()
+    );
+    assert!(tmpdir.join("target/out").is_file());
+
+    c.call(Request::Discard {
+        thread: s.thread,
+        repos: None,
+        delete_branch: false,
+    })
+    .await
+    .unwrap();
+    assert!(!tmpdir.exists(), "{} is still there", tmpdir.display());
 }
 
 #[tokio::test(flavor = "multi_thread")]

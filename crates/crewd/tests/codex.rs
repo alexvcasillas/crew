@@ -475,6 +475,7 @@ async fn a_codex_run_streams_events_and_ends_done() {
         instructions.starts_with(
             "You are Forge, Builds things, working in Crew with other agents in project demo.\n\
              You are read-only: review and report, don't change files.\n\
+             Put throwaway builds, CARGO_TARGET_DIR and screenshots under $TMPDIR, never /tmp: Crew cleans it up. Before you end your turn, stop any app windows and servers you started.\n\
              When you review changes, list each finding on its own line as `path:line: comment`."
         ),
         "{instructions}"

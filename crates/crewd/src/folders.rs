@@ -840,6 +840,9 @@ impl Service {
             let mut saved = db.store.set_thread_worktree(thread, next);
             if saved.is_ok() {
                 self.thread_changed_or_log(&mut db, thread);
+                if next.is_none() {
+                    self.remove_scratch(thread);
+                }
             }
             for repo in &kept {
                 let body = format!(

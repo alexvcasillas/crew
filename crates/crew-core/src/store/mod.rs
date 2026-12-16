@@ -70,7 +70,7 @@ const MIGRATIONS: &[&str] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentPriority {
-    /// Nice 10.
+    /// 10 more than crewd's own nice value.
     #[default]
     Lower,
     Normal,
