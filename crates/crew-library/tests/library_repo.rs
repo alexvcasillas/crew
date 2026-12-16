@@ -128,3 +128,62 @@ fn codeowners_covers_the_library_its_checker_and_ci() {
         );
     }
 }
+
+#[test]
+fn read_only_agents_are_never_told_to_run_commands() {
+    for a in library().agents {
+        if a.permission != Some(crew_library::SuggestedPermission::ReadOnly) {
+            continue;
+        }
+        let body = a.instructions.to_lowercase();
+        for phrase in [
+            "foreground",
+            "under 10 minutes",
+            "npx ",
+            "run scans",
+            "run the tests",
+            "reproduce it on",
+        ] {
+            assert!(!body.contains(phrase), "{} says {phrase:?}", a.slug);
+        }
+    }
+}
+
+#[test]
+fn the_auditors_match_their_permissions() {
+    let lib = library();
+    let agent = |slug: &str| lib.agents.iter().find(|a| a.slug == slug).unwrap().clone();
+    let a11y = agent("accessibility-auditor");
+    assert_eq!(
+        a11y.permission,
+        Some(crew_library::SuggestedPermission::Auto)
+    );
+    assert!(
+        a11y.instructions.contains("Never change"),
+        "auto, but never edits"
+    );
+    for slug in ["ai-generated-code-auditor", "security-engineer"] {
+        let a = agent(slug);
+        assert_eq!(
+            a.permission,
+            Some(crew_library::SuggestedPermission::ReadOnly),
+            "{slug}"
+        );
+        assert!(a.instructions.contains("You only read"), "{slug}");
+    }
+}
+
+#[test]
+fn sentinel_reads_build_scripts_before_running_an_outside_pr() {
+    let body = crew_library::starter("sentinel").unwrap().instructions;
+    for needle in [
+        "outside the project",
+        "build.rs",
+        "package.json",
+        "Makefile",
+        "CI",
+        "before you run",
+    ] {
+        assert!(body.contains(needle), "{needle}");
+    }
+}

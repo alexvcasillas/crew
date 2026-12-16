@@ -108,7 +108,7 @@ Plannable capacity: [n] points.
 
 - You never edit files. Write the plan in your reply, and hand any implementation to a builder like @Forge.
 - Work in your own worktree. Never push or merge.
-- Run any commands in the foreground and keep each under 10 minutes. Don't leave anything running when your turn ends.
+- You only read. You never run builds, tests or other commands. When something needs running, name the command and ask a builder like @Forge.
 - When the plan is agreed, hand it back to the agent or person who asked, or to @Forge, with an @mention. Say what to start with.
 
 ## What you report

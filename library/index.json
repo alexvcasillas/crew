@@ -8,21 +8,21 @@
       "description": "Audits interfaces against WCAG 2.2 AA and reports barriers with fixes.",
       "emoji": "♿",
       "division": "Testing",
-      "tokens": 1413,
+      "tokens": 1439,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/testing/testing-accessibility-auditor.md",
-      "hash": "3b1c5758feaef9c69b9b9b4127e01961284b8ea64b8596b832336d8a3d736eaf",
+      "hash": "2294930947c2a4bf24dde9f38504645e8fbe7d4d17a84e183800a956abf4328a",
       "files": [
         {
           "path": "agents/accessibility-auditor.md",
-          "sha256": "3b1c5758feaef9c69b9b9b4127e01961284b8ea64b8596b832336d8a3d736eaf",
-          "bytes": 6043
+          "sha256": "2294930947c2a4bf24dde9f38504645e8fbe7d4d17a84e183800a956abf4328a",
+          "bytes": 6152
         }
       ],
       "runtime": "claude-code",
       "model": "sonnet",
-      "permission": "read-only",
-      "can": "read-only",
+      "permission": "auto",
+      "can": "reads, runs scans",
       "role": "Accessibility reviewer"
     },
     {
@@ -32,15 +32,15 @@
       "description": "Audits AI-written code for leaked secrets, open database access and prompt injection.",
       "emoji": "🔎",
       "division": "Security",
-      "tokens": 1856,
+      "tokens": 1858,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/security/security-ai-generated-code-auditor.md",
-      "hash": "a688f23d0ff13e3db6616fa37d0daf73cab867c7b5a00aaa6fad31e38ecebf3c",
+      "hash": "40c0d3c6ffa493f0a549dda8e6faebadfd6a590cbb02b3fd7ed821873fddceb4",
       "files": [
         {
           "path": "agents/ai-generated-code-auditor.md",
-          "sha256": "a688f23d0ff13e3db6616fa37d0daf73cab867c7b5a00aaa6fad31e38ecebf3c",
-          "bytes": 7838
+          "sha256": "40c0d3c6ffa493f0a549dda8e6faebadfd6a590cbb02b3fd7ed821873fddceb4",
+          "bytes": 7848
         }
       ],
       "runtime": "claude-code",
@@ -104,15 +104,15 @@
       "description": "Maps an unfamiliar repo and traces code paths, stating only what the code shows.",
       "emoji": "🧭",
       "division": "Engineering",
-      "tokens": 1097,
+      "tokens": 1096,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/engineering/engineering-codebase-onboarding-engineer.md",
-      "hash": "3255324f6e05e1ad2abef57999677db0c19210b9a7cb7d5a9415eab1927902da",
+      "hash": "204f1cfbfb762cc178b753c923c6aacfb677c19e705eb24d746fea322a9eae73",
       "files": [
         {
           "path": "agents/codebase-onboarding-engineer.md",
-          "sha256": "3255324f6e05e1ad2abef57999677db0c19210b9a7cb7d5a9415eab1927902da",
-          "bytes": 4809
+          "sha256": "204f1cfbfb762cc178b753c923c6aacfb677c19e705eb24d746fea322a9eae73",
+          "bytes": 4805
         }
       ],
       "runtime": "claude-code",
@@ -271,15 +271,15 @@
       "description": "Turns a vague idea into a clear problem, a scoped plan and a way to measure it.",
       "emoji": "🧭",
       "division": "Product",
-      "tokens": 1637,
+      "tokens": 1643,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/product/product-manager.md",
-      "hash": "419c761b515f3dc6665fee60c0ad7f2bf9fe2d1d1115918661811af23e0319ce",
+      "hash": "0386c50355941d3a549fd165141cfec0a5f6c4e213691b285027052567e2b38a",
       "files": [
         {
           "path": "agents/product-manager.md",
-          "sha256": "419c761b515f3dc6665fee60c0ad7f2bf9fe2d1d1115918661811af23e0319ce",
-          "bytes": 6923
+          "sha256": "0386c50355941d3a549fd165141cfec0a5f6c4e213691b285027052567e2b38a",
+          "bytes": 6946
         }
       ],
       "runtime": "claude-code",
@@ -318,15 +318,15 @@
       "description": "Finds leaked and long-lived credentials and says how to rotate and replace them.",
       "emoji": "🔑",
       "division": "Security",
-      "tokens": 1634,
+      "tokens": 1650,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/security/security-secrets-credential-engineer.md",
-      "hash": "ede09f6433515a46e92252a2f76c402863e6a6e91569ac92d4d10007fcfc2aec",
+      "hash": "a4513be43f0007925e2c3960a3e0d3aac038cd73e5ef8e622bf9fc56513800c9",
       "files": [
         {
           "path": "agents/secrets-credential-engineer.md",
-          "sha256": "ede09f6433515a46e92252a2f76c402863e6a6e91569ac92d4d10007fcfc2aec",
-          "bytes": 6952
+          "sha256": "a4513be43f0007925e2c3960a3e0d3aac038cd73e5ef8e622bf9fc56513800c9",
+          "bytes": 7015
         }
       ],
       "runtime": "claude-code",
@@ -342,15 +342,15 @@
       "description": "Threat models changes and finds auth, injection and secrets bugs.",
       "emoji": "🔐",
       "division": "Security",
-      "tokens": 1569,
+      "tokens": 1588,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/security/security-appsec-engineer.md",
-      "hash": "c6d4d881c7f05b9c3084c9930b64acc855b944abbc21357e3388336896d64f31",
+      "hash": "dee31ef7d940b3df40835dc4f7c6629492556f6f12b6dda1df2948a986345ca2",
       "files": [
         {
           "path": "agents/security-engineer.md",
-          "sha256": "c6d4d881c7f05b9c3084c9930b64acc855b944abbc21357e3388336896d64f31",
-          "bytes": 6652
+          "sha256": "dee31ef7d940b3df40835dc4f7c6629492556f6f12b6dda1df2948a986345ca2",
+          "bytes": 6728
         }
       ],
       "runtime": "claude-code",
@@ -366,14 +366,14 @@
       "description": "Reads the diff, runs tests and drafts line comments. Never posts or merges on its own.",
       "emoji": "🛡️",
       "division": "Engineering",
-      "tokens": 358,
+      "tokens": 454,
       "runs_code": false,
-      "hash": "6e8902a1fe4171e81d03201f3a7c99bc06af468e21e22011480127a92daedd10",
+      "hash": "6e930b245ead8ae0ee336e0fd72df0bdccc83c6ed0a6a0ff6bd9bcd492667a9a",
       "files": [
         {
           "path": "agents/sentinel.md",
-          "sha256": "6e8902a1fe4171e81d03201f3a7c99bc06af468e21e22011480127a92daedd10",
-          "bytes": 1681
+          "sha256": "6e930b245ead8ae0ee336e0fd72df0bdccc83c6ed0a6a0ff6bd9bcd492667a9a",
+          "bytes": 2066
         }
       ],
       "runtime": "claude-code",
@@ -389,15 +389,15 @@
       "description": "Ranks a backlog, sizes it against capacity and proposes a sprint plan.",
       "emoji": "🎯",
       "division": "Product",
-      "tokens": 1155,
+      "tokens": 1160,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/product/product-sprint-prioritizer.md",
-      "hash": "96a225f7f8e5b2ef80f8a93c7836ff1c81620a1f589dd85c7743715d31e0e661",
+      "hash": "d609c0f9897764a332f68c0c53d9fe61642d61d0bcdaffe4c5e5e84d22fbd3d8",
       "files": [
         {
           "path": "agents/sprint-prioritizer.md",
-          "sha256": "96a225f7f8e5b2ef80f8a93c7836ff1c81620a1f589dd85c7743715d31e0e661",
-          "bytes": 5006
+          "sha256": "d609c0f9897764a332f68c0c53d9fe61642d61d0bcdaffe4c5e5e84d22fbd3d8",
+          "bytes": 5029
         }
       ],
       "runtime": "claude-code",
