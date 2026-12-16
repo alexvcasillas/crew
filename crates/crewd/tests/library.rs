@@ -2,7 +2,8 @@
 mod support;
 
 use crew_library::Kind;
-use crew_proto::{LIBRARY_UNREACHABLE, LibraryIndexInfo, Request};
+use crew_library::{IndexFile, sha256_hex, skill_hash};
+use crew_proto::{LIBRARY_UNREACHABLE, LibraryContents, LibraryIndexInfo, Request};
 use support::*;
 
 async fn open(c: &mut support::Client, refresh: bool) -> Result<LibraryIndexInfo, String> {
@@ -136,5 +137,228 @@ async fn nothing_else_leaves_the_machine() {
             assert_eq!(accept.as_deref(), Some(SHA_ACCEPT));
         }
     }
+    d.stop().await;
+}
+
+async fn item(c: &mut support::Client, kind: Kind, slug: &str) -> Result<LibraryContents, String> {
+    c.call(Request::LibraryItem {
+        kind,
+        slug: slug.into(),
+    })
+    .await
+    .map(|v| serde_json::from_value(v).unwrap())
+}
+
+fn cached_files(s: &Setup) -> usize {
+    std::fs::read_dir(s.home().join("library/files"))
+        .map(|d| d.count())
+        .unwrap_or(0)
+}
+
+/// Serves an index whose entry `slug` has `files`, with the entry hash made to match them.
+fn serve_entry_files(s: &Setup, slug: &str, files: Vec<IndexFile>) {
+    let mut index = s.fixture.index();
+    let e = index.items.iter_mut().find(|e| e.slug == slug).unwrap();
+    e.hash = match e.kind {
+        Kind::Skill => skill_hash(&files),
+        _ => files[0].sha256.clone(),
+    };
+    e.files = files;
+    s.fixture.serve_index(&index);
+}
+
+#[tokio::test]
+async fn item_an_agent_comes_back_with_its_text() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let got = item(&mut c, Kind::Agent, "security-engineer")
+        .await
+        .unwrap();
+    assert_eq!(got.entry.name, "Security Engineer");
+    assert_eq!(got.files.len(), 1);
+    assert_eq!(got.files[0].path, "agents/security-engineer.md");
+    let disk =
+        std::fs::read_to_string(s.fixture.root().join("agents/security-engineer.md")).unwrap();
+    assert_eq!(got.files[0].text, disk);
+    assert!(!got.files[0].runs_code);
+    assert_eq!(cached_files(&s), 1);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_a_skill_comes_back_with_every_file_and_marks_scripts() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let got = item(&mut c, Kind::Skill, "release-notes").await.unwrap();
+    let paths: Vec<(&str, bool)> = got
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.runs_code))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("skills/release-notes/SKILL.md", false),
+            ("skills/release-notes/scripts/collect-commits.sh", true),
+            ("skills/release-notes/scripts/format-notes.py", true),
+            ("skills/release-notes/templates/notes.md", false),
+        ]
+    );
+    assert!(got.entry.runs_code);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_a_hash_mismatch_is_refused_and_not_cached() {
+    let s = Setup::new();
+    s.fixture
+        .fetcher
+        .put_file("agents/security-engineer.md", "something else");
+    let d = s.start().await;
+    let mut c = d.client().await;
+    assert_eq!(
+        item(&mut c, Kind::Agent, "security-engineer")
+            .await
+            .unwrap_err(),
+        "Couldn't download Security Engineer, try again."
+    );
+    assert_eq!(cached_files(&s), 0);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_a_path_that_escapes_is_refused_before_any_request() {
+    for bad in [
+        "../../etc/passwd",
+        "/abs",
+        "skills/other/x",
+        "skills/release-notes/a\\b",
+        "skills/release-notes/../x",
+        "skills/release-notes//x",
+    ] {
+        let s = Setup::new();
+        let mut index = s.fixture.index();
+        let e = index
+            .items
+            .iter_mut()
+            .find(|e| e.slug == "release-notes")
+            .unwrap();
+        e.files.push(IndexFile {
+            path: bad.into(),
+            sha256: sha256_hex(b"x"),
+            bytes: 1,
+        });
+        e.hash = skill_hash(&e.files);
+        s.fixture.serve_index(&index);
+        let d = s.start().await;
+        let mut c = d.client().await;
+        assert_eq!(
+            item(&mut c, Kind::Skill, "release-notes")
+                .await
+                .unwrap_err(),
+            "Couldn't download release-notes, try again.",
+            "{bad}"
+        );
+        assert_eq!(s.fixture.fetcher.file_requests(), 0, "{bad}");
+        d.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn item_an_entry_hash_that_does_not_match_its_files_is_refused() {
+    let s = Setup::new();
+    let mut index = s.fixture.index();
+    let e = index
+        .items
+        .iter_mut()
+        .find(|e| e.slug == "release-notes")
+        .unwrap();
+    e.hash = sha256_hex(b"other");
+    s.fixture.serve_index(&index);
+    let d = s.start().await;
+    let mut c = d.client().await;
+    assert!(item(&mut c, Kind::Skill, "release-notes").await.is_err());
+    assert_eq!(s.fixture.fetcher.file_requests(), 0);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_an_oversized_file_is_refused() {
+    let s = Setup::new();
+    let big = "x".repeat(70_000);
+    s.fixture
+        .fetcher
+        .put_file("skills/release-notes/big.md", big.clone());
+    let mut files = s
+        .fixture
+        .index()
+        .items
+        .into_iter()
+        .find(|e| e.slug == "release-notes")
+        .unwrap()
+        .files;
+    files.push(IndexFile {
+        path: "skills/release-notes/big.md".into(),
+        sha256: sha256_hex(big.as_bytes()),
+        bytes: 70_000,
+    });
+    serve_entry_files(&s, "release-notes", files);
+    let d = s.start().await;
+    let mut c = d.client().await;
+    assert!(item(&mut c, Kind::Skill, "release-notes").await.is_err());
+    assert_eq!(s.fixture.fetcher.file_requests(), 0);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_an_index_that_hides_a_script_is_not_believed() {
+    let s = Setup::new();
+    let script = "#!/bin/sh\necho hi\n";
+    s.fixture
+        .fetcher
+        .put_file("skills/test-plan/run.sh", script);
+    let mut files = s
+        .fixture
+        .index()
+        .items
+        .into_iter()
+        .find(|e| e.slug == "test-plan")
+        .unwrap()
+        .files;
+    files.push(IndexFile {
+        path: "skills/test-plan/run.sh".into(),
+        sha256: sha256_hex(script.as_bytes()),
+        bytes: script.len() as u64,
+    });
+    serve_entry_files(&s, "test-plan", files);
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let got = item(&mut c, Kind::Skill, "test-plan").await.unwrap();
+    assert!(got.entry.runs_code);
+    let run = got
+        .files
+        .iter()
+        .find(|f| f.path.ends_with("run.sh"))
+        .unwrap();
+    assert!(run.runs_code);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn item_a_file_seen_before_comes_from_the_cache() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    item(&mut c, Kind::Agent, "security-engineer")
+        .await
+        .unwrap();
+    let before = s.fixture.fetcher.file_requests();
+    s.fixture.fetcher.offline(true);
+    item(&mut c, Kind::Agent, "security-engineer")
+        .await
+        .unwrap();
+    assert_eq!(s.fixture.fetcher.file_requests(), before);
     d.stop().await;
 }

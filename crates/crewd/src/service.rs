@@ -565,7 +565,9 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
-            req @ Request::LibraryIndex { .. } => self.library_request(req).await,
+            req @ (Request::LibraryIndex { .. } | Request::LibraryItem { .. }) => {
+                self.library_request(req).await
+            }
             req @ (Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits
@@ -804,7 +806,9 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
-            Request::LibraryIndex { .. } => unreachable!("handled in `handle`"),
+            Request::LibraryIndex { .. } | Request::LibraryItem { .. } => {
+                unreachable!("handled in `handle`")
+            }
             Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits

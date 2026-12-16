@@ -387,6 +387,12 @@ pub enum Request {
         #[serde(default)]
         refresh: bool,
     },
+    /// Answered with [`LibraryContents`], every file checked against the index. Fails with
+    /// "Couldn't download <name>, try again." when a file is missing, unsafe or doesn't match.
+    LibraryItem {
+        kind: LibraryKind,
+        slug: String,
+    },
     /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
     SetLiveLimits {
         on: bool,
@@ -1630,6 +1636,25 @@ pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
 
 pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
 
+pub fn library_download_failed(name: &str) -> String {
+    format!("Couldn't download {name}, try again.")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryFileText {
+    /// Relative to `library/`.
+    pub path: String,
+    pub text: String,
+    /// Worked out from the file itself, never taken from the index.
+    pub runs_code: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryContents {
+    pub entry: IndexEntry,
+    pub files: Vec<LibraryFileText>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryIndexInfo {
     pub commit: String,
@@ -2339,6 +2364,10 @@ mod tests {
         let reqs = [
             Request::LibraryIndex { refresh: true },
             Request::LibraryIndex { refresh: false },
+            Request::LibraryItem {
+                kind: LibraryKind::Skill,
+                slug: "release-notes".into(),
+            },
         ];
         for req in reqs {
             let json = serde_json::to_string(&req).unwrap();

@@ -5,8 +5,14 @@ mod skills;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crew_library::{Index, IndexEntry, version_at_least};
-use crew_proto::{LIBRARY_UNREACHABLE, LibraryIndexInfo};
+use crew_library::{
+    Index, IndexEntry, Kind, MAX_FILE_BYTES, SkillFile, SkillPart, safe_relative_path, sha256_hex,
+    skill_hash, version_at_least,
+};
+use crew_proto::{
+    LIBRARY_UNREACHABLE, LibraryContents, LibraryFileText, LibraryIndexInfo,
+    library_download_failed,
+};
 
 use self::cache::Cache;
 pub use self::fetch::{CurlFetcher, FetchError, Fetcher, LibrarySource, local_url};
@@ -164,6 +170,174 @@ impl Library {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LibraryError {
+    Unreachable,
+    NotFound,
+    /// The item's display name.
+    Download(String),
+}
+
+impl std::fmt::Display for LibraryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LibraryError::Unreachable => f.write_str(LIBRARY_UNREACHABLE),
+            LibraryError::NotFound => f.write_str("That isn't in the library any more."),
+            LibraryError::Download(name) => f.write_str(&library_download_failed(name)),
+        }
+    }
+}
+
+impl From<LibraryError> for String {
+    fn from(e: LibraryError) -> String {
+        e.to_string()
+    }
+}
+
+fn plain_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && !slug.starts_with('-')
+        && slug
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// Every rule an entry's file list must pass before anything is fetched.
+fn entry_is_safe(e: &IndexEntry) -> bool {
+    if !plain_slug(&e.slug) || e.files.is_empty() {
+        return false;
+    }
+    let paths_ok = e.files.iter().all(|f| {
+        safe_relative_path(&f.path)
+            && f.bytes <= MAX_FILE_BYTES as u64
+            && match e.kind {
+                Kind::Agent => f.path == format!("agents/{}.md", e.slug),
+                Kind::Team => f.path == format!("teams/{}.json", e.slug),
+                Kind::Skill => f
+                    .path
+                    .strip_prefix(&format!("skills/{}/", e.slug))
+                    .is_some_and(|rest| !rest.is_empty()),
+            }
+    });
+    let mut paths: Vec<&str> = e.files.iter().map(|f| f.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let unique = paths.len() == e.files.len();
+    let hash_ok = match e.kind {
+        Kind::Skill => {
+            e.hash == skill_hash(&e.files)
+                && e.files
+                    .iter()
+                    .any(|f| f.path == format!("skills/{}/SKILL.md", e.slug))
+        }
+        _ => e.files.len() == 1 && e.hash == e.files[0].sha256,
+    };
+    paths_ok && unique && hash_ok
+}
+
+/// Whether one file of a skill runs code, by the same rule as `library-check`.
+pub(crate) fn file_runs_code(kind: Kind, path: &str, bytes: &[u8]) -> bool {
+    kind == Kind::Skill
+        && crew_library::runs_code(&SkillFile {
+            slug: String::new(),
+            name: String::new(),
+            description: String::new(),
+            category: None,
+            min_crew: None,
+            based_on: None,
+            files: vec![SkillPart {
+                path: path.to_string(),
+                bytes: bytes.to_vec(),
+            }],
+        })
+}
+
+impl Library {
+    /// The entry in the saved index, fetching the index first when there is none.
+    pub(crate) fn entry(
+        &self,
+        kind: Kind,
+        slug: &str,
+    ) -> Result<(String, IndexEntry), LibraryError> {
+        let cached = match self.cache.load() {
+            Some(c) => c,
+            None => {
+                self.index(false).map_err(|_| LibraryError::Unreachable)?;
+                self.cache.load().ok_or(LibraryError::Unreachable)?
+            }
+        };
+        let entry = shown(cached.index.items)
+            .into_iter()
+            .find(|e| e.kind == kind && e.slug == slug)
+            .ok_or(LibraryError::NotFound)?;
+        Ok((cached.commit, entry))
+    }
+
+    /// Every file of the entry at `commit`, each checked against the index. Nothing is kept
+    /// unless it matched.
+    pub(crate) fn fetch_verified(
+        &self,
+        commit: &str,
+        entry: &IndexEntry,
+    ) -> Result<Vec<(String, Vec<u8>)>, LibraryError> {
+        let failed = || LibraryError::Download(entry.name.clone());
+        if !entry_is_safe(entry) || !is_sha(commit) {
+            return Err(failed());
+        }
+        let mut out = Vec::with_capacity(entry.files.len());
+        for f in &entry.files {
+            let bytes = match self.cache.file(&f.sha256) {
+                Some(bytes) => bytes,
+                None => {
+                    let bytes = self
+                        .fetcher
+                        .get(&self.raw_url(commit, &f.path), None)
+                        .map_err(|e| {
+                            log(format!("couldn't download {}: {e}", f.path));
+                            failed()
+                        })?;
+                    if sha256_hex(&bytes) != f.sha256 {
+                        log(format!("{} doesn't match the library index", f.path));
+                        return Err(failed());
+                    }
+                    if let Err(e) = self.cache.keep_file(&f.sha256, &bytes) {
+                        log(format!("couldn't keep {}: {e}", f.path));
+                    }
+                    bytes
+                }
+            };
+            if bytes.len() as u64 != f.bytes {
+                return Err(failed());
+            }
+            out.push((f.path.clone(), bytes));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn contents(&self, kind: Kind, slug: &str) -> Result<LibraryContents, LibraryError> {
+        let (commit, mut entry) = self.entry(kind, slug)?;
+        let files = self.fetch_verified(&commit, &entry)?;
+        let mut texts = Vec::with_capacity(files.len());
+        for (path, bytes) in files {
+            let runs_code = file_runs_code(kind, &path, &bytes);
+            let text =
+                String::from_utf8(bytes).map_err(|_| LibraryError::Download(entry.name.clone()))?;
+            texts.push(LibraryFileText {
+                path,
+                text,
+                runs_code,
+            });
+        }
+        if kind == Kind::Skill {
+            entry.runs_code = texts.iter().any(|f| f.runs_code);
+        }
+        Ok(LibraryContents {
+            entry,
+            files: texts,
+        })
+    }
+}
+
 fn info(
     commit: String,
     fetched_at_ms: i64,
@@ -188,6 +362,9 @@ impl crate::service::Service {
             };
             match req {
                 Request::LibraryIndex { refresh } => crate::service::json(lib.index(refresh)?),
+                Request::LibraryItem { kind, slug } => {
+                    crate::service::json(lib.contents(kind, &slug)?)
+                }
                 _ => unreachable!("not a library request"),
             }
         })

@@ -38,6 +38,17 @@ impl Cache {
         Cache { dir }
     }
 
+    /// A file checked earlier, checked again before it's used.
+    pub(crate) fn file(&self, sha256: &str) -> Option<Vec<u8>> {
+        let bytes = fs::read(self.dir.join("files").join(sha256)).ok()?;
+        (crew_library::sha256_hex(&bytes) == sha256).then_some(bytes)
+    }
+
+    /// Only for bytes whose hash was just checked.
+    pub(crate) fn keep_file(&self, sha256: &str, bytes: &[u8]) -> std::io::Result<()> {
+        write_atomic(&self.dir.join("files").join(sha256), bytes)
+    }
+
     pub(crate) fn load(&self) -> Option<Cached> {
         let commit = fs::read_to_string(self.dir.join("commit")).ok()?;
         let index = serde_json::from_slice(&fs::read(self.dir.join("index.json")).ok()?).ok()?;
