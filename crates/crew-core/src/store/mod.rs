@@ -552,6 +552,14 @@ impl Store {
         self.set_setting(&format!("skill_shown:{key}"), if shown { "1" } else { "0" })
     }
 
+    pub fn live_limits(&self) -> Result<bool> {
+        Ok(self.setting("live_limits")?.as_deref() != Some("0"))
+    }
+
+    pub fn set_live_limits(&self, on: bool) -> Result<()> {
+        self.set_setting("live_limits", if on { "1" } else { "0" })
+    }
+
     pub fn title_settings(&self) -> Result<TitleSettings> {
         let mode = match self.setting("title_mode")?.as_deref() {
             Some("first_line") => TitleMode::FirstLine,

@@ -27,6 +27,11 @@ mod terminal;
 mod test_builds;
 mod titles;
 mod usage_index;
+mod usage_limits;
 
 pub use server::{AlreadyRunning, ServeOptions, claude_home_from, serve, serve_until};
 pub use usage_index::{IndexOptions, StoreLock, UsageRoots, lower_priority, scan_pass};
+pub use usage_limits::{
+    CredentialError, Credentials, Curl, Fetched, HttpError, HttpGet, HttpReply, LimitsPoller,
+    SecurityCli,
+};

@@ -1,0 +1,358 @@
+use std::collections::HashSet;
+use std::fmt::Debug;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crew_core::usage::{
+    LimitProblem, LimitSource, ProviderLimits, Tool, jwt_expiry_ms, parse_claude_credentials,
+    parse_claude_usage, parse_codex_auth, parse_codex_usage,
+};
+
+pub const CLAUDE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
+const CLAUDE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+const CODEX_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CredentialError {
+    NotFound,
+    Denied,
+    Malformed,
+}
+
+pub trait Credentials: Send + Sync + Debug {
+    fn keychain(&self, service: &str) -> Result<String, CredentialError>;
+    fn file(&self, path: &Path) -> Result<Vec<u8>, CredentialError>;
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpReply {
+    pub status: u16,
+    pub retry_after_secs: Option<u64>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpError(pub String);
+
+pub trait HttpGet: Send + Sync + Debug {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<HttpReply, HttpError>;
+}
+
+#[derive(Debug)]
+pub struct SecurityCli {
+    binary: PathBuf,
+    timeout: Duration,
+}
+
+impl Default for SecurityCli {
+    fn default() -> Self {
+        Self::with_binary("/usr/bin/security".into(), Duration::from_secs(30))
+    }
+}
+
+impl SecurityCli {
+    pub fn with_binary(binary: PathBuf, timeout: Duration) -> Self {
+        SecurityCli { binary, timeout }
+    }
+}
+
+impl Credentials for SecurityCli {
+    fn keychain(&self, service: &str) -> Result<String, CredentialError> {
+        let mut child = Command::new(&self.binary)
+            .args(["find-generic-password", "-s", service, "-w"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| CredentialError::NotFound)?;
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CredentialError::Denied);
+                }
+            }
+        };
+        match status.code() {
+            Some(0) => {}
+            Some(44) => return Err(CredentialError::NotFound),
+            _ => return Err(CredentialError::Denied),
+        }
+        let mut out = String::new();
+        child
+            .stdout
+            .take()
+            .ok_or(CredentialError::Malformed)?
+            .read_to_string(&mut out)
+            .map_err(|_| CredentialError::Malformed)?;
+        Ok(out.trim_end_matches(['\r', '\n']).to_string())
+    }
+
+    fn file(&self, path: &Path) -> Result<Vec<u8>, CredentialError> {
+        std::fs::read(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => CredentialError::NotFound,
+            _ => CredentialError::Denied,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Curl {
+    binary: PathBuf,
+}
+
+impl Default for Curl {
+    fn default() -> Self {
+        Self::with_binary("/usr/bin/curl".into())
+    }
+}
+
+impl Curl {
+    pub fn with_binary(binary: PathBuf) -> Self {
+        Curl { binary }
+    }
+}
+
+fn config_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn retry_after(headers: &str) -> Option<u64> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("retry-after")
+            .then(|| value.trim().parse().ok())?
+    })
+}
+
+struct TempFiles(Vec<PathBuf>);
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+impl HttpGet for Curl {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<HttpReply, HttpError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let base = std::env::temp_dir().join(format!("crew-limits-{}-{n}", std::process::id()));
+        let body_path = base.with_extension("body");
+        let head_path = base.with_extension("head");
+        let _cleanup = TempFiles(vec![body_path.clone(), head_path.clone()]);
+        let mut child = Command::new(&self.binary)
+            .args([
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "15",
+                "--config",
+                "-",
+            ])
+            .arg("--output")
+            .arg(&body_path)
+            .arg("--dump-header")
+            .arg(&head_path)
+            .args(["--write-out", "%{http_code}"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| HttpError(e.to_string()))?;
+        let mut config = format!("url = {}\n", config_quote(url));
+        for (name, value) in headers {
+            config.push_str(&format!(
+                "header = {}\n",
+                config_quote(&format!("{name}: {value}"))
+            ));
+        }
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(config.as_bytes())
+                .map_err(|e| HttpError(e.to_string()))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| HttpError(e.to_string()))?;
+        let status: u16 = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        if status == 0 {
+            return Err(HttpError(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        let head = std::fs::read_to_string(&head_path).unwrap_or_default();
+        Ok(HttpReply {
+            status,
+            retry_after_secs: retry_after(&head),
+            body: std::fs::read(&body_path).unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Fetched {
+    pub limits: ProviderLimits,
+    pub retry_after_secs: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct LimitsPoller {
+    credentials: Arc<dyn Credentials>,
+    http: Arc<dyn HttpGet>,
+    codex_home: PathBuf,
+    rejected: Mutex<HashSet<u64>>,
+}
+
+struct Login {
+    token: String,
+    expires_at_ms: Option<i64>,
+    plan: Option<String>,
+    headers: Vec<(String, String)>,
+}
+
+fn token_hash(token: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    token.hash(&mut h);
+    h.finish()
+}
+
+impl LimitsPoller {
+    pub fn new(
+        credentials: Arc<dyn Credentials>,
+        http: Arc<dyn HttpGet>,
+        codex_home: PathBuf,
+    ) -> Self {
+        LimitsPoller {
+            credentials,
+            http,
+            codex_home,
+            rejected: Mutex::default(),
+        }
+    }
+
+    fn login(&self, tool: Tool) -> Option<Login> {
+        match tool {
+            Tool::Claude => {
+                let secret = self.credentials.keychain(CLAUDE_KEYCHAIN_SERVICE).ok()?;
+                let l = parse_claude_credentials(&secret)?;
+                Some(Login {
+                    headers: vec![
+                        ("Authorization".into(), format!("Bearer {}", l.access_token)),
+                        ("anthropic-beta".into(), "oauth-2025-04-20".into()),
+                    ],
+                    token: l.access_token,
+                    expires_at_ms: l.expires_at_ms,
+                    plan: l.plan,
+                })
+            }
+            Tool::Codex => {
+                let json = self
+                    .credentials
+                    .file(&self.codex_home.join("auth.json"))
+                    .ok()?;
+                let l = parse_codex_auth(&json)?;
+                let mut headers =
+                    vec![("Authorization".into(), format!("Bearer {}", l.access_token))];
+                if let Some(account) = l.account_id {
+                    headers.push(("ChatGPT-Account-Id".into(), account));
+                }
+                Some(Login {
+                    expires_at_ms: jwt_expiry_ms(&l.access_token),
+                    token: l.access_token,
+                    plan: None,
+                    headers,
+                })
+            }
+        }
+    }
+
+    pub fn fetch(&self, tool: Tool, now_ms: i64) -> Fetched {
+        let problem = |problem: Option<LimitProblem>| Fetched {
+            limits: ProviderLimits {
+                problem,
+                ..ProviderLimits::none(tool)
+            },
+            retry_after_secs: None,
+        };
+        let Some(login) = self.login(tool) else {
+            return problem(None);
+        };
+        let hash = token_hash(&login.token);
+        if login.expires_at_ms.is_some_and(|at| at <= now_ms)
+            || self.rejected.lock().unwrap().contains(&hash)
+        {
+            return problem(Some(LimitProblem::SignInNeeded));
+        }
+        let url = match tool {
+            Tool::Claude => CLAUDE_URL,
+            Tool::Codex => CODEX_URL,
+        };
+        let mut headers = login.headers;
+        headers.push(("User-Agent".into(), "Crew".into()));
+        let reply = match self.http.get(url, &headers) {
+            Ok(reply) => reply,
+            Err(_) => return problem(Some(LimitProblem::Unreachable)),
+        };
+        match reply.status {
+            200 => {
+                let parsed = match tool {
+                    Tool::Claude => parse_claude_usage(&reply.body).map(|w| (login.plan, w)),
+                    Tool::Codex => parse_codex_usage(&reply.body),
+                };
+                match parsed {
+                    Some((plan, windows)) => Fetched {
+                        limits: ProviderLimits {
+                            tool,
+                            plan,
+                            windows,
+                            source: LimitSource::Live,
+                            at_ms: Some(now_ms),
+                            problem: None,
+                        },
+                        retry_after_secs: None,
+                    },
+                    None => problem(Some(LimitProblem::Unreachable)),
+                }
+            }
+            401 | 403 => {
+                self.rejected.lock().unwrap().insert(hash);
+                problem(Some(LimitProblem::SignInNeeded))
+            }
+            429 => Fetched {
+                retry_after_secs: reply.retry_after_secs,
+                ..problem(Some(LimitProblem::RateLimited))
+            },
+            _ => problem(Some(LimitProblem::Unreachable)),
+        }
+    }
+}
