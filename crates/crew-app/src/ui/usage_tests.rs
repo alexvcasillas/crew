@@ -1726,7 +1726,7 @@ fn reduce_motion_makes_every_change_instant(cx: &mut TestAppContext) {
     assert_eq!(left(cx, window, "usage-breakdown-content"), rest);
 }
 
-/// About `mib` MiB of Claude Code lines, a cent of input each.
+/// About `kib` KiB of Claude Code lines, a cent of input each.
 fn big_claude_log(logs: &Logs, kib: usize) {
     let now = now_ms();
     let line = |i: usize| {
@@ -1881,9 +1881,14 @@ fn coming_back_to_the_tab_reads_a_new_sign_in(cx: &mut TestAppContext) {
         r#"{{"claudeAiOauth":{{"accessToken":"tok","expiresAt":{},"subscriptionType":"team"}}}}"#,
         now + HOUR
     ));
-    click(cx, window, "running-tab-history");
-    click(cx, window, "running-tab-usage");
+    // A check begun by the first open may have read the old login, so each try opens the tab again.
+    let mut reopened = Instant::now() - Duration::from_secs(1);
     wait_until(cx, "live limits", |cx| {
+        if reopened.elapsed() > Duration::from_millis(500) {
+            click(cx, window, "running-tab-history");
+            click(cx, window, "running-tab-usage");
+            reopened = Instant::now();
+        }
         label_of(cx, window, "usage-limit-source-claude")
             .is_some_and(|l| l.starts_with("Live from Claude Code"))
     });

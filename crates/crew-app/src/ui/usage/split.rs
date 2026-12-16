@@ -202,17 +202,31 @@ pub(super) fn render_tools(
                     )))
                     .child(
                         div()
+                            .id(SharedString::from(format!(
+                                "usage-tool-{}-share",
+                                tool.as_str()
+                            )))
                             .flex_none()
-                            .w(ui_px(230.))
+                            .min_w(ui_px(230.))
                             .flex()
                             .justify_end()
                             .text_size(scale::text(12.))
                             .text_color(color("text-tertiary"))
-                            .child(format!(
-                                "{} {what} · {}",
-                                share(value, whole),
-                                other(t.cost_micros, t.tokens, unit)
-                            )),
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "usage-tool-{}-share-text",
+                                        tool.as_str()
+                                    )))
+                                    .flex_none()
+                                    .child(format!(
+                                        "{} {what} · {}",
+                                        share(value, whole),
+                                        other(t.cost_micros, t.tokens, unit)
+                                    ))
+                                    .test_support(),
+                            )
+                            .test_support(),
                     ),
             )
             .test_support()
@@ -384,12 +398,28 @@ pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit, m: &mut Mot
                 .aria_label(format!("{} {v}", p.name))
                 .aria_description(share(p.value, whole))
                 .child(div().size(ui_px(7.)).rounded(ui_px(2.)).bg(color(p.token)))
-                .child(div().text_color(color("text-secondary")).child(p.name))
-                .child(div().flex_1())
-                .child(div().font_weight(weight(FontWeight::MEDIUM)).child(v))
                 .child(
                     div()
-                        .w(ui_px(40.))
+                        .id(SharedString::from(format!("usage-by-type-{}-name", p.key)))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color("text-secondary"))
+                        .child(p.name)
+                        .test_support(),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id(SharedString::from(format!("usage-by-type-{}-value", p.key)))
+                        .flex_none()
+                        .font_weight(weight(FontWeight::MEDIUM))
+                        .child(v)
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(scale::text(40.))
                         .flex()
                         .justify_end()
                         .text_color(color("text-tertiary"))

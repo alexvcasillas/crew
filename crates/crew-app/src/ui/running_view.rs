@@ -323,11 +323,14 @@ impl Workspace {
         self.drop_review(cx);
         self.flush_agent_save(cx);
         self.settings = None;
+        let section = self.running_section;
         let view = self.running.take().unwrap_or_else(|| {
-            RunningView::new(
+            let mut view = RunningView::new(
                 cx.focus_handle(),
                 crate::prefs::UsagePrefs::load(&self.conn.crew_home),
-            )
+            );
+            view.section = section;
+            view
         });
         view.focus.focus(window, cx);
         self.running = Some(view);
@@ -478,8 +481,18 @@ impl Workspace {
     fn show_history(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.running.as_mut() {
             view.section = Section::History;
+            self.running_section = Section::History;
             self.load_history(false, cx);
             cx.notify();
+        }
+    }
+
+    pub(super) fn show_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_none() {
+            self.running_section = Section::Usage;
+            self.show_running(window, cx);
+        } else {
+            self.show_section(Section::Usage, cx);
         }
     }
 
@@ -544,6 +557,7 @@ impl Workspace {
     fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = self.running.as_mut() {
             view.section = section;
+            self.running_section = section;
             self.usage_opened(cx);
             cx.notify();
         }

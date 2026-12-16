@@ -24,6 +24,8 @@ pub(super) struct Card {
     pub title: &'static str,
     pub value: String,
     pub line: String,
+    /// A quieter second line, dropped from view first when space is short.
+    pub sub: Option<&'static str>,
     pub info: bool,
     pub warn: bool,
     pub trend: Trend,
@@ -32,7 +34,10 @@ pub(super) struct Card {
 impl Card {
     /// What the card says, as one line.
     pub fn description(&self) -> String {
-        format!("{} · {}", self.value, self.line)
+        match self.sub {
+            Some(sub) => format!("{} · {} · {sub}", self.value, self.line),
+            None => format!("{} · {}", self.value, self.line),
+        }
     }
 }
 
@@ -94,6 +99,7 @@ pub(super) fn cards(
         } else {
             format!("API estimate ⓘ · {sessions}")
         },
+        sub: None,
         info: !tokens,
         warn: false,
         trend: Trend::Columns(
@@ -114,7 +120,8 @@ pub(super) fn cards(
         key: "crew",
         title: "Crew's share",
         value: show(s.crew.cost_micros, s.crew.tokens),
-        line: format!("{crew_share} of total · Crew vs your terminal"),
+        line: format!("{crew_share} of total"),
+        sub: Some("Crew vs your terminal"),
         info: false,
         warn: false,
         trend: Trend::Columns(
@@ -127,6 +134,7 @@ pub(super) fn cards(
         title: "Cache savings",
         value: show(s.totals.savings_micros, s.totals.tokens.cache_read),
         line: "saved by cached input".into(),
+        sub: None,
         info: false,
         warn: false,
         trend: Trend::Columns(
@@ -140,6 +148,7 @@ pub(super) fn cards(
             title: "Closest to the limit",
             value: format!("{}%", used.round() as u32),
             line: format!("{} · {}", tool.name(), super::limits::window_label(tool, w)),
+            sub: None,
             info: false,
             warn: used >= f32::from(CLOSE_TO_LIMIT),
             trend: Trend::Bar(used / 100., used >= f32::from(CLOSE_TO_LIMIT)),
@@ -149,6 +158,7 @@ pub(super) fn cards(
             title: "Closest to the limit",
             value: "—".into(),
             line: "No limits yet".into(),
+            sub: None,
             info: false,
             warn: false,
             trend: Trend::Bar(0., false),
@@ -169,6 +179,7 @@ pub(super) fn cards(
         } else {
             plural(runs, "run", "runs")
         },
+        sub: None,
         info: false,
         warn: false,
         trend: Trend::Columns(
@@ -238,7 +249,7 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
         .flex()
         .flex_col()
         .flex_1()
-        .min_w(ui_px(170.))
+        .min_w(scale::text(170.))
         .gap(ui_px(4.))
         .p(ui_px(14.))
         .rounded(ui_px(8.))
@@ -249,19 +260,24 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
         .aria_description(description)
         .child(
             div()
+                .id(SharedString::from(format!("usage-card-{}-title", c.key)))
                 .text_size(scale::text(11.))
                 .font_weight(weight(FontWeight::MEDIUM))
                 .text_color(color(if c.warn { "warning" } else { "text-tertiary" }))
-                .child(c.title.to_uppercase()),
+                .truncate()
+                .child(c.title.to_uppercase())
+                .test_support(),
         )
         .child(
             div()
+                .id(SharedString::from(format!("usage-card-{}-number", c.key)))
                 .flex()
                 .text_size(scale::text(22.))
                 .line_height(scale::line(28.))
                 .font_weight(weight(FontWeight::SEMIBOLD))
                 .when(c.warn, |v| v.text_color(color("warning")))
-                .child(m.roll(&format!("usage-card-{}-value", c.key), c.value.clone())),
+                .child(m.roll(&format!("usage-card-{}-value", c.key), c.value.clone()))
+                .test_support(),
         )
         .child(
             div()
@@ -269,12 +285,38 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
                 .items_center()
                 .gap(ui_px(3.))
                 .text_size(scale::text(12.))
-                .flex_wrap()
                 .text_color(color("text-secondary"))
-                .child(before)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("usage-card-{}-line", c.key)))
+                        .min_w_0()
+                        .truncate()
+                        .child(before)
+                        .test_support(),
+                )
                 .children(info)
-                .when(!after.is_empty(), |l| l.child(after)),
+                .when(!after.is_empty(), |l| {
+                    l.child(
+                        div()
+                            .id(SharedString::from(format!("usage-card-{}-after", c.key)))
+                            .min_w_0()
+                            .truncate()
+                            .child(after)
+                            .test_support(),
+                    )
+                }),
         )
+        .when_some(c.sub, |card, sub| {
+            card.child(
+                div()
+                    .id(SharedString::from(format!("usage-card-{}-sub", c.key)))
+                    .text_size(scale::text(12.))
+                    .text_color(color("text-tertiary"))
+                    .truncate()
+                    .child(sub)
+                    .test_support(),
+            )
+        })
         .child(div().flex_1())
         .child(div().mt(ui_px(6.)).child(trend(&c, m)))
         .test_support()
