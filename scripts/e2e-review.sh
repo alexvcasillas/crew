@@ -63,8 +63,13 @@ export CREW_USAGE_SCAN="${CREW_USAGE_SCAN:-off}" CREW_LIVE_LIMITS="${CREW_LIVE_L
 CREWD=$!
 APP=""
 cleanup() {
+  status=$?
   [ -n "$APP" ] && kill "$APP" 2>/dev/null || true
   kill "$CREWD" 2>/dev/null || true
+  # crewd stops its runs before it exits.
+  wait "$CREWD" 2>/dev/null || true
+  "$ROOT/scripts/leftovers.sh" "$E/" || status=1
+  exit $status
 }
 trap cleanup EXIT INT TERM
 i=0
@@ -108,7 +113,7 @@ class Crewd:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(os.path.join(home, "crewd.sock"))
         self.n = 0
-        self.ask({"type": "hello", "version": 22})
+        self.ask({"type": "hello", "version": 23})
     def ask(self, req):
         self.n += 1
         body = json.dumps({"type": "request", "id": self.n, "req": req}).encode()

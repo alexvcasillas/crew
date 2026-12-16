@@ -208,6 +208,8 @@ const REVIEW_FORMAT: &str =
 
 const FOREGROUND: &str = "Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.";
 
+const TESTS: &str = "Run the tests for the code you change as you work, and the full test suite once at the end, not again after every small fix.";
+
 /// The pull request a review thread's agent reviews.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reviewing {
@@ -296,6 +298,9 @@ impl CrewContext {
         });
         if claude {
             lines.push(FOREGROUND.into());
+        }
+        if agent.permission_mode != PermissionMode::ReadOnly && self.review.is_none() {
+            lines.push(TESTS.into());
         }
         match &self.review {
             Some(r) => {
@@ -978,6 +983,7 @@ mod tests {
                 "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
                  You can edit files in this thread's worktree.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
+                 Run the tests for the code you change as you work, and the full test suite once at the end, not again after every small fix.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`."
             ]
         );
@@ -990,6 +996,7 @@ mod tests {
             context().render_codex(&a, true),
             "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
              You can edit files in this thread's worktree.\n\
+             Run the tests for the code you change as you work, and the full test suite once at the end, not again after every small fix.\n\
              When you review changes, list each finding on its own line as `path:line: comment`.\n\
              Other agents here:\n\
              - Forge (Builds features, edits files)\n\
@@ -1117,6 +1124,7 @@ mod tests {
             "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
              You can edit files in this thread's worktree. Commands run without asking unless a safety check stops them.\n\
              Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
+             Run the tests for the code you change as you work, and the full test suite once at the end, not again after every small fix.\n\
              When you review changes, list each finding on its own line as `path:line: comment`."
         );
     }

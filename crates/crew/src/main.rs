@@ -733,6 +733,7 @@ async fn watch(
             | ServerMsg::JobChanged { .. }
             | ServerMsg::JobRemoved { .. }
             | ServerMsg::TitleSettingsChanged { .. }
+            | ServerMsg::AgentPriorityChanged { .. }
             | ServerMsg::ThreadPrChanged { .. }
             | ServerMsg::PrSettingsChanged { .. }
             | ServerMsg::ControlChanged { .. }

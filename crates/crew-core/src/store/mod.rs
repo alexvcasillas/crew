@@ -66,6 +66,18 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v25.sql"),
 ];
 
+/// How agent runs and everything they start are scheduled next to the user's own apps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPriority {
+    /// Nice 10.
+    #[default]
+    Lower,
+    Normal,
+    /// The macOS background tier: throttled CPU and disk.
+    Background,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TitleMode {
@@ -549,6 +561,23 @@ impl Store {
 
     pub fn set_live_limits(&self, on: bool) -> Result<()> {
         self.set_setting("live_limits", if on { "1" } else { "0" })
+    }
+
+    pub fn agent_priority(&self) -> Result<AgentPriority> {
+        Ok(match self.setting("agent_priority")?.as_deref() {
+            Some("normal") => AgentPriority::Normal,
+            Some("background") => AgentPriority::Background,
+            _ => AgentPriority::Lower,
+        })
+    }
+
+    pub fn set_agent_priority(&self, priority: AgentPriority) -> Result<()> {
+        let value = match priority {
+            AgentPriority::Lower => "lower",
+            AgentPriority::Normal => "normal",
+            AgentPriority::Background => "background",
+        };
+        self.set_setting("agent_priority", value)
     }
 
     pub fn title_settings(&self) -> Result<TitleSettings> {

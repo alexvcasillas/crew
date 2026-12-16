@@ -5,7 +5,7 @@ use std::time::Duration;
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ChannelId, ProjectId, ThreadId};
-use crew_core::store::{RuntimeUsage, StoredRun};
+use crew_core::store::{AgentPriority, RuntimeUsage, StoredRun};
 use crew_proto::{ClientMsg, Limits, PROTO_VERSION, Request, ServerMsg, read_frame, write_frame};
 use crewd::{ServeOptions, serve_until};
 use tokio::net::UnixStream;
@@ -422,5 +422,82 @@ async fn history_and_usage_answer_over_the_socket() {
         })
         .await;
     assert!(none.is_empty());
+    d.stop().await;
+}
+
+/// Writes its own nice value to `dir/nice`, then answers.
+fn nice_reporting_claude(dir: &Path) -> PathBuf {
+    let path = fake_claude(dir, false);
+    let body = std::fs::read_to_string(&path).unwrap().replacen(
+        "#!/bin/sh\n",
+        &format!(
+            "#!/bin/sh\nps -o nice= -p $$ > '{}'\n",
+            dir.join("nice").display()
+        ),
+        1,
+    );
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_priority_is_saved_told_to_every_client_and_lowers_new_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("crew");
+    let d = Daemon::start(&home, 4, nice_reporting_claude(tmp.path())).await;
+    let mut c = d.client().await;
+    c.call(Request::SubscribeAll).await.unwrap();
+    let seen = c.until(|m| matches!(m, ServerMsg::Snapshot { .. })).await;
+    let Some(ServerMsg::Snapshot { agent_priority, .. }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(*agent_priority, AgentPriority::Lower);
+
+    let (_, threads) = setup(&mut c, tmp.path(), 2).await;
+    say(&mut c, threads[0], "@Forge go").await;
+    c.until(|m| is_status(m, RunStatus::Done)).await;
+    let nice = |dir: &Path| -> i32 {
+        std::fs::read_to_string(dir.join("nice"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let own: i32 = String::from_utf8(
+        std::process::Command::new("ps")
+            .args(["-o", "nice=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .parse()
+    .unwrap();
+    assert_eq!(nice(tmp.path()), own.max(10));
+
+    c.call(Request::SetAgentPriority {
+        priority: AgentPriority::Normal,
+    })
+    .await
+    .unwrap();
+    c.until(|m| {
+        matches!(m, ServerMsg::AgentPriorityChanged { priority } if *priority == AgentPriority::Normal)
+    })
+    .await;
+    say(&mut c, threads[1], "@Forge again").await;
+    c.until(|m| is_status(m, RunStatus::Done)).await;
+    assert_eq!(nice(tmp.path()), own);
+    drop(c);
+    d.stop().await;
+
+    let d = Daemon::start(&home, 4, fake_claude(tmp.path(), false)).await;
+    let mut c = d.client().await;
+    c.call(Request::SubscribeAll).await.unwrap();
+    let seen = c.until(|m| matches!(m, ServerMsg::Snapshot { .. })).await;
+    let Some(ServerMsg::Snapshot { agent_priority, .. }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(*agent_priority, AgentPriority::Normal);
     d.stop().await;
 }

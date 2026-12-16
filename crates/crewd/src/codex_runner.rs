@@ -18,8 +18,8 @@ use crew_core::codex::proto::{
 };
 use crew_core::codex::{CodexConn, CodexError, CodexTranslator, Incoming, RequestId};
 use crew_core::event::Event;
+use crew_core::store::AgentPriority;
 use crew_proto::PermissionAnswer;
-use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
@@ -29,8 +29,8 @@ use tokio::time::Instant;
 
 use crate::codex_asks::{Answer, AskFor, CREW_SERVER, Mapped, ReplyKind, Scope, map_request};
 use crate::runner::{
-    EVENT_BUFFER, PidSlot, READERS_GRACE, RunHandle, RunOutcome, STDERR_TAIL, escalate, join_until,
-    read_tail, signal_group,
+    EVENT_BUFFER, Group, PidSlot, READERS_GRACE, RunHandle, RunOutcome, STDERR_TAIL, escalate,
+    join_until, read_tail, set_priority,
 };
 use crate::runtimes::codex_signed_in;
 
@@ -227,10 +227,11 @@ impl CodexInvocation {
 pub fn spawn_codex_run(
     inv: CodexInvocation,
     hooks: Hooks,
+    priority: AgentPriority,
 ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (handle, stop_rx, pid) = RunHandle::starting();
-    let join = tokio::spawn(run(inv, hooks, tx, stop_rx, pid));
+    let join = tokio::spawn(run(inv, hooks, tx, stop_rx, pid, priority));
     (handle, rx, join)
 }
 
@@ -240,6 +241,7 @@ async fn run(
     tx: mpsc::Sender<Event>,
     mut stop_rx: watch::Receiver<bool>,
     pid: PidSlot,
+    priority: AgentPriority,
 ) -> RunOutcome {
     if !inv.cwd.is_dir() {
         return RunOutcome::Failed(format!(
@@ -258,17 +260,17 @@ async fn run(
         Ok(_) => {}
     }
 
-    let spawned = Command::new(&inv.bin)
-        .args(inv.args())
+    let mut cmd = Command::new(&inv.bin);
+    cmd.args(inv.args())
         .envs(inv.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&inv.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = match spawned {
+        .kill_on_drop(true);
+    set_priority(&mut cmd, priority);
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return RunOutcome::Failed(start_error(&e)),
     };
@@ -276,6 +278,7 @@ async fn run(
         let _ = pid.set(id);
     }
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
+    let mut group = Group(pgid);
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -303,7 +306,7 @@ async fn run(
             escalate(&mut child, pgid).await;
         }
     }
-    signal_group(pgid, Signal::SIGKILL);
+    group.kill();
     join_until(stderr_task, Instant::now() + READERS_GRACE).await;
     let tail: Vec<String> =
         std::mem::take(&mut *tail.lock().unwrap_or_else(PoisonError::into_inner))

@@ -773,10 +773,10 @@ fn typing_lists_commands_then_settings(cx: &mut TestAppContext) {
     assert_eq!(keys_of(cx, window, 2).as_deref(), Some("⌘0"));
 
     press(cx, window, "cmd-a backspace");
-    search(cx, window, "gen", "Settings · 11");
+    search(cx, window, "gen", "Settings · 12");
     assert_eq!(
         section_titles(cx, window),
-        ["Channels · 1", "Settings · 11", "Actions"]
+        ["Channels · 1", "Settings · 12", "Actions"]
     );
     assert_eq!(
         rows(cx, window)[..2],

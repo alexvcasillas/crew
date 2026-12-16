@@ -13,9 +13,9 @@ use crew_core::ids::{
 };
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
-    ApprovalStatus, Author, Cleanup, Limits, PrState, StoredAgent, StoredApproval, StoredChannel,
-    StoredJob, StoredMessage, StoredProject, StoredRun, StoredThread, ThreadPr, TitleSettings,
-    TitleSource,
+    AgentPriority, ApprovalStatus, Author, Cleanup, Limits, PrState, StoredAgent, StoredApproval,
+    StoredChannel, StoredJob, StoredMessage, StoredProject, StoredRun, StoredThread, ThreadPr,
+    TitleSettings, TitleSource,
 };
 use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
 
@@ -179,6 +179,8 @@ pub struct State {
     /// but not yet reported back.
     titles: TitleSettings,
     sent_titles: Option<TitleSettings>,
+    agent_priority: AgentPriority,
+    sent_agent_priority: Option<AgentPriority>,
     /// When a generated title replaced each thread's first line, and that
     /// first line, for the cross-fade.
     titles_landed: HashMap<ThreadId, (std::time::Instant, String)>,
@@ -249,6 +251,7 @@ impl State {
                 terminal_sessions,
                 limits,
                 titles,
+                agent_priority,
                 jobs,
                 pulls,
                 job_history,
@@ -294,6 +297,7 @@ impl State {
                 }
                 self.limits_changed(limits);
                 self.titles_changed(titles);
+                self.agent_priority_changed(agent_priority);
                 self.terminal = terminal_sessions
                     .into_iter()
                     .map(|s| (s.id.clone(), s))
@@ -392,6 +396,7 @@ impl State {
                 self.test_builds.retain(|b| b.project != project);
             }
             ServerMsg::TitleSettingsChanged { titles } => self.titles_changed(titles),
+            ServerMsg::AgentPriorityChanged { priority } => self.agent_priority_changed(priority),
             ServerMsg::ThreadPrChanged { pr } => self.pr_changed(*pr),
             ServerMsg::PrSettingsChanged { settings } => {
                 self.sent_pr_settings = None;
@@ -491,6 +496,11 @@ impl State {
             Ok(at) => prs[at] = pr,
             Err(at) => prs.insert(at, pr),
         }
+    }
+
+    fn agent_priority_changed(&mut self, priority: AgentPriority) {
+        self.sent_agent_priority = None;
+        self.agent_priority = priority;
     }
 
     fn titles_changed(&mut self, titles: TitleSettings) {
@@ -916,6 +926,19 @@ impl State {
             .get(&thread)
             .filter(|(at, _)| at.elapsed() < TITLE_LANDING)
             .map(|(_, first_line)| first_line.as_str())
+    }
+
+    /// The priority last sent, until crewd reports it, else crewd's.
+    pub fn agent_priority(&self) -> AgentPriority {
+        self.sent_agent_priority.unwrap_or(self.agent_priority)
+    }
+
+    pub fn expect_agent_priority(&mut self, priority: AgentPriority) {
+        self.sent_agent_priority = Some(priority);
+    }
+
+    pub fn drop_agent_priority(&mut self) {
+        self.sent_agent_priority = None;
     }
 
     pub fn expect_titles(&mut self, titles: TitleSettings) {
@@ -1674,6 +1697,7 @@ pub(crate) mod tests {
             terminal_sessions: vec![],
             limits: Default::default(),
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Default::default(),
             job_history: Default::default(),
@@ -2080,6 +2104,7 @@ pub(crate) mod tests {
             terminal_sessions: vec![],
             limits: Default::default(),
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Default::default(),
             job_history: Default::default(),
@@ -2546,6 +2571,7 @@ pub(crate) mod tests {
             terminal_sessions: vec![],
             limits: stored,
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Default::default(),
             job_history: Default::default(),
@@ -2582,6 +2608,7 @@ pub(crate) mod tests {
             terminal_sessions: vec![],
             limits: other,
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Default::default(),
             job_history: Default::default(),
@@ -2646,6 +2673,21 @@ pub(crate) mod tests {
         // A fresh crewd knows nothing yet: what the old one said goes.
         state.replace_plan_limits(vec![], 30);
         assert!(state.plan_limits().is_empty());
+    }
+
+    #[test]
+    fn agent_priority_shows_what_was_sent_until_crewd_says() {
+        let mut state = State::default();
+        assert_eq!(state.agent_priority(), AgentPriority::Lower);
+        state.expect_agent_priority(AgentPriority::Background);
+        assert_eq!(state.agent_priority(), AgentPriority::Background);
+        state.drop_agent_priority();
+        assert_eq!(state.agent_priority(), AgentPriority::Lower);
+        state.expect_agent_priority(AgentPriority::Normal);
+        state.apply(ServerMsg::AgentPriorityChanged {
+            priority: AgentPriority::Background,
+        });
+        assert_eq!(state.agent_priority(), AgentPriority::Background);
     }
 
     #[test]
@@ -2747,6 +2789,7 @@ pub(crate) mod tests {
             ],
             limits: Default::default(),
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Default::default(),
             job_history: Default::default(),
@@ -2843,6 +2886,7 @@ pub(crate) mod tests {
             terminal_sessions: vec![],
             limits: Default::default(),
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Default::default(),
             job_history: Default::default(),
@@ -2889,6 +2933,7 @@ pub(crate) mod tests {
             terminal_sessions: vec![],
             limits: Limits::default(),
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: vec![],
             pulls: Box::new(crew_proto::PrSnapshot {
                 prs: vec![
@@ -3075,6 +3120,7 @@ pub(crate) mod tests {
             terminal_sessions: Vec::new(),
             limits: Default::default(),
             titles: Default::default(),
+            agent_priority: Default::default(),
             jobs: Vec::new(),
             pulls: Box::new(crew_proto::PrSnapshot {
                 reviews,

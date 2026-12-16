@@ -136,6 +136,23 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
         Scope::Global,
+        "field-general-agent-priority",
+        "Agent priority",
+        &[
+            "cpu",
+            "fans",
+            "nice",
+            "background",
+            "slow",
+            "battery",
+            "build",
+            "performance",
+        ],
+        &["Lower", "Normal", "Background"],
+    ),
+    entry(
+        Page::General,
+        Scope::Global,
         "field-general-live-limits",
         "Live plan limits",
         &[
@@ -566,6 +583,14 @@ pub fn current_value(
                 "On"
             } else {
                 "Off"
+            }
+            .into(),
+        ),
+        "field-general-agent-priority" => Some(
+            match ws.state().agent_priority() {
+                crew_proto::AgentPriority::Lower => "Lower",
+                crew_proto::AgentPriority::Normal => "Normal",
+                crew_proto::AgentPriority::Background => "Background",
             }
             .into(),
         ),

@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use crew_core::claude::{ClaudeInvocation, parse_line};
 use crew_core::event::Event;
-use crewd::runner::{RunOutcome, spawn_run};
+use crew_core::store::AgentPriority;
+use crewd::runner::{RunOutcome, spawn_command, spawn_run, spawn_run_at};
 use nix::errno::Errno;
 use nix::sys::signal::{kill, killpg};
 use nix::unistd::Pid;
@@ -429,4 +430,123 @@ async fn empty_result_on_resume_does_not_end_the_turn() {
         summaries,
         vec![(true, String::new()), (true, "It is merged.".to_string())]
     );
+}
+
+fn ps(pid: i32, field: &str) -> i32 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("no {field} for {pid}: {text:?}"))
+}
+
+fn read_pid(path: &std::path::Path) -> i32 {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// The background tier runs at this base priority or below.
+const DARWIN_BG_PRI: i32 = 4;
+
+#[tokio::test]
+async fn each_priority_reaches_the_run_and_what_it_starts() {
+    let own = ps(std::process::id() as i32, "nice");
+    for priority in [
+        AgentPriority::Lower,
+        AgentPriority::Normal,
+        AgentPriority::Background,
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("child.pid");
+        let _leaked = Leaked(pid_file.clone());
+        let inv = invocation(
+            fake("claude_starts_a_child.sh"),
+            vec![pid_file.to_string_lossy().into_owned()],
+        );
+        let (handle, _rx, join) = spawn_run_at(inv, priority);
+        wait_for_pid_file(&pid_file).await;
+        let pids = [handle.pid().unwrap() as i32, read_pid(&pid_file)];
+        for pid in pids {
+            match priority {
+                AgentPriority::Lower => assert_eq!(ps(pid, "nice"), own.max(10), "{pid}"),
+                AgentPriority::Normal => {
+                    assert_eq!(ps(pid, "nice"), own, "{pid}");
+                    assert!(ps(pid, "pri") > DARWIN_BG_PRI, "{pid}");
+                }
+                AgentPriority::Background => assert!(ps(pid, "pri") <= DARWIN_BG_PRI, "{pid}"),
+            }
+        }
+        handle.stop();
+        assert_eq!(join.await.unwrap(), RunOutcome::Stopped);
+    }
+}
+
+#[tokio::test]
+async fn a_command_runs_at_the_priority_given() {
+    let own = ps(std::process::id() as i32, "nice");
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("child.pid");
+    let _leaked = Leaked(pid_file.clone());
+    let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+    let command = format!(
+        "sleep 60 & echo $! > {0}.tmp && mv {0}.tmp {0}; wait",
+        pid_file.display()
+    );
+    let (_lines, _join, _pgid) = spawn_command(
+        "command",
+        &command,
+        tmp.path(),
+        stop_rx,
+        AgentPriority::Lower,
+    );
+    wait_for_pid_file(&pid_file).await;
+    assert_eq!(ps(read_pid(&pid_file), "nice"), own.max(10));
+}
+
+fn assert_gone(pid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while kill(Pid::from_raw(pid), None).is_ok() {
+        assert!(Instant::now() < deadline, "{pid} is still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_dropped_runtime_ends_the_runs_whole_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (run_child, command_child) = (tmp.path().join("run.pid"), tmp.path().join("cmd.pid"));
+    let _leaked = (Leaked(run_child.clone()), Leaked(command_child.clone()));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let inv = invocation(
+            fake("claude_starts_a_child.sh"),
+            vec![run_child.to_string_lossy().into_owned()],
+        );
+        let (handle, _rx, _join) = spawn_run_at(inv, AgentPriority::Normal);
+        std::mem::forget(handle);
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        std::mem::forget(stop);
+        let command = format!(
+            "sleep 60 & echo $! > {0}.tmp && mv {0}.tmp {0}; wait",
+            command_child.display()
+        );
+        spawn_command(
+            "command",
+            &command,
+            tmp.path(),
+            stop_rx,
+            AgentPriority::Normal,
+        );
+        wait_for_pid_file(&run_child).await;
+        wait_for_pid_file(&command_child).await;
+    });
+    drop(rt);
+    assert_gone(read_pid(&run_child));
+    assert_gone(read_pid(&command_child));
 }

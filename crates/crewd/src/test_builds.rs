@@ -480,7 +480,9 @@ impl Service {
             b.steps.push(working(format!("Running `{}`", b.command)));
             b.state = TestBuildState::Running;
         });
-        let (mut lines, ended, pgid) = spawn_command("command", &command, &folder, stop_rx);
+        let priority = self.agent_priority();
+        let (mut lines, ended, pgid) =
+            spawn_command("command", &command, &folder, stop_rx, priority);
         let record = {
             let mut live = self.test_builds();
             live.get_mut(&project).map(|e| {
