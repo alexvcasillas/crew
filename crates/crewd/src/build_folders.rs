@@ -37,11 +37,10 @@ impl Service {
         project: ProjectId,
         folders: Option<Vec<String>>,
     ) -> Reply {
-        if let Some(bad) = folders.iter().flatten().find(|f| !plain(f)) {
-            return Err(format!(
-                "“{bad}” must be a folder inside the project, such as target or packages/web/node_modules."
-            ));
-        }
+        let folders = match folders {
+            Some(folders) => Some(normalised(&folders)?),
+            None => None,
+        };
         self.db()
             .store
             .set_build_folders(project, folders.as_deref())
@@ -68,9 +67,30 @@ pub(crate) fn for_repo(dir: &Path, chosen: Option<&[String]>, repo: &str) -> Vec
     }
 }
 
-fn plain(path: &str) -> bool {
-    !path.is_empty()
-        && Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+/// Trimmed, without empty lines, stray slashes or repeats, as git names them back.
+fn normalised(folders: &[String]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for folder in folders.iter().map(|f| f.trim()).filter(|f| !f.is_empty()) {
+        let parts: Option<Vec<_>> = (!folder.starts_with('/'))
+            .then(|| {
+                Path::new(folder)
+                    .components()
+                    .map(|c| match c {
+                        Component::Normal(p) => Some(p.to_string_lossy()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .flatten();
+        let Some(parts) = parts.filter(|p| !p.is_empty()) else {
+            return Err(format!(
+                "“{folder}” must be a folder inside the project, such as target or packages/web/node_modules."
+            ));
+        };
+        let folder = parts.join("/");
+        if !out.contains(&folder) {
+            out.push(folder);
+        }
+    }
+    Ok(out)
 }

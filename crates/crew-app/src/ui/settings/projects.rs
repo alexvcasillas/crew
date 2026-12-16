@@ -68,6 +68,17 @@ pub fn copy_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The detected folders in any order: the project keeps following detection.
+pub fn follows_detection(lines: &[String], detected: &[String]) -> bool {
+    let set = |l: &[String]| {
+        let mut l = l.to_vec();
+        l.sort();
+        l.dedup();
+        l
+    };
+    set(lines) == set(detected)
+}
+
 /// A channel name: what you typed without a leading `#`, by the rules
 /// crewd checks a renamed channel with, and new in `project`.
 pub fn channel_name(text: &str, taken: &[&str], project: &str) -> Result<String, String> {
@@ -321,7 +332,7 @@ impl Workspace {
         }
         form.build_sent = lines.clone();
         let (project, id) = (form.project, form.id());
-        let folders = (lines != form.build_detected).then_some(lines);
+        let folders = (!follows_detection(&lines, &form.build_detected)).then_some(lines);
         let answer = self
             .client
             .request(Request::SetBuildFolders { project, folders });
@@ -917,7 +928,17 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_name, copy_lines};
+    use super::{channel_name, copy_lines, follows_detection};
+
+    #[test]
+    fn the_detected_folders_in_any_order_keep_following_detection() {
+        let detected = ["target".to_string(), "node_modules".into()];
+        assert!(follows_detection(
+            &["node_modules".into(), "target".into()],
+            &detected
+        ));
+        assert!(!follows_detection(&["target".into()], &detected));
+    }
 
     #[test]
     fn copy_files_are_one_per_line() {

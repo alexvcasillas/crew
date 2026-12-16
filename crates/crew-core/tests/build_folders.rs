@@ -63,6 +63,8 @@ fn build_folders_are_cloned_into_a_new_worktree() {
 fn each_ecosystem_is_detected_beside_its_manifest() {
     let cases: &[(&str, &[&str])] = &[
         ("Cargo.toml", &["target"]),
+        ("pom.xml", &["target"]),
+        ("build.sbt", &["target"]),
         ("package.json", &["node_modules", ".next"]),
         ("turbo.json", &[".turbo"]),
         ("nx.json", &[".nx"]),
@@ -148,6 +150,27 @@ fn workspace_members_are_looked_in_but_not_the_whole_tree() {
         "x"
     );
     assert!(dest.join("crates/cli/target/built").is_file());
+}
+
+#[test]
+fn a_cloned_nx_folder_leaves_the_daemon_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest) = ignoring(tmp.path(), ".nx/\n");
+    write(root.join("nx.json"), "{}");
+    write(root.join(".nx/cache/abc/out.txt"), "built");
+    write(
+        root.join(".nx/workspace-data/d/server-process.json"),
+        "{\"pid\": 1}",
+    );
+    write(root.join(".nx/workspace-data/project-graph.json"), "{}");
+
+    assert_eq!(clone_detected(&root, &dest), [".nx"]);
+    assert!(dest.join(".nx/cache/abc/out.txt").is_file());
+    assert!(!dest.join(".nx/workspace-data").exists());
+    assert!(
+        root.join(".nx/workspace-data/d/server-process.json")
+            .is_file()
+    );
 }
 
 #[test]

@@ -666,6 +666,17 @@ async fn the_build_folders_setting_overrides_what_is_detected() {
     let _: serde_json::Value = c
         .ok(Request::SetBuildFolders {
             project: s.project,
+            folders: Some(vec![" build/ ".into(), ".gradle//".into(), "".into()]),
+        })
+        .await;
+    let found: BuildFolders = c.ok(Request::BuildFolders { project: s.project }).await;
+    assert_eq!(
+        found.chosen,
+        Some(vec!["build".to_string(), ".gradle".into()])
+    );
+    let _: serde_json::Value = c
+        .ok(Request::SetBuildFolders {
+            project: s.project,
             folders: Some(vec![".build".into()]),
         })
         .await;
@@ -1876,6 +1887,34 @@ async fn disk_usage_counts_and_frees_every_ecosystems_build_folders() {
         assert!(!wt.join(folder).exists(), "{folder}");
     }
     assert!(wt.join("file.txt").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disk_usage_walks_each_repo_of_a_multi_repo_folder() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let _ = worktree_and_leftover(&d, &mut c).await;
+    let multi = d.home.canonicalize().unwrap().join("worktrees/demo/multi");
+    let api = multi.join("api");
+    repo(&api);
+    std::fs::write(api.join(".gitignore"), "node_modules/\n").unwrap();
+    let deep = api.join("packages/web/node_modules");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("big"), vec![1u8; 1 << 20]).unwrap();
+    age(&multi);
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    let entry = entries.iter().find(|e| e.path == multi).unwrap();
+    assert!(entry.build_bytes >= 1 << 20, "{entry:?}");
+    let _: serde_json::Value = c
+        .ok(Request::FreeDisk {
+            path: multi.clone(),
+            what: FreeWhat::BuildFolders,
+        })
+        .await;
+    assert!(!deep.exists());
+    assert!(api.join("a.txt").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]

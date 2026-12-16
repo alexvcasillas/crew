@@ -216,30 +216,17 @@ fn measure(root: &Path, owners: Vec<Owner>) -> Vec<DiskEntry> {
 /// Build folders git ignores and tracks nothing in: in `dir`, its repos and their workspace
 /// members.
 fn build_folders(dir: &Path) -> Vec<PathBuf> {
-    let mut repos: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    for rel in build_folders::candidates(dir) {
-        let rel = Path::new(&rel);
-        let Some(repo) = rel
-            .ancestors()
-            .skip(1)
-            .find(|a| dir.join(a).join(".git").exists())
-        else {
-            continue;
-        };
-        let inner = rel
-            .strip_prefix(repo)
-            .unwrap_or(rel)
-            .to_string_lossy()
-            .into_owned();
-        match repos.iter_mut().find(|(r, _)| r == repo) {
-            Some((_, paths)) => paths.push(inner),
-            None => repos.push((repo.to_path_buf(), vec![inner])),
-        }
-    }
+    let repos = if dir.join(".git").exists() {
+        vec![dir.to_path_buf()]
+    } else {
+        subdirs(dir)
+            .into_iter()
+            .filter(|d| d.join(".git").exists() && !d.is_symlink())
+            .collect()
+    };
     let mut found = Vec::new();
-    for (repo, paths) in repos {
-        let repo = dir.join(repo);
-        let ignored = build_folders::ignored(&repo, &paths);
+    for repo in repos {
+        let ignored = build_folders::ignored(&repo, &build_folders::candidates(&repo));
         let tracked = tracked(&repo, &ignored);
         found.extend(
             ignored

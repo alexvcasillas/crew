@@ -18,7 +18,7 @@ const GRADLE: &[&str] = &[
 /// folders are left out: they hold absolute paths back to the folder they were made in, so a
 /// clone runs the original's code or builds into it.
 const CLONED: &[(&str, &[&str])] = &[
-    ("target", &["Cargo.toml"]),
+    ("target", &["Cargo.toml", "pom.xml", "build.sbt"]),
     ("node_modules", &["package.json"]),
     (".next", &["package.json"]),
     (".turbo", &["turbo.json"]),
@@ -39,6 +39,9 @@ const NOT_CLONED: &[&str] = &[".venv", "venv"];
 
 /// A folder holding one of these at its top was made for one place only.
 const PINNED_TO_ITS_FOLDER: &[&str] = &["pyvenv.cfg", "CMakeCache.txt"];
+
+/// Dropped from a fresh clone: the Nx daemon's PID, socket and log belong to the original.
+const LEFT_BEHIND: &[(&str, &str)] = &[(".nx", "workspace-data")];
 
 /// Workspace members are looked for this many levels down, such as `packages/web`.
 const MEMBER_DEPTH: usize = 2;
@@ -110,6 +113,10 @@ pub fn clone(root: &Path, dest: &Path, folders: &[String]) -> Vec<String> {
     for folder in ignored(dest, &wanted) {
         let to = dest.join(&folder);
         if clone_dir(&root.join(&folder), &to) {
+            let name = Path::new(&folder).file_name().unwrap_or_default();
+            for (_, inner) in LEFT_BEHIND.iter().filter(|(n, _)| name == *n) {
+                let _ = fs::remove_dir_all(to.join(inner));
+            }
             cloned.push(folder);
         } else {
             let _ = fs::remove_dir_all(&to);
