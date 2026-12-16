@@ -811,6 +811,23 @@ fn costly_claude(dir: &Path) -> PathBuf {
 }
 
 #[gpui_kit::test]
+fn clicking_the_plan_chip_opens_usage(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), costly_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    w.post("@Forge read the file");
+    run_in(cx, &ws, w.thread, w.agents[0], RunStatus::Done);
+    wait_label(cx, window, "status-plan".into(), "Claude 86% · 7d");
+    click(cx, window, "status-plan");
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.running.as_ref().map(|v| v.section)),
+        Some(super::running_view::Section::Usage)
+    );
+}
+
+#[gpui_kit::test]
 fn plan_chip_and_reply_cost_still_show(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();

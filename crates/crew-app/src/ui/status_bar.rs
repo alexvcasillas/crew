@@ -150,9 +150,18 @@ impl Workspace {
                         div()
                             .id("status-plan")
                             .flex_none()
+                            .cursor_pointer()
                             .text_color(color(if close { "warning" } else { "text-tertiary" }))
+                            .hover(|chip| chip.underline())
                             .aria_label(text.clone())
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Open Usage ⌘3")
+                                    .build(window, cx)
+                            })
                             .child(text)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_usage(window, cx)),
+                            )
                             .test_support(),
                     )
                 },

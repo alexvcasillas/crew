@@ -180,27 +180,41 @@ fn window_row(tool: Tool, w: &LimitWindow, live: bool, now: i64, m: &mut Motion)
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(ui_px(8.))
+                .gap_x(ui_px(8.))
+                .gap_y(ui_px(4.))
                 .text_size(scale::text(12.))
-                .child(div().font_weight(weight(FontWeight::MEDIUM)).child(label))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{key}-label")))
+                        .font_weight(weight(FontWeight::MEDIUM))
+                        .child(label)
+                        .test_support(),
+                )
                 .when(l.warn, |r| {
                     r.child(div().text_color(color("warning")).child("⚠"))
                 })
                 .child(
                     div()
+                        .id(SharedString::from(format!("{key}-used")))
                         .flex()
                         .font_weight(weight(FontWeight::SEMIBOLD))
                         .text_color(color(if l.warn { "warning" } else { "text-primary" }))
                         .child(m.roll(
                             &format!("{key}-percent"),
                             format!("{}% used", l.used.round() as u32),
-                        )),
+                        ))
+                        .test_support(),
                 )
                 .child(div().flex_1())
                 .when(!l.pill.is_empty(), |r| {
                     r.child(
                         div()
+                            .id(SharedString::from(format!("{key}-pill")))
+                            .min_w_0()
+                            .max_w_full()
+                            .truncate()
                             .px(ui_px(8.))
                             .py(ui_px(1.))
                             .rounded(ui_px(10.))
@@ -208,7 +222,8 @@ fn window_row(tool: Tool, w: &LimitWindow, live: bool, now: i64, m: &mut Motion)
                             .border_color(color(if l.warn { "warning" } else { "border-200" }))
                             .text_size(scale::text(11.))
                             .text_color(color(if l.warn { "warning" } else { "text-secondary" }))
-                            .child(l.pill.clone()),
+                            .child(l.pill.clone())
+                            .test_support(),
                     )
                 }),
         )
@@ -274,9 +289,11 @@ fn window_row(tool: Tool, w: &LimitWindow, live: bool, now: i64, m: &mut Motion)
         .when_some(l.caption.clone(), |row, caption| {
             row.child(
                 div()
+                    .id(SharedString::from(format!("{key}-caption")))
                     .text_size(scale::text(12.))
                     .text_color(color(caption_tone))
-                    .child(caption),
+                    .child(caption)
+                    .test_support(),
             )
         })
         .test_support()
@@ -297,9 +314,9 @@ fn provider_block(p: &ProviderLimits, now: i64, m: &mut Motion) -> Div {
     let close = windows
         .iter()
         .any(|w| used_now(w, now) >= f32::from(CLOSE_TO_LIMIT));
-    let letter = match p.tool {
-        Tool::Claude => "C",
-        Tool::Codex => "X",
+    let runtime = match p.tool {
+        Tool::Claude => crew_core::agent::Runtime::ClaudeCode,
+        Tool::Codex => crew_core::agent::Runtime::Codex,
     };
     div()
         .flex()
@@ -308,36 +325,31 @@ fn provider_block(p: &ProviderLimits, now: i64, m: &mut Motion) -> Div {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(ui_px(8.))
+                .gap_x(ui_px(8.))
+                .gap_y(ui_px(4.))
                 .text_size(scale::text(13.))
+                .child(super::super::common::provider_icon(&runtime, 16.))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(ui_px(18.))
-                        .rounded(ui_px(4.))
-                        .border_1()
-                        .border_color(color("border-200"))
-                        .text_size(scale::text(10.))
-                        .font_weight(weight(FontWeight::SEMIBOLD))
-                        .child(letter),
-                )
-                .child(
-                    div()
+                        .id(SharedString::from(format!("usage-limit-name-{tool}")))
                         .font_weight(weight(FontWeight::MEDIUM))
-                        .child(p.tool.name()),
+                        .child(p.tool.name())
+                        .test_support(),
                 )
                 .when_some(p.plan.clone(), |r, plan| {
                     r.child(
                         div()
+                            .id(SharedString::from(format!("usage-limit-plan-{tool}")))
+                            .aria_label(plan.clone())
                             .px(ui_px(6.))
                             .rounded(ui_px(4.))
                             .bg(color("surface-300"))
                             .text_size(scale::text(11.))
                             .text_color(color("text-secondary"))
-                            .child(plan),
+                            .child(plan)
+                            .test_support(),
                     )
                 })
                 .child(div().flex_1())
@@ -345,13 +357,21 @@ fn provider_block(p: &ProviderLimits, now: i64, m: &mut Motion) -> Div {
                     div()
                         .id(SharedString::from(format!("usage-limit-source-{tool}")))
                         .flex()
+                        .min_w_0()
+                        .max_w_full()
                         .items_center()
                         .gap(ui_px(6.))
                         .text_size(scale::text(12.))
                         .text_color(color("text-secondary"))
                         .aria_label(source.clone())
-                        .child(div().size(ui_px(6.)).rounded_full().bg(color(dot)))
-                        .child(source)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(ui_px(6.))
+                                .rounded_full()
+                                .bg(color(dot)),
+                        )
+                        .child(div().min_w_0().truncate().child(source))
                         .test_support(),
                 ),
         )

@@ -97,6 +97,14 @@ struct Row {
 
 fn row(r: Row) -> Stateful<Div> {
     let pct = share(r.part, r.whole);
+    let part = |name: &str| SharedString::from(format!("{}-{name}", r.id));
+    let (name_id, meta_id, value_id, pct_id, bar_id) = (
+        part("name"),
+        part("meta"),
+        part("value"),
+        part("pct"),
+        part("bar"),
+    );
     div()
         .id(SharedString::from(r.id))
         .flex()
@@ -125,32 +133,43 @@ fn row(r: Row) -> Stateful<Div> {
         }))
         .child(
             div()
+                .id(name_id)
                 .flex_1()
-                .min_w_0()
+                .min_w(scale::text(90.))
                 .truncate()
                 .when(r.indent, |d| d.text_color(color("text-secondary")))
-                .child(r.name),
+                .child(r.name)
+                .test_support(),
         )
         .child(
             div()
-                .flex_none()
+                .id(meta_id)
+                .min_w_0()
+                .truncate()
                 .text_size(scale::text(12.))
                 .text_color(color("text-tertiary"))
-                .child(r.meta),
+                .aria_label(r.meta.clone())
+                .child(r.meta)
+                .test_support(),
         )
         .child(
             div()
+                .id(value_id)
                 .flex_none()
-                .w(ui_px(84.))
+                .min_w(scale::text(84.))
                 .flex()
                 .justify_end()
                 .font_weight(weight(FontWeight::MEDIUM))
-                .child(r.value),
+                .child(r.value)
+                .test_support(),
         )
         .child(
             div()
-                .flex_none()
+                .id(bar_id)
                 .w(ui_px(160.))
+                .min_w_0()
+                // Gives up width well before the numbers beside it do.
+                .flex_shrink(1000.)
                 .h(ui_px(5.))
                 .rounded(ui_px(3.))
                 .bg(color("surface-300"))
@@ -160,17 +179,20 @@ fn row(r: Row) -> Stateful<Div> {
                         .rounded(ui_px(3.))
                         .w(relative(fraction(r.part, r.whole)))
                         .bg(color(r.swatch.unwrap_or("accent-blue"))),
-                ),
+                )
+                .test_support(),
         )
         .child(
             div()
+                .id(pct_id)
                 .flex_none()
-                .w(ui_px(40.))
+                .min_w(scale::text(40.))
                 .flex()
                 .justify_end()
                 .text_size(scale::text(12.))
                 .text_color(color("text-tertiary"))
-                .child(pct),
+                .child(pct)
+                .test_support(),
         )
 }
 
@@ -331,6 +353,7 @@ impl Workspace {
             )
             .child(
                 div()
+                    .id("usage-breakdown-box")
                     .p(ui_px(16.))
                     .rounded(ui_px(8.))
                     .border_1()
@@ -374,7 +397,8 @@ impl Workspace {
                                 .children(rows)
                                 .test_support(),
                         ),
-                    ),
+                    )
+                    .test_support(),
             )
             .test_support()
             .into_any_element()

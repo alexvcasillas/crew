@@ -118,6 +118,8 @@ mod threads_sidebar_tests;
 #[cfg(test)]
 mod titles_tests;
 #[cfg(test)]
+mod usage_reach_tests;
+#[cfg(test)]
 mod usage_tests;
 
 pub use crate::app::run;

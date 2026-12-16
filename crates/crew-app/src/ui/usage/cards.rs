@@ -13,6 +13,9 @@ use crate::theme::scale::{self, ui_px, weight};
 pub(super) const COST_NOTE: &str =
     "Cost is tokens times API prices, not a bill. Plan limits stay with each provider.";
 const TREND_HEIGHT: f32 = 28.;
+/// Below this, at the default text size, five cards go 3 + 2.
+const CARD_WIDTH: f32 = 170.;
+const GAP: f32 = 12.;
 
 pub(super) enum Trend {
     Columns(Vec<u64>, &'static str),
@@ -24,6 +27,8 @@ pub(super) struct Card {
     pub title: &'static str,
     pub value: String,
     pub line: String,
+    /// A quieter second line, dropped from view first when space is short.
+    pub sub: Option<&'static str>,
     pub info: bool,
     pub warn: bool,
     pub trend: Trend,
@@ -32,7 +37,10 @@ pub(super) struct Card {
 impl Card {
     /// What the card says, as one line.
     pub fn description(&self) -> String {
-        format!("{} · {}", self.value, self.line)
+        match self.sub {
+            Some(sub) => format!("{} · {} · {sub}", self.value, self.line),
+            None => format!("{} · {}", self.value, self.line),
+        }
     }
 }
 
@@ -94,6 +102,7 @@ pub(super) fn cards(
         } else {
             format!("API estimate ⓘ · {sessions}")
         },
+        sub: None,
         info: !tokens,
         warn: false,
         trend: Trend::Columns(
@@ -114,7 +123,8 @@ pub(super) fn cards(
         key: "crew",
         title: "Crew's share",
         value: show(s.crew.cost_micros, s.crew.tokens),
-        line: format!("{crew_share} of total · Crew vs your terminal"),
+        line: format!("{crew_share} of total"),
+        sub: Some("Crew vs your terminal"),
         info: false,
         warn: false,
         trend: Trend::Columns(
@@ -127,6 +137,7 @@ pub(super) fn cards(
         title: "Cache savings",
         value: show(s.totals.savings_micros, s.totals.tokens.cache_read),
         line: "saved by cached input".into(),
+        sub: None,
         info: false,
         warn: false,
         trend: Trend::Columns(
@@ -140,6 +151,7 @@ pub(super) fn cards(
             title: "Closest to the limit",
             value: format!("{}%", used.round() as u32),
             line: format!("{} · {}", tool.name(), super::limits::window_label(tool, w)),
+            sub: None,
             info: false,
             warn: used >= f32::from(CLOSE_TO_LIMIT),
             trend: Trend::Bar(used / 100., used >= f32::from(CLOSE_TO_LIMIT)),
@@ -149,6 +161,7 @@ pub(super) fn cards(
             title: "Closest to the limit",
             value: "—".into(),
             line: "No limits yet".into(),
+            sub: None,
             info: false,
             warn: false,
             trend: Trend::Bar(0., false),
@@ -169,6 +182,7 @@ pub(super) fn cards(
         } else {
             plural(runs, "run", "runs")
         },
+        sub: None,
         info: false,
         warn: false,
         trend: Trend::Columns(
@@ -218,7 +232,7 @@ fn trend(card: &Card, m: &mut Motion) -> AnyElement {
 
 fn card(c: Card, m: &mut Motion) -> AnyElement {
     let description = c.description();
-    let info = c.info.then(|| {
+    let mut info = c.info.then(|| {
         div()
             .id("usage-card-total-info")
             .cursor_default()
@@ -229,16 +243,41 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
             })
             .test_support()
     });
-    let (before, after) = match c.line.split_once("ⓘ") {
-        Some((a, b)) => (a.trim_end().to_string(), b.trim_start().to_string()),
-        None => (c.line.clone(), String::new()),
-    };
+    // Split at the separators, each kept at the end of the piece before it,
+    // so a wrapped line never starts with one.
+    let parts: Vec<&str> = c.line.split(" · ").collect();
+    let last = parts.len().saturating_sub(1);
+    let pieces: Vec<AnyElement> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let sep = if i < last { " ·" } else { "" };
+            let (text, icon) = match part.split_once("ⓘ") {
+                Some((a, _)) => (a.trim_end().to_string(), info.take()),
+                None => (part.to_string(), None),
+            };
+            let label = format!("{text}{sep}");
+            let has_icon = icon.is_some();
+            div()
+                .id(SharedString::from(format!("usage-card-{}-line-{i}", c.key)))
+                .flex()
+                .items_center()
+                .gap(ui_px(3.))
+                .min_w_0()
+                .aria_label(label.clone())
+                .child(div().min_w_0().child(if has_icon { text } else { label }))
+                .children(icon)
+                .when(has_icon && !sep.is_empty(), |d| d.child(sep.trim_start()))
+                .test_support()
+                .into_any_element()
+        })
+        .collect();
     div()
         .id(SharedString::from(format!("usage-card-{}", c.key)))
         .flex()
         .flex_col()
         .flex_1()
-        .min_w(ui_px(170.))
+        .min_w_0()
         .gap(ui_px(4.))
         .p(ui_px(14.))
         .rounded(ui_px(8.))
@@ -249,32 +288,44 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
         .aria_description(description)
         .child(
             div()
+                .id(SharedString::from(format!("usage-card-{}-title", c.key)))
                 .text_size(scale::text(11.))
                 .font_weight(weight(FontWeight::MEDIUM))
                 .text_color(color(if c.warn { "warning" } else { "text-tertiary" }))
-                .child(c.title.to_uppercase()),
+                .child(c.title.to_uppercase())
+                .test_support(),
         )
         .child(
             div()
+                .id(SharedString::from(format!("usage-card-{}-number", c.key)))
                 .flex()
                 .text_size(scale::text(22.))
                 .line_height(scale::line(28.))
                 .font_weight(weight(FontWeight::SEMIBOLD))
                 .when(c.warn, |v| v.text_color(color("warning")))
-                .child(m.roll(&format!("usage-card-{}-value", c.key), c.value.clone())),
+                .child(m.roll(&format!("usage-card-{}-value", c.key), c.value.clone()))
+                .test_support(),
         )
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(ui_px(3.))
-                .text_size(scale::text(12.))
                 .flex_wrap()
+                .items_center()
+                .gap_x(ui_px(4.))
+                .text_size(scale::text(12.))
                 .text_color(color("text-secondary"))
-                .child(before)
-                .children(info)
-                .when(!after.is_empty(), |l| l.child(after)),
+                .children(pieces),
         )
+        .when_some(c.sub, |card, sub| {
+            card.child(
+                div()
+                    .id(SharedString::from(format!("usage-card-{}-sub", c.key)))
+                    .text_size(scale::text(12.))
+                    .text_color(color("text-tertiary"))
+                    .child(sub)
+                    .test_support(),
+            )
+        })
         .child(div().flex_1())
         .child(div().mt(ui_px(6.)).child(trend(&c, m)))
         .test_support()
@@ -288,12 +339,25 @@ pub(super) fn render(
     now: i64,
     m: &mut Motion,
 ) -> Div {
+    let [a, b, c, d, e] = cards(s, unit, limits, now).map(|c| card(c, m));
+    // Each group's basis is its cards' widths plus its inner gaps, and it
+    // grows by its card count, so cards side by side end up the same width.
+    let group = |n: f32, cards: Vec<AnyElement>| {
+        div()
+            .flex()
+            .gap(ui_px(GAP))
+            .flex_grow(n)
+            .flex_basis(scale::text(CARD_WIDTH) * n + ui_px(GAP) * (n - 1.))
+            .min_w_0()
+            .children(cards)
+    };
     div()
         .flex()
         .flex_wrap()
-        .gap(ui_px(12.))
+        .gap(ui_px(GAP))
         .mb(scale::row(16.))
-        .children(cards(s, unit, limits, now).into_iter().map(|c| card(c, m)))
+        .child(group(3., vec![a, b, c]))
+        .child(group(2., vec![d, e]))
 }
 
 #[cfg(test)]
