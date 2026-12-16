@@ -68,6 +68,7 @@ fn control_command() -> String {
 
 /// What the Pull requests switch says.
 const PR_CLEANUP: &str = "Clean up a thread when its PR is merged";
+const LIVE_LIMITS: &str = "Live plan limits";
 
 /// A form row as the boards draw them: 16 above and below, a rule on top.
 pub(crate) fn board_row(row: impl Styled + IntoElement) -> impl IntoElement {
@@ -199,6 +200,65 @@ impl Workspace {
                     }))
                     .child(switch(on))
                     .child(PR_CLEANUP)
+                    .test_support(),
+            ),
+        ))
+        .into_any_element()
+    }
+
+    /// Asks Claude Code and Codex for live limits, or not. It shows at
+    /// once; crewd's refusal puts it back.
+    pub(crate) fn set_live_limits(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state().live_limits() == on {
+            return;
+        }
+        self.state_mut().expect_live_limits(on);
+        let answer = self.client.request(Request::SetLiveLimits { on });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let Err(error) = answer.await else {
+                return Ok(());
+            };
+            this.update(cx, |this, cx| {
+                this.state_mut().drop_live_limits();
+                cx.notify();
+            })
+            .ok();
+            Err((error, None))
+        });
+        cx.notify();
+    }
+
+    pub(super) fn render_live_limits_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let jump = self.jump(cx);
+        let on = self.state().live_limits();
+        board_row(field(
+            &jump,
+            "field-general-live-limits",
+            LIVE_LIMITS,
+            Some(
+                "Asks Claude Code and Codex for your limits with the sign-in they already saved. Off shows what your runs report.",
+            ),
+            div().flex().child(
+                div()
+                    .id("settings-live-limits")
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(8.))
+                    .cursor_pointer()
+                    .text_size(scale::text(13.))
+                    .role(Role::Switch)
+                    .aria_label(LIVE_LIMITS)
+                    .aria_description(if on { "on" } else { "off" })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_live_limits(!on, window, cx);
+                    }))
+                    .child(switch(on))
+                    .child(LIVE_LIMITS)
                     .test_support(),
             ),
         ))

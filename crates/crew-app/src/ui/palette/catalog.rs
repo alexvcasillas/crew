@@ -136,6 +136,16 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::General,
         Scope::Global,
+        "field-general-live-limits",
+        "Live plan limits",
+        &[
+            "usage", "limit", "plan", "pace", "claude", "codex", "keychain",
+        ],
+        &["On", "Off"],
+    ),
+    entry(
+        Page::General,
+        Scope::Global,
         "field-general-ai-control",
         "AI control",
         &["mcp", "claude", "llm", "control", "tools"],
@@ -553,6 +563,14 @@ pub fn current_value(
         "field-general-reviews" => Some(if ws.state().ai_approval { "On" } else { "Off" }.into()),
         "field-general-pull-requests" => Some(
             if ws.state().pr_settings().auto_cleanup {
+                "On"
+            } else {
+                "Off"
+            }
+            .into(),
+        ),
+        "field-general-live-limits" => Some(
+            if ws.state().live_limits() {
                 "On"
             } else {
                 "Off"

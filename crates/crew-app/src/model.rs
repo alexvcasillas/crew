@@ -192,6 +192,9 @@ pub struct State {
     sent_pr_settings: Option<PrSettings>,
     gh: GhStatus,
     control: bool,
+    /// `None` until crewd answers.
+    usage_limits: Option<crew_proto::UsageLimitsView>,
+    sent_live_limits: Option<bool>,
     /// Each thread's placement and the revision it was worked out at.
     placements: RefCell<HashMap<ThreadId, (u64, Rc<Placement>)>>,
     placements_built: Cell<usize>,
@@ -379,8 +382,9 @@ impl State {
             }
             ServerMsg::LimitsChanged { limits } => self.limits_changed(limits),
             ServerMsg::PlanLimitsChanged { limits } => self.set_plan_limits(vec![limits]),
-            // The Usage tab asks for these itself.
-            ServerMsg::UsageLimitsChanged { .. } | ServerMsg::UsageChanged { .. } => {}
+            ServerMsg::UsageLimitsChanged { limits } => self.set_usage_limits(limits),
+            // The Usage tab asks for a new summary itself.
+            ServerMsg::UsageChanged { .. } => {}
             ServerMsg::TestBuildChanged { build } => self.set_test_build(*build),
             ServerMsg::TestBuildGone { project } => {
                 self.test_builds.retain(|b| b.project != project);
@@ -857,6 +861,30 @@ impl State {
 
     pub fn gh(&self) -> GhStatus {
         self.gh
+    }
+
+    pub fn usage_limits(&self) -> Option<&crew_proto::UsageLimitsView> {
+        self.usage_limits.as_ref()
+    }
+
+    pub fn set_usage_limits(&mut self, limits: crew_proto::UsageLimitsView) {
+        self.sent_live_limits = None;
+        self.usage_limits = Some(limits);
+    }
+
+    /// The setting is on until crewd says otherwise.
+    pub fn live_limits(&self) -> bool {
+        self.sent_live_limits
+            .or(self.usage_limits.as_ref().map(|v| v.live))
+            .unwrap_or(true)
+    }
+
+    pub fn expect_live_limits(&mut self, on: bool) {
+        self.sent_live_limits = Some(on);
+    }
+
+    pub fn drop_live_limits(&mut self) {
+        self.sent_live_limits = None;
     }
 
     pub fn control(&self) -> bool {
@@ -2606,6 +2634,28 @@ pub(crate) mod tests {
         // A fresh crewd knows nothing yet: what the old one said goes.
         state.replace_plan_limits(vec![], 30);
         assert!(state.plan_limits().is_empty());
+    }
+
+    #[test]
+    fn live_limits_show_on_until_crewd_says_and_follow_what_was_sent() {
+        let mut state = State::default();
+        assert!(state.usage_limits().is_none());
+        assert!(state.live_limits());
+        let view = |live| crew_proto::UsageLimitsView {
+            live,
+            providers: vec![],
+        };
+        state.apply(ServerMsg::UsageLimitsChanged { limits: view(true) });
+        state.expect_live_limits(false);
+        assert!(!state.live_limits());
+        state.drop_live_limits();
+        assert!(state.live_limits());
+        state.expect_live_limits(false);
+        state.apply(ServerMsg::UsageLimitsChanged {
+            limits: view(false),
+        });
+        assert!(!state.live_limits());
+        assert_eq!(state.usage_limits(), Some(&view(false)));
     }
 
     #[test]

@@ -617,6 +617,7 @@ impl Workspace {
         }
         if connected {
             self.load_plan_limits(cx);
+            self.load_usage_limits(cx);
             self.load_test_builds(cx);
             self.watch_runtimes(cx);
             self.prs_checked = None;
@@ -1412,6 +1413,22 @@ impl Workspace {
             };
             let _ = this.update(cx, |this, cx| {
                 this.state.replace_plan_limits(reports, asked_at);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_usage_limits(&mut self, cx: &mut Context<Self>) {
+        let answer = self.client.request(Request::UsageLimits);
+        cx.spawn(async move |this, cx| {
+            let Ok(view) = answer.await.and_then(|v| {
+                serde_json::from_value::<crew_proto::UsageLimitsView>(v).map_err(|e| e.to_string())
+            }) else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.state.set_usage_limits(view);
                 cx.notify();
             });
         })
