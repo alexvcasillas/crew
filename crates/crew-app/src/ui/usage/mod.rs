@@ -1,6 +1,7 @@
 //! The Running page's Usage tab: every Claude Code and Codex session on
 //! this Mac, with Crew's own runs tagged, and the plan limits.
 
+mod breakdown;
 mod cards;
 mod chart;
 mod controls;
@@ -8,7 +9,7 @@ mod limits;
 mod split;
 
 #[cfg(test)]
-pub(super) use chart::{day_line, hours_today, short_tokens};
+pub(super) use chart::{day_label, day_line, hours_today, short_tokens};
 
 use crew_core::agent::Runtime;
 use crew_core::event::{PlanWindow, Spend};
@@ -298,6 +299,7 @@ pub(super) struct UsageTab {
     pub(super) task: Option<Task<()>>,
     /// The range `summary` is for.
     pub(super) shown: UsageRange,
+    pub(super) models_by_day: bool,
     /// Asked again while a request was in flight.
     again: bool,
 }
@@ -419,7 +421,7 @@ impl Workspace {
         }
     }
 
-    fn save_usage_prefs(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_usage_prefs(&mut self, cx: &mut Context<Self>) {
         let Some(prefs) = self.running.as_ref().map(|v| v.usage_tab.prefs) else {
             return;
         };
@@ -551,6 +553,7 @@ impl Workspace {
                 controls::range_label(tab.shown),
             ))
             .children(split::render_notes(summary))
+            .child(self.render_breakdown(view, summary, cx))
             .child(
                 div()
                     .mt(scale::row(24.))

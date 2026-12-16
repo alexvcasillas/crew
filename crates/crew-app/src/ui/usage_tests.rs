@@ -83,7 +83,7 @@ impl Logs {
     pub fn crew_claude(&self, model: &str, input: u64, output: u64) -> PathBuf {
         let dir = self.claude_projects();
         std::fs::create_dir_all(&dir).unwrap();
-        let log = claude_line("SID", "msg_crew_1", model, now_ms(), input, 0, output)
+        let log = claude_line("SID", "msg_SID", model, now_ms(), input, 0, output)
             .replace("SID", "'\"$SID\"'");
         let init = r#"{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"SID","model":"claude-sonnet-5","tools":[]}"#;
         let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"session_id":"SID"}"#;
@@ -1135,4 +1135,241 @@ fn the_sections_follow_board_b(cx: &mut TestAppContext) {
     let ys: Vec<f32> = order.iter().map(|id| y_of(cx, window, id)).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "{order:?} at {ys:?}");
     assert!(y_of(cx, window, "usage-by-type") < y_of(cx, window, "usage-totals"));
+}
+
+fn crew_settled(cx: &mut TestAppContext, window: AnyWindowHandle, client: &ClientHandle) {
+    wait_until(cx, "Crew's share", |cx| {
+        let s = summary_now(client, 7);
+        s.crew.runs >= 1
+            && description_of(cx, window, "usage-card-crew")
+                .is_some_and(|d| d.starts_with(&format!("{} ", money(s.crew.cost_micros))))
+    });
+}
+
+fn breakdown(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    click(cx, window, format!("usage-breakdown-{key}"));
+    wait_until(cx, &format!("the {key} breakdown"), |cx| {
+        label_of(cx, window, format!("usage-breakdown-{key}"))
+            .is_some_and(|l| l.ends_with("(selected)"))
+    });
+}
+
+const BREAKDOWNS: [&str; 5] = ["models", "agents", "projects", "threads", "jobs"];
+
+#[gpui_kit::test]
+fn models_switch_between_by_model_and_by_day(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = tools_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let s = settled(cx, window, &w.client);
+    let m = s
+        .models
+        .iter()
+        .find(|m| m.model == "claude-sonnet-5")
+        .unwrap();
+    let cost = m.cost_micros.unwrap();
+    assert_eq!(
+        description_of(cx, window, "usage-model-claude-claude-sonnet-5"),
+        Some(format!(
+            "{} · {} · {}",
+            super::usage::short_tokens(m.tokens.processed()),
+            money(cost),
+            super::usage::share(cost, s.totals.cost_micros)
+        ))
+    );
+    assert_eq!(
+        label_of(cx, window, "usage-models-by-model").as_deref(),
+        Some("By model (selected)")
+    );
+    click(cx, window, "usage-models-by-day");
+    wait_until(cx, "the days", |cx| has(cx, window, "usage-day-row-0"));
+    assert!(!has(cx, window, "usage-model-claude-claude-sonnet-5"));
+    let newest = s.days.iter().rev().find(|d| d.sessions > 0).unwrap();
+    assert_eq!(
+        label_of(cx, window, "usage-day-row-0"),
+        Some(super::usage::day_label(newest.start_ms))
+    );
+    let d = description_of(cx, window, "usage-day-row-0").unwrap();
+    let cost = newest.claude.cost_micros + newest.codex.cost_micros;
+    assert!(d.ends_with(&format!(" · {}", money(cost))), "{d}");
+    let rows = (0..s.days.len())
+        .filter(|i| has(cx, window, format!("usage-day-row-{i}")))
+        .count();
+    assert_eq!(rows, s.days.iter().filter(|d| d.sessions > 0).count());
+}
+
+#[gpui_kit::test]
+fn agents_total_equals_crews_share(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = crew_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    crew_settled(cx, window, &w.client);
+    breakdown(cx, window, "agents");
+    let s = summary_now(&w.client, 7);
+    assert_eq!(s.agents.len(), 1);
+    let sum: u64 = s
+        .agents
+        .iter()
+        .map(|a| {
+            let d = description_of(cx, window, format!("usage-agent-{}", a.agent)).unwrap();
+            assert!(d.starts_with(&format!("{} run", a.runs)), "{d}");
+            money_micros(d.split(" · ").nth(1).unwrap())
+        })
+        .sum();
+    let crew = money_micros(&description_of(cx, window, "usage-card-crew").unwrap());
+    assert!(sum.abs_diff(crew) <= 10_000, "{sum} vs {crew}");
+    assert_eq!(
+        label_of(cx, window, format!("usage-agent-{}", w.agents[0])).as_deref(),
+        Some("Forge")
+    );
+}
+
+#[gpui_kit::test]
+fn projects_list_their_channels(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = crew_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    crew_settled(cx, window, &w.client);
+    breakdown(cx, window, "projects");
+    let project = format!("usage-project-{}", w.project);
+    let channel = format!("usage-channel-{}", w.channel);
+    assert!(has(cx, window, project.clone()));
+    assert!(has(cx, window, channel.clone()));
+    assert!(y_of(cx, window, &project) < y_of(cx, window, &channel));
+}
+
+#[gpui_kit::test]
+fn a_thread_row_opens_the_thread(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = crew_world(&logs);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    crew_settled(cx, window, &w.client);
+    breakdown(cx, window, "threads");
+    let row = format!("usage-thread-{}", w.thread);
+    let d = description_of(cx, window, row.clone()).unwrap();
+    assert!(d.starts_with("Forge · $"), "{d}");
+    click(cx, window, row);
+    wait_until(cx, "the thread", |cx| {
+        ws.read_with(cx, |ws, _| ws.open_thread_id()) == Some(w.thread)
+            && has(cx, window, "thread-title")
+    });
+}
+
+#[gpui_kit::test]
+fn jobs_show_cost_per_week(cx: &mut TestAppContext) {
+    use crew_core::ids::JobId;
+    use crew_core::schedule::Repeat;
+    use crew_core::store::{Missed, NewJob, OnAsk, Tell};
+    let logs = Logs::new();
+    let (_daemon, w) = crew_world(&logs);
+    let job: JobId = w.ask(Request::CreateJob {
+        job: NewJob {
+            name: "Morning sweep".into(),
+            body: "Look around".into(),
+            skill: None,
+            model_override: None,
+            agent: w.agents[0],
+            channel: w.channel,
+            repeat: Repeat::Every {
+                minutes: 60,
+                days: None,
+                window: None,
+            },
+            tell: Tell::Changes,
+            on_ask: OnAsk::Wait,
+            missed: Missed::OnceOnWake,
+            enabled: false,
+        },
+    });
+    let _: serde_json::Value = w.ask(Request::RunJobNow { job });
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the job's run", |_| {
+        summary_now(&w.client, 7).jobs.iter().any(|j| j.job == job)
+    });
+    breakdown(cx, window, "jobs");
+    let row = format!("usage-job-{job}");
+    wait_until(cx, "the job row", |cx| has(cx, window, row.clone()));
+    assert_eq!(
+        label_of(cx, window, row.clone()).as_deref(),
+        Some("Morning sweep")
+    );
+    let d = description_of(cx, window, row.clone()).unwrap();
+    assert!(
+        d.starts_with("1 run · $") && d.ends_with(" this range"),
+        "{d}"
+    );
+    let week = label_of(cx, window, format!("{row}-week-0")).unwrap();
+    assert!(week.starts_with("Week of "), "{week}");
+}
+
+#[gpui_kit::test]
+fn the_choice_is_remembered_across_restarts(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    breakdown(cx, window, "threads");
+    let (again, _ws) = open_usage(cx, logs.home.path());
+    assert_eq!(
+        label_of(cx, again, "usage-breakdown-threads").as_deref(),
+        Some("Threads (selected)")
+    );
+}
+
+#[gpui_kit::test]
+fn only_one_breakdown_is_open(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    for key in BREAKDOWNS.iter().rev() {
+        breakdown(cx, window, key);
+        let open: Vec<&str> = BREAKDOWNS
+            .iter()
+            .copied()
+            .filter(|k| {
+                label_of(cx, window, format!("usage-breakdown-{k}"))
+                    .is_some_and(|l| l.ends_with("(selected)"))
+            })
+            .collect();
+        assert_eq!(open, [*key]);
+    }
+}
+
+#[gpui_kit::test]
+fn crew_breakdowns_say_so_and_models_does_not(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    assert!(has(cx, window, "usage-everything"));
+    assert!(!has(cx, window, "usage-crew-only"));
+    assert_eq!(
+        label_of(cx, window, "usage-everything").as_deref(),
+        Some("Everything on this Mac.")
+    );
+    for key in &BREAKDOWNS[1..] {
+        breakdown(cx, window, key);
+        assert_eq!(
+            label_of(cx, window, "usage-crew-only").as_deref(),
+            Some("Crew's own runs only."),
+            "{key}"
+        );
+        assert!(!has(cx, window, "usage-everything"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_deleted_agent_is_named_as_such(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = crew_world(&logs);
+    let _: serde_json::Value = w.ask(Request::DeleteAgent { agent: w.agents[0] });
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    breakdown(cx, window, "agents");
+    let row = format!("usage-agent-{}", w.agents[0]);
+    wait_until(cx, "the agent row", |cx| has(cx, window, row.clone()));
+    assert_eq!(
+        label_of(cx, window, row).as_deref(),
+        Some("Forge (deleted)")
+    );
 }

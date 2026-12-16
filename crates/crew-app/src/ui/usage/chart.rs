@@ -41,7 +41,7 @@ fn local(ms: i64) -> Option<chrono::DateTime<chrono::Local>> {
 }
 
 /// "Dec 16".
-pub(super) fn day_label(start_ms: i64) -> String {
+pub(in crate::ui) fn day_label(start_ms: i64) -> String {
     local(start_ms).map_or_else(String::new, |t| t.format("%b %-d").to_string())
 }
 
