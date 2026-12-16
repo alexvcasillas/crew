@@ -52,6 +52,7 @@ const JUMP_MARGIN: f32 = 24.;
 const SETTINGS_CONTEXT: &str = "Settings";
 const NAV_WIDTH: f32 = 220.;
 pub(super) const LABEL_WIDTH: f32 = 200.;
+const CONTROL_WIDTH: f32 = 440.;
 
 pub fn bindings() -> Vec<KeyBinding> {
     let mut bindings = vec![KeyBinding::new(
@@ -522,7 +523,6 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .max_w(ui_px(general::PAGE_WIDTH))
                     .child(
                         div()
                             .mb(ui_px(16.))
@@ -537,14 +537,14 @@ impl Workspace {
                     .child(self.render_review_fields(cx))
                     .child(self.render_control_fields(cx))
                     .child(self.render_live_limits_fields(cx))
-                    .child(general::board_row(field(
+                    .child(general::board_row(setting(
                         &jump,
                         "field-general-home",
                         "Crew home",
                         Some("Where crewd keeps its database, socket and worktrees."),
                         value_text("general-home", home_relative(&self.conn.crew_home), true),
                     )))
-                    .child(general::board_row(field(
+                    .child(general::board_row(setting(
                         &jump,
                         "field-general-editor",
                         "Editor",
@@ -653,7 +653,14 @@ fn render_shortcuts(jump: &Jump) -> impl IntoElement {
     });
     page_scroll("settings-shortcuts", jump)
         .child(page_title("Shortcuts"))
-        .child(div().flex().flex_col().max_w(ui_px(560.)).children(rows))
+        .child(
+            div()
+                .id("shortcuts-list")
+                .flex()
+                .flex_col()
+                .children(rows)
+                .test_support(),
+        )
 }
 
 pub(super) fn nav_row(id: &'static str, selected: bool) -> Stateful<Div> {
@@ -748,6 +755,52 @@ pub(crate) fn field(
         .test_support()
 }
 
+/// A form row: label and help on the left, the control pinned to the right edge.
+pub(crate) fn setting(
+    jump: &Jump,
+    id: &'static str,
+    label: &'static str,
+    help: Option<&'static str>,
+    content: impl IntoElement,
+) -> impl IntoElement + Styled {
+    div()
+        .id(id)
+        .relative()
+        .children(jump.mark(id))
+        .flex()
+        .gap(ui_px(24.))
+        .py(scale::row(12.))
+        .border_b_1()
+        .border_color(color("border-100"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(ui_px(LABEL_WIDTH))
+                .gap(ui_px(2.))
+                .child(div().font_weight(weight(FontWeight::MEDIUM)).child(label))
+                .when_some(help, |col, help| {
+                    col.child(
+                        div()
+                            .text_size(scale::text(12.))
+                            .text_color(color("text-tertiary"))
+                            .child(help),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .min_w_0()
+                .max_w(ui_px(CONTROL_WIDTH))
+                .child(div().max_w_full().child(content)),
+        )
+        .test_support()
+}
+
 pub(super) fn value_text(id: &'static str, text: String, mono: bool) -> impl IntoElement {
     div()
         .id(id)
@@ -820,9 +873,8 @@ pub(super) fn form_error(id: &'static str, text: String) -> impl IntoElement {
         .test_support()
 }
 
-pub(super) fn help(text: impl Into<SharedString>) -> Div {
+pub(super) fn help(text: impl Into<SharedString>) -> impl IntoElement {
     div()
-        .max_w(ui_px(general::PAGE_WIDTH))
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
         .child(text.into())

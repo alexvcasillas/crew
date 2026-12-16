@@ -1433,6 +1433,8 @@ fn live_plan_limits_switch_is_on_and_turns_off(cx: &mut TestAppContext) {
 }
 
 const WIDE: f32 = 2400.;
+/// Well past the old caps of 560 to 860 px.
+const GROWN: f32 = 1300.;
 
 fn open_wide_settings(cx: &mut TestAppContext, home: &Path, nav: &'static str) -> AnyWindowHandle {
     let (window, ws) = open_sized_tall(cx, home, WIDE, 900.);
@@ -1444,90 +1446,107 @@ fn open_wide_settings(cx: &mut TestAppContext, home: &Path, nav: &'static str) -
     window
 }
 
-/// The old cap was 760 px; on a 2400 px window the list must go well past it.
-fn assert_list_wide_and_help_read(
+fn assert_grown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    let b = bounds_of(cx, window, id).unwrap();
+    assert!(
+        f32::from(b.size.width) > GROWN,
+        "{id} fills the width: {b:?}"
+    );
+}
+
+fn assert_right_edges_meet(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
-    list: &'static str,
-    help: &'static str,
+    inner: &'static str,
+    outer: &'static str,
 ) {
-    let reading = super::settings::general::PAGE_WIDTH;
-    let list = bounds_of(cx, window, list).unwrap();
-    let help = bounds_of(cx, window, help).unwrap();
+    let a = bounds_of(cx, window, inner).unwrap();
+    let b = bounds_of(cx, window, outer).unwrap();
     assert!(
-        f32::from(list.size.width) > reading + 600.,
-        "the list fills the width: {list:?}"
+        (f32::from(a.right()) - f32::from(b.right())).abs() < 1.,
+        "{inner} sits at the right edge of {outer}: {a:?} {b:?}"
     );
-    assert!(
-        f32::from(help.size.width) <= reading,
-        "the help keeps its reading width: {help:?}"
+}
+
+/// The second half keeps the temp folders and crewd alive until the test ends.
+fn wide_page(
+    cx: &mut TestAppContext,
+    nav: &'static str,
+) -> (AnyWindowHandle, Box<dyn std::any::Any>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let window = open_wide_settings(cx, home.path(), nav);
+    (window, Box::new((daemon, home, tmp)))
+}
+
+#[gpui_kit::test]
+fn the_general_page_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-general");
+    assert_grown(cx, window, "field-general-pull-requests");
+    assert_right_edges_meet(
+        cx,
+        window,
+        "settings-pr-auto-cleanup",
+        "field-general-pull-requests",
     );
+}
+
+#[gpui_kit::test]
+fn the_appearance_page_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-appearance");
+    assert_grown(cx, window, "field-appearance-zoom");
+}
+
+#[gpui_kit::test]
+fn the_themes_page_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-themes");
+    assert_grown(cx, window, "themes-preview-pane");
+}
+
+#[gpui_kit::test]
+fn the_limits_page_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-limits");
+    assert_grown(cx, window, "field-limits-max-runs");
+    assert_right_edges_meet(cx, window, "limits-max-runs-value", "field-limits-max-runs");
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_page_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-shortcuts");
+    assert_grown(cx, window, "shortcuts-list");
 }
 
 #[gpui_kit::test]
 fn the_disk_list_fills_a_wide_window(cx: &mut TestAppContext) {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = short_home();
-    let _daemon = Daemon::start(home.path().to_path_buf());
-    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
-    let window = open_wide_settings(cx, home.path(), "settings-nav-disk");
-    assert_list_wide_and_help_read(cx, window, "field-disk-folders", "disk-help");
-    let list = bounds_of(cx, window, "field-disk-folders").unwrap();
-    let refresh = bounds_of(cx, window, "disk-refresh").unwrap();
-    assert!(
-        (f32::from(refresh.right()) - f32::from(list.right())).abs() < 1.,
-        "Refresh sits at the right edge: {refresh:?} {list:?}"
-    );
+    let (window, _keep) = wide_page(cx, "settings-nav-disk");
+    assert_grown(cx, window, "field-disk-folders");
+    assert_right_edges_meet(cx, window, "disk-refresh", "field-disk-folders");
 }
 
 #[gpui_kit::test]
 fn the_skills_list_fills_a_wide_window(cx: &mut TestAppContext) {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = short_home();
-    let _daemon = Daemon::start(home.path().to_path_buf());
-    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
-    let window = open_wide_settings(cx, home.path(), "settings-nav-skills");
-    assert_list_wide_and_help_read(cx, window, "skills-list", "skills-intro");
-    let list = bounds_of(cx, window, "skills-list").unwrap();
-    let search = bounds_of(cx, window, "skills-search").unwrap();
-    assert!(
-        (f32::from(search.right()) - f32::from(list.right())).abs() < 1.,
-        "the search box sits at the right edge: {search:?} {list:?}"
-    );
+    let (window, _keep) = wide_page(cx, "settings-nav-skills");
+    assert_grown(cx, window, "skills-list");
+    assert_grown(cx, window, "skills-intro");
+    assert_right_edges_meet(cx, window, "skills-search", "skills-list");
 }
 
 #[gpui_kit::test]
 fn the_runtimes_list_fills_a_wide_window(cx: &mut TestAppContext) {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = short_home();
-    let _daemon = Daemon::start(home.path().to_path_buf());
-    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
-    let window = open_wide_settings(cx, home.path(), "settings-nav-runtimes");
-    assert_list_wide_and_help_read(cx, window, "runtimes-list", "runtimes-help");
+    let (window, _keep) = wide_page(cx, "settings-nav-runtimes");
+    assert_grown(cx, window, "runtimes-list");
 }
 
 #[gpui_kit::test]
 fn the_agent_form_fills_a_wide_window(cx: &mut TestAppContext) {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = short_home();
-    let _daemon = Daemon::start(home.path().to_path_buf());
-    let w = world(home.path(), &tmp.path().join("repo"), &[]);
-    let mut spec = super::thread_tests::agent("Old", "Engineer");
-    spec.model = "claude-3-opus".into();
-    let _: AgentId = w.ask(Request::CreateAgent { spec });
-    let window = open_wide_settings(cx, home.path(), "settings-nav-agents");
-    wait_until(cx, "the agent form", |cx| {
-        has(cx, window, "agent-auto-needs")
-    });
-    assert_list_wide_and_help_read(cx, window, "field-agent-name", "agent-auto-needs");
+    let (window, _keep) = wide_page(cx, "settings-nav-agents");
+    assert_grown(cx, window, "field-agent-name");
 }
 
 #[gpui_kit::test]
 fn the_project_form_fills_a_wide_window(cx: &mut TestAppContext) {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = short_home();
-    let _daemon = Daemon::start(home.path().to_path_buf());
-    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
-    let window = open_wide_settings(cx, home.path(), "settings-nav-projects");
-    assert_list_wide_and_help_read(cx, window, "field-project-files", "project-form-path");
+    let (window, _keep) = wide_page(cx, "settings-nav-projects");
+    assert_grown(cx, window, "field-project-files");
 }

@@ -425,7 +425,8 @@ impl Workspace {
                     .p(ui_px(24.))
                     .border_l_1()
                     .border_color(color("border-100"))
-                    .child(preview(&shown)),
+                    .child(preview(&shown))
+                    .test_support(),
             )
             .test_support()
             .into_any_element()
@@ -572,7 +573,6 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> Div {
 
 fn help_text(text: String) -> Div {
     div()
-        .max_w(ui_px(super::general::PAGE_WIDTH))
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
         .child(text)
@@ -580,7 +580,6 @@ fn help_text(text: String) -> Div {
 
 fn help(text: &'static str) -> Div {
     div()
-        .max_w(ui_px(super::general::PAGE_WIDTH))
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
         .child(text)

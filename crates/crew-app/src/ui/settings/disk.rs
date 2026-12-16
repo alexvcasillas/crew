@@ -122,13 +122,9 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_disk(cx))),
                     ),
             )
-            .child(
-                help(
-                    "Worktrees and review checkouts Crew keeps on disk. Build folders come back with the next build. A build folder cloned from the project counts in full here, though most of it is shared with the project's.",
-                )
-                .id("disk-help")
-                .test_support(),
-            )
+            .child(help(
+                "Worktrees and review checkouts Crew keeps on disk. Build folders come back with the next build. A build folder cloned from the project counts in full here, though most of it is shared with the project's.",
+            ))
             .child(
                 div()
                     .relative()

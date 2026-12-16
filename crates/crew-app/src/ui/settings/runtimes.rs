@@ -139,11 +139,9 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_runtimes(cx))),
                     ),
             )
-            .child(
-                help("Crew runs the agent CLIs you installed. Sign in with each CLI's own login.")
-                    .id("runtimes-help")
-                    .test_support(),
-            )
+            .child(help(
+                "Crew runs the agent CLIs you installed. Sign in with each CLI's own login.",
+            ))
             .child(
                 div()
                     .id("runtimes-list")

@@ -638,19 +638,15 @@ impl Workspace {
                                             .child(project.name.clone())
                                             .test_support(),
                                     )
-                                    .child(
-                                        help(if project.main_branch.is_empty() {
-                                            home_relative(&project.root)
-                                        } else {
-                                            format!(
-                                                "{} · {}",
-                                                home_relative(&project.root),
-                                                project.main_branch
-                                            )
-                                        })
-                                        .id("project-form-path")
-                                        .test_support(),
-                                    ),
+                                    .child(help(if project.main_branch.is_empty() {
+                                        home_relative(&project.root)
+                                    } else {
+                                        format!(
+                                            "{} · {}",
+                                            home_relative(&project.root),
+                                            project.main_branch
+                                        )
+                                    })),
                             )
                     )
                     .when_some(form.error.clone(), |col, e| {

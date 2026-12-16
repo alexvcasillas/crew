@@ -1251,9 +1251,10 @@ impl Workspace {
                             .child(div().flex().child(permission))
                             .when(!auto_ok, |col| {
                                 col.child(
-                                    help(AUTO_NEEDS)
+                                    div()
                                         .id("agent-auto-needs")
                                         .aria_label(AUTO_NEEDS)
+                                        .child(help(AUTO_NEEDS))
                                         .test_support(),
                                 )
                             }),

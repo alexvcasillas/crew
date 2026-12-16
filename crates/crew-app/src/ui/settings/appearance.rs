@@ -8,7 +8,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Jump, control, field, page_column, segment, segmented};
+use super::{Jump, control, page_column, segment, segmented, setting};
 use crate::markdown;
 use crate::prefs::{
     Appearance, CODE_SIZES, DEFAULT_CODE_FONT, DEFAULT_UI_FONT, Density, LineHeight, SidebarMode,
@@ -28,7 +28,6 @@ const CODE_PRESETS: [&str; 3] = [DEFAULT_CODE_FONT, SF_MONO, "Menlo"];
 
 const BOLDER_HELP: &str = "Heavier strokes, easier to read on external displays.";
 const PREVIEW_WIDTH: f32 = 440.;
-const FORM_WIDTH: f32 = 720.;
 /// The form column's width before the preview wraps under it.
 const FORM_BASIS: f32 = 560.;
 const SELECT_WIDTH: f32 = 200.;
@@ -218,7 +217,6 @@ impl Workspace {
         let form = div()
             .flex()
             .flex_col()
-            .max_w(ui_px(FORM_WIDTH))
             .child(
                 div()
                     .flex()
@@ -402,7 +400,7 @@ fn row(
         .id(SharedString::from(format!("appearance-row-{key}")))
         .aria_label(label)
         .child(
-            field(jump, field_id, label, help, content)
+            setting(jump, field_id, label, help, content)
                 .py(scale::row(16.))
                 .border_b_0()
                 .border_t_1(),

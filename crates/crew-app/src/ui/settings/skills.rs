@@ -412,7 +412,6 @@ impl Workspace {
             .aria_label(INTRO)
             .mt(ui_px(4.))
             .mb(ui_px(16.))
-            .max_w(ui_px(super::general::PAGE_WIDTH))
             .text_color(color("text-secondary"))
             .child(INTRO)
             .test_support();
