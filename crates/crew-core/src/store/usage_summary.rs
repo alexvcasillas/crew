@@ -11,7 +11,7 @@ use crate::usage::{
 const HOUR_MS: i64 = 3_600_000;
 const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
 
-pub(super) struct BucketRow {
+pub(crate) struct BucketRow {
     pub tool: Tool,
     pub session: String,
     pub model: String,
@@ -20,7 +20,7 @@ pub(super) struct BucketRow {
 }
 
 /// The day an instant falls in, if any.
-pub(super) fn day_of(q: &UsageQuery, at_ms: i64) -> Option<usize> {
+pub(crate) fn day_of(q: &UsageQuery, at_ms: i64) -> Option<usize> {
     if at_ms >= q.until_ms {
         return None;
     }
@@ -29,14 +29,14 @@ pub(super) fn day_of(q: &UsageQuery, at_ms: i64) -> Option<usize> {
         .checked_sub(1)
 }
 
-fn tool_index(tool: Tool) -> usize {
+pub(crate) fn tool_index(tool: Tool) -> usize {
     match tool {
         Tool::Claude => 0,
         Tool::Codex => 1,
     }
 }
 
-pub(super) fn day_part(day: &mut DayUsage, tool: Tool) -> &mut Part {
+pub(crate) fn day_part(day: &mut DayUsage, tool: Tool) -> &mut Part {
     match tool {
         Tool::Claude => &mut day.claude,
         Tool::Codex => &mut day.codex,
@@ -187,6 +187,7 @@ impl Store {
         });
         s.unpriced = unpriced.into_iter().map(str::to_string).collect();
         s.cost_by_type = by_type;
+        self.usage_crew(q, prices, &rows, &mut s)?;
         Ok(s)
     }
 }
