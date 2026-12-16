@@ -14,7 +14,14 @@ fn library() -> Library {
 #[test]
 fn the_real_library_passes_the_checker() {
     if let Err(problems) = check_dir(&root()) {
-        panic!("{}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("\n"));
+        panic!(
+            "{}",
+            problems
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
     }
 }
 
@@ -25,7 +32,11 @@ fn the_seed_is_between_fifteen_and_twenty_five_agents() {
 
 #[test]
 fn every_adapted_agent_credits_its_source() {
-    for a in library().agents.iter().filter(|a| !STARTER_SLUGS.contains(&a.slug.as_str())) {
+    for a in library()
+        .agents
+        .iter()
+        .filter(|a| !STARTER_SLUGS.contains(&a.slug.as_str()))
+    {
         let source = a.based_on.as_deref().unwrap_or("");
         assert!(
             source.starts_with("https://github.com/msitarzewski/agency-agents/blob/"),
@@ -56,8 +67,51 @@ fn adapted_agents_fit_the_cap_with_room() {
 #[test]
 fn adapted_agents_dropped_persona_padding() {
     for a in library().agents {
-        assert!(!a.instructions.contains("Your Identity & Memory"), "{}", a.slug);
-        assert!(!a.instructions.lines().any(|l| l.starts_with("color:")), "{}", a.slug);
+        assert!(
+            !a.instructions.contains("Your Identity & Memory"),
+            "{}",
+            a.slug
+        );
+        assert!(
+            !a.instructions.lines().any(|l| l.starts_with("color:")),
+            "{}",
+            a.slug
+        );
         assert!(!a.text.contains("\nvibe:"), "{}", a.slug);
+    }
+}
+
+#[test]
+fn the_library_has_skills_with_and_without_code() {
+    let lib = library();
+    let mut slugs: Vec<&str> = lib.skills.iter().map(|s| s.slug.as_str()).collect();
+    slugs.sort();
+    assert_eq!(
+        slugs,
+        ["bug-report", "pr-description", "release-notes", "test-plan"]
+    );
+    for skill in &lib.skills {
+        let scripts = skill
+            .files
+            .iter()
+            .filter(|f| !f.path.ends_with(".md"))
+            .count();
+        if skill.slug == "release-notes" {
+            assert!(crew_library::runs_code(skill));
+            assert_eq!(scripts, 2);
+        } else {
+            assert!(!crew_library::runs_code(skill), "{}", skill.slug);
+        }
+    }
+}
+
+#[test]
+fn there_are_three_teams_and_each_member_exists() {
+    let lib = library();
+    assert_eq!(lib.teams.len(), 3);
+    for team in &lib.teams {
+        for member in &team.agents {
+            assert!(lib.agents.iter().any(|a| &a.slug == member), "{member}");
+        }
     }
 }

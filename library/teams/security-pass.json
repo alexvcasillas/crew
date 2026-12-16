@@ -1,0 +1,5 @@
+{
+  "name": "Security pass",
+  "description": "Looks for security bugs, then a second review.",
+  "agents": ["security-engineer", "sentinel"]
+}

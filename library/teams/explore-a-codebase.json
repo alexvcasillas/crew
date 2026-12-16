@@ -1,0 +1,5 @@
+{
+  "name": "Explore a codebase",
+  "description": "Scout answers questions and maps the code. Read-only.",
+  "agents": ["scout"]
+}

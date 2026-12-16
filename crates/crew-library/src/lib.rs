@@ -18,4 +18,4 @@ pub use index::{
 pub use model::{
     AgentFile, Kind, Library, SkillFile, SkillPart, SuggestedPermission, SuggestedRuntime, TeamFile,
 };
-pub use starters::{STARTER_SLUGS, starter, starter_text, starters};
+pub use starters::{STARTER_SLUGS, builtin_teams, starter, starter_text, starters};

@@ -477,6 +477,152 @@
       "permission": "edit-files",
       "can": "edits files",
       "role": "UX and CSS architect"
+    },
+    {
+      "kind": "skill",
+      "slug": "bug-report",
+      "name": "bug-report",
+      "description": "Turn a vague problem into a bug report someone can reproduce and fix.",
+      "division": "Testing",
+      "tokens": 18,
+      "tokens_when_used": 277,
+      "runs_code": false,
+      "hash": "20a30e4edb1d96b3e17ef1a6bd654e43d75d675be1f91d828a0c3c5820f05954",
+      "files": [
+        {
+          "path": "skills/bug-report/SKILL.md",
+          "sha256": "6da4dc4297904e279d1a3d85865d87134998a7827757bfe7ad848d4e77be787b",
+          "bytes": 1105
+        }
+      ]
+    },
+    {
+      "kind": "skill",
+      "slug": "pr-description",
+      "name": "pr-description",
+      "description": "Write a pull request description from the branch's commits and diff.",
+      "division": "Writing",
+      "tokens": 17,
+      "tokens_when_used": 280,
+      "runs_code": false,
+      "hash": "65dd692652981462b39770c356fee77842ebf576d505b2fce264705dbd41f9a3",
+      "files": [
+        {
+          "path": "skills/pr-description/SKILL.md",
+          "sha256": "cae9c0bbbf60648eb92b72d117501b9c91edf21ee36f2341571934a938caa1e2",
+          "bytes": 1120
+        }
+      ]
+    },
+    {
+      "kind": "skill",
+      "slug": "release-notes",
+      "name": "release-notes",
+      "description": "Draft release notes from merged pull requests since the last tag.",
+      "division": "Writing",
+      "tokens": 17,
+      "tokens_when_used": 276,
+      "runs_code": true,
+      "hash": "816316a2093b14002d439384ea0835760b57f927ca17eee0119d1e58577bd372",
+      "files": [
+        {
+          "path": "skills/release-notes/SKILL.md",
+          "sha256": "5986e40e83f02b94d936b1f30cf5ca0e4b4984d7c71cb78b39f7dec5aec16e13",
+          "bytes": 1102
+        },
+        {
+          "path": "skills/release-notes/scripts/collect-commits.sh",
+          "sha256": "88e0b898d2468acf9fd063cb5cbf83d82f2e78460327d4347a070aad4f330f03",
+          "bytes": 231
+        },
+        {
+          "path": "skills/release-notes/scripts/format-notes.py",
+          "sha256": "bd44ede3d9023e0393375345c036db86e07afab5ba18720f985ea8dfdae60eda",
+          "bytes": 313
+        },
+        {
+          "path": "skills/release-notes/templates/notes.md",
+          "sha256": "4a5e2431ba95d8b70b70f9d7766671771e2bd46dc58c5e212c990402cc89a365",
+          "bytes": 269
+        }
+      ]
+    },
+    {
+      "kind": "skill",
+      "slug": "test-plan",
+      "name": "test-plan",
+      "description": "Turn a feature or a change into a short list of tests worth writing.",
+      "division": "Testing",
+      "tokens": 17,
+      "tokens_when_used": 281,
+      "runs_code": false,
+      "hash": "0934ec2b8312af8cacbec53e85d2fcf597ea4c42818d9153dca9f02786575624",
+      "files": [
+        {
+          "path": "skills/test-plan/SKILL.md",
+          "sha256": "e1b20e8487a10dfc9d123f8a5b2a6171258e3a6c1dcc79e8b8a1fcce0f749269",
+          "bytes": 1122
+        }
+      ]
+    },
+    {
+      "kind": "team",
+      "slug": "explore-a-codebase",
+      "name": "Explore a codebase",
+      "description": "Scout answers questions and maps the code. Read-only.",
+      "tokens": 0,
+      "runs_code": false,
+      "hash": "2c837374d8880dab374838923d40cd77bbc68d78fa38580e4bf4b85e6f7307db",
+      "files": [
+        {
+          "path": "teams/explore-a-codebase.json",
+          "sha256": "2c837374d8880dab374838923d40cd77bbc68d78fa38580e4bf4b85e6f7307db",
+          "bytes": 132
+        }
+      ],
+      "members": [
+        "scout"
+      ]
+    },
+    {
+      "kind": "team",
+      "slug": "security-pass",
+      "name": "Security pass",
+      "description": "Looks for security bugs, then a second review.",
+      "tokens": 0,
+      "runs_code": false,
+      "hash": "2b50f39e9daaeb7c1ac78fff78a55c7db478ef1645fdcac93bb6d5a500a318bc",
+      "files": [
+        {
+          "path": "teams/security-pass.json",
+          "sha256": "2b50f39e9daaeb7c1ac78fff78a55c7db478ef1645fdcac93bb6d5a500a318bc",
+          "bytes": 144
+        }
+      ],
+      "members": [
+        "security-engineer",
+        "sentinel"
+      ]
+    },
+    {
+      "kind": "team",
+      "slug": "ship-a-feature",
+      "name": "Ship a feature",
+      "description": "Forge builds it, Sentinel reviews it before you merge.",
+      "tokens": 0,
+      "runs_code": false,
+      "hash": "eba8e34423eee4bed9e03e5742bda5e08a065485ac6a02085720b102595bad4f",
+      "files": [
+        {
+          "path": "teams/ship-a-feature.json",
+          "sha256": "eba8e34423eee4bed9e03e5742bda5e08a065485ac6a02085720b102595bad4f",
+          "bytes": 141
+        }
+      ],
+      "members": [
+        "forge",
+        "sentinel"
+      ]
     }
   ]
 }
