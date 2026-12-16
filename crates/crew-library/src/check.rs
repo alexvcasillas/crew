@@ -425,6 +425,17 @@ fn parse_skill(rel: &str, slug: &str, text: &str, p: &mut Problems) -> Option<Sk
     })
 }
 
+/// Parses one agent file, as `load_dir` would, without the library around it.
+pub fn parse_agent_text(slug: &str, text: &str) -> Result<AgentFile, Vec<Problem>> {
+    let mut p = Problems::default();
+    let rel = format!("agents/{slug}.md");
+    let agent = parse_agent(&rel, slug, text, &mut p);
+    match agent {
+        Some(agent) if p.0.is_empty() => Ok(agent),
+        _ => Err(p.0),
+    }
+}
+
 /// A path from an index or a skill folder that stays inside its folder.
 pub fn safe_relative_path(path: &str) -> bool {
     !path.is_empty()

@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "kind": "agent",
+      "slug": "forge",
+      "name": "Forge",
+      "description": "Builds features and fixes bugs in its own copy of your repo.",
+      "emoji": "🔨",
+      "division": "Engineering",
+      "tokens": 389,
+      "runs_code": false,
+      "hash": "20f43ad1f197463fe679b67172deb7c1812de048c886f21b944903ee252e5849",
+      "files": [
+        {
+          "path": "agents/forge.md",
+          "sha256": "20f43ad1f197463fe679b67172deb7c1812de048c886f21b944903ee252e5849",
+          "bytes": 1772
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "edit-files",
+      "can": "edits files",
+      "role": "Engineer"
+    },
+    {
+      "kind": "agent",
+      "slug": "scout",
+      "name": "Scout",
+      "description": "Answers questions about the code. Read-only, so it can never change a file.",
+      "emoji": "🧭",
+      "division": "Engineering",
+      "tokens": 255,
+      "runs_code": false,
+      "hash": "fae1206c951a388afdf9be9bb772910f341e33902daefe1a4474716baa6c1db8",
+      "files": [
+        {
+          "path": "agents/scout.md",
+          "sha256": "fae1206c951a388afdf9be9bb772910f341e33902daefe1a4474716baa6c1db8",
+          "bytes": 1251
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "read-only",
+      "can": "read-only",
+      "role": "Explorer"
+    },
+    {
+      "kind": "agent",
+      "slug": "sentinel",
+      "name": "Sentinel",
+      "description": "Reads the diff, runs tests and drafts line comments. Never posts or merges on its own.",
+      "emoji": "🛡️",
+      "division": "Engineering",
+      "tokens": 358,
+      "runs_code": false,
+      "hash": "6e8902a1fe4171e81d03201f3a7c99bc06af468e21e22011480127a92daedd10",
+      "files": [
+        {
+          "path": "agents/sentinel.md",
+          "sha256": "6e8902a1fe4171e81d03201f3a7c99bc06af468e21e22011480127a92daedd10",
+          "bytes": 1681
+        }
+      ],
+      "runtime": "claude-code",
+      "model": "sonnet",
+      "permission": "auto",
+      "can": "reads, runs tests",
+      "role": "Reviewer"
+    }
+  ]
+}
