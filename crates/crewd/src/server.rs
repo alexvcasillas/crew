@@ -77,7 +77,7 @@ pub fn claude_home_from(
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
-            max_runs: 4,
+            max_runs: 2,
             claude_bin: None,
             codex_bin: None,
             crew_mcp_bin: default_crew_mcp_bin(),

@@ -307,7 +307,15 @@ fn busy(cx: &mut TestAppContext) -> Busy {
     let root = tmp.path().join("repo");
     repo_with_readme(&root);
     let home = short_home();
-    let daemon = Daemon::start_with(home.path().to_path_buf(), claude(tmp.path()));
+    let daemon = Daemon::start_with_options(
+        home.path().to_path_buf(),
+        crewd::ServeOptions {
+            no_title_runs: true,
+            max_runs: 4,
+            claude_bin: Some(claude(tmp.path())),
+            ..Default::default()
+        },
+    );
     let w = world(home.path(), &root, &["Scout"]);
     let scout = w.agents[0];
     let forge: AgentId = w.ask(Request::CreateAgent {

@@ -1179,6 +1179,7 @@ impl Workspace {
                         .find(|r| r.status == RunStatus::Working)
                         .and_then(|r| state.agent(r.agent))
                         .map(|a| a.spec.name.as_str()),
+                    state.limits(),
                 );
             }
             _ => {
@@ -1209,12 +1210,13 @@ pub fn stop_all_look(live: bool, stopping: bool) -> (bool, &'static str) {
     }
 }
 
-/// Why a queued run waits: another run in its thread, or the cap on
-/// runs at once.
-pub fn queued_line(busy_in_thread: Option<&str>) -> String {
+/// Why a queued run waits: another run in its thread, a pause, or the cap on agents at once.
+pub fn queued_line(busy_in_thread: Option<&str>, limits: &Limits) -> String {
     match busy_in_thread {
         Some(agent) => format!("Starts after {agent} finishes in this thread"),
-        None => "Starts when a run slot is free".into(),
+        None if limits.paused => "Waiting: runs are paused".into(),
+        None if limits.max_runs == 1 => "Waiting: 1 agent is already working".into(),
+        None => format!("Waiting: {} agents are already working", limits.max_runs),
     }
 }
 
@@ -1744,6 +1746,7 @@ mod tests {
     use crew_core::event::Spend;
     use crew_core::ids::{AgentId, RunId, ThreadId};
     use crew_core::store::StoredRun;
+    use crew_proto::Limits;
 
     #[test]
     fn the_paused_line_counts_the_queue() {
@@ -1866,11 +1869,24 @@ mod tests {
 
     #[test]
     fn a_queued_run_says_what_it_waits_for() {
+        let cap = |max_runs, paused| Limits {
+            max_runs,
+            paused,
+            ..Limits::default()
+        };
         assert_eq!(
-            queued_line(Some("Forge")),
+            queued_line(Some("Forge"), &cap(2, false)),
             "Starts after Forge finishes in this thread"
         );
-        assert_eq!(queued_line(None), "Starts when a run slot is free");
+        assert_eq!(
+            queued_line(None, &cap(2, false)),
+            "Waiting: 2 agents are already working"
+        );
+        assert_eq!(
+            queued_line(None, &cap(1, false)),
+            "Waiting: 1 agent is already working"
+        );
+        assert_eq!(queued_line(None, &cap(2, true)), "Waiting: runs are paused");
     }
 
     #[test]

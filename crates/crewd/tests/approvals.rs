@@ -1061,6 +1061,44 @@ async fn stop_thread_drops_queued_handoff() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_waiting_for_a_slot_runs_when_one_frees() {
+    let d = Daemon::start(Duration::from_secs(60)).await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c, 20).await;
+    set_budget(&mut c, chat.thread, 3).await;
+    c.call(Request::SetLimits {
+        limits: Limits {
+            max_runs: 1,
+            ..Limits::default()
+        },
+    })
+    .await
+    .unwrap();
+    let run = start_forge(&mut c, chat.thread).await;
+    let other: ThreadId = c
+        .ok(Request::CreateThread {
+            channel: chat.channel,
+            title: "other".into(),
+            first_line: false,
+        })
+        .await;
+    c.call(Request::PostMessage {
+        thread: other,
+        body: "@Forge also WAIT".into(),
+        skill: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let mut mcp = d.client().await;
+    handoff(&mut mcp, run, "Scout", "look").await.unwrap();
+    until_run(&mut c, chat.scout, RunStatus::Queued).await;
+
+    d.go("done");
+    until_run(&mut c, chat.scout, RunStatus::Done).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_on_approval_counts_toward_limit() {
     let d = Daemon::start(Duration::from_secs(6)).await;
     let mut c = d.client().await;

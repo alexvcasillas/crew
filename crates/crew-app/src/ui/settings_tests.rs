@@ -1005,7 +1005,7 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     assert_eq!(page(cx, &ws), Some(Page::Limits));
 
     for label in [
-        "Agents at once",
+        "Agents working at once",
         "New runs",
         "Bringing in other agents",
         "Handoffs per thread",
@@ -1014,7 +1014,7 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     }
     assert_eq!(
         label_of(cx, window, "limits-max-runs-value").as_deref(),
-        Some("4")
+        Some("2")
     );
     assert!(shows(cx, window, "Running (selected)"));
     assert!(shows(cx, window, "Ask first (selected)"));

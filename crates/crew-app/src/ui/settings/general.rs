@@ -34,9 +34,9 @@ const PRIORITIES: [(AgentPriority, &str, &str); 3] = [
 
 /// What each of [`PRIORITIES`] does, in the same order.
 pub const PRIORITY_HINTS: [&str; 3] = [
-    "Full speed when the Mac is free, and it yields when you're working.",
-    "The same priority as your own apps.",
-    "The macOS background tier: quiet fans and throttled disk, but slower builds.",
+    "Yields to your apps, and builds use half the cores: about a fifth less CPU at the same speed.",
+    "The same priority as your apps, and builds use every core.",
+    "Efficiency cores only: quiet fans, but builds take about ten times as long.",
 ];
 
 pub const CODEX_FALLBACK: &str = "When Claude isn't signed in, Crew uses Codex's cheapest model.";

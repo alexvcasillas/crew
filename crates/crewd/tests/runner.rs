@@ -558,3 +558,64 @@ fn a_dropped_runtime_ends_the_runs_whole_group() {
     assert_gone(read_pid(&run_child));
     assert_gone(read_pid(&command_child));
 }
+
+async fn build_caps(priority: AgentPriority, env: Vec<(String, String)>, cwd: PathBuf) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("env");
+    let mut inv = invocation(
+        fake("claude_env.sh"),
+        vec![out.to_string_lossy().into_owned()],
+    );
+    inv.env = env;
+    inv.cwd = cwd;
+    let (_handle, _rx, join) = spawn_run_at(inv, priority);
+    join.await.unwrap();
+    std::fs::read_to_string(out).unwrap()
+}
+
+fn half_the_cores() -> usize {
+    (std::thread::available_parallelism().unwrap().get() / 2).max(1)
+}
+
+#[tokio::test]
+async fn lower_caps_build_parallelism_at_half_the_cores_and_keeps_set_values() {
+    let n = half_the_cores();
+    let seen = build_caps(
+        AgentPriority::Lower,
+        vec![("MAKEFLAGS".into(), "-j1".into())],
+        manifest_dir(),
+    )
+    .await;
+    assert_eq!(
+        seen,
+        format!(
+            "CARGO_BUILD_JOBS={n}\nCMAKE_BUILD_PARALLEL_LEVEL={n}\nGOFLAGS=-p={n}\nMAKEFLAGS=-j1\n"
+        )
+    );
+    assert_eq!(
+        build_caps(AgentPriority::Background, vec![], manifest_dir()).await,
+        format!(
+            "CARGO_BUILD_JOBS={n}\nCMAKE_BUILD_PARALLEL_LEVEL={n}\nGOFLAGS=-p={n}\nMAKEFLAGS=-j{n}\n"
+        )
+    );
+    assert_eq!(
+        build_caps(AgentPriority::Normal, vec![], manifest_dir()).await,
+        ""
+    );
+}
+
+#[tokio::test]
+async fn a_projects_own_cargo_jobs_setting_is_kept() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".cargo")).unwrap();
+    std::fs::write(
+        project.path().join(".cargo/config.toml"),
+        "[build]\njobs = 3\n",
+    )
+    .unwrap();
+    let inner = project.path().join("crates/app");
+    std::fs::create_dir_all(&inner).unwrap();
+    let seen = build_caps(AgentPriority::Lower, vec![], inner).await;
+    assert!(!seen.contains("CARGO_BUILD_JOBS"), "{seen}");
+    assert!(seen.contains("MAKEFLAGS="), "{seen}");
+}

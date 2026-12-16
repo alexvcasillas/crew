@@ -134,6 +134,7 @@ pub fn spawn_command(
         cmd.env("TMPDIR", format!("{}/", dir.display()));
     }
     set_priority(&mut cmd, priority);
+    set_build_caps(&mut cmd, priority, cwd, &[]);
     let spawned = cmd.spawn();
     let mut child = match spawned {
         Ok(child) => child,
@@ -240,6 +241,7 @@ pub fn spawn_run_at(
         .stderr(Stdio::piped())
         .process_group(0);
     set_priority(&mut cmd, priority);
+    set_build_caps(&mut cmd, priority, &inv.cwd, &inv.env);
     let spawned = cmd.spawn();
 
     let mut child = match spawned {
@@ -492,6 +494,58 @@ pub(crate) fn set_priority(cmd: &mut Command, priority: AgentPriority) {
 
 /// Added to crewd's own nice value, as `nice -n 10` does.
 const LOWER_BY: libc::c_int = 10;
+
+const BUILD_CAPS: [&str; 4] = [
+    "CARGO_BUILD_JOBS",
+    "MAKEFLAGS",
+    "CMAKE_BUILD_PARALLEL_LEVEL",
+    "GOFLAGS",
+];
+
+/// Lower and Background cap common build tools at half the cores. A value the run, crewd or the
+/// project already sets is kept.
+pub(crate) fn set_build_caps(
+    cmd: &mut Command,
+    priority: AgentPriority,
+    cwd: &Path,
+    env: &[(String, String)],
+) {
+    if priority == AgentPriority::Normal {
+        return;
+    }
+    let n = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+    for var in BUILD_CAPS {
+        let set = env.iter().any(|(k, _)| k == var) || std::env::var_os(var).is_some();
+        if set || (var == "CARGO_BUILD_JOBS" && cargo_jobs_configured(cwd)) {
+            continue;
+        }
+        let value = match var {
+            "MAKEFLAGS" => format!("-j{n}"),
+            "GOFLAGS" => format!("-p={n}"),
+            _ => n.to_string(),
+        };
+        cmd.env(var, value);
+    }
+}
+
+/// Cargo's environment would override a `jobs` set in its config files.
+fn cargo_jobs_configured(cwd: &Path) -> bool {
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
+    let sets_jobs = |text: String| {
+        text.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("jobs")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+    };
+    cwd.ancestors()
+        .map(|dir| dir.join(".cargo"))
+        .chain(cargo_home)
+        .flat_map(|dir| [dir.join("config.toml"), dir.join("config")])
+        .any(|file| std::fs::read_to_string(file).is_ok_and(sets_jobs))
+}
 
 pub(crate) fn signal_group(pgid: Option<Pid>, signal: Signal) {
     if let Some(pgid) = pgid {

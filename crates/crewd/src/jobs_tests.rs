@@ -552,6 +552,43 @@ async fn run_now_doesnt_move_the_schedule() {
 }
 
 #[tokio::test]
+async fn a_scheduled_job_waits_for_a_slot_like_any_run() {
+    let s = setup();
+    s.svc
+        .handle(Request::SetLimits {
+            limits: crew_proto::Limits {
+                max_runs: 1,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    let other = s.svc.db().store.create_thread(s.channel, "other").unwrap();
+    s.svc
+        .post_message(other, "@Forge busy WAIT", None, None)
+        .unwrap();
+    let busy = s.svc.db().store.runs(Default::default()).unwrap()[0].id;
+    s.until_live(busy).await;
+
+    let id = s.create(s.new_job("Look around")).await;
+    s.svc.handle(Request::RunJobNow { job: id }).await.unwrap();
+    let job_run = s.runs(id)[0].id;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        s.svc.db().store.run(job_run).unwrap().status,
+        RunStatus::Queued
+    );
+
+    s.go();
+    s.until_ended(busy).await;
+    s.until_ended(job_run).await;
+    assert_eq!(
+        s.svc.db().store.run(job_run).unwrap().status,
+        RunStatus::Done
+    );
+}
+
+#[tokio::test]
 async fn edit_recomputes_next_due() {
     let s = setup();
     let mut new = s.new_job("Look around");
