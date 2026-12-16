@@ -383,6 +383,7 @@ async fn one_run(c: &mut Client, root: &Path) -> ThreadId {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let spec = AgentSpec {

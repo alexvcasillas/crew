@@ -345,6 +345,7 @@ impl Workspace {
                     .request(Request::CreateChannel {
                         project,
                         name: FIRST_CHANNEL.into(),
+                        agents: Vec::new(),
                     })
                     .await
                     .and_then(|v| {

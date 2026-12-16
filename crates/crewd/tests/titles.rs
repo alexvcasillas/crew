@@ -266,6 +266,7 @@ impl World {
             .ok(Request::CreateChannel {
                 project,
                 name: "general".into(),
+                agents: Vec::new(),
             })
             .await;
         for (name, mode) in [

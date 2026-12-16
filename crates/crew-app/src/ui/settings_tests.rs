@@ -1171,6 +1171,7 @@ fn jumping_scrolls_to_a_field_below_the_fold(cx: &mut TestAppContext) {
         let _: crew_core::ids::ChannelId = w.ask(Request::CreateChannel {
             project: w.project,
             name: name.into(),
+            agents: Vec::new(),
         });
     }
     let (window, ws) = open_sized_tall(cx, home.path(), 1440., 420.);

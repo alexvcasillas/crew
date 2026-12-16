@@ -323,6 +323,7 @@ async fn add_project(
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     (project, channel)

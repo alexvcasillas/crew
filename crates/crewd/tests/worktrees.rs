@@ -279,6 +279,7 @@ async fn setup(d: &Daemon, c: &mut Client) -> Setup {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let _: AgentId = c
@@ -1221,6 +1222,7 @@ async fn channel_settings_check_the_name() {
         .ok(Request::CreateChannel {
             project: s.project,
             name: "random".into(),
+            agents: Vec::new(),
         })
         .await;
     let mut app = app_client(&d).await;
@@ -1429,6 +1431,7 @@ async fn channel_settings_keep_an_old_name_and_cap_the_description() {
         .ok(Request::CreateChannel {
             project: s.project,
             name: "Old Name".into(),
+            agents: Vec::new(),
         })
         .await;
     c.call(Request::UpdateChannel {

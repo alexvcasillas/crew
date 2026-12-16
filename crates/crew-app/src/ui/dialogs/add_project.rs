@@ -592,6 +592,7 @@ impl Workspace {
                     .request(Request::CreateChannel {
                         project: *project,
                         name: FIRST_CHANNEL.into(),
+                        agents: Vec::new(),
                     })
                     .await
                     .and_then(|v| serde_json::from_value::<ChannelId>(v).map_err(|e| e.to_string()))

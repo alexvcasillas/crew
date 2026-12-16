@@ -240,6 +240,7 @@ fn tab_toggles_all_projects(cx: &mut TestAppContext) {
     let general: ChannelId = w.ask(Request::CreateChannel {
         project: other,
         name: "general".into(),
+        agents: Vec::new(),
     });
     let docs: ThreadId = w.ask(Request::CreateThread {
         channel: general,
@@ -425,6 +426,7 @@ fn a_long_section_shows_five_then_all(cx: &mut TestAppContext) {
         last = w.ask(Request::CreateChannel {
             project: w.project,
             name: format!("general-{n}"),
+            agents: Vec::new(),
         });
     }
     let (window, ws) = open(cx, home.path());
@@ -570,6 +572,7 @@ fn more_projects(
             let channel: ChannelId = w.ask(Request::CreateChannel {
                 project,
                 name: "general".into(),
+                agents: Vec::new(),
             });
             (project, channel)
         })
@@ -698,6 +701,7 @@ fn name_hits_come_before_files(cx: &mut TestAppContext) {
     let _: ChannelId = w.ask(Request::CreateChannel {
         project: w.project,
         name: "supa-talk".into(),
+        agents: Vec::new(),
     });
     let _: ThreadId = w.ask(Request::CreateThread {
         channel: w.channel,

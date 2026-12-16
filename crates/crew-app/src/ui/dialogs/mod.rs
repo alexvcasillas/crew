@@ -500,6 +500,7 @@ impl Workspace {
                     Request::CreateChannel {
                         project: *project,
                         name,
+                        agents: Vec::new(),
                     }
                 })
             }

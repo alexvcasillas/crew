@@ -353,6 +353,7 @@ async fn init_demo(c: &mut Client) -> Result<()> {
             c.ask(Request::CreateChannel {
                 project,
                 name: "general".into(),
+                agents: Vec::new(),
             })
             .await?
         }

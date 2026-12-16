@@ -690,7 +690,8 @@ async fn requests_and_notices(
                     | Request::LibraryIndex { .. }
                     | Request::LibraryItem { .. }
                     | Request::AddLibraryAgent { .. }
-                    | Request::ApplyLibraryUpdate { .. }) => {
+                    | Request::ApplyLibraryUpdate { .. }
+                    | Request::AddLibraryTeam { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

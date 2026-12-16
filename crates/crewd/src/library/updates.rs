@@ -69,7 +69,7 @@ impl Library {
             .map(|a| a.instructions)
     }
 
-    fn cached_agents(&self) -> Vec<IndexEntry> {
+    pub(crate) fn cached_agents(&self) -> Vec<IndexEntry> {
         self.cache
             .load()
             .map(|c| super::shown(c.index.items))
@@ -80,7 +80,28 @@ impl Library {
     }
 }
 
-fn name_taken(e: StoreError) -> String {
+pub(crate) fn spec_of(
+    file: AgentFile,
+    name: Option<String>,
+    runtime: Runtime,
+    model: String,
+    permission_mode: PermissionMode,
+) -> AgentSpec {
+    AgentSpec {
+        name: name.unwrap_or(file.name),
+        role: file.role,
+        runtime,
+        model,
+        instructions: file.instructions,
+        permission_mode,
+        allowed_tools: Vec::new(),
+        handoff_policy: None,
+        handoff_budget: None,
+        max_run_minutes: DEFAULT_MAX_RUN_MINUTES,
+    }
+}
+
+pub(crate) fn name_taken(e: StoreError) -> String {
     match e {
         StoreError::DuplicateAgentName(_) => LIBRARY_NAME_TAKEN.to_string(),
         e => e.to_string(),
@@ -117,18 +138,7 @@ impl Service {
             self.name_is_free(name)?;
         }
         let Fetched { file, hash } = lib.agent_file(&new.slug, new.bundled)?;
-        let spec = AgentSpec {
-            name: wanted.unwrap_or(file.name),
-            role: file.role,
-            runtime: new.runtime,
-            model: new.model,
-            instructions: file.instructions,
-            permission_mode: new.permission_mode,
-            allowed_tools: Vec::new(),
-            handoff_policy: None,
-            handoff_budget: None,
-            max_run_minutes: DEFAULT_MAX_RUN_MINUTES,
-        };
+        let spec = spec_of(file, wanted, new.runtime, new.model, new.permission_mode);
         self.name_is_free(&spec.name)?;
         let item = LibraryItem {
             slug: new.slug,

@@ -168,6 +168,7 @@ fn setup(client: &ClientHandle, root: &Path) -> ThreadId {
         Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         },
     );
     let _: AgentId = ask(client, Request::CreateAgent { spec: forge() });

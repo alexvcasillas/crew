@@ -787,7 +787,11 @@ impl Store {
         Ok(())
     }
 
+    /// Inside another transaction, `f` joins it.
     pub fn in_transaction<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f(self);
+        }
         let tx = self.conn.unchecked_transaction()?;
         let out = f(self)?;
         tx.commit()?;

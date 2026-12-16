@@ -63,9 +63,16 @@ pub enum Request {
     InspectFolder {
         path: String,
     },
+    /// `agents` are the channel's own agents, in order; ids of agents that are gone are skipped.
     CreateChannel {
         project: ProjectId,
         name: String,
+        #[serde(default)]
+        agents: Vec<AgentId>,
+    },
+    /// Answered with `Vec<AgentId>`: the channel's own agents, in order, without deleted ones.
+    ChannelAgents {
+        channel: ChannelId,
     },
     CreateAgent {
         spec: AgentSpec,
@@ -431,6 +438,20 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         replace: bool,
+    },
+    /// Answered with `Vec<TeamTemplateInfo>`: the three that come with Crew, then the ones added.
+    TeamTemplates,
+    /// Answered with the team's agents in order. Adds each member not in the crew yet, as its
+    /// `members` choice says; a team from the library is remembered as a template. All or nothing.
+    AddLibraryTeam {
+        slug: String,
+        #[serde(default)]
+        members: Vec<MemberChoice>,
+    },
+    /// Answered with a `Vec<TeamMember>`, one per slug: the agent added from that slug, else one
+    /// with the library's name, else none.
+    ResolveTeam {
+        agents: Vec<String>,
     },
     /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
     SetLiveLimits {
@@ -1684,6 +1705,33 @@ pub struct InstalledSkill {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamTemplateInfo {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    /// Library agent slugs.
+    pub agents: Vec<String>,
+    /// Comes with Crew.
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberChoice {
+    pub slug: String,
+    pub runtime: Runtime,
+    pub model: String,
+    pub permission_mode: PermissionMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub slug: String,
+    /// The library's name for it.
+    pub name: String,
+    pub agent: Option<AgentId>,
+}
+
 pub const LIBRARY_EDITS_WOULD_BE_REPLACED: &str = "Your edits would be replaced.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2466,6 +2514,27 @@ mod tests {
                 name: Some("release-notes-2".into()),
                 replace: false,
             },
+            Request::TeamTemplates,
+            Request::AddLibraryTeam {
+                slug: "security-pass".into(),
+                members: vec![MemberChoice {
+                    slug: "security-engineer".into(),
+                    runtime: Runtime::ClaudeCode,
+                    model: "opus".into(),
+                    permission_mode: PermissionMode::ReadOnly,
+                }],
+            },
+            Request::ResolveTeam {
+                agents: vec!["forge".into()],
+            },
+            Request::CreateChannel {
+                project: ProjectId::new(),
+                name: "ship".into(),
+                agents: vec![AgentId::new()],
+            },
+            Request::ChannelAgents {
+                channel: ChannelId::new(),
+            },
         ];
         for req in reqs {
             let json = serde_json::to_string(&req).unwrap();
@@ -2490,6 +2559,16 @@ mod tests {
         };
         let json = serde_json::to_string(&progress).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), progress);
+        let project = ProjectId::new();
+        let old = serde_json::json!({"type": "create_channel", "project": project, "name": "x"});
+        assert_eq!(
+            serde_json::from_value::<Request>(old).unwrap(),
+            Request::CreateChannel {
+                project,
+                name: "x".into(),
+                agents: Vec::new(),
+            }
+        );
         let bare = serde_json::json!({"type": "library_index"});
         assert_eq!(
             serde_json::from_value::<Request>(bare).unwrap(),

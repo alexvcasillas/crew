@@ -466,7 +466,15 @@ impl Workspace {
             form.channel_error = None;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
-        self.request(Request::CreateChannel { project, name }, window, cx);
+        self.request(
+            Request::CreateChannel {
+                project,
+                name,
+                agents: Vec::new(),
+            },
+            window,
+            cx,
+        );
         cx.notify();
     }
 

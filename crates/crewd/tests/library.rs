@@ -2,13 +2,13 @@
 mod support;
 
 use crew_core::agent::{PermissionMode, Runtime};
-use crew_core::ids::AgentId;
+use crew_core::ids::{AgentId, ChannelId, ProjectId};
 use crew_core::store::StoredAgent;
 use crew_library::Kind;
 use crew_library::{IndexFile, sha256_hex, skill_hash};
 use crew_proto::{
     LIBRARY_NAME_TAKEN, LIBRARY_UNREACHABLE, LibraryContents, LibraryIndexInfo, LibraryUpdate,
-    Request,
+    MemberChoice, Request, TeamMember, TeamTemplateInfo,
 };
 use support::*;
 
@@ -694,6 +694,320 @@ async fn update_a_deleted_agent_leaves_no_update() {
         c.call(Request::ApplyLibraryUpdate {
             agent: id,
             replace_edits: true,
+        })
+        .await
+        .is_err()
+    );
+    d.stop().await;
+}
+
+fn choice(slug: &str) -> MemberChoice {
+    MemberChoice {
+        slug: slug.into(),
+        runtime: Runtime::ClaudeCode,
+        model: "sonnet".into(),
+        permission_mode: PermissionMode::EditFiles,
+    }
+}
+
+/// Adds a library team that isn't one of the three built in.
+fn publish_team(s: &Setup, slug: &str, name: &str, agents: &[&str]) {
+    let json = serde_json::json!({
+        "name": name,
+        "description": "A team for tests.",
+        "agents": agents,
+    });
+    std::fs::write(
+        s.fixture.root().join(format!("teams/{slug}.json")),
+        serde_json::to_string_pretty(&json).unwrap() + "\n",
+    )
+    .unwrap();
+    s.fixture.publish();
+}
+
+async fn add_team(
+    c: &mut support::Client,
+    slug: &str,
+    members: Vec<MemberChoice>,
+) -> Result<Vec<AgentId>, String> {
+    c.call(Request::AddLibraryTeam {
+        slug: slug.into(),
+        members,
+    })
+    .await
+    .map(|v| serde_json::from_value(v).unwrap())
+}
+
+async fn resolve(c: &mut support::Client, agents: &[&str]) -> Vec<TeamMember> {
+    c.ok(Request::ResolveTeam {
+        agents: agents.iter().map(|a| a.to_string()).collect(),
+    })
+    .await
+}
+
+async fn bundled(c: &mut support::Client, slug: &str) -> AgentId {
+    c.ok(add_req(slug, None, true)).await
+}
+
+async fn hand_made(c: &mut support::Client, name: &str) -> AgentId {
+    c.ok(Request::CreateAgent {
+        spec: crew_core::agent::AgentSpec {
+            name: name.into(),
+            role: "dev".into(),
+            runtime: Runtime::ClaudeCode,
+            model: "sonnet".into(),
+            instructions: String::new(),
+            permission_mode: PermissionMode::ReadOnly,
+            allowed_tools: Vec::new(),
+            handoff_policy: None,
+            handoff_budget: None,
+            max_run_minutes: 0,
+        },
+    })
+    .await
+}
+
+async fn project(s: &Setup, c: &mut support::Client) -> ProjectId {
+    let root = s.tmp.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    c.ok(Request::CreateProject {
+        name: "demo".into(),
+        root: root.to_string_lossy().into_owned(),
+        main_branch: String::new(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    })
+    .await
+}
+
+async fn channel_agents(c: &mut support::Client, channel: ChannelId) -> Vec<AgentId> {
+    c.ok(Request::ChannelAgents { channel }).await
+}
+
+#[tokio::test]
+async fn team_the_built_in_teams_come_first_and_stored_ones_after() {
+    let s = Setup::new();
+    publish_team(
+        &s,
+        "web-team",
+        "Web team",
+        &["frontend-developer", "sentinel"],
+    );
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let before: Vec<TeamTemplateInfo> = c.ok(Request::TeamTemplates).await;
+    let slugs: Vec<&str> = before.iter().map(|t| t.slug.as_str()).collect();
+    assert_eq!(
+        slugs,
+        ["ship-a-feature", "explore-a-codebase", "security-pass"]
+    );
+    assert!(before.iter().all(|t| t.builtin));
+    assert_eq!(before[0].agents, ["forge", "sentinel"]);
+    add_team(
+        &mut c,
+        "web-team",
+        vec![choice("frontend-developer"), choice("sentinel")],
+    )
+    .await
+    .unwrap();
+    add_team(&mut c, "security-pass", vec![choice("security-engineer")])
+        .await
+        .unwrap();
+    let after: Vec<TeamTemplateInfo> = c.ok(Request::TeamTemplates).await;
+    let slugs: Vec<(&str, bool)> = after.iter().map(|t| (t.slug.as_str(), t.builtin)).collect();
+    assert_eq!(
+        slugs,
+        [
+            ("ship-a-feature", true),
+            ("explore-a-codebase", true),
+            ("security-pass", true),
+            ("web-team", false),
+        ]
+    );
+    assert_eq!(after[3].name, "Web team");
+    assert_eq!(after[3].agents, ["frontend-developer", "sentinel"]);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn team_resolving_matches_provenance_before_name() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let named = hand_made(&mut c, "Security Engineer 2").await;
+    let sec = add(&mut c, "security-engineer", Some("Sec")).await.unwrap();
+    let sentinel = hand_made(&mut c, "sentinel").await;
+    let _ = named;
+    let got = resolve(&mut c, &["security-engineer", "sentinel"]).await;
+    assert_eq!(got[0].slug, "security-engineer");
+    assert_eq!(got[0].agent, Some(sec));
+    assert_eq!(got[1].agent, Some(sentinel));
+    assert_eq!(got[1].name, "Sentinel");
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn team_a_missing_member_resolves_to_none_with_its_library_name() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    open(&mut c, false).await.unwrap();
+    let got = resolve(
+        &mut c,
+        &["security-engineer", "scout", "not-in-the-library"],
+    )
+    .await;
+    let names: Vec<(&str, Option<AgentId>)> =
+        got.iter().map(|m| (m.name.as_str(), m.agent)).collect();
+    assert_eq!(
+        names,
+        [
+            ("Security Engineer", None),
+            ("Scout", None),
+            ("not-in-the-library", None),
+        ]
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn team_adding_adds_only_missing_agents_and_remembers_it() {
+    let s = Setup::new();
+    publish_team(
+        &s,
+        "web-team",
+        "Web team",
+        &["frontend-developer", "sentinel"],
+    );
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let sentinel = bundled(&mut c, "sentinel").await;
+    let ids = add_team(
+        &mut c,
+        "web-team",
+        vec![choice("frontend-developer"), choice("sentinel")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[1], sentinel);
+    let all = agents(&mut c).await;
+    assert_eq!(all.len(), 2);
+    let fe = all.iter().find(|a| a.id == ids[0]).unwrap();
+    assert_eq!(fe.spec.name, "Frontend Developer");
+    assert_eq!(fe.spec.runtime, Runtime::ClaudeCode);
+    assert_eq!(fe.spec.permission_mode, PermissionMode::EditFiles);
+    let again = add_team(&mut c, "web-team", vec![]).await.unwrap();
+    assert_eq!(again, ids);
+    assert_eq!(agents(&mut c).await.len(), 2);
+    let ships = add_team(&mut c, "ship-a-feature", vec![choice("forge")])
+        .await
+        .unwrap();
+    assert_eq!(ships.len(), 2);
+    assert_eq!(ships[1], sentinel);
+    d.stop().await;
+    let st = store(&s);
+    let teams = st.team_templates().unwrap();
+    assert_eq!(teams.len(), 1, "built-in teams aren't stored");
+    assert_eq!(teams[0].slug, "web-team");
+    assert_eq!(
+        st.library_item(ids[0]).unwrap().unwrap().slug,
+        "frontend-developer"
+    );
+}
+
+#[tokio::test]
+async fn team_adding_is_all_or_nothing() {
+    let s = Setup::new();
+    publish_team(
+        &s,
+        "two-team",
+        "Two",
+        &["frontend-developer", "ui-designer"],
+    );
+    s.fixture
+        .fetcher
+        .put_file("agents/ui-designer.md", "tampered");
+    let d = s.start().await;
+    let mut c = d.client().await;
+    assert_eq!(
+        add_team(
+            &mut c,
+            "two-team",
+            vec![choice("frontend-developer"), choice("ui-designer")],
+        )
+        .await
+        .unwrap_err(),
+        "Couldn't download UI Designer, try again."
+    );
+    assert!(
+        add_team(&mut c, "two-team", vec![choice("frontend-developer")])
+            .await
+            .is_err(),
+        "a missing member without a choice"
+    );
+    assert!(agents(&mut c).await.is_empty());
+    d.stop().await;
+    assert!(store(&s).team_templates().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn channel_made_from_a_team_keeps_its_agents_in_order() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let p = project(&s, &mut c).await;
+    let a = bundled(&mut c, "forge").await;
+    let b = bundled(&mut c, "sentinel").await;
+    let channel: ChannelId = c
+        .ok(Request::CreateChannel {
+            project: p,
+            name: "ship".into(),
+            agents: vec![b, a, AgentId::new()],
+        })
+        .await;
+    assert_eq!(channel_agents(&mut c, channel).await, [b, a]);
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn channel_a_deleted_member_is_skipped_not_an_error() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let p = project(&s, &mut c).await;
+    let a = bundled(&mut c, "forge").await;
+    let b = bundled(&mut c, "sentinel").await;
+    let channel: ChannelId = c
+        .ok(Request::CreateChannel {
+            project: p,
+            name: "ship".into(),
+            agents: vec![a, b],
+        })
+        .await;
+    c.call(Request::DeleteAgent { agent: a }).await.unwrap();
+    assert_eq!(channel_agents(&mut c, channel).await, [b]);
+    let got = resolve(&mut c, &["forge", "sentinel"]).await;
+    assert_eq!(got[0].agent, None);
+    assert_eq!(got[0].name, "Forge");
+    assert_eq!(got[1].agent, Some(b));
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn channel_without_agents_is_unchanged() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let p = project(&s, &mut c).await;
+    let old = serde_json::json!({"type": "create_channel", "project": p, "name": "general"});
+    let req: Request = serde_json::from_value(old).unwrap();
+    let channel: ChannelId = c.ok(req).await;
+    assert!(channel_agents(&mut c, channel).await.is_empty());
+    assert!(
+        c.call(Request::ChannelAgents {
+            channel: ChannelId::new()
         })
         .await
         .is_err()

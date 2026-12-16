@@ -570,7 +570,21 @@ impl Service {
             | Request::AddLibraryAgent { .. }
             | Request::LibraryUpdates
             | Request::ApplyLibraryUpdate { .. }
-            | Request::KeepLibraryVersion { .. }) => self.library_request(req).await,
+            | Request::KeepLibraryVersion { .. }
+            | Request::TeamTemplates
+            | Request::AddLibraryTeam { .. }
+            | Request::ResolveTeam { .. }) => self.library_request(req).await,
+            // A connection sends this one with its progress; here nobody hears the progress.
+            Request::InstallLibrarySkill {
+                slug,
+                runtimes,
+                name,
+                replace,
+            } => {
+                let (tx, _) = tokio::sync::mpsc::channel(1);
+                self.install_library_skill(slug, runtimes, name, replace, tx)
+                    .await
+            }
             req @ (Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits
@@ -680,17 +694,41 @@ impl Service {
             | Request::PermissionAsk { .. } => {
                 Err("This request is handled by the connection.".into())
             }
-            Request::CreateChannel { project, name } => {
+            Request::CreateChannel {
+                project,
+                name,
+                agents,
+            } => {
                 let mut db = self.db();
                 db.store
                     .ensure_project_open(project)
                     .map_err(|e| e.to_string())?;
                 let channel = db
                     .store
-                    .create_channel(project, &name)
+                    .in_transaction(|s| {
+                        let channel = s.create_channel(project, &name)?;
+                        let live: Vec<AgentId> = agents
+                            .into_iter()
+                            .filter(|a| s.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
+                            .collect();
+                        s.set_channel_agents(channel, &live)?;
+                        Ok(channel)
+                    })
                     .map_err(|e| e.to_string())?;
                 self.channel_changed(&mut db, channel)?;
                 json(channel)
+            }
+            Request::ChannelAgents { channel } => {
+                let db = self.db();
+                db.store.channel(channel).map_err(|e| e.to_string())?;
+                let agents: Vec<AgentId> = db
+                    .store
+                    .channel_agents(channel)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|a| db.store.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
+                    .collect();
+                json(agents)
             }
             Request::CreateAgent { spec } => {
                 let mut db = self.db();
@@ -815,7 +853,10 @@ impl Service {
             | Request::LibraryUpdates
             | Request::ApplyLibraryUpdate { .. }
             | Request::KeepLibraryVersion { .. }
-            | Request::InstallLibrarySkill { .. } => unreachable!("handled in `handle`"),
+            | Request::InstallLibrarySkill { .. }
+            | Request::TeamTemplates
+            | Request::AddLibraryTeam { .. }
+            | Request::ResolveTeam { .. } => unreachable!("handled in `handle`"),
             Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits

@@ -193,6 +193,7 @@ async fn setup(c: &mut Client, root: &Path) -> (ProjectId, ChannelId, AgentId) {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let agent: AgentId = c.ok(Request::CreateAgent { spec: forge() }).await;
@@ -416,6 +417,7 @@ async fn project_channel_and_thread_changes_are_broadcast() {
         .ok(Request::CreateChannel {
             project,
             name: "general".into(),
+            agents: Vec::new(),
         })
         .await;
     let ServerMsg::ChannelChanged { channel: got } = app.recv().await else {

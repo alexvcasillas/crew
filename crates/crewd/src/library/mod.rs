@@ -1,6 +1,7 @@
 mod cache;
 mod fetch;
 mod skills;
+mod teams;
 mod updates;
 
 use std::path::{Path, PathBuf};
@@ -194,7 +195,7 @@ impl From<LibraryError> for String {
     }
 }
 
-fn plain_slug(slug: &str) -> bool {
+pub(crate) fn plain_slug(slug: &str) -> bool {
     !slug.is_empty()
         && !slug.starts_with('-')
         && slug
@@ -473,6 +474,11 @@ impl crate::service::Service {
                 Request::KeepLibraryVersion { agent } => {
                     json(svc.keep_library_version(lib, agent)?)
                 }
+                Request::TeamTemplates => json(svc.team_templates()?),
+                Request::AddLibraryTeam { slug, members } => {
+                    json(svc.add_library_team(lib, &slug, members)?)
+                }
+                Request::ResolveTeam { agents } => json(svc.resolve_team(lib, &agents)?),
                 _ => unreachable!("not a library request"),
             }
         })
