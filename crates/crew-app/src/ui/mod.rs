@@ -42,7 +42,7 @@ mod test_build;
 mod thread_settings;
 mod thread_view;
 mod title_bar;
-mod usage_view;
+mod usage;
 pub mod workspace;
 
 #[cfg(test)]
@@ -117,6 +117,8 @@ mod thread_tests;
 mod threads_sidebar_tests;
 #[cfg(test)]
 mod titles_tests;
+#[cfg(test)]
+mod usage_tests;
 
 pub use crate::app::run;
 pub use notify::listen_to_notifications;

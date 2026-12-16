@@ -136,6 +136,8 @@ fn totals_cover_both_tools_and_every_token_type() {
     assert_eq!(s.totals.tokens.processed(), 5_100_000 + 1_000_000);
     assert_eq!(s.days[0].claude.cost_micros, 24_750_000);
     assert_eq!(s.days[0].codex.cost_micros, 4_000_000);
+    assert_eq!(s.days[0].savings.cost_micros, 9_000_000);
+    assert_eq!(s.days[0].savings.tokens, 2_000_000);
 }
 
 #[test]

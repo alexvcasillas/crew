@@ -13,8 +13,8 @@ use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::ScanProgress;
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RunUsage,
-    RuntimeUsage, Side, ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
+    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
+    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -367,10 +367,6 @@ pub enum Request {
     /// Runs per runtime that ended at or after `since_ms`, plus live runs
     /// by their time so far. Answered with `Vec<RuntimeUsage>`.
     UsageSince {
-        since_ms: i64,
-    },
-    /// Runs that ended at or after `since_ms`. Answered with `Vec<RunUsage>`.
-    UsageRuns {
         since_ms: i64,
     },
     /// The newest plan limits each runtime reported. Answered with `Vec<RuntimeLimits>`.

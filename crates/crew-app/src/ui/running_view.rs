@@ -82,15 +82,11 @@ pub(super) struct RunningView {
     history_loaded: bool,
     history_error: Option<String>,
     history_task: Option<Task<()>>,
-    pub(super) usage_range: super::usage_view::UsageRange,
-    /// The Usage tab's runs, `None` until crewd answers.
-    pub(super) usage_runs: Option<Vec<crew_proto::RunUsage>>,
-    pub(super) usage_error: Option<String>,
-    pub(super) usage_runs_task: Option<Task<()>>,
+    pub(super) usage_tab: super::usage::UsageTab,
 }
 
 impl RunningView {
-    pub(super) fn new(focus: FocusHandle) -> Self {
+    pub(super) fn new(focus: FocusHandle, usage: crate::prefs::UsagePrefs) -> Self {
         Self {
             project: None,
             section: Section::All,
@@ -104,10 +100,7 @@ impl RunningView {
             history_more: false,
             history_loaded: false,
             history_error: None,
-            usage_range: Default::default(),
-            usage_runs: None,
-            usage_error: None,
-            usage_runs_task: None,
+            usage_tab: super::usage::UsageTab::new(usage),
             history_task: None,
         }
     }
@@ -330,10 +323,12 @@ impl Workspace {
         self.drop_review(cx);
         self.flush_agent_save(cx);
         self.settings = None;
-        let view = self
-            .running
-            .take()
-            .unwrap_or_else(|| RunningView::new(cx.focus_handle()));
+        let view = self.running.take().unwrap_or_else(|| {
+            RunningView::new(
+                cx.focus_handle(),
+                crate::prefs::UsagePrefs::load(&self.conn.crew_home),
+            )
+        });
         view.focus.focus(window, cx);
         self.running = Some(view);
         self.refresh_usage(cx);
@@ -344,6 +339,7 @@ impl Workspace {
         {
             self.load_history(false, cx);
         }
+        self.load_usage(cx);
         self.sync(cx);
         cx.notify();
     }
@@ -376,7 +372,6 @@ impl Workspace {
         if let Some(view) = self.running.as_mut() {
             view.usage_task = Some(task);
         }
-        self.load_usage_runs(cx);
     }
 
     fn watch_usage(&mut self, cx: &mut Context<Self>) {
@@ -531,7 +526,7 @@ impl Workspace {
     fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = self.running.as_mut() {
             view.section = section;
-            self.load_usage_runs(cx);
+            self.load_usage(cx);
             cx.notify();
         }
     }
@@ -897,9 +892,7 @@ impl Workspace {
             .child(self.render_running_bar(view, cx))
             .child(div().h(scale::row(16.)))
             .children(self.render_test_builds(shown_project, cx))
-            .children(super::usage_view::render_plan_limits(
-                self.state().plan_limits(),
-            ));
+            .children(super::usage::render_plan_limits(self.state().plan_limits()));
         let [needs, working, queued, finished] = rows;
         let shown: [(&str, &str, &str, Vec<Row>); 4] = [
             ("needs", "NEEDS YOU", "warning", needs),

@@ -356,6 +356,73 @@ impl SidebarPrefs {
     }
 }
 
+pub const USAGE_KEY: &str = "usage";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageRange {
+    Today,
+    #[default]
+    Week,
+    Month,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageUnit {
+    #[default]
+    Cost,
+    Tokens,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Breakdown {
+    #[default]
+    Models,
+    Agents,
+    Projects,
+    Threads,
+    Jobs,
+}
+
+/// The Usage tab's range, unit and open breakdown. A value this build
+/// doesn't know falls back to its default, field by field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct UsagePrefs {
+    pub range: UsageRange,
+    pub unit: UsageUnit,
+    pub breakdown: Breakdown,
+}
+
+impl UsagePrefs {
+    pub fn from_value(value: &Value) -> Self {
+        fn field<T: serde::de::DeserializeOwned + Default>(value: &Value, key: &str) -> T {
+            value
+                .get(key)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default()
+        }
+        Self {
+            range: field(value, "range"),
+            unit: field(value, "unit"),
+            breakdown: field(value, "breakdown"),
+        }
+    }
+
+    pub fn load(crew_home: &Path) -> Self {
+        read(crew_home, USAGE_KEY)
+            .map(|v| Self::from_value(&v))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
+        let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
+        write(crew_home, USAGE_KEY, value)
+    }
+}
+
 /// The smaller on a tie.
 fn nearest(n: u64, sizes: &[u8]) -> u8 {
     sizes

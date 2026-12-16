@@ -412,7 +412,7 @@ impl Workspace {
         if let Some(spent) = message
             .run
             .filter(|_| matches!(message.author, Author::Agent(_)))
-            .and_then(|r| super::usage_view::spend_short(&state.run(r)?.spend))
+            .and_then(|r| super::usage::spend_short(&state.run(r)?.spend))
         {
             time = format!("{time} · {spent}");
         }

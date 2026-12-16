@@ -923,12 +923,6 @@ impl Service {
                     .run_history(before, limit)
                     .map_err(|e| e.to_string())?,
             ),
-            Request::UsageRuns { since_ms } => json(
-                self.db()
-                    .store
-                    .usage_runs(since_ms)
-                    .map_err(|e| e.to_string())?,
-            ),
             Request::PlanLimits => json(self.0.plan_limits.lock().unwrap().clone()),
             Request::UsageSince { since_ms } => json(
                 self.db()

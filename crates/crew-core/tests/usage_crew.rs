@@ -263,6 +263,8 @@ fn crew_adds_up_everywhere() {
     );
     assert_eq!(s.threads.iter().map(|t| t.cost_micros).sum::<u64>(), crew);
     assert_eq!(s.days.iter().map(|d| d.crew.cost_micros).sum::<u64>(), crew);
+    let runs: Vec<u32> = s.days.iter().map(|d| d.crew_runs).collect();
+    assert_eq!(runs, [1, 2]);
     let job_cost = w.cost("gpt-5.6-sol", mixed(4321));
     assert_eq!(s.jobs.len(), 1);
     assert_eq!(s.jobs[0].job, job);

@@ -131,6 +131,7 @@ impl Store {
                 by_type.cache_write_micros += p.cache_write_micros;
                 by_type.output_micros += p.output_micros;
                 s.totals.savings_micros += p.savings_micros;
+                s.days[day].savings.cost_micros += p.savings_micros;
             } else {
                 unpriced.insert(row.model.as_str());
             }
@@ -147,6 +148,7 @@ impl Store {
             let part = day_part(&mut s.days[day], row.tool);
             part.cost_micros += cost;
             part.tokens += processed;
+            s.days[day].savings.tokens += row.tokens.cache_read;
 
             let (m, m_sessions) = models.entry((row.tool, &row.model)).or_insert_with(|| {
                 (
