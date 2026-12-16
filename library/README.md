@@ -21,7 +21,7 @@ Front matter, then the instructions. Required: `name`, `role`, `description`, `e
 
 ## Skills
 
-The standard `SKILL.md` format, with `name` equal to the folder name and a `description`. Optional: `category`, `min_crew`, `based_on`. A skill with any file that isn't Markdown, a shell code block or a link to a script is marked "Runs code", and Crew shows every file before it installs.
+The standard `SKILL.md` format, with `name` equal to the folder name and a `description`. Optional: `category`, `min_crew`, `based_on`. A skill is marked "Runs code" if it has any file that isn't Markdown, a shell code block, a line that pipes a download into a shell (like `curl … | sh`) or a link to a script. Crew shows every file before it installs.
 
 ## Teams
 
@@ -30,8 +30,9 @@ JSON with `name`, `description` and `agents`, a list of agent slugs from `agents
 ## Limits
 
 - An agent's instructions stay under 12,000 tokens (characters ÷ 4).
-- Every file is text and at most 64 KB. No binaries, symlinks or hidden files.
-- No secrets and no absolute paths. Use `~/` paths.
+- Every file is text and at most 64 KB. No binaries, symlinks or hidden files, and no `:`, `\` or control characters in file names.
+- Only `agents/`, `skills/`, `teams/`, `index.json`, `NOTICE` and this README live at the top.
+- No secrets and no absolute paths, including ones that start with `~`. Use paths relative to the repo or the skill.
 - Names and slugs are unique within agents, skills and teams.
 
 Before you push, run:

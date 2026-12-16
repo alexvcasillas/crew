@@ -115,3 +115,16 @@ fn there_are_three_teams_and_each_member_exists() {
         }
     }
 }
+
+#[test]
+fn codeowners_covers_the_library_its_checker_and_ci() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/CODEOWNERS");
+    let text = fs::read_to_string(path).unwrap();
+    for dir in ["/library/", "/crates/crew-library/", "/.github/"] {
+        assert!(
+            text.lines()
+                .any(|l| l.split_whitespace().next() == Some(dir) && l.contains("@alexvcasillas")),
+            "{dir}"
+        );
+    }
+}

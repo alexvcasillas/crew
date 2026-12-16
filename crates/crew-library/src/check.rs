@@ -36,8 +36,14 @@ const SKILL_KEYS: [&str; 7] = [
     "min_crew",
     "based_on",
 ];
-const SHELL_FENCES: [&str; 6] = ["sh", "bash", "zsh", "shell", "console", "fish"];
-const SCRIPT_EXTENSIONS: [&str; 6] = [".sh", ".py", ".js", ".rb", ".pl", ".ps1"];
+const TOP_LEVEL: [&str; 6] = [
+    "index.json",
+    "NOTICE",
+    "README.md",
+    "agents",
+    "skills",
+    "teams",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -66,6 +72,7 @@ impl Problems {
 pub fn load_dir(root: &Path) -> Result<Library, Vec<Problem>> {
     let mut p = Problems::default();
     let mut lib = Library::default();
+    check_top_level(root, &mut p);
 
     for (rel, bytes) in files_in(root, "agents", &mut p) {
         let Some(slug) = rel
@@ -162,6 +169,24 @@ struct TeamJson {
     agents: Vec<String>,
 }
 
+fn check_top_level(root: &Path, p: &mut Problems) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    for name in names {
+        if !TOP_LEVEL.contains(&name.as_str()) {
+            p.add(&name, "unknown entry, the library holds only agents, skills, teams, index.json, NOTICE and README.md");
+        } else if fs::symlink_metadata(root.join(&name)).is_ok_and(|m| m.file_type().is_symlink()) {
+            p.add(&name, "symlinks are not allowed");
+        }
+    }
+}
+
 fn check_duplicates(lib: &Library, p: &mut Problems) {
     type Group<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
     let groups: [Group; 3] = [
@@ -245,6 +270,10 @@ fn walk(root: &Path, dir: &str, p: &mut Problems, out: &mut Vec<(String, Vec<u8>
             p.add(&rel, "hidden files are not allowed");
             continue;
         }
+        if !plain_name(&name) {
+            p.add(&rel, "file name has `:`, `\\` or a control character");
+            continue;
+        }
         let Ok(meta) = fs::symlink_metadata(entry.path()) else {
             continue;
         };
@@ -276,7 +305,7 @@ fn text_of<'a>(rel: &str, bytes: &'a [u8], p: &mut Problems) -> Option<&'a str> 
     if let Some(path) = has_absolute_path(text) {
         p.add(
             rel,
-            format!("absolute path `{path}`, use a relative or `~/` path"),
+            format!("absolute path `{path}`, use a path relative to the repo or the skill"),
         );
     }
     Some(text)
@@ -439,11 +468,16 @@ pub fn parse_agent_text(slug: &str, text: &str) -> Result<AgentFile, Vec<Problem
 /// A path from an index or a skill folder that stays inside its folder.
 pub fn safe_relative_path(path: &str) -> bool {
     !path.is_empty()
-        && !path.contains('\\')
-        && !path.contains(':')
         && path
             .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.'))
+            .all(|part| !part.is_empty() && plain_name(part))
+}
+
+fn plain_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && !name
+            .chars()
+            .any(|c| c == ':' || c == '\\' || c.is_control())
 }
 
 pub fn runs_code(skill: &SkillFile) -> bool {
@@ -452,43 +486,118 @@ pub fn runs_code(skill: &SkillFile) -> bool {
             return true;
         }
         let text = String::from_utf8_lossy(&f.bytes);
-        has_shell_fence(&text) || has_script_url(&text)
+        has_shell_fence(&text) || pipes_to_shell(&text) || has_script_url(&text)
     })
 }
+
+const SHELL_FENCES: [&str; 18] = [
+    "sh",
+    "bash",
+    "zsh",
+    "shell",
+    "console",
+    "fish",
+    "ksh",
+    "csh",
+    "tcsh",
+    "powershell",
+    "pwsh",
+    "ps1",
+    "ps",
+    "cmd",
+    "bat",
+    "batch",
+    "shellscript",
+    "shell-session",
+];
 
 fn has_shell_fence(text: &str) -> bool {
     text.lines().any(|line| {
         let line = line.trim_start();
-        let Some(rest) = line
-            .strip_prefix("```")
-            .or_else(|| line.strip_prefix("~~~"))
-        else {
+        let rest = if line.starts_with("```") {
+            line.trim_start_matches('`')
+        } else if line.starts_with("~~~") {
+            line.trim_start_matches('~')
+        } else {
             return false;
         };
-        let lang = rest
-            .trim_start_matches(['`', '~'])
-            .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
-            .next()
-            .unwrap_or("");
-        SHELL_FENCES.contains(&lang.to_lowercase().as_str())
+        let lang: String = rest
+            .trim_start()
+            .trim_start_matches('{')
+            .trim_start_matches('.')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        let lang = lang.to_ascii_lowercase();
+        SHELL_FENCES.contains(&lang.as_str()) || lang.starts_with("sh-")
     })
 }
 
+const FETCHERS: [&str; 6] = [
+    "curl",
+    "wget",
+    "iwr",
+    "irm",
+    "invoke-webrequest",
+    "invoke-restmethod",
+];
+const INTERPRETERS: [&str; 13] = [
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "python", "python3", "ruby", "perl", "node",
+    "pwsh", "iex",
+];
+
+/// `curl … | sh` and the like, in or out of a code block.
+fn pipes_to_shell(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.lines().any(|line| {
+        let words = |s: &str| -> Vec<String> {
+            s.split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')' || c == ';')
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let mut parts = line.split('|');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        let mut fetched = words(first).iter().any(|w| FETCHERS.contains(&w.as_str()));
+        for part in parts {
+            let w = words(part);
+            let mut cmd = w
+                .iter()
+                .map(String::as_str)
+                .skip_while(|w| *w == "sudo" || w.starts_with('-'));
+            let runs = cmd.next().is_some_and(|c| {
+                let c = c.rsplit('/').next().unwrap_or(c);
+                INTERPRETERS.contains(&c) || c.starts_with("python")
+            });
+            if fetched && runs {
+                return true;
+            }
+            fetched = fetched || w.iter().any(|w| FETCHERS.contains(&w.as_str()));
+        }
+        false
+    })
+}
+
+const SCRIPT_EXTENSIONS: [&str; 14] = [
+    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1", ".bat",
+    ".cmd", ".command",
+];
+
 fn has_script_url(text: &str) -> bool {
-    let mut rest = text;
+    let lower = text.to_ascii_lowercase();
+    let mut rest = lower.as_str();
     while let Some(at) = rest.find("http") {
         let tail = &rest[at..];
         if tail.starts_with("http://") || tail.starts_with("https://") {
             let end = tail
                 .find(|c: char| {
-                    c.is_whitespace() || matches!(c, ')' | '>' | '"' | '\'' | ']' | '`')
+                    c.is_whitespace() || matches!(c, ')' | '>' | '"' | '\'' | ']' | '`' | '<')
                 })
                 .unwrap_or(tail.len());
-            let url = tail[..end]
-                .split(['?', '#'])
-                .next()
-                .unwrap_or("")
-                .to_lowercase();
+            let url = tail[..end].split(['?', '#']).next().unwrap_or("");
+            let url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
             if SCRIPT_EXTENSIONS.iter().any(|ext| url.ends_with(ext)) {
                 return true;
             }
@@ -498,13 +607,24 @@ fn has_script_url(text: &str) -> bool {
     false
 }
 
-const SECRET_PREFIXES: [(&str, usize, &str); 6] = [
+const SECRET_PREFIXES: [(&str, usize, &str); 17] = [
     ("AKIA", 16, "AWS access key"),
+    ("ASIA", 16, "AWS access key"),
     ("ghp_", 36, "GitHub token"),
-    ("sk-ant-", 20, "Anthropic key"),
-    ("xoxb-", 10, "Slack token"),
-    ("AIza", 35, "Google API key"),
+    ("gho_", 36, "GitHub token"),
+    ("ghs_", 36, "GitHub token"),
+    ("ghu_", 36, "GitHub token"),
     ("github_pat_", 22, "GitHub token"),
+    ("sk-ant-", 20, "Anthropic key"),
+    ("sk-proj-", 20, "OpenAI key"),
+    ("sk-", 20, "OpenAI key"),
+    ("xoxa-", 10, "Slack token"),
+    ("xoxb-", 10, "Slack token"),
+    ("xoxo-", 10, "Slack token"),
+    ("xoxp-", 10, "Slack token"),
+    ("xoxr-", 10, "Slack token"),
+    ("xoxs-", 10, "Slack token"),
+    ("AIza", 35, "Google API key"),
 ];
 
 pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
@@ -514,6 +634,13 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
     let token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     for (prefix, min, kind) in SECRET_PREFIXES {
         for (at, _) in text.match_indices(prefix) {
+            if text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
             let run = text[at + prefix.len()..]
                 .chars()
                 .take_while(|c| token_char(*c))
@@ -523,18 +650,90 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
             }
         }
     }
+    let lower = text.to_ascii_lowercase();
+    for (at, key) in lower.match_indices("aws_secret_access_key") {
+        let after = text[at + key.len()..].trim_start_matches([' ', '\t', '"', '\'']);
+        let Some(value) = after.strip_prefix(['=', ':']) else {
+            continue;
+        };
+        let value = value.trim_start_matches([' ', '\t', '"', '\'']);
+        let run = value
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '='))
+            .count();
+        if run >= 30 {
+            return Some("AWS secret key");
+        }
+    }
     None
 }
 
+/// First folders of absolute paths on macOS, Linux and in containers. Paths like `/api/users`
+/// are URL routes, not files, and stay allowed.
+const ROOTS: [&str; 22] = [
+    "Users",
+    "home",
+    "root",
+    "etc",
+    "usr",
+    "var",
+    "tmp",
+    "opt",
+    "private",
+    "bin",
+    "sbin",
+    "lib",
+    "Library",
+    "System",
+    "Applications",
+    "Volumes",
+    "dev",
+    "proc",
+    "mnt",
+    "srv",
+    "nix",
+    "workspace",
+];
+
+fn path_start(before: Option<char>) -> bool {
+    before.is_none_or(|c| {
+        c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | '[' | '<' | '=' | ',' | '{')
+    })
+}
+
 fn has_absolute_path(text: &str) -> Option<String> {
-    for needle in ["/Users/", "/home/", "file://"] {
-        for (at, _) in text.match_indices(needle) {
-            let before = text[..at].chars().next_back();
-            if needle == "file://"
-                || !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '.' || c == '~')
-            {
-                return Some(needle.to_string());
+    if text.contains("file://") {
+        return Some("file://".into());
+    }
+    for (at, c) in text.char_indices() {
+        if !matches!(c, '/' | '~') || !path_start(text[..at].chars().next_back()) {
+            continue;
+        }
+        let rest = &text[at + 1..];
+        let segment: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .collect();
+        let after = rest[segment.len()..].chars().next();
+        let absolute = match c {
+            '~' => {
+                rest.starts_with('/')
+                    || (!segment.is_empty()
+                        && !segment.starts_with(|c: char| c.is_ascii_digit())
+                        && after == Some('/'))
             }
+            _ => {
+                ROOTS.contains(&segment.as_str())
+                    && after.is_none_or(|c| {
+                        c == '/' || c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')')
+                    })
+            }
+        };
+        if absolute {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')'))
+                .unwrap_or(rest.len());
+            return Some(format!("{c}{}", &rest[..end]));
         }
     }
     let bytes = text.as_bytes();
