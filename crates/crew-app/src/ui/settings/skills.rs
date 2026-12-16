@@ -17,7 +17,6 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{chip, provider_icon, switch};
 use crate::ui::workspace::Workspace;
 
-const PAGE_WIDTH: f32 = 860.;
 const SEARCH_WIDTH: f32 = 240.;
 const SWITCH_COLUMN: f32 = 92.;
 
@@ -475,7 +474,7 @@ impl Workspace {
                     .test_support(),
             );
 
-        let mut list = div().flex().flex_col();
+        let mut list = div().id("skills-list").flex().flex_col();
         for group in &groups {
             list = list.child(group_header(group));
             for section in &group.sections {
@@ -504,11 +503,10 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .max_w(ui_px(PAGE_WIDTH))
                     .child(header)
                     .child(intro)
                     .child(filters)
-                    .child(list),
+                    .child(list.test_support()),
             )
             .test_support()
             .into_any_element()

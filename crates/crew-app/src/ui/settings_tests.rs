@@ -1431,3 +1431,183 @@ fn live_plan_limits_switch_is_on_and_turns_off(cx: &mut TestAppContext) {
     });
     assert_eq!(live_limits_saved(home.path()), Some(true));
 }
+
+const WIDE: f32 = 2400.;
+/// Well past the old caps of 760 and 860 px.
+const GROWN: f32 = 1300.;
+
+fn open_wide_settings(cx: &mut TestAppContext, home: &Path, nav: &'static str) -> AnyWindowHandle {
+    let (window, ws) = open_sized_tall(cx, home, WIDE, 900.);
+    wait_until(cx, "the world", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().projects().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, nav);
+    window
+}
+
+fn assert_grown(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+    let b = bounds_of(cx, window, id).unwrap();
+    assert!(
+        f32::from(b.size.width) > GROWN,
+        "{id} fills the width: {b:?}"
+    );
+}
+
+fn assert_right_edges_meet(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    inner: &'static str,
+    outer: &'static str,
+) {
+    let a = bounds_of(cx, window, inner).unwrap();
+    let b = bounds_of(cx, window, outer).unwrap();
+    assert!(
+        (f32::from(a.right()) - f32::from(b.right())).abs() < 1.,
+        "{inner} sits at the right edge of {outer}: {a:?} {b:?}"
+    );
+}
+
+/// The second half keeps the temp folders and crewd alive until the test ends.
+fn wide_page(
+    cx: &mut TestAppContext,
+    nav: &'static str,
+) -> (AnyWindowHandle, Box<dyn std::any::Any>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let window = open_wide_settings(cx, home.path(), nav);
+    (window, Box::new((daemon, home, tmp)))
+}
+
+#[gpui_kit::test]
+fn the_themes_page_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-themes");
+    assert_grown(cx, window, "themes-preview-pane");
+}
+
+#[gpui_kit::test]
+fn the_disk_list_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-disk");
+    assert_grown(cx, window, "field-disk-folders");
+    assert_right_edges_meet(cx, window, "disk-refresh", "field-disk-folders");
+}
+
+#[gpui_kit::test]
+fn the_skills_list_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-skills");
+    assert_grown(cx, window, "skills-list");
+    assert_grown(cx, window, "skills-intro");
+    assert_right_edges_meet(cx, window, "skills-search", "skills-list");
+    assert_right_edges_meet(cx, window, "skills-rescan", "skills-list");
+}
+
+#[gpui_kit::test]
+fn the_runtimes_list_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-runtimes");
+    assert_grown(cx, window, "runtimes-list");
+    assert_right_edges_meet(cx, window, "runtimes-refresh", "runtimes-list");
+}
+
+#[gpui_kit::test]
+fn the_agent_form_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-agents");
+    assert_grown(cx, window, "field-agent-name");
+}
+
+#[gpui_kit::test]
+fn the_project_form_fills_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-projects");
+    assert_grown(cx, window, "field-project-files");
+}
+
+const NARROW: f32 = 900.;
+
+#[gpui_kit::test]
+fn a_narrow_agent_form_gives_the_runtime_cards_room(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_sized_tall(cx, home.path(), NARROW, 900.);
+    wait_until(cx, "the agent", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().agents().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-agents");
+    let form = bounds_of(cx, window, "agent-form").unwrap();
+    let card = bounds_of(cx, window, "runtime-claude").unwrap();
+    assert!(
+        f32::from(card.size.width) > 250.,
+        "the card isn't squeezed: {card:?} in {form:?}"
+    );
+    assert!(card.right() <= form.right(), "{card:?} stays in {form:?}");
+}
+
+#[gpui_kit::test]
+fn a_narrow_project_form_keeps_the_channel_row_inside(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_sized_tall(cx, home.path(), NARROW, 900.);
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().projects().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-projects");
+    let field = bounds_of(cx, window, "field-project-channels").unwrap();
+    for id in [
+        format!("channel-policy-{}-per-agent", w.channel),
+        format!("channel-budget-{}", w.channel),
+    ] {
+        let b = bounds_of(cx, window, id.clone()).unwrap();
+        assert!(
+            f32::from(b.right()) <= f32::from(field.right()) + 0.5,
+            "{id} stays inside the row: {b:?} in {field:?}"
+        );
+    }
+}
+
+/// At 1224 px the Appearance form beside its preview is at its narrowest:
+/// its fields still sit beside their labels, as on main.
+#[gpui_kit::test]
+fn appearance_fields_stay_beside_their_labels_next_to_the_preview(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_sized_tall(cx, home.path(), 1224., 900.);
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().projects().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-appearance");
+    let field = bounds_of(cx, window, "field-appearance-ui-size").unwrap();
+    let option = bounds_of(cx, window, "appearance-ui-size-13").unwrap();
+    assert!(
+        f32::from(option.left()) >= f32::from(field.left()) + 200.,
+        "the sizes sit beside the label: {option:?} in {field:?}"
+    );
+}
+
+/// Columns of settings keep their width caps; stretched, labels and
+/// controls drift apart.
+#[gpui_kit::test]
+fn form_pages_keep_their_width_on_a_wide_window(cx: &mut TestAppContext) {
+    let (window, _keep) = wide_page(cx, "settings-nav-general");
+    for (nav, row, cap) in [
+        ("settings-nav-general", "field-general-pull-requests", 720.),
+        ("settings-nav-appearance", "field-appearance-zoom", 720.),
+        ("settings-nav-limits", "field-limits-max-runs", 760.),
+        ("settings-nav-shortcuts", "shortcut-Quit", 560.),
+    ] {
+        click(cx, window, nav);
+        let b = bounds_of(cx, window, row).unwrap();
+        assert!(
+            f32::from(b.size.width) <= cap,
+            "{row} keeps its {cap} px cap: {b:?}"
+        );
+    }
+}

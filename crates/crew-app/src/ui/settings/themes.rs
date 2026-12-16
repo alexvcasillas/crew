@@ -425,7 +425,8 @@ impl Workspace {
                     .p(ui_px(24.))
                     .border_l_1()
                     .border_color(color("border-100"))
-                    .child(preview(&shown)),
+                    .child(preview(&shown))
+                    .test_support(),
             )
             .test_support()
             .into_any_element()

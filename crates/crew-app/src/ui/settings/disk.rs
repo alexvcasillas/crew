@@ -111,7 +111,6 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .max_w(ui_px(760.))
                     .child(div().flex_1().child(page_title("Disk")))
                     .child(
                         Button::new("disk-refresh")
@@ -133,7 +132,6 @@ impl Workspace {
                     .id("field-disk-folders")
                     .flex()
                     .flex_col()
-                    .max_w(ui_px(760.))
                     .when(!empty, |col| {
                         col.child(
                             div()
