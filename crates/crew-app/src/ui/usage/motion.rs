@@ -13,6 +13,7 @@ use crate::ui::common::{RollMemory, rolling_text};
 
 pub(super) const EASE: Duration = Duration::from_millis(350);
 pub(super) const STAGGER: Duration = Duration::from_millis(30);
+const RISE_SPREAD: Duration = Duration::from_millis(900);
 const PULSE: Duration = Duration::from_millis(600);
 const SLIDE: Duration = Duration::from_millis(180);
 pub(super) const SLIDE_PX: f32 = 14.;
@@ -34,13 +35,11 @@ fn real_ms() -> i64 {
 }
 
 /// When column `index` of `count` starts to rise: 30 ms apart, closer
-/// together on long ranges so every range rises in a week's time.
+/// together only when that would spread them past `RISE_SPREAD`.
 pub(super) fn rise_delay(index: usize, count: usize) -> Duration {
-    let spread = STAGGER * 6;
-    let step = if count > 7 {
-        spread / (count as u32 - 1)
-    } else {
-        STAGGER
+    let step = match count {
+        0..=1 => STAGGER,
+        n => STAGGER.min(RISE_SPREAD / (n as u32 - 1)),
     };
     step * index as u32
 }
@@ -82,6 +81,8 @@ pub(in crate::ui) struct Motion {
     eases: HashMap<String, Change>,
     pulses: HashMap<String, (String, Option<(Instant, u32)>)>,
     rise: Option<(u8, Instant)>,
+    /// Never reused, so gpui never takes a new ease for one it has finished.
+    generations: u32,
     slide: Option<(usize, f32, Instant, u32)>,
 }
 
@@ -121,6 +122,7 @@ impl Motion {
     /// starts from `first` (or shows `to` at once).
     fn change(&mut self, id: &str, to: f32, first: Option<f32>, delay: Duration) -> Option<Change> {
         let now = self.now();
+        let generation = self.generations;
         match self.eases.get_mut(id) {
             None => {
                 self.eases.insert(
@@ -130,9 +132,10 @@ impl Motion {
                         to,
                         at: now,
                         delay,
-                        generation: 0,
+                        generation,
                     },
                 );
+                self.generations += 1;
             }
             Some(c) if (c.to - to).abs() > f32::EPSILON => {
                 *c = Change {
@@ -140,8 +143,9 @@ impl Motion {
                     to,
                     at: now,
                     delay: Duration::ZERO,
-                    generation: c.generation + 1,
+                    generation,
                 };
+                self.generations += 1;
             }
             Some(_) => {}
         }
@@ -358,11 +362,12 @@ mod tests {
     }
 
     #[test]
-    fn a_long_range_rises_in_the_normal_time() {
-        let normal = super::rise_delay(6, 7);
-        assert_eq!(normal, STAGGER * 6);
-        assert!(super::rise_delay(399, 400) <= normal);
-        assert!(super::rise_delay(29, 30) <= normal);
+    fn today_and_30_days_keep_the_step_and_only_all_is_squeezed() {
+        assert_eq!(super::rise_delay(1, 7), STAGGER);
+        assert_eq!(super::rise_delay(1, 24), STAGGER);
+        assert_eq!(super::rise_delay(1, 30), STAGGER);
+        assert!(super::rise_delay(1, 400) < STAGGER);
+        assert!(super::rise_delay(399, 400) <= Duration::from_millis(900));
         assert!(super::rise_delay(1, 400) < super::rise_delay(2, 400));
     }
 
@@ -380,13 +385,19 @@ mod tests {
         }
         assert_eq!(m.eases["usage-day-0-bar"].at, start);
         assert_eq!(m.eases["usage-day-7-bar"].delay, Duration::ZERO);
+        let first = m.eases["usage-day-0-bar"].generation;
         at(&mut m, start + Duration::from_millis(200), false);
         m.rise(0, 30, 2, gpui_kit::div(), 100.);
-        assert_eq!(m.eases["usage-day-0-bar"].generation, 0);
+        let second = m.eases["usage-day-0-bar"].generation;
+        assert_ne!(second, first, "a new rise needs an animation id of its own");
         assert_eq!(
             m.eases["usage-day-0-bar"].at,
             start + Duration::from_millis(200)
         );
+        at(&mut m, start + Duration::from_millis(250), false);
+        m.rise(0, 7, 3, gpui_kit::div(), 100.);
+        let third = m.eases["usage-day-0-bar"].generation;
+        assert!(third != first && third != second);
     }
 
     #[test]
