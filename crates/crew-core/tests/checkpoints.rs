@@ -121,7 +121,7 @@ fn a_threads_checkpoints_are_dropped_together() {
 }
 
 #[test]
-fn an_ignored_file_the_restore_writes_over_is_kept_for_undo() {
+fn a_restore_leaves_ignored_files_as_they_are() {
     let tmp = tempfile::tempdir().unwrap();
     let (_root, dest, _base) = setup(tmp.path());
     fs::write(dest.join(".env"), "old\n").unwrap();
@@ -138,7 +138,7 @@ fn an_ignored_file_the_restore_writes_over_is_kept_for_undo() {
     let undo = "refs/crew/checkpoints/t1/undo/1";
     worktree::checkpoint_keeping(&dest, undo, POINT).unwrap();
     worktree::restore_checkpoint(&dest, POINT).unwrap();
-    assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "old\n");
+    assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "mine\n");
     worktree::restore_checkpoint(&dest, undo).unwrap();
     assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "mine\n");
 }

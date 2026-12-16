@@ -2,6 +2,7 @@
 
 use crew_core::agent::PermissionMode;
 use crew_core::event::RunStatus;
+use crew_core::ids::MessageId;
 use crew_core::store::{Author, StoredMessage};
 use crew_proto::Request;
 use gpui_kit::component::Icon;
@@ -16,6 +17,24 @@ const HISTORY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 pub const RESTORE: &str = "Restore files to before this run";
 pub const STOP_FIRST: &str = "Stop the run first";
 const RESTORED: &str = "You restored the files to before ";
+const UNDONE: &str = "You undid the restore.";
+
+/// The restore note whose Undo still works: the latest not yet undone,
+/// with no message since that would have started a run.
+pub(super) fn undoable_restore(messages: &[StoredMessage]) -> Option<MessageId> {
+    let mut open = Vec::new();
+    for m in messages {
+        match m.author {
+            Author::System if m.body.starts_with(RESTORED) => open.push(m.id),
+            Author::System if m.body.starts_with(UNDONE) => {
+                open.pop();
+            }
+            Author::System => {}
+            _ => open.clear(),
+        }
+    }
+    open.last().copied()
+}
 
 impl Workspace {
     /// The action a message carries at the end of its row: restoring
@@ -23,14 +42,12 @@ impl Workspace {
     pub(super) fn message_action(
         &self,
         message: &StoredMessage,
-        last: bool,
+        undoable: Option<MessageId>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match message.author {
             Author::Agent(_) => self.restore_action(message, cx),
-            Author::System if last && message.body.starts_with(RESTORED) => {
-                Some(self.undo_action(message, cx))
-            }
+            Author::System if undoable == Some(message.id) => Some(self.undo_action(message, cx)),
             _ => None,
         }
     }

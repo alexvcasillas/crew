@@ -133,10 +133,22 @@ fn level(branch: &str, n: usize) -> (String, String) {
     )
 }
 
-fn levels(wt: &ThreadWorktree, dir: &std::path::Path) -> Result<usize, String> {
-    worktree::checkpoint_names(dir, &checkpoint_ref(&wt.branch, "undo/"))
-        .map(|names| names.len())
-        .map_err(|e| e.to_string())
+/// The highest undo level saved in any of the thread's repos.
+fn levels(wt: &ThreadWorktree, dirs: &[(String, PathBuf)]) -> Result<usize, String> {
+    let prefix = checkpoint_ref(&wt.branch, "undo/");
+    let mut top = 0;
+    for (_, dir) in dirs {
+        for name in worktree::checkpoint_names(dir, &prefix).map_err(|e| e.to_string())? {
+            if let Some(n) = name.strip_prefix(&prefix).and_then(|n| n.parse().ok()) {
+                top = top.max(n);
+            }
+        }
+    }
+    Ok(top)
+}
+
+fn has(dir: &std::path::Path, name: &str) -> bool {
+    worktree::checkpoint_names(dir, name).is_ok_and(|n| !n.is_empty())
 }
 
 /// How many files went back. A repo that fails puts every repo back.
@@ -150,16 +162,16 @@ fn restore(wt: &ThreadWorktree, run: &str) -> Result<usize, String> {
             .files
             .len();
     }
-    let (undo, restored) = level(&wt.branch, levels(wt, &dirs[0].1)? + 1);
+    let (undo, restored) = level(&wt.branch, levels(wt, &dirs)? + 1);
     let one = |dir: &std::path::Path| -> worktree::Result<()> {
         worktree::checkpoint_keeping(dir, &undo, &point)?;
         worktree::restore_checkpoint(dir, &point)?;
-        worktree::copy_checkpoint(dir, &point, &restored)
+        worktree::checkpoint(dir, &restored).map(drop)
     };
     for (i, (_, dir)) in dirs.iter().enumerate() {
         if let Err(e) = one(dir) {
             for (_, done) in &dirs[..=i] {
-                if worktree::checkpoint_names(done, &undo).is_ok_and(|n| !n.is_empty()) {
+                if has(done, &undo) {
                     let _ = worktree::restore_checkpoint(done, &undo);
                 }
                 let _ = worktree::drop_checkpoints(done, &undo);
@@ -173,11 +185,12 @@ fn restore(wt: &ThreadWorktree, run: &str) -> Result<usize, String> {
 
 fn undo(wt: &ThreadWorktree) -> Result<(), String> {
     let dirs = dirs(wt);
-    let n = levels(wt, &dirs[0].1)?;
+    let n = levels(wt, &dirs)?;
     if n == 0 {
         return Err(NO_UNDO.into());
     }
     let (undo, restored) = level(&wt.branch, n);
+    let dirs: Vec<_> = dirs.into_iter().filter(|(_, d)| has(d, &undo)).collect();
     for (_, dir) in &dirs {
         if !worktree::matches_checkpoint(dir, &restored).map_err(|e| e.to_string())? {
             return Err("Files changed since the restore, so Undo would lose them.".into());

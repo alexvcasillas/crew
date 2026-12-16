@@ -59,6 +59,7 @@ impl Workspace {
         // about it fold into the card's line.
         let mut carded: HashSet<ApprovalId> = HashSet::new();
         let messages = state.messages(thread);
+        let undoable = super::restore::undoable_restore(messages);
         let plan = quiet_plan(messages);
         // The latest run's card tells of the working copy, as the review
         // does; an earlier one of what that run edited.
@@ -126,12 +127,8 @@ impl Workspace {
                 }
                 continue;
             }
-            let last = state
-                .messages(thread)
-                .last()
-                .is_some_and(|m| m.id == message.id);
             let mut row = self.render_message(message, &names);
-            if let Some(action) = self.message_action(message, last, cx) {
+            if let Some(action) = self.message_action(message, undoable, cx) {
                 row = row.group(format!("message-{}", message.id)).child(action);
             }
             items.push(row.test_support().into_any_element());

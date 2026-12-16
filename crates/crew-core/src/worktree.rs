@@ -61,6 +61,11 @@ pub fn checkpoint(dir: &Path, name: &str) -> Result<String> {
 /// would write over, so undoing that restore brings them back.
 pub fn checkpoint_keeping(dir: &Path, name: &str, target: &str) -> Result<String> {
     let commit = checkpoint_commit(dir, target)?;
+    save_checkpoint(dir, name, &ignored_in(dir, &commit)?)
+}
+
+/// Ignored files that restoring `commit` would write over.
+fn ignored_in(dir: &Path, commit: &str) -> Result<Vec<String>> {
     let tracked = |rev: &str| -> Result<std::collections::HashSet<String>> {
         Ok(git(dir, ["ls-tree", "-r", "-z", "--name-only", rev])?
             .split('\0')
@@ -68,9 +73,9 @@ pub fn checkpoint_keeping(dir: &Path, name: &str, target: &str) -> Result<String
             .map(str::to_string)
             .collect())
     };
-    let mut written = tracked(&commit)?;
+    let mut written = tracked(commit)?;
     written.extend(tracked(&format!("{commit}^1"))?);
-    let ignored: Vec<String> = git(
+    Ok(git(
         dir,
         [
             "ls-files",
@@ -83,8 +88,7 @@ pub fn checkpoint_keeping(dir: &Path, name: &str, target: &str) -> Result<String
     .split('\0')
     .filter(|p| written.contains(*p))
     .map(str::to_string)
-    .collect();
-    save_checkpoint(dir, name, &ignored)
+    .collect())
 }
 
 /// Whether the worktree is still exactly as restoring to `name` left it.
@@ -146,6 +150,12 @@ pub fn since_checkpoint(dir: &Path, name: &str) -> Result<SinceCheckpoint> {
 pub fn restore_checkpoint(dir: &Path, name: &str) -> Result<()> {
     let commit = checkpoint_commit(dir, name)?;
     let parent = format!("{commit}^1");
+    let mut kept = Vec::new();
+    for path in ignored_in(dir, &commit)? {
+        if let Ok(bytes) = fs::read(dir.join(&path)) {
+            kept.push((path, bytes));
+        }
+    }
     git(dir, ["reset", "-q", "--hard", &parent])?;
     git(dir, ["clean", "-fdq"])?;
     let index = TempIndex::new(dir)?;
@@ -169,6 +179,13 @@ pub fn restore_checkpoint(dir: &Path, name: &str) -> Result<()> {
             fs::remove_file(file)?;
         }
     }
+    for (path, bytes) in kept {
+        let file = dir.join(path);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(file, bytes)?;
+    }
     Ok(())
 }
 
@@ -187,13 +204,6 @@ pub fn drop_checkpoints(dir: &Path, prefix: &str) -> Result<()> {
     for name in checkpoint_names(dir, prefix)? {
         git(dir, ["update-ref", "-d", &name])?;
     }
-    Ok(())
-}
-
-/// Saves checkpoint `from` under `to` as well.
-pub fn copy_checkpoint(dir: &Path, from: &str, to: &str) -> Result<()> {
-    let commit = checkpoint_commit(dir, from)?;
-    git(dir, ["update-ref", to, &commit])?;
     Ok(())
 }
 
