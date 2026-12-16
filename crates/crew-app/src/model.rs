@@ -414,6 +414,7 @@ impl State {
             ServerMsg::AiApprovalChanged { on } => self.ai_approval = on,
             // The workspace keeps the runtimes and refetches overviews.
             ServerMsg::Response { .. }
+            | ServerMsg::LibrarySkillFile { .. }
             | ServerMsg::Resync
             | ServerMsg::RuntimesChanged { .. }
             | ServerMsg::ChannelOverviewStale { .. } => {}

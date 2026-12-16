@@ -712,6 +712,7 @@ async fn watch(
             ServerMsg::MessageRemoved { .. } | ServerMsg::RunRemoved { .. } => {}
             // Responses are read elsewhere, the rest only reach SubscribeAll.
             ServerMsg::Response { .. }
+            | ServerMsg::LibrarySkillFile { .. }
             | ServerMsg::Snapshot { .. }
             | ServerMsg::ProjectChanged { .. }
             | ServerMsg::ProjectRemoved { .. }

@@ -420,6 +420,18 @@ pub enum Request {
     KeepLibraryVersion {
         agent: AgentId,
     },
+    /// Answered with `Vec<InstalledSkill>` after a [`ServerMsg::LibrarySkillFile`] per file. Installs
+    /// into each CLI's global skills folder, under `name` when given. Fails with
+    /// [`LIBRARY_SKILL_EXISTS`] and writes nothing when a folder of that name is there, unless
+    /// `replace` and Crew made it.
+    InstallLibrarySkill {
+        slug: String,
+        runtimes: Vec<Runtime>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        replace: bool,
+    },
     /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
     SetLiveLimits {
         on: bool,
@@ -1664,6 +1676,14 @@ pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
 pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
 
 pub const LIBRARY_NAME_TAKEN: &str = "An agent with that name already exists.";
+pub const LIBRARY_SKILL_EXISTS: &str = "A skill with that name is already installed.";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstalledSkill {
+    pub runtime: Runtime,
+    pub path: String,
+}
+
 pub const LIBRARY_EDITS_WOULD_BE_REPLACED: &str = "Your edits would be replaced.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1720,6 +1740,13 @@ pub enum ServerMsg {
     Response {
         id: u64,
         result: Result<serde_json::Value, String>,
+    },
+    /// Only to the connection installing the skill: file `index` of `total` was written.
+    LibrarySkillFile {
+        slug: String,
+        path: String,
+        index: u32,
+        total: u32,
     },
     /// Something a run did, with its sequence number in that run.
     Event {
@@ -2433,6 +2460,12 @@ mod tests {
             Request::KeepLibraryVersion {
                 agent: AgentId::new(),
             },
+            Request::InstallLibrarySkill {
+                slug: "release-notes".into(),
+                runtimes: vec![Runtime::ClaudeCode, Runtime::Codex],
+                name: Some("release-notes-2".into()),
+                replace: false,
+            },
         ];
         for req in reqs {
             let json = serde_json::to_string(&req).unwrap();
@@ -2449,6 +2482,14 @@ mod tests {
             serde_json::from_str::<LibraryIndexInfo>(&json).unwrap(),
             info
         );
+        let progress = ServerMsg::LibrarySkillFile {
+            slug: "release-notes".into(),
+            path: "SKILL.md".into(),
+            index: 1,
+            total: 4,
+        };
+        let json = serde_json::to_string(&progress).unwrap();
+        assert_eq!(serde_json::from_str::<ServerMsg>(&json).unwrap(), progress);
         let bare = serde_json::json!({"type": "library_index"});
         assert_eq!(
             serde_json::from_value::<Request>(bare).unwrap(),

@@ -48,7 +48,6 @@ impl std::fmt::Debug for LibraryOptions {
 pub(crate) struct Library {
     fetcher: Arc<dyn Fetcher>,
     source: LibrarySource,
-    #[allow(dead_code)]
     skill_roots: SkillRoots,
     cache: Cache,
     now_ms: NowMs,
@@ -339,6 +338,53 @@ impl Library {
     }
 }
 
+impl Library {
+    pub(crate) fn install_skill(
+        &self,
+        slug: &str,
+        runtimes: &[crew_core::agent::Runtime],
+        name: Option<&str>,
+        replace: bool,
+        progress: &mut dyn FnMut(&str, u32, u32),
+    ) -> Result<Vec<crew_proto::InstalledSkill>, String> {
+        let name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(slug);
+        if !skills::valid_name(name) {
+            return Err("A skill name uses lowercase letters, digits and dashes.".into());
+        }
+        if runtimes.is_empty() {
+            return Err("Pick Claude Code, Codex or both.".into());
+        }
+        let (commit, entry) = self.entry(Kind::Skill, slug)?;
+        let prefix = format!("skills/{slug}/");
+        let files: Vec<(String, Vec<u8>)> = self
+            .fetch_verified(&commit, &entry)?
+            .into_iter()
+            .map(|(path, bytes)| {
+                (
+                    path.strip_prefix(&prefix).unwrap_or(&path).to_string(),
+                    bytes,
+                )
+            })
+            .collect();
+        skills::install(
+            &self.skill_roots,
+            &self.cache.manifest_path(),
+            runtimes,
+            replace,
+            &skills::SkillToInstall {
+                slug,
+                hash: &entry.hash,
+                name,
+                files: &files,
+            },
+            progress,
+        )
+    }
+}
+
 fn info(
     commit: String,
     fetched_at_ms: i64,
@@ -354,6 +400,38 @@ fn info(
 }
 
 impl crate::service::Service {
+    /// Each file written is told to `progress` as a [`crew_proto::ServerMsg::LibrarySkillFile`].
+    pub(crate) async fn install_library_skill(
+        &self,
+        slug: String,
+        runtimes: Vec<crew_core::agent::Runtime>,
+        name: Option<String>,
+        replace: bool,
+        progress: tokio::sync::mpsc::Sender<crew_proto::ServerMsg>,
+    ) -> crate::service::Reply {
+        let svc = self.clone();
+        let out = tokio::task::spawn_blocking(move || {
+            let lib = svc.library().ok_or(LIBRARY_UNREACHABLE)?;
+            let installed = lib.install_skill(
+                &slug,
+                &runtimes,
+                name.as_deref(),
+                replace,
+                &mut |path, index, total| {
+                    let _ = progress.blocking_send(crew_proto::ServerMsg::LibrarySkillFile {
+                        slug: slug.clone(),
+                        path: path.to_string(),
+                        index,
+                        total,
+                    });
+                },
+            )?;
+            crate::service::json(installed)
+        })
+        .await;
+        out.unwrap_or_else(|e| Err(format!("The task ended: {e}")))
+    }
+
     pub(crate) async fn library_request(&self, req: crew_proto::Request) -> crate::service::Reply {
         use crate::service::json;
         use crew_proto::Request;

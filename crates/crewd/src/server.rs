@@ -495,6 +495,8 @@ async fn requests_and_notices(
     let mut controlled = false;
     // Answers to requests handled in their own tasks.
     let (answer_tx, mut answer_rx) = mpsc::channel::<(u64, Reply)>(8);
+    // Messages for this connection only, and the answer after them, in order.
+    let (frame_tx, mut frame_rx) = mpsc::channel::<ServerMsg>(32);
     let mut asks = Asks {
         service: service.clone(),
         waiting: HashMap::new(),
@@ -536,6 +538,7 @@ async fn requests_and_notices(
                 asks.waiting.remove(&id);
                 respond(wr, id, result).await?;
             }
+            Some(msg) = frame_rx.recv() => write_frame(wr, &msg).await?,
             msg = req_rx.recv() => {
                 let Some(ClientMsg::Request { id, req }) = msg else {
                     return Ok(());
@@ -641,6 +644,15 @@ async fn requests_and_notices(
                             Err(e) => respond(wr, id, Err(e)).await?,
                         }
                     }
+                    Request::InstallLibrarySkill { slug, runtimes, name, replace } => {
+                        let (svc, tx) = (service.clone(), frame_tx.clone());
+                        tokio::spawn(async move {
+                            let result = svc
+                                .install_library_skill(slug, runtimes, name, replace, tx.clone())
+                                .await;
+                            let _ = tx.send(ServerMsg::Response { id, result }).await;
+                        });
+                    }
                     req @ (Request::ThreadDiff { .. }
                     | Request::Commit { .. }
                     | Request::Discard { .. }
@@ -673,7 +685,12 @@ async fn requests_and_notices(
                     | Request::SendReview { .. }
                     | Request::EditQueued { .. }
                     | Request::TakeBack { .. }
-                    | Request::SteerNow { .. }) => {
+                    | Request::SteerNow { .. }
+                    // These wait for GitHub.
+                    | Request::LibraryIndex { .. }
+                    | Request::LibraryItem { .. }
+                    | Request::AddLibraryAgent { .. }
+                    | Request::ApplyLibraryUpdate { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

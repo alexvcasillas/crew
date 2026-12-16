@@ -38,6 +38,10 @@ impl Cache {
         Cache { dir }
     }
 
+    pub(crate) fn manifest_path(&self) -> PathBuf {
+        self.dir.join("installed.json")
+    }
+
     /// A file checked earlier, checked again before it's used.
     pub(crate) fn file(&self, sha256: &str) -> Option<Vec<u8>> {
         let bytes = fs::read(self.dir.join("files").join(sha256)).ok()?;

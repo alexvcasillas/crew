@@ -814,7 +814,8 @@ impl Service {
             | Request::AddLibraryAgent { .. }
             | Request::LibraryUpdates
             | Request::ApplyLibraryUpdate { .. }
-            | Request::KeepLibraryVersion { .. } => unreachable!("handled in `handle`"),
+            | Request::KeepLibraryVersion { .. }
+            | Request::InstallLibrarySkill { .. } => unreachable!("handled in `handle`"),
             Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits
