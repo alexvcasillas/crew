@@ -169,6 +169,7 @@ impl HttpGet for Curl {
         let _cleanup = TempFiles(vec![body_path.clone(), head_path.clone()]);
         let mut child = Command::new(&self.binary)
             .args([
+                "-q",
                 "--silent",
                 "--show-error",
                 "--max-time",

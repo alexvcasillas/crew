@@ -329,6 +329,7 @@ fn curl_never_puts_the_token_in_arguments() {
     let stdin = std::fs::read_to_string(dir.path().join("stdin")).unwrap();
     assert!(!argv.contains("secret-tok"), "{argv}");
     assert!(!argv.contains("--location") && !argv.lines().any(|a| a == "-L"));
+    assert_eq!(argv.lines().next(), Some("-q"), "~/.curlrc must not apply");
     assert!(stdin.contains("secret-tok"), "{stdin}");
     assert!(stdin.contains("https://api.anthropic.com/api/oauth/usage"));
 }

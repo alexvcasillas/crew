@@ -228,10 +228,16 @@ impl Service {
             }));
         }
         if let (Some(credentials), Some(http)) = (opts.credentials, opts.http) {
-            let codex_home = opts.codex_home.unwrap_or_default();
+            let codex_home = opts.codex_home.clone().unwrap_or_default();
             let poller = Arc::new(LimitsPoller::new(credentials, http, codex_home));
             let _ = self.usage().poller.set(poller.clone());
-            for tool in TOOLS {
+            // Without a Codex home there is no auth.json to read.
+            let tools = if opts.codex_home.is_some() {
+                &TOOLS[..]
+            } else {
+                &TOOLS[..1]
+            };
+            for &tool in tools {
                 let svc = self.clone();
                 let poller = poller.clone();
                 tasks
