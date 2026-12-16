@@ -232,7 +232,7 @@ fn trend(card: &Card, m: &mut Motion) -> AnyElement {
 
 fn card(c: Card, m: &mut Motion) -> AnyElement {
     let description = c.description();
-    let info = c.info.then(|| {
+    let mut info = c.info.then(|| {
         div()
             .id("usage-card-total-info")
             .cursor_default()
@@ -243,10 +243,35 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
             })
             .test_support()
     });
-    let (before, after) = match c.line.split_once("ⓘ") {
-        Some((a, b)) => (a.trim_end().to_string(), b.trim_start().to_string()),
-        None => (c.line.clone(), String::new()),
-    };
+    // Split at the separators, each kept at the end of the piece before it,
+    // so a wrapped line never starts with one.
+    let parts: Vec<&str> = c.line.split(" · ").collect();
+    let last = parts.len().saturating_sub(1);
+    let pieces: Vec<AnyElement> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let sep = if i < last { " ·" } else { "" };
+            let (text, icon) = match part.split_once("ⓘ") {
+                Some((a, _)) => (a.trim_end().to_string(), info.take()),
+                None => (part.to_string(), None),
+            };
+            let label = format!("{text}{sep}");
+            let has_icon = icon.is_some();
+            div()
+                .id(SharedString::from(format!("usage-card-{}-line-{i}", c.key)))
+                .flex()
+                .items_center()
+                .gap(ui_px(3.))
+                .min_w_0()
+                .aria_label(label.clone())
+                .child(div().min_w_0().child(if has_icon { text } else { label }))
+                .children(icon)
+                .when(has_icon && !sep.is_empty(), |d| d.child(sep.trim_start()))
+                .test_support()
+                .into_any_element()
+        })
+        .collect();
     div()
         .id(SharedString::from(format!("usage-card-{}", c.key)))
         .flex()
@@ -284,28 +309,12 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(ui_px(3.))
-                .text_size(scale::text(12.))
                 .flex_wrap()
+                .items_center()
+                .gap_x(ui_px(4.))
+                .text_size(scale::text(12.))
                 .text_color(color("text-secondary"))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("usage-card-{}-line", c.key)))
-                        .min_w_0()
-                        .child(before)
-                        .test_support(),
-                )
-                .children(info)
-                .when(!after.is_empty(), |l| {
-                    l.child(
-                        div()
-                            .id(SharedString::from(format!("usage-card-{}-after", c.key)))
-                            .min_w_0()
-                            .child(after)
-                            .test_support(),
-                    )
-                }),
+                .children(pieces),
         )
         .when_some(c.sub, |card, sub| {
             card.child(

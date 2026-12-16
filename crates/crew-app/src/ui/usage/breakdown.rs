@@ -98,8 +98,13 @@ struct Row {
 fn row(r: Row) -> Stateful<Div> {
     let pct = share(r.part, r.whole);
     let part = |name: &str| SharedString::from(format!("{}-{name}", r.id));
-    let (name_id, meta_id, value_id, pct_id) =
-        (part("name"), part("meta"), part("value"), part("pct"));
+    let (name_id, meta_id, value_id, pct_id, bar_id) = (
+        part("name"),
+        part("meta"),
+        part("value"),
+        part("pct"),
+        part("bar"),
+    );
     div()
         .id(SharedString::from(r.id))
         .flex()
@@ -143,6 +148,7 @@ fn row(r: Row) -> Stateful<Div> {
                 .truncate()
                 .text_size(scale::text(12.))
                 .text_color(color("text-tertiary"))
+                .aria_label(r.meta.clone())
                 .child(r.meta)
                 .test_support(),
         )
@@ -159,8 +165,11 @@ fn row(r: Row) -> Stateful<Div> {
         )
         .child(
             div()
+                .id(bar_id)
                 .w(ui_px(160.))
-                .min_w(ui_px(40.))
+                .min_w_0()
+                // Gives up width well before the numbers beside it do.
+                .flex_shrink(1000.)
                 .h(ui_px(5.))
                 .rounded(ui_px(3.))
                 .bg(color("surface-300"))
@@ -170,7 +179,8 @@ fn row(r: Row) -> Stateful<Div> {
                         .rounded(ui_px(3.))
                         .w(relative(fraction(r.part, r.whole)))
                         .bg(color(r.swatch.unwrap_or("accent-blue"))),
-                ),
+                )
+                .test_support(),
         )
         .child(
             div()

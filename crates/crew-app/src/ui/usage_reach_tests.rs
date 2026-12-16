@@ -170,6 +170,24 @@ fn spills(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
         let mut out = Vec::new();
         for e in &all {
             let own = e.path().last().map(|id| id.to_string()).unwrap_or_default();
+            // Text stays inside the column it sits in, not only inside its card.
+            for column in &all {
+                let outer = column.path();
+                if outer.len() < e.path().len()
+                    && e.path().starts_with(outer)
+                    && outer
+                        .iter()
+                        .any(|id| BOXES.contains(&id.to_string().as_str()))
+                    && !own.ends_with("-tick")
+                {
+                    let (b, inner) = (column.bounds(), e.bounds());
+                    let slack = gpui_kit::px(0.5);
+                    if inner.left() < b.left() - slack || inner.right() > b.right() + slack {
+                        let name = outer.last().map(|id| id.to_string()).unwrap_or_default();
+                        out.push(format!("{own} {inner:?} past its column {name} {b:?}"));
+                    }
+                }
+            }
             if own.starts_with("usage-model-")
                 && own.ends_with("-name")
                 && e.bounds().size.width < gpui_kit::px(40.)
@@ -226,6 +244,106 @@ fn unbalanced_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Stri
     out
 }
 
+/// A breakdown row's second column is only cut off once its bar has no width left.
+fn numbers_cut_before_bars(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let all = window.elements();
+        let size = scale::text(12.);
+        let mut out = Vec::new();
+        for e in &all {
+            let Some(id) = e.path().last().map(|id| id.to_string()) else {
+                continue;
+            };
+            let (Some(row), Some(text)) = (id.strip_suffix("-meta"), e.label()) else {
+                continue;
+            };
+            let Some(bar) = window.try_find(format!("{row}-bar")) else {
+                continue;
+            };
+            let run = gpui_kit::TextRun {
+                len: text.len(),
+                font: window.text_style().font(),
+                color: gpui_kit::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let natural = window
+                .text_system()
+                .layout_line(text, size, &[run], None)
+                .width;
+            let cut = e.bounds().size.width + gpui_kit::px(0.5) < natural;
+            if cut && bar.bounds().size.width > gpui_kit::px(0.5) {
+                out.push(format!(
+                    "{id} cut to {:?} of {natural:?} while {row}-bar keeps {:?}",
+                    e.bounds().size.width,
+                    bar.bounds().size.width
+                ));
+            }
+        }
+        out
+    })
+    .unwrap()
+}
+
+/// A caption piece whose text is wider than its box must have wrapped.
+fn unwrapped_overflow(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let size = scale::text(12.);
+        let mut out = Vec::new();
+        for e in window.elements() {
+            let Some(id) = e.path().last().map(|id| id.to_string()) else {
+                continue;
+            };
+            let piece = id.starts_with("usage-card-") && id.contains("-line-");
+            let (true, Some(text)) = (piece, e.label()) else {
+                continue;
+            };
+            let run = gpui_kit::TextRun {
+                len: text.len(),
+                font: window.text_style().font(),
+                color: gpui_kit::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let natural = window
+                .text_system()
+                .layout_line(text, size, &[run], None)
+                .width;
+            let b = e.bounds();
+            if natural > b.size.width + gpui_kit::px(0.5) && b.size.height < size * 1.8 {
+                out.push(format!("{id} {text:?} runs past its box {b:?} on one line"));
+            }
+        }
+        out
+    })
+    .unwrap()
+}
+
+/// No wrapped caption line starts with a separator.
+fn lines_start_with_separators(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    let mut out = Vec::new();
+    for card in CARDS {
+        let Some(first) = super::test_ui::bounds_of(cx, window, format!("{card}-line-0")) else {
+            continue;
+        };
+        for i in 1.. {
+            let id = format!("{card}-line-{i}");
+            let Some(b) = super::test_ui::bounds_of(cx, window, id.clone()) else {
+                break;
+            };
+            let text = label_of(cx, window, id.clone()).unwrap_or_default();
+            if (b.left() - first.left()).abs() < gpui_kit::px(1.) && text.starts_with('·') {
+                out.push(format!("{id} starts a line with {text:?}"));
+            }
+        }
+    }
+    out
+}
+
 fn nothing_spills_at(cx: &mut TestAppContext, width: f32) {
     let logs = Logs::new();
     let _daemon = full_tab(&logs);
@@ -246,6 +364,9 @@ fn nothing_spills_at(cx: &mut TestAppContext, width: f32) {
             spills(cx, window)
                 .into_iter()
                 .chain(unbalanced_rows(cx, window))
+                .chain(numbers_cut_before_bars(cx, window))
+                .chain(lines_start_with_separators(cx, window))
+                .chain(unwrapped_overflow(cx, window))
                 .map(|s| format!("{width}px, text {size}: {s}")),
         );
     }
@@ -260,4 +381,9 @@ fn nothing_spills_out_of_its_card_at_1440(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn nothing_spills_out_of_its_card_in_the_narrowest_window(cx: &mut TestAppContext) {
     nothing_spills_at(cx, crate::app::WINDOW_MIN_WIDTH);
+}
+
+#[gpui_kit::test]
+fn nothing_spills_out_of_its_card_at_1200(cx: &mut TestAppContext) {
+    nothing_spills_at(cx, 1200.);
 }
