@@ -130,6 +130,12 @@ impl Workspace {
             (false, 0) => "Nothing running".to_string(),
             (false, _) => builds_text.clone(),
         };
+        // Crowded, the counts stand alone; the label still says it all.
+        let crowded = search_width(self.window_width) < ui_px(SEARCH_WIDTH);
+        let (running_text, needs_text) = match crowded {
+            true => (running.to_string(), needs.to_string()),
+            false => (format!("{running} running"), format!("{needs} need you")),
+        };
         let mut actions = vec![
             div()
                 .id("title-running")
@@ -151,10 +157,10 @@ impl Workspace {
                 .map(|button| match (live, builds) {
                     (true, _) => button
                         .child(dot("accent-blue"))
-                        .child(format!("{running} running"))
+                        .child(running_text)
                         .child(div().text_color(color("text-tertiary")).child("·"))
                         .child(dot("warning"))
-                        .child(format!("{needs} need you"))
+                        .child(needs_text)
                         .when(builds > 0, |b| {
                             b.child(div().text_color(color("text-tertiary")).child("·"))
                                 .child(builds_text.clone())

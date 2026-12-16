@@ -203,8 +203,14 @@ fn channel_cards_lay_out_again_for_bigger_text(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn big_text_and_zoom_fit_the_smallest_window(cx: &mut TestAppContext) {
     let home = short_home();
-    let _daemon = Daemon::start(home.path().to_path_buf());
     let tmp = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start_with_options(
+        home.path().to_path_buf(),
+        crewd::ServeOptions {
+            claude_bin: Some(crate::test_support::fake_claude(tmp.path(), "sleep 60")),
+            ..Default::default()
+        },
+    );
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let (window, ws) = super::test_ui::open_sized_tall(
         cx,
@@ -213,6 +219,10 @@ fn big_text_and_zoom_fit_the_smallest_window(cx: &mut TestAppContext) {
         crate::app::WINDOW_MIN_HEIGHT,
     );
     super::thread_tests::go_to(cx, window, &ws, w.channel, w.thread);
+    w.post("@Forge look");
+    wait_until(cx, "1 working", |cx| {
+        super::test_ui::label_of(cx, window, "thread-live-count").as_deref() == Some("1 working")
+    });
     cx.update(|cx| {
         scale::set_appearance(
             Appearance {

@@ -179,17 +179,25 @@ impl Workspace {
 
         let header_line = scale::line(20.);
         let label_drop = baseline_gap(cx, header_line);
-        let live_count = live_count(live.len() - queued.len(), queued.len());
-        // Beside the title: the channel label, which may shrink to nothing, and the status.
         let mut bold = font(ui_family());
         bold.weight = weight(FontWeight::SEMIBOLD);
+        let title_width = text_width(cx, bold, scale::text(14.), &t.title);
+        let label_width = |text: &str| text_width(cx, font(ui_family()), scale::text(12.), text);
+        let room = self.header_width() - scale::chrome(CONTROLS_ROOM);
+        // The run card and the sidebar show it too.
+        let live_count = live_count(live.len() - queued.len(), queued.len()).filter(|count| {
+            room >= label_width(count) + ui_px(10.) + title_width.min(px(TITLE_FLOOR))
+        });
+        // Beside the title: the channel label, which may shrink to nothing, and the status.
         let beside = ui_px(10.)
-            + live_count.as_ref().map_or(px(0.), |count| {
-                text_width(cx, font(ui_family()), scale::text(12.), count) + ui_px(10.)
-            });
-        let title_min = text_width(cx, bold, scale::text(14.), &t.title)
+            + live_count
+                .as_ref()
+                .map_or(px(0.), |count| label_width(count) + ui_px(10.));
+        let title_min = title_width
             .min(scale::chrome(TITLE_MIN))
-            .min((self.header_width() - scale::chrome(CONTROLS_ROOM) - beside).max(px(0.)));
+            .min((room - beside).max(px(0.)));
+        let channel_label = format!("Thread in #{channel_name}");
+        let channel_width = label_width(&channel_label);
         let (job_tag, run_now) = state
             .thread_job(thread)
             .map(|job| self.render_job_header(job, cx))
@@ -277,11 +285,23 @@ impl Workspace {
                                             s.text_color(color("text-secondary")).underline()
                                         })
                                         .accessibility_label(format!("Thread in #{channel_name}"))
+                                        .flex_basis(channel_width + px(1.))
+                                        // A few letters or none: too narrow, the
+                                        // text wraps onto a hidden line.
+                                        .flex_wrap()
+                                        .h(label_drop + header_line)
+                                        .overflow_hidden()
+                                        // Taffy breaks no line after zero width.
+                                        .child(div().flex_none().w(px(1.)).h(header_line))
                                         .child(
                                             div()
+                                                .id("thread-channel-text")
+                                                .flex_grow(1.)
+                                                .flex_basis(channel_width.min(ui_px(LABEL_MIN)))
                                                 .min_w_0()
                                                 .truncate()
-                                                .child(format!("Thread in #{channel_name}")),
+                                                .child(channel_label)
+                                                .test_support(),
                                         )
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_place(Place::Channel(channel_id), window, cx);
@@ -382,6 +402,7 @@ impl Workspace {
         controls.push(
             div()
                 .id("thread-handoffs")
+                .flex_shrink(GIVES_WAY_BEFORE_TITLE)
                 .min_w_0()
                 .truncate()
                 .text_size(scale::text(12.))
@@ -833,6 +854,11 @@ const TITLE_MIN: f32 = 160.;
 /// What the back button and the controls need at least; under big text
 /// and zoom, the title gives way to them.
 const CONTROLS_ROOM: f32 = 420.;
+/// Narrower, the status leaves the header.
+const TITLE_FLOOR: f32 = 40.;
+const LABEL_MIN: f32 = 40.;
+/// After the PR chip, before the title.
+const GIVES_WAY_BEFORE_TITLE: f32 = 100.;
 
 /// How far the 12 px channel label's baseline sits above the 14 px semibold title's. GPUI gives a
 /// text box no baseline, so Taffy aligns at each box's bottom edge; this lines them up.

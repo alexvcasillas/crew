@@ -59,6 +59,14 @@ fn fits(
         "the title is squeezed to {:?}",
         title.size.width
     );
+    let channel = bounds_of(cx, window, "thread-channel").unwrap();
+    let text = bounds_of(cx, window, "thread-channel-text").unwrap();
+    if text.top() < channel.bottom() - px(1.) {
+        assert!(
+            text.size.width >= px(30.),
+            "a sliver of the channel label: {text:?}"
+        );
+    }
     let number = bounds_of(cx, window, format!("{chip}-number")).unwrap();
     assert_eq!(
         label_of(cx, window, format!("{chip}-number")).as_deref(),
