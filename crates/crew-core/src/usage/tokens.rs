@@ -1,0 +1,86 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Claude,
+    Codex,
+}
+
+impl Tool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Claude => "Claude Code",
+            Tool::Codex => "Codex",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tool::Claude => "claude",
+            Tool::Codex => "codex",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Tool> {
+        match s {
+            "claude" => Some(Tool::Claude),
+            "codex" => Some(Tool::Codex),
+            _ => None,
+        }
+    }
+}
+
+/// `input` is uncached input only; `reasoning` is already inside `output`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenCounts {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write_5m: u64,
+    pub cache_write_1h: u64,
+    pub output: u64,
+    pub reasoning: u64,
+}
+
+impl TokenCounts {
+    pub fn cache_write(&self) -> u64 {
+        self.cache_write_5m + self.cache_write_1h
+    }
+
+    pub fn processed(&self) -> u64 {
+        self.input + self.cache_read + self.cache_write() + self.output
+    }
+
+    pub fn add(&mut self, other: &TokenCounts) {
+        self.input += other.input;
+        self.cache_read += other.cache_read;
+        self.cache_write_5m += other.cache_write_5m;
+        self.cache_write_1h += other.cache_write_1h;
+        self.output += other.output;
+        self.reasoning += other.reasoning;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.processed() == 0 && self.reasoning == 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageEvent {
+    pub tool: Tool,
+    pub model: String,
+    pub session: String,
+    pub key: String,
+    pub at_ms: i64,
+    pub tokens: TokenCounts,
+}
+
+/// FNV-1a 64 of `"{tool}:{key}"`. Persisted, so it must never change.
+pub fn dedupe_hash(tool: Tool, key: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in tool.as_str().bytes().chain(*b":").chain(key.bytes()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h as i64
+}
