@@ -138,6 +138,24 @@ impl Workspace {
                 bar.child(item("status-terminal", "accent-blue", text))
             })
             .child(div().flex_1())
+            .when_some(
+                super::usage_view::plan_chip(&super::usage_view::live_limits(
+                    state.plan_limits(),
+                    super::common::now_ms(),
+                ))
+                .filter(|_| connected),
+                |bar, (text, close)| {
+                    bar.child(
+                        div()
+                            .id("status-plan")
+                            .flex_none()
+                            .text_color(color(if close { "warning" } else { "text-tertiary" }))
+                            .aria_label(text.clone())
+                            .child(text)
+                            .test_support(),
+                    )
+                },
+            )
             .when(!runtime_items.is_empty(), |bar| {
                 bar.child(
                     div()

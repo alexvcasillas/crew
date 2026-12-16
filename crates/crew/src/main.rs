@@ -446,7 +446,7 @@ fn event_line(event: &Event) -> Option<String> {
             ToolKind::Other => with_target(name, target),
         }),
         Event::SessionStarted { model, .. } => Some(format!("started ({model})")),
-        Event::SkillsListed { .. } | Event::Spend { .. } => None,
+        Event::SkillsListed { .. } | Event::Spend { .. } | Event::PlanLimits { .. } => None,
         Event::Thinking { .. } => Some("thinking…".into()),
         Event::Message { text } => Some(format!("says: {}", first_line(text))),
         Event::PermissionDenied {
@@ -719,6 +719,7 @@ async fn watch(
             | ServerMsg::AgentChanged { .. }
             | ServerMsg::RuntimesChanged { .. }
             | ServerMsg::LimitsChanged { .. }
+            | ServerMsg::PlanLimitsChanged { .. }
             | ServerMsg::JobChanged { .. }
             | ServerMsg::JobRemoved { .. }
             | ServerMsg::TitleSettingsChanged { .. }

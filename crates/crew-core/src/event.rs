@@ -107,6 +107,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
     },
+    /// How much of the plan's limits is used, per window. The newest one counts.
+    PlanLimits {
+        windows: Vec<PlanWindow>,
+    },
     /// A later one for the same run replaces the one before.
     Spend {
         spend: Spend,
@@ -114,6 +118,15 @@ pub enum Event {
     Raw {
         line: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanWindow {
+    /// 300 for the 5-hour window, 10080 for the weekly one.
+    pub minutes: u32,
+    pub used_percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
 }
 
 /// Tokens a run spent, over every request it made. `input_tokens` are

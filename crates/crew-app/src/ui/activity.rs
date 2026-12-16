@@ -241,7 +241,7 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
             // Context size shows in the inspector footer, not in the list.
             Event::Usage { .. } => {}
             // What a run spent shows in today's runs.
-            Event::Spend { .. } => {}
+            Event::Spend { .. } | Event::PlanLimits { .. } => {}
             // Lines the parser didn't know stay in the store but aren't shown. Plain text is.
             Event::Raw { line } => {
                 if let Some(note) = raw_note(line) {

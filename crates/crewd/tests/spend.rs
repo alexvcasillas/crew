@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::event::{RunStatus, Spend};
+use crew_core::event::{PlanWindow, RunStatus, Spend};
 use crew_core::ids::{ChannelId, ProjectId, ThreadId};
 use crew_core::store::StoredRun;
 use crew_proto::{
-    ClientMsg, PROTO_VERSION, Request, RuntimeUsage, ServerMsg, read_frame, write_frame,
+    ClientMsg, PROTO_VERSION, Request, RunUsage, RuntimeLimits, RuntimeUsage, ServerMsg,
+    read_frame, write_frame,
 };
 use crewd::{ServeOptions, serve};
 use tempfile::TempDir;
@@ -22,6 +23,7 @@ fn fake_claude(dir: &Path) -> PathBuf {
         r#"#!/bin/sh
 printf '{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":[]}\n'
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":400,"cache_read_input_tokens":89100,"cache_creation_input_tokens":500,"output_tokens":7}}}\n'
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.37,"resetsAt":1797375600},"seven_day":{"utilization":0.61,"resetsAt":1797454800}}}}\n'
 printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":400,"outputTokens":70,"cacheReadInputTokens":89100,"cacheCreationInputTokens":500,"contextWindow":200000},"small":{"inputTokens":100,"outputTokens":30}},"session_id":"s"}\n'
 "#,
     );
@@ -250,4 +252,64 @@ async fn what_a_run_spent_shows_in_todays_usage() {
     assert_eq!(usage[0].runs, 2);
     assert_eq!(usage[0].spend.output_tokens, 200);
     assert_eq!(usage[0].spend.cost_micros, Some(500_000));
+}
+
+#[tokio::test]
+async fn a_runs_plan_limits_are_kept_and_sent() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let none: Vec<RuntimeLimits> = c.ok(Request::PlanLimits).await;
+    assert!(none.is_empty());
+    c.call(Request::SubscribeAll).await.unwrap();
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+
+    let limits: Vec<RuntimeLimits> = c.ok(Request::PlanLimits).await;
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0].runtime, Runtime::ClaudeCode);
+    assert_eq!(
+        limits[0].windows,
+        vec![
+            PlanWindow {
+                minutes: 300,
+                used_percent: 37,
+                resets_at_ms: Some(1_797_375_600_000)
+            },
+            PlanWindow {
+                minutes: 10080,
+                used_percent: 61,
+                resets_at_ms: Some(1_797_454_800_000)
+            },
+        ]
+    );
+    assert!(c.pending.iter().any(|m| matches!(
+        m,
+        ServerMsg::PlanLimitsChanged { limits } if limits.windows.len() == 2
+    )));
+}
+
+#[tokio::test]
+async fn usage_runs_list_each_run_with_its_agent_and_thread() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    post(&mut c, thread, "@Forge again", 2).await;
+
+    let runs: Vec<RunUsage> = c.ok(Request::UsageRuns { since_ms: 0 }).await;
+    assert_eq!(runs.len(), 2);
+    let agent = c.runs(thread).await[0].agent;
+    for r in &runs {
+        assert_eq!(r.thread, thread);
+        assert_eq!(r.agent, agent);
+        assert_eq!(r.runtime, Runtime::ClaudeCode);
+        assert_eq!(r.spend.cost_micros, Some(250_000));
+        assert!(r.ended_at > 0);
+    }
+    let later: Vec<RunUsage> = c
+        .ok(Request::UsageRuns {
+            since_ms: runs[1].ended_at + 1,
+        })
+        .await;
+    assert!(later.is_empty());
 }

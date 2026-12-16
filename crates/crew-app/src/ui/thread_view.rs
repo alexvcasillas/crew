@@ -388,6 +388,13 @@ impl Workspace {
         if let Some(took) = message.run.and_then(|r| state.run(r)?.took_ms()) {
             time = format!("{time} · {}", elapsed(took));
         }
+        if let Some(spent) = message
+            .run
+            .filter(|_| matches!(message.author, Author::Agent(_)))
+            .and_then(|r| super::usage_view::spend_short(&state.run(r)?.spend))
+        {
+            time = format!("{time} · {spent}");
+        }
         // Crew's own message that woke an agent reads as a message, not a note.
         let woke = message.author == Author::System
             && state

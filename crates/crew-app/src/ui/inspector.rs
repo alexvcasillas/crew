@@ -1002,6 +1002,7 @@ mod tests {
             awake_ms: Some(125_000),
             ord: 0,
             after: None,
+            spend: Default::default(),
         };
         assert_eq!(
             super::run_state(&run).0,

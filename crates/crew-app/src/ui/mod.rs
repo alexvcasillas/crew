@@ -38,6 +38,7 @@ mod terminal_view;
 mod thread_settings;
 mod thread_view;
 mod title_bar;
+mod usage_view;
 pub mod workspace;
 
 #[cfg(test)]

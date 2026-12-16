@@ -60,6 +60,7 @@ pub(super) enum Section {
     All,
     NeedsYou,
     History,
+    Usage,
 }
 
 pub(super) struct RunningView {
@@ -81,6 +82,11 @@ pub(super) struct RunningView {
     history_loaded: bool,
     history_error: Option<String>,
     history_task: Option<Task<()>>,
+    pub(super) usage_range: super::usage_view::UsageRange,
+    /// The Usage tab's runs, `None` until crewd answers.
+    pub(super) usage_runs: Option<Vec<crew_proto::RunUsage>>,
+    pub(super) usage_error: Option<String>,
+    pub(super) usage_runs_task: Option<Task<()>>,
 }
 
 impl RunningView {
@@ -98,6 +104,10 @@ impl RunningView {
             history_more: false,
             history_loaded: false,
             history_error: None,
+            usage_range: Default::default(),
+            usage_runs: None,
+            usage_error: None,
+            usage_runs_task: None,
             history_task: None,
         }
     }
@@ -352,6 +362,7 @@ impl Workspace {
         if let Some(view) = self.running.as_mut() {
             view.usage_task = Some(task);
         }
+        self.load_usage_runs(cx);
     }
 
     fn watch_usage(&mut self, cx: &mut Context<Self>) {
@@ -506,6 +517,7 @@ impl Workspace {
     fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = self.running.as_mut() {
             view.section = section;
+            self.load_usage_runs(cx);
             cx.notify();
         }
     }
@@ -621,11 +633,15 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn running_project(&self, view: &RunningView) -> Option<ProjectId> {
+    pub(super) fn running_project(&self, view: &RunningView) -> Option<ProjectId> {
         view.project.filter(|p| self.state().project(*p).is_some())
     }
 
-    fn render_running_bar(&self, view: &RunningView, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_running_bar(
+        &self,
+        view: &RunningView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let state = self.state();
         let all = state.running_now(None, now_ms());
         let live = all.working.len();
@@ -673,6 +689,14 @@ impl Workspace {
                 .child("History")
                 .on_click(cx.listener(|this, _, _, cx| this.show_history(cx)))
                 .test_support(),
+            )
+            .child(
+                nav_row("running-tab-usage".into(), view.section == Section::Usage)
+                    .flex_none()
+                    .aria_label("Usage")
+                    .child("Usage")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_section(Section::Usage, cx)))
+                    .test_support(),
             )
             .child(div().flex_1())
             .child(render_usage(view.usage.as_deref()))
@@ -792,6 +816,9 @@ impl Workspace {
         if view.section == Section::History {
             return self.render_history(view, cx);
         }
+        if view.section == Section::Usage {
+            return self.render_usage_tab(view, cx);
+        }
         let needs_only = view.section == Section::NeedsYou;
         let state = self.state();
         let now = now_ms();
@@ -846,7 +873,10 @@ impl Workspace {
                 )
             })
             .child(self.render_running_bar(view, cx))
-            .child(div().h(scale::row(16.)));
+            .child(div().h(scale::row(16.)))
+            .children(super::usage_view::render_plan_limits(
+                self.state().plan_limits(),
+            ));
         let [needs, working, queued, finished] = rows;
         let shown: [(&str, &str, &str, Vec<Row>); 4] = [
             ("needs", "NEEDS YOU", "warning", needs),
@@ -1768,6 +1798,7 @@ mod tests {
             awake_ms: None,
             ord: 0,
             after: None,
+            spend: Default::default(),
         };
         let (a, b, c) = (run(30), run(20), run(20));
         let mut known = vec![a.clone(), b.clone()];

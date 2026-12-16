@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
-use crew_core::event::{Event, RunStatus};
+use crew_core::event::{Event, PlanWindow, RunStatus};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, DraftId, JobId, ProjectId, RunId, ThreadId};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
-    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
+    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RunUsage,
+    RuntimeUsage, Side, ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -337,6 +337,12 @@ pub enum Request {
     UsageSince {
         since_ms: i64,
     },
+    /// Runs that ended at or after `since_ms`. Answered with `Vec<RunUsage>`.
+    UsageRuns {
+        since_ms: i64,
+    },
+    /// The newest plan limits each runtime reported. Answered with `Vec<RuntimeLimits>`.
+    PlanLimits,
     ListRuns {
         status: Option<RunStatus>,
     },
@@ -985,6 +991,28 @@ impl Default for PrSettings {
     }
 }
 
+/// What a runtime last said about its plan's limits, and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeLimits {
+    pub runtime: Runtime,
+    pub windows: Vec<PlanWindow>,
+    pub at_ms: i64,
+}
+
+impl RuntimeLimits {
+    /// Reports can be sparse: a window they leave out keeps its last value.
+    pub fn merge(&mut self, windows: Vec<PlanWindow>, at_ms: i64) {
+        for w in windows {
+            match self.windows.iter_mut().find(|old| old.minutes == w.minutes) {
+                Some(old) => *old = w,
+                None => self.windows.push(w),
+            }
+        }
+        self.windows.sort_by_key(|w| w.minutes);
+        self.at_ms = at_ms;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrSnapshot {
     #[serde(default)]
@@ -1485,6 +1513,9 @@ pub enum ServerMsg {
     LimitsChanged {
         limits: Limits,
     },
+    PlanLimitsChanged {
+        limits: RuntimeLimits,
+    },
     TitleSettingsChanged {
         titles: TitleSettings,
     },
@@ -1618,6 +1649,25 @@ pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_keeps_the_windows_it_does_not_carry() {
+        let w = |minutes, used| PlanWindow {
+            minutes,
+            used_percent: used,
+            resets_at_ms: None,
+        };
+        let mut limits = RuntimeLimits {
+            runtime: Runtime::Codex,
+            windows: vec![w(300, 3), w(10080, 46)],
+            at_ms: 1,
+        };
+        limits.merge(vec![w(300, 9)], 2);
+        assert_eq!(limits.windows, [w(300, 9), w(10080, 46)]);
+        assert_eq!(limits.at_ms, 2);
+        limits.merge(vec![w(60, 1)], 3);
+        assert_eq!(limits.windows, [w(60, 1), w(300, 9), w(10080, 46)]);
+    }
 
     #[tokio::test]
     async fn frame_round_trip() {

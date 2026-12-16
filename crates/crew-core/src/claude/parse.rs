@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::event::{Event, Spend, ToolKind};
+use crate::event::{Event, PlanWindow, Spend, ToolKind};
 use serde_json::Value;
 
 const MAX_OUTPUT_BYTES: usize = 8192;
@@ -284,7 +284,7 @@ pub fn parse_line(line: &str) -> Vec<Event> {
             }
             _ => raw(),
         },
-        "rate_limit_event" => vec![],
+        "rate_limit_event" => plan_limits(&v).into_iter().collect(),
         "assistant" => blocks(&v).iter().filter_map(assistant_block).collect(),
         "user" => blocks(&v).iter().filter_map(tool_result).collect(),
         "result" => parse_result(&v, |_| false, |_| None),
@@ -455,4 +455,22 @@ fn parse_result(
             .unwrap_or(0),
     });
     events
+}
+
+/// Claude Code's 5-hour and weekly windows, from a `rate_limit_event`.
+fn plan_limits(v: &Value) -> Option<Event> {
+    let windows = v.pointer("/rate_limit_info/unifiedWindows")?;
+    let windows: Vec<PlanWindow> = [("five_hour", 300), ("seven_day", 10080)]
+        .iter()
+        .filter_map(|(key, minutes)| {
+            let w = windows.get(*key)?;
+            let used = w.get("utilization")?.as_f64()?;
+            Some(PlanWindow {
+                minutes: *minutes,
+                used_percent: (used * 100.0).round().clamp(0.0, 100.0) as u8,
+                resets_at_ms: w.get("resetsAt").and_then(Value::as_i64).map(|s| s * 1000),
+            })
+        })
+        .collect();
+    (!windows.is_empty()).then_some(Event::PlanLimits { windows })
 }
