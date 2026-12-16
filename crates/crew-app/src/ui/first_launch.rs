@@ -111,6 +111,8 @@ impl StarterState {
 
 #[derive(Default)]
 pub struct FirstLaunch {
+    /// Only a new user gets the starters: no projects, no agents, and no first launch before.
+    pub with_starters: bool,
     pub starters: [StarterState; 3],
     adding: Option<Task<()>>,
     pub project: Option<ProjectId>,
@@ -122,7 +124,7 @@ pub struct FirstLaunch {
 
 impl FirstLaunch {
     fn ready(&self) -> bool {
-        self.starters.iter().all(|s| *s == StarterState::Added)
+        !self.with_starters || self.starters.iter().all(|s| *s == StarterState::Added)
     }
 }
 
@@ -133,7 +135,39 @@ pub struct AddedFolder {
     pub branch: Option<String>,
 }
 
+/// The app pref saying how far the starters got: "adding", then "done".
+pub const STARTERS_KEY: &str = "starter_crew";
+
 impl Workspace {
+    /// Called once, on the first snapshot of an install with no projects.
+    pub(super) fn open_first_launch(&mut self, cx: &mut Context<Self>) {
+        let pref = crate::prefs::read(&self.conn.crew_home, STARTERS_KEY);
+        let with_starters = match pref.as_ref().and_then(|v| v.as_str()) {
+            Some("done") => false,
+            Some("adding") => true,
+            _ => self.state().agents().is_empty(),
+        };
+        if with_starters && pref.is_none() {
+            self.remember_starters("adding", cx);
+        }
+        self.first_launch = Some(FirstLaunch {
+            with_starters,
+            ..FirstLaunch::default()
+        });
+        self.add_starters(cx);
+    }
+
+    fn remember_starters(&self, value: &'static str, cx: &mut Context<Self>) {
+        let home = self.conn.crew_home.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = crate::prefs::write(&home, STARTERS_KEY, serde_json::json!(value)) {
+                    eprintln!("crew: couldn't save the first launch's progress: {e}");
+                }
+            })
+            .detach();
+    }
+
     /// Adds the starters that are missing, one after another, once the runtimes are known.
     pub(super) fn add_starters(&mut self, cx: &mut Context<Self>) {
         if self.runtimes.is_empty() {
@@ -148,7 +182,7 @@ impl Workspace {
                 .any(|a| a.spec.name.eq_ignore_ascii_case(name))
         };
         let present: Vec<bool> = specs.iter().map(|s| exists(&s.name)).collect();
-        let Some(first) = self.first_launch.as_mut() else {
+        let Some(first) = self.first_launch.as_mut().filter(|f| f.with_starters) else {
             return;
         };
         let idle = first.adding.is_none()
@@ -171,6 +205,7 @@ impl Workspace {
             }
         }
         if queue.is_empty() {
+            self.remember_starters("done", cx);
             cx.notify();
             return;
         }
@@ -181,6 +216,7 @@ impl Workspace {
             }
         };
         first.adding = Some(cx.spawn(async move |this, cx| {
+            let mut all_added = true;
             for (n, (i, spec)) in queue.into_iter().enumerate() {
                 if n > 0 {
                     cx.background_executor().timer(STARTER_GAP).await;
@@ -207,12 +243,16 @@ impl Workspace {
                 })
                 .ok();
                 if failed {
+                    all_added = false;
                     break;
                 }
             }
             this.update(cx, |this, cx| {
                 if let Some(first) = this.first_launch.as_mut() {
                     first.adding = None;
+                }
+                if all_added {
+                    this.remember_starters("done", cx);
                 }
                 cx.notify();
             })
@@ -338,7 +378,13 @@ impl Workspace {
             .iter()
             .zip(starters())
             .zip(&first.starters)
+            .filter(|_| first.with_starters)
             .map(|((spec, file), state)| starter_card(spec, &file, state).into_any_element());
+        let (title, subtitle) = if first.with_starters {
+            (TITLE, SUBTITLE)
+        } else {
+            (NO_STARTERS_TITLE, NO_STARTERS_SUBTITLE)
+        };
         let failed = first
             .starters
             .iter()
@@ -348,7 +394,9 @@ impl Workspace {
                 .runtimes
                 .iter()
                 .any(|r| r.runtime == Runtime::ClaudeCode && !r.installed);
-        let note = starter_note(&self.runtimes).or(claude_missing.then_some(INSTALL_CLAUDE));
+        let note = starter_note(&self.runtimes)
+            .or(claude_missing.then_some(INSTALL_CLAUDE))
+            .filter(|_| first.with_starters);
         let ready = first.ready() && first.adding.is_none();
 
         div()
@@ -379,8 +427,8 @@ impl Workspace {
                                     .text_size(scale::text(28.))
                                     .line_height(scale::line(36.))
                                     .font_weight(weight(FontWeight::SEMIBOLD))
-                                    .aria_label(TITLE)
-                                    .child(TITLE)
+                                    .aria_label(title)
+                                    .child(title)
                                     .test_support(),
                             )
                             .child(
@@ -388,7 +436,7 @@ impl Workspace {
                                     .text_size(scale::text(14.))
                                     .line_height(scale::line(22.))
                                     .text_color(color("text-secondary"))
-                                    .child(SUBTITLE),
+                                    .child(subtitle),
                             ),
                     )
                     .child(div().flex().flex_col().gap(ui_px(10.)).children(cards))
@@ -462,6 +510,9 @@ impl Workspace {
 }
 
 const TITLE: &str = "Your crew is getting ready";
+pub const NO_STARTERS_TITLE: &str = "Add a project to start";
+const NO_STARTERS_SUBTITLE: &str =
+    "A folder on this Mac: a git repo, a folder of repos or a plain folder.";
 const SUBTITLE: &str = "Three agents come with Crew. They know how Crew works: handoffs, review drafts, pull requests and tests.";
 
 fn starter_card(spec: &AgentSpec, file: &AgentFile, state: &StarterState) -> impl IntoElement {

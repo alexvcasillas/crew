@@ -638,8 +638,7 @@ impl Workspace {
         // the first launch.
         if snapshot && !std::mem::replace(&mut self.snapshot_seen, true) {
             if self.state.projects().is_empty() {
-                self.first_launch = Some(FirstLaunch::default());
-                self.add_starters(cx);
+                self.open_first_launch(cx);
             }
             self.page_opened(window, cx);
             self.preload_all = Some(self.preload_overviews(cx));

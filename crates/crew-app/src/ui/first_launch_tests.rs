@@ -8,7 +8,7 @@ use crew_proto::Request;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
-use super::first_launch::{CODEX_LOGIN_FIRST, STARTER_GAP};
+use super::first_launch::{CODEX_LOGIN_FIRST, NO_STARTERS_TITLE, STARTER_GAP, STARTERS_KEY};
 use super::test_ui::{click, has, label_of, open_tall, shows, wait_to_show, wait_until};
 use super::thread_tests::ask;
 use super::workspace::Workspace;
@@ -99,16 +99,13 @@ fn a_relaunch_does_not_duplicate_the_starters(cx: &mut TestAppContext) {
         wait_to_show(cx, window, TITLE);
         wait_for_card(cx, window, "scout", "Scout Added");
         wait_until(cx, "the three agents", |cx| names(cx, &ws).len() == 3);
+        wait_until(cx, "the first launch remembered", |_| {
+            crate::prefs::read(home.path(), STARTERS_KEY) == Some(serde_json::json!("done"))
+        });
     }
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, TITLE);
-    for (slug, name) in [
-        ("forge", "Forge"),
-        ("sentinel", "Sentinel"),
-        ("scout", "Scout"),
-    ] {
-        wait_for_card(cx, window, slug, &format!("{name} Added"));
-    }
+    wait_to_show(cx, window, NO_STARTERS_TITLE);
+    assert!(!has(cx, window, "first-launch-card-forge"));
     for _ in 0..5 {
         cx.executor().advance_clock(STARTER_GAP);
         cx.run_until_parked();
@@ -117,9 +114,10 @@ fn a_relaunch_does_not_duplicate_the_starters(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_existing_forge_is_kept_and_the_other_two_are_added(cx: &mut TestAppContext) {
+fn an_interrupted_first_launch_adds_only_the_missing_starters(cx: &mut TestAppContext) {
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
+    crate::prefs::write(home.path(), STARTERS_KEY, serde_json::json!("adding")).unwrap();
     make_agent(home.path(), "forge", "mine");
     let (window, ws) = open_tall(cx, home.path());
     wait_to_show(cx, window, TITLE);
@@ -135,6 +133,51 @@ fn an_existing_forge_is_kept_and_the_other_two_are_added(cx: &mut TestAppContext
         assert_eq!(forge.spec.instructions, "mine");
         assert!(!agents.iter().any(|a| a.spec.name == "Forge"));
     });
+}
+
+#[gpui_kit::test]
+fn a_deleted_starter_stays_gone_after_a_relaunch(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    {
+        let (window, ws) = open_tall(cx, home.path());
+        wait_to_show(cx, window, TITLE);
+        wait_for_card(cx, window, "scout", "Scout Added");
+        wait_until(cx, "the three agents", |cx| names(cx, &ws).len() == 3);
+        wait_until(cx, "the first launch remembered", |_| {
+            crate::prefs::read(home.path(), STARTERS_KEY) == Some(serde_json::json!("done"))
+        });
+        let sentinel = ws.read_with(cx, |ws, _| ws.state().agents()[1].id);
+        let (client, _events) = client::spawn(ConnectionConfig {
+            crew_home: home.path().to_path_buf(),
+        });
+        let _: serde_json::Value = ask(&client, Request::DeleteAgent { agent: sentinel });
+        wait_until(cx, "Sentinel deleted", |cx| names(cx, &ws).len() == 2);
+    }
+    let (window, ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, NO_STARTERS_TITLE);
+    for _ in 0..10 {
+        cx.executor().advance_clock(STARTER_GAP);
+        cx.run_until_parked();
+    }
+    assert_eq!(names(cx, &ws), ["Forge", "Scout"]);
+    assert!(!has(cx, window, "first-launch-card-sentinel"));
+}
+
+#[gpui_kit::test]
+fn a_user_with_agents_but_no_projects_gets_no_starters(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    make_agent(home.path(), "Reviewer", "");
+    let (window, ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, NO_STARTERS_TITLE);
+    assert!(!shows(cx, window, TITLE));
+    for _ in 0..10 {
+        cx.executor().advance_clock(STARTER_GAP);
+        cx.run_until_parked();
+    }
+    assert_eq!(names(cx, &ws), ["Reviewer"]);
+    assert!(enabled(cx, window, "first-launch-add-project"));
 }
 
 #[gpui_kit::test]
