@@ -552,6 +552,84 @@ async fn limits_fall_back_to_the_last_run_when_the_token_is_expired() {
     d.stop().await;
 }
 
+fn signed_in(creds: &FakeCredentials, token: &str) {
+    *creds.secret.lock().unwrap() = Ok(format!(
+        r#"{{"claudeAiOauth":{{"accessToken":"{token}","expiresAt":{},"subscriptionType":"team"}}}}"#,
+        now_ms() + 3_600_000
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_tab_after_signing_in_again_reads_the_new_login() {
+    let http = Arc::new(FakeHttp::default());
+    let creds = FakeCredentials::claude(now_ms() - 1000);
+    let mut s = Setup::new().live(creds.clone(), http.clone());
+    s.usage.open_recheck = Duration::ZERO;
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::SignInNeeded)
+    })
+    .await;
+    assert_eq!(http.calls(), 0);
+    signed_in(&creds, "fresh");
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].source == LimitSource::Live && v.providers[0].problem.is_none()
+    })
+    .await;
+    assert_eq!(http.calls(), 1);
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_recheck_never_calls_before_the_providers_wait() {
+    let http = Arc::new(FakeHttp::default());
+    *http.reply.lock().unwrap() = (401, None);
+    let creds = FakeCredentials::claude(now_ms() + 3_600_000);
+    let mut s = Setup::new().live(creds.clone(), http.clone());
+    s.usage.open_recheck = Duration::ZERO;
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::SignInNeeded)
+    })
+    .await;
+    assert_eq!(http.calls(), 1);
+    *http.reply.lock().unwrap() = (200, None);
+    signed_in(&creds, "fresh");
+    let view = c
+        .wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+            v.providers[0].problem.is_none()
+        })
+        .await;
+    assert_ne!(view.providers[0].source, LimitSource::Live);
+    assert!(creds.reads() >= 2, "the Keychain was read again");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.limits().await;
+    assert_eq!(http.calls(), 1, "called inside the 30 s wait");
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_tab_rechecks_the_keychain_at_most_every_five_minutes() {
+    let http = Arc::new(FakeHttp::default());
+    let creds = FakeCredentials::claude(now_ms() - 1000);
+    let s = Setup::new().live(creds.clone(), http.clone());
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::SignInNeeded)
+    })
+    .await;
+    let reads = creds.reads();
+    for _ in 0..5 {
+        c.limits().await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(creds.reads(), reads);
+    d.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_live_limits_off_stops_the_calls() {
     let http = Arc::new(FakeHttp::default());

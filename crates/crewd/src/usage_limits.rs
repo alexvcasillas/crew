@@ -264,6 +264,8 @@ pub struct Fetched {
     pub retry_after_secs: Option<u64>,
     /// Whether the provider was asked.
     pub called: bool,
+    /// A good sign-in was read, but the provider may not be asked yet.
+    pub waited: bool,
 }
 
 #[derive(Debug)]
@@ -357,6 +359,11 @@ impl LimitsPoller {
     }
 
     pub fn fetch(&self, tool: Tool, now_ms: i64) -> Fetched {
+        self.fetch_within(tool, now_ms, true)
+    }
+
+    /// Like [`LimitsPoller::fetch`]; without `may_call` the sign-in is read but nothing is sent.
+    pub fn fetch_within(&self, tool: Tool, now_ms: i64, may_call: bool) -> Fetched {
         let local = |problem: Option<LimitProblem>| Fetched {
             limits: ProviderLimits {
                 problem,
@@ -364,6 +371,7 @@ impl LimitsPoller {
             },
             retry_after_secs: None,
             called: false,
+            waited: false,
         };
         let problem = |problem| Fetched {
             called: true,
@@ -377,6 +385,12 @@ impl LimitsPoller {
             || self.rejected.lock().unwrap().contains(&hash)
         {
             return local(Some(LimitProblem::SignInNeeded));
+        }
+        if !may_call {
+            return Fetched {
+                waited: true,
+                ..local(None)
+            };
         }
         let url = match tool {
             Tool::Claude => CLAUDE_URL,
@@ -406,6 +420,7 @@ impl LimitsPoller {
                         },
                         retry_after_secs: None,
                         called: true,
+                        waited: false,
                     },
                     None => problem(Some(LimitProblem::Unreachable)),
                 }
