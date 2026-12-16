@@ -74,10 +74,9 @@ impl Service {
         if let Some((project, live)) = self.test_build_at(&path) {
             return match (what, live) {
                 (_, true) => Err("Stop the test build first.".into()),
-                (FreeWhat::Folder, false) => {
-                    self.end_project_test_build(project).await;
-                    Ok(serde_json::Value::Null)
-                }
+                (FreeWhat::Folder, false) => json(crate::test_builds::closed_text(
+                    self.end_project_test_build(project).await,
+                )),
                 (FreeWhat::BuildFolders, false) => {
                     blocking(move || remove_build_folders(&path)).await?;
                     Ok(serde_json::Value::Null)

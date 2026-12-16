@@ -115,6 +115,7 @@ pub struct Workspace {
     /// An out-of-date crewd was restarted, or found busy, once already.
     pub(super) auto_restarted: bool,
     pub(super) last_error: Option<SharedString>,
+    pub(super) last_notice: Option<SharedString>,
     pub(super) inspector: Inspector,
     pub(super) docs: DocCache,
     pub(super) editing: Option<BriefEditor>,
@@ -329,6 +330,7 @@ impl Workspace {
             bundled_crewd,
             auto_restarted: false,
             last_error: None,
+            last_notice: None,
             inspector: Inspector::default(),
             docs: DocCache::default(),
             editing: None,
@@ -1645,6 +1647,20 @@ impl Workspace {
     ) {
         self.last_error = Some(error.clone().into());
         window.push_notification(Notification::error(error), cx);
+    }
+
+    /// Shows what crewd said, when a request answers with a sentence.
+    pub(super) fn show_notice(
+        &mut self,
+        said: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = said.as_str() else {
+            return;
+        };
+        self.last_notice = Some(text.to_string().into());
+        window.push_notification(Notification::info(text.to_string()), cx);
     }
 }
 

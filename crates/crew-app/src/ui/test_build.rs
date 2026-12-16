@@ -144,7 +144,13 @@ impl Workspace {
     }
 
     fn stop_test_build(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        self.request(Request::StopTestBuild { project }, window, cx);
+        let answer = self.client.request(Request::StopTestBuild { project });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let said = answer.await.map_err(|e| (e, None))?;
+            this.update_in(cx, |this, window, cx| this.show_notice(&said, window, cx))
+                .ok();
+            Ok(())
+        });
     }
 
     fn try_without(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {

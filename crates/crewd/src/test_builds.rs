@@ -27,6 +27,7 @@ use crate::service::{Reply, Service, json, log, now_ms, project_slug};
 pub(crate) const FOLDER: &str = "test-builds";
 const OUTPUT_LINES: usize = 200;
 const FLUSH_EVERY: Duration = Duration::from_millis(200);
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(crate) struct TestBuilds {
@@ -80,16 +81,26 @@ impl Record {
         }
     }
 
-    /// Ends what the command left running, then removes the folder, its refs and this record.
-    fn tear_down(&self) {
-        if let Some(pgid) = self.pgid {
-            let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
-        }
-        kill_inside(&self.folder);
+    /// Closes what the command left running, then removes the folder, its refs and this record.
+    /// Says how many programs were still open in the folder.
+    fn tear_down(&self) -> usize {
+        let inside = inside(&self.folder);
+        // The OS reuses group ids: trust the recorded one only while a process in the folder has it.
+        let group = self.pgid.map(Pid::from_raw).filter(|&g| {
+            inside
+                .iter()
+                .any(|&p| nix::unistd::getpgid(Some(p)) == Ok(g))
+        });
+        let others = inside
+            .iter()
+            .filter(|&&p| group.is_none_or(|g| nix::unistd::getpgid(Some(p)) != Ok(g)))
+            .count();
+        close(group, &inside);
         if let Err(e) = worktree::remove_combined(&self.root, &self.folder, &self.prs) {
             log(format!("couldn't remove {}: {e}", self.folder.display()));
         }
         let _ = std::fs::remove_file(self.path());
+        others
     }
 }
 
@@ -100,11 +111,11 @@ fn record_path(folder: &Path, project: ProjectId) -> PathBuf {
         .join(format!("{project}.json"))
 }
 
-/// Kills every process whose working folder is in `folder`, such as one a command started that
-/// left its process group with `setsid`.
-fn kill_inside(folder: &Path) {
+/// Every process whose working folder is in `folder`, such as one a command started that left
+/// its process group with `setsid`, or a terminal opened there.
+fn inside(folder: &Path) -> Vec<Pid> {
     let Ok(folder) = std::fs::canonicalize(folder) else {
-        return;
+        return Vec::new();
     };
     let Ok(out) = std::process::Command::new("lsof")
         .args(["-n", "-P", "-w", "-d", "cwd", "-F", "pn"])
@@ -112,10 +123,11 @@ fn kill_inside(folder: &Path) {
         .stderr(std::process::Stdio::null())
         .output()
     else {
-        return;
+        return Vec::new();
     };
     let me = std::process::id() as i32;
     let mut pid = None;
+    let mut found = Vec::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         if let Some(p) = line.strip_prefix('p') {
             pid = p.parse::<i32>().ok();
@@ -123,8 +135,42 @@ fn kill_inside(folder: &Path) {
             && p != me
             && Path::new(path).starts_with(&folder)
         {
-            let _ = kill(Pid::from_raw(p), Signal::SIGKILL);
+            found.push(Pid::from_raw(p));
         }
+    }
+    found
+}
+
+/// Asks `group` and `pids` to end, and kills what is left after a grace period.
+fn close(group: Option<Pid>, pids: &[Pid]) {
+    if group.is_none() && pids.is_empty() {
+        return;
+    }
+    if let Some(g) = group {
+        let _ = killpg(g, Signal::SIGTERM);
+    }
+    for &p in pids {
+        let _ = kill(p, Signal::SIGTERM);
+    }
+    let deadline = std::time::Instant::now() + CLOSE_GRACE;
+    while pids.iter().any(|&p| kill(p, None).is_ok()) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Some(g) = group {
+        let _ = killpg(g, Signal::SIGKILL);
+    }
+    for &p in pids {
+        let _ = kill(p, Signal::SIGKILL);
+    }
+}
+
+pub(crate) fn closed_text(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("Closed 1 program that was still open in the folder.".into()),
+        n => Some(format!(
+            "Closed {n} programs that were still open in the folder."
+        )),
     }
 }
 
@@ -462,6 +508,16 @@ impl Service {
         let outcome = ended
             .await
             .unwrap_or_else(|e| RunOutcome::Failed(format!("Lost track of the command: {e}")));
+        let record = {
+            let mut live = self.test_builds();
+            live.get_mut(&project).map(|e| {
+                e.pgid = None;
+                e.record()
+            })
+        };
+        if let Some(record) = record.filter(|r| r.path().exists()) {
+            record.save();
+        }
         if outcome == RunOutcome::Stopped {
             self.update_test_build(project, |b| add_output(b, held));
             self.remove_test_folder(project).await;
@@ -483,16 +539,19 @@ impl Service {
         });
     }
 
-    async fn tear_down(&self, project: ProjectId) {
+    async fn tear_down(&self, project: ProjectId) -> usize {
         let record = self.test_builds().get(&project).map(Entry::record);
-        if let Some(record) = record {
-            let _ = tokio::task::spawn_blocking(move || record.tear_down()).await;
+        match record {
+            Some(record) => tokio::task::spawn_blocking(move || record.tear_down())
+                .await
+                .unwrap_or_default(),
+            None => 0,
         }
     }
 
     /// Removes a stopped build's folder, then says it stopped.
     async fn remove_test_folder(&self, project: ProjectId) {
-        self.tear_down(project).await;
+        let _ = self.tear_down(project).await;
         self.update_test_build(project, |b| {
             end_step(b, StepState::Failed, None);
             b.state = TestBuildState::Stopped;
@@ -538,18 +597,19 @@ impl Service {
         match task {
             Some(task) => {
                 let _ = task.await;
+                Ok(serde_json::Value::Null)
             }
-            None => self.end_test_build(project).await,
+            None => json(closed_text(self.end_test_build(project).await)),
         }
-        Ok(serde_json::Value::Null)
     }
 
     /// Ends the project's build, removes its folder and forgets it. Callers hold the turn.
-    async fn end_test_build(&self, project: ProjectId) {
+    /// Says how many programs were still open in the folder.
+    async fn end_test_build(&self, project: ProjectId) -> usize {
         let task = {
             let mut live = self.test_builds();
             let Some(entry) = live.get_mut(&project) else {
-                return;
+                return 0;
             };
             entry.stop.send_replace(true);
             entry.task.take()
@@ -557,17 +617,17 @@ impl Service {
         if let Some(task) = task {
             let _ = task.await;
         }
-        self.tear_down(project).await;
-        if self.test_builds().remove(&project).is_none() {
-            return;
+        let closed = self.tear_down(project).await;
+        if self.test_builds().remove(&project).is_some() {
+            let mut db = self.db();
+            self.publish_global(&mut db, ServerMsg::TestBuildGone { project });
         }
-        let mut db = self.db();
-        self.publish_global(&mut db, ServerMsg::TestBuildGone { project });
+        closed
     }
 
-    pub(crate) async fn end_project_test_build(&self, project: ProjectId) {
+    pub(crate) async fn end_project_test_build(&self, project: ProjectId) -> usize {
         let _turn = self.test_builds_state().turn.lock().await;
-        self.end_test_build(project).await;
+        self.end_test_build(project).await
     }
 
     pub(crate) async fn end_all_test_builds(&self) {
@@ -576,7 +636,9 @@ impl Service {
         let mut ending = tokio::task::JoinSet::new();
         for project in projects {
             let svc = self.clone();
-            ending.spawn(async move { svc.end_test_build(project).await });
+            ending.spawn(async move {
+                svc.end_test_build(project).await;
+            });
         }
         while ending.join_next().await.is_some() {}
     }
@@ -639,7 +701,7 @@ fn clean_folder(dir: &Path) {
                 .and_then(|json| serde_json::from_slice::<Record>(&json).ok())
             {
                 Some(record) => {
-                    record.tear_down();
+                    let _ = record.tear_down();
                     kept.push(record.folder);
                 }
                 None => {
@@ -649,7 +711,7 @@ fn clean_folder(dir: &Path) {
         }
     }
     for path in paths.iter().filter(|p| p.is_dir() && !kept.contains(p)) {
-        kill_inside(path);
+        close(None, &inside(path));
         if let Err(e) = std::fs::remove_dir_all(path) {
             log(format!("couldn't remove {}: {e}", path.display()));
         }

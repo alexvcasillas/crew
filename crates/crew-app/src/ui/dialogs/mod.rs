@@ -628,6 +628,9 @@ impl Workspace {
                         }
                         if deleted_folder {
                             this.refresh_disk(cx);
+                            if let Ok(said) = &result {
+                                this.show_notice(said, window, cx);
+                            }
                         }
                         if started_build {
                             this.show_running(window, cx);

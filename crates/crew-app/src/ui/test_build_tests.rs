@@ -87,6 +87,16 @@ impl Setup {
         std::fs::write(self.tmp.path().join("state/demo__.json"), json).unwrap();
     }
 
+    /// A program left open in the build's folder, as a terminal opened there would be.
+    fn open_program_in_folder(&self) {
+        let started = std::process::Command::new("sh")
+            .args(["-c", "sleep 600 > /dev/null 2>&1 &"])
+            .current_dir(self.folder())
+            .status()
+            .unwrap();
+        assert!(started.success());
+    }
+
     fn folder(&self) -> PathBuf {
         self.home.path().join("test-builds/demo")
     }
@@ -440,6 +450,7 @@ fn the_disk_page_deletes_a_finished_test_build(cx: &mut TestAppContext) {
     });
     let row = label_of(cx, window, "disk-row-test-builds/demo").unwrap();
     assert!(row.starts_with("Test build · #46, demo, Active, "), "{row}");
+    s.open_program_in_folder();
     click(cx, window, "disk-delete-test-builds/demo");
     wait_until(cx, "the dialog", |cx| {
         has(cx, window, "delete-folder-dialog")
@@ -449,4 +460,37 @@ fn the_disk_page_deletes_a_finished_test_build(cx: &mut TestAppContext) {
     wait_until(cx, "the test build gone", |cx| {
         !s.folder().exists() && build_state(cx, &ws, &s).is_none()
     });
+    wait_until(cx, "the notice", |cx| {
+        ws.read_with(cx, |ws, _| ws.last_notice.clone()).as_deref() == Some(CLOSED_ONE)
+    });
+}
+
+const CLOSED_ONE: &str = "Closed 1 program that was still open in the folder.";
+
+#[gpui_kit::test]
+fn removing_a_passed_build_says_it_closed_programs_open_in_its_folder(cx: &mut TestAppContext) {
+    let s = setup();
+    s.open_pr(46, "x.txt", "x\n");
+    let (window, ws) = open(cx, s.home.path());
+    let _: serde_json::Value = s.w.ask(Request::StartTestBuild {
+        project: s.w.project,
+        prs: vec![46],
+        command: "echo ok".into(),
+    });
+    wait_until(cx, "the build to pass", |cx| {
+        build_state(cx, &ws, &s) == Some(TestBuildState::Passed)
+    });
+    s.open_program_in_folder();
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.show_running(window, cx));
+    })
+    .unwrap();
+    wait_label(cx, window, "test-build-stop", "Remove");
+
+    click(cx, window, "test-build-stop");
+
+    wait_until(cx, "the notice", |cx| {
+        ws.read_with(cx, |ws, _| ws.last_notice.clone()).as_deref() == Some(CLOSED_ONE)
+    });
+    assert!(!s.folder().exists());
 }

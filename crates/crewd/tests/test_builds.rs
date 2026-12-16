@@ -1,4 +1,5 @@
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -78,6 +79,16 @@ impl World {
         server.abort();
         let _ = server.await;
         self.stop = None;
+        // A child spawned while it bound may still hold its socket; a crashed process holds nothing.
+        let sock = self.home.join("crewd.sock");
+        let deadline = Instant::now() + WAIT;
+        while std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "the first crewd's socket stayed open"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let (stop, server) = serve(&self.home, self.tmp.path().join("gh/gh.sh"));
         self.stop = Some(stop);
         self.server = Some(server);
@@ -571,6 +582,122 @@ async fn after_a_crash_the_next_crewd_ends_and_removes_the_build_by_its_project(
             .count(),
         0
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_forgets_its_process_group_once_the_command_ends() {
+    let mut w = World::start().await;
+    w.open(46, "x.txt", "x\n");
+    w.start_build(&[46], "echo ok").await.unwrap();
+    w.until_build(|b| b.state == TestBuildState::Passed).await;
+
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(w.home.join(format!("test-builds/{}.json", w.project))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["pgid"], serde_json::Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_crash_a_reused_process_group_outside_the_folder_is_left_alone() {
+    let mut w = World::start().await;
+    let elsewhere = w.tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let mut unrelated = Reaped(
+        std::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(&elsewhere)
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let pid = Pid::from_raw(unrelated.0.id() as i32);
+    let folder = w.folder();
+    std::fs::create_dir_all(&folder).unwrap();
+    let record = w.home.join(format!("test-builds/{}.json", w.project));
+    std::fs::write(
+        &record,
+        serde_json::json!({
+            "project": w.project,
+            "root": w.root,
+            "folder": folder,
+            "prs": [],
+            "pgid": pid.as_raw(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    w.crash_and_restart().await;
+    let deadline = Instant::now() + WAIT;
+    while record.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(!record.exists());
+    assert!(!folder.exists());
+    assert!(
+        unrelated.0.try_wait().unwrap().is_none(),
+        "a group with nothing in the folder isn't the build's"
+    );
+}
+
+/// Killed when the test ends, even by a panic.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_build_asks_programs_open_in_its_folder_to_close_first() {
+    let mut w = World::start().await;
+    w.open(46, "x.txt", "x\n");
+    w.start_build(&[46], "echo ok").await.unwrap();
+    w.until_build(|b| b.state == TestBuildState::Passed).await;
+    let (polite, stubborn, termed) = (
+        w.pid_file("polite.pid"),
+        w.pid_file("stubborn.pid"),
+        w.pid_file("termed"),
+    );
+    // Started from a shell that exits, so neither is this test's child to reap.
+    let programs = format!(
+        "perl -e '$SIG{{TERM}} = sub {{ open(F, \">\", \"{termed}\"); close(F); exit }}; \
+           open(F, \">\", \"{polite}\"); print F $$; close(F); sleep 1 while 1' & \
+         perl -e '$SIG{{TERM}} = \"IGNORE\"; \
+           open(F, \">\", \"{stubborn}\"); print F $$; close(F); sleep 1 while 1' &",
+        termed = termed.display(),
+        polite = polite.display(),
+        stubborn = stubborn.display(),
+    );
+    let status = std::process::Command::new("sh")
+        .args(["-c", &programs])
+        .current_dir(w.folder())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let polite = pid_in(&polite).await;
+    let stubborn = pid_in(&stubborn).await;
+
+    let said =
+        w.c.call(Request::StopTestBuild { project: w.project })
+            .await
+            .unwrap();
+
+    assert_eq!(
+        said,
+        serde_json::json!("Closed 2 programs that were still open in the folder.")
+    );
+    assert!(
+        termed.exists(),
+        "it was asked to close before it was killed"
+    );
+    assert_gone(polite).await;
+    assert_gone(stubborn).await;
+    assert!(!w.folder().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
