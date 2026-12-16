@@ -179,31 +179,12 @@ pub(super) fn cards(
     [total, crew, savings, limit, per_run]
 }
 
-/// Thin columns, one per value, scaled to the largest.
-pub(super) fn columns(id: String, values: &[u64], token: &'static str) -> impl IntoElement {
-    let most = values.iter().copied().max().unwrap_or(0).max(1);
-    div()
-        .id(SharedString::from(id))
-        .flex()
-        .items_end()
-        .gap(ui_px(2.))
-        .h(ui_px(TREND_HEIGHT))
-        .children(values.iter().map(|v| {
-            div()
-                .flex_1()
-                .max_w(ui_px(10.))
-                .min_h(ui_px(1.))
-                .h(ui_px(TREND_HEIGHT * *v as f32 / most as f32))
-                .rounded_t(ui_px(1.5))
-                .bg(color(token).opacity(0.7))
-        }))
-        .test_support()
-}
-
 fn trend(card: &Card) -> AnyElement {
     let id = format!("usage-trend-{}", card.key);
     match &card.trend {
-        Trend::Columns(values, token) => columns(id, values, token).into_any_element(),
+        Trend::Columns(values, token) => {
+            super::chart::columns(id, values, token, TREND_HEIGHT).into_any_element()
+        }
         Trend::Bar(fill, warn) => div()
             .id(SharedString::from(id))
             .flex()

@@ -773,3 +773,153 @@ fn codex_windows_have_their_own_block(cx: &mut TestAppContext) {
         Some("Live from Codex · updated just now")
     );
 }
+
+pub(super) fn codex_lines(
+    session: &str,
+    model: &str,
+    records: &[(i64, &str, u64, u64)],
+) -> Vec<String> {
+    let mut lines = vec![format!(
+        r#"{{"timestamp":"{}","type":"turn_context","payload":{{"model":"{model}"}}}}"#,
+        iso(records.first().map_or(0, |r| r.0))
+    )];
+    for (at, id, input, output) in records {
+        lines.push(format!(
+            r#"{{"timestamp":"{}","type":"token_usage_record","payload":{{"session_id":"{session}","response_id":"{id}","usage":{{"input_tokens":{input},"cached_input_tokens":0,"output_tokens":{output}}}}}}}"#,
+            iso(*at)
+        ));
+    }
+    lines
+}
+
+impl Logs {
+    pub fn put_codex_lines(&self, name: &str, lines: &[String]) {
+        let dir = self.tmp.path().join("codex/sessions/2026/12/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+    }
+}
+
+/// Today costs most; two days ago has the most tokens.
+fn two_peaks(logs: &Logs) {
+    let now = now_ms();
+    let midnight = super::running_view::local_midnight(now);
+    let today = (now - 30_000).max(midnight);
+    let two_days_ago = super::running_view::local_midnight(midnight - 36 * HOUR) + 12 * HOUR;
+    logs.put_claude(
+        "peaks.jsonl",
+        &[
+            claude_line("peaks", "p1", "claude-opus-5", today, 1_000_000, 0, 0),
+            claude_line(
+                "peaks",
+                "p2",
+                "claude-sonnet-5",
+                two_days_ago,
+                0,
+                10_000_000,
+                0,
+            ),
+        ],
+    );
+    logs.put_codex_lines(
+        "rollout-peaks.jsonl",
+        &codex_lines("cx-1", "gpt-5.6-sol", &[(today, "r1", 500_000, 0)]),
+    );
+}
+
+fn bar_height(cx: &mut TestAppContext, window: AnyWindowHandle, i: usize) -> f32 {
+    super::test_ui::bounds_of(cx, window, format!("usage-day-{i}-bar"))
+        .map_or(0., |b| b.size.height.as_f32())
+}
+
+fn tallest(cx: &mut TestAppContext, window: AnyWindowHandle, n: usize) -> usize {
+    (0..n)
+        .max_by(|a, b| bar_height(cx, window, *a).total_cmp(&bar_height(cx, window, *b)))
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_chart_has_a_column_per_day_stacked_by_tool(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    two_peaks(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let (w, _events) = crate::client::spawn(crate::connection::ConnectionConfig {
+        crew_home: logs.home.path().to_path_buf(),
+    });
+    wait_until(cx, "both tools today", |cx| {
+        let s = summary_now(&w, 7);
+        s.days[6].codex.cost_micros > 0
+            && s.days[4].claude.tokens > 0
+            && description_of(cx, window, "usage-day-6").as_deref()
+                == Some(
+                    super::usage::day_line(&s.days[6], crate::prefs::UsageUnit::Cost, false)
+                        .as_str(),
+                )
+    });
+    assert!(has(cx, window, "usage-day-6"));
+    assert!(!has(cx, window, "usage-day-7"));
+    assert_eq!(tallest(cx, window, 7), 6);
+    let slot = super::test_ui::bounds_of(cx, window, "usage-day-6").unwrap();
+    assert!((bar_height(cx, window, 6) - slot.size.height.as_f32()).abs() < 0.5);
+    assert!(bar_height(cx, window, 5) < 1.);
+    let line = description_of(cx, window, "usage-day-6").unwrap();
+    assert!(
+        line.contains(" · Claude Code $5.00 · Codex $2.00 · Crew $0.00"),
+        "{line}"
+    );
+    super::test_ui::hover(cx, window, "usage-day-6");
+}
+
+#[gpui_kit::test]
+fn the_chart_switches_with_the_unit(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    two_peaks(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the peaks", |cx| {
+        description_of(cx, window, "usage-chart").is_some_and(|d| d.ends_with("$7.00"))
+    });
+    assert_eq!(tallest(cx, window, 7), 6);
+    click(cx, window, "usage-unit-tokens");
+    assert_eq!(
+        description_of(cx, window, "usage-chart").as_deref(),
+        Some("0 · 5M · 10M")
+    );
+    assert_eq!(
+        label_of(cx, window, "usage-chart").as_deref(),
+        Some("Tokens per day")
+    );
+    assert_eq!(tallest(cx, window, 7), 4);
+}
+
+#[gpui_kit::test]
+fn today_shows_hours(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    two_peaks(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    click(cx, window, "usage-range-today");
+    let hours = super::usage::hours_today(now_ms());
+    wait_until(cx, "hourly columns", |cx| {
+        label_of(cx, window, "usage-chart").as_deref() == Some("Cost per hour")
+    });
+    assert!(has(cx, window, format!("usage-day-{}", hours - 1)));
+    assert!(!has(cx, window, format!("usage-day-{hours}")));
+    assert_eq!(label_of(cx, window, "usage-x-0").as_deref(), Some("00:00"));
+    assert_eq!(
+        label_of(cx, window, "usage-day-0").as_deref(),
+        Some("00:00")
+    );
+}
+
+#[gpui_kit::test]
+fn the_chart_sits_under_the_limits(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let limits = super::test_ui::bounds_of(cx, window, "usage-limits").unwrap();
+    let chart = super::test_ui::bounds_of(cx, window, "usage-chart").unwrap();
+    assert!(limits.bottom() <= chart.top(), "{limits:?} vs {chart:?}");
+}

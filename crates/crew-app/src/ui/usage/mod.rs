@@ -2,8 +2,12 @@
 //! this Mac, with Crew's own runs tagged, and the plan limits.
 
 mod cards;
+mod chart;
 mod controls;
 mod limits;
+
+#[cfg(test)]
+pub(super) use chart::{day_line, hours_today};
 
 use crew_core::agent::Runtime;
 use crew_core::event::{PlanWindow, Spend};
@@ -291,6 +295,8 @@ pub(super) struct UsageTab {
     pub(super) first_ms: Option<i64>,
     pub(super) error: Option<String>,
     pub(super) task: Option<Task<()>>,
+    /// The range `summary` is for.
+    pub(super) shown: UsageRange,
     /// Asked again while a request was in flight.
     again: bool,
 }
@@ -371,6 +377,7 @@ impl Workspace {
                 Ok(first) => {
                     let day_starts_ms = match (range, first) {
                         (UsageRange::All, Some(first)) => day_starts_between(*first, now),
+                        (UsageRange::Today, _) => chart::hour_starts(now),
                         _ => day_starts(now, range_days(range)),
                     };
                     client
@@ -392,6 +399,7 @@ impl Workspace {
                     match summary {
                         Ok(summary) => {
                             tab.summary = Some(summary);
+                            tab.shown = range;
                             tab.first_ms = first.ok().flatten();
                             tab.error = None;
                         }
@@ -513,6 +521,15 @@ impl Workspace {
             })
             .child(cards::render(summary, tab.prefs.unit, limits, now))
             .child(limits::render_limits(limits, now))
+            .child({
+                let hourly = tab.shown == UsageRange::Today;
+                let slots = if hourly {
+                    chart::hours_today(now)
+                } else {
+                    summary.days.len()
+                };
+                chart::render_chart(&summary.days, tab.prefs.unit, slots, hourly)
+            })
             .child(
                 div()
                     .mt(scale::row(24.))
