@@ -701,7 +701,7 @@ impl Workspace {
     pub(super) fn render_review_fields(&self, cx: &mut Context<Self>) -> AnyElement {
         let jump = self.jump(cx);
         let on = self.state().ai_approval;
-        super::settings::general::board_row(super::settings::setting(
+        super::settings::general::board_row(super::settings::field(
             &jump,
             "field-general-reviews",
             "Reviews",

@@ -7,13 +7,14 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{control, segment, segmented, setting};
+use super::{control, field, segment, segmented};
 use crate::prefs::NotifyPrefs;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 use crate::ui::common::switch;
 use crate::ui::workspace::Workspace;
 
+pub const PAGE_WIDTH: f32 = 720.;
 const MODEL_WIDTH: f32 = 220.;
 
 pub const MODELS: [(TitleModel, &str); 3] = [
@@ -175,7 +176,7 @@ impl Workspace {
     pub(super) fn render_pr_fields(&self, cx: &mut Context<Self>) -> AnyElement {
         let jump = self.jump(cx);
         let on = self.state().pr_settings().auto_cleanup;
-        board_row(setting(
+        board_row(field(
             &jump,
             "field-general-pull-requests",
             "Pull requests",
@@ -235,7 +236,7 @@ impl Workspace {
     pub(super) fn render_live_limits_fields(&self, cx: &mut Context<Self>) -> AnyElement {
         let jump = self.jump(cx);
         let on = self.state().live_limits();
-        board_row(setting(
+        board_row(field(
             &jump,
             "field-general-live-limits",
             LIVE_LIMITS,
@@ -289,7 +290,7 @@ impl Workspace {
                     .child(label)
                     .test_support()
             };
-        board_row(setting(
+        board_row(field(
             &jump,
             "field-general-notifications",
             "Notifications",
@@ -321,7 +322,7 @@ impl Workspace {
         let on = self.state().control();
         let command = control_command();
         let copied = command.clone();
-        board_row(setting(
+        board_row(field(
             &jump,
             "field-general-ai-control",
             "AI control",
@@ -439,7 +440,7 @@ impl Workspace {
         let titles_row = div()
             .id("general-row-titles")
             .aria_label("Thread titles")
-            .child(board_row(setting(
+            .child(board_row(field(
                 &jump,
                 "field-general-thread-titles",
                 "Thread titles",
@@ -483,7 +484,7 @@ impl Workspace {
                         .child(text),
                 )
         };
-        let comparison = board_row(setting(
+        let comparison = board_row(field(
             &jump,
             "general-titles-comparison",
             "First line, for comparison",

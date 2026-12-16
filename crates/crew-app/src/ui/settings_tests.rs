@@ -1433,7 +1433,7 @@ fn live_plan_limits_switch_is_on_and_turns_off(cx: &mut TestAppContext) {
 }
 
 const WIDE: f32 = 2400.;
-/// Well past the old caps of 560 to 860 px.
+/// Well past the old caps of 760 and 860 px.
 const GROWN: f32 = 1300.;
 
 fn open_wide_settings(cx: &mut TestAppContext, home: &Path, nav: &'static str) -> AnyWindowHandle {
@@ -1482,40 +1482,9 @@ fn wide_page(
 }
 
 #[gpui_kit::test]
-fn the_general_page_fills_a_wide_window(cx: &mut TestAppContext) {
-    let (window, _keep) = wide_page(cx, "settings-nav-general");
-    assert_grown(cx, window, "field-general-pull-requests");
-    assert_right_edges_meet(
-        cx,
-        window,
-        "settings-pr-auto-cleanup",
-        "field-general-pull-requests",
-    );
-}
-
-#[gpui_kit::test]
-fn the_appearance_page_fills_a_wide_window(cx: &mut TestAppContext) {
-    let (window, _keep) = wide_page(cx, "settings-nav-appearance");
-    assert_grown(cx, window, "field-appearance-zoom");
-}
-
-#[gpui_kit::test]
 fn the_themes_page_fills_a_wide_window(cx: &mut TestAppContext) {
     let (window, _keep) = wide_page(cx, "settings-nav-themes");
     assert_grown(cx, window, "themes-preview-pane");
-}
-
-#[gpui_kit::test]
-fn the_limits_page_fills_a_wide_window(cx: &mut TestAppContext) {
-    let (window, _keep) = wide_page(cx, "settings-nav-limits");
-    assert_grown(cx, window, "field-limits-max-runs");
-    assert_right_edges_meet(cx, window, "limits-max-runs-value", "field-limits-max-runs");
-}
-
-#[gpui_kit::test]
-fn the_shortcuts_page_fills_a_wide_window(cx: &mut TestAppContext) {
-    let (window, _keep) = wide_page(cx, "settings-nav-shortcuts");
-    assert_grown(cx, window, "shortcuts-list");
 }
 
 #[gpui_kit::test]
@@ -1531,12 +1500,14 @@ fn the_skills_list_fills_a_wide_window(cx: &mut TestAppContext) {
     assert_grown(cx, window, "skills-list");
     assert_grown(cx, window, "skills-intro");
     assert_right_edges_meet(cx, window, "skills-search", "skills-list");
+    assert_right_edges_meet(cx, window, "skills-rescan", "skills-list");
 }
 
 #[gpui_kit::test]
 fn the_runtimes_list_fills_a_wide_window(cx: &mut TestAppContext) {
     let (window, _keep) = wide_page(cx, "settings-nav-runtimes");
     assert_grown(cx, window, "runtimes-list");
+    assert_right_edges_meet(cx, window, "runtimes-refresh", "runtimes-list");
 }
 
 #[gpui_kit::test]

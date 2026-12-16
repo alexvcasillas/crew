@@ -6,7 +6,7 @@ use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Jump, Page, form_error, page_scroll, page_title, segment, segmented, setting};
+use super::{Jump, Page, field, form_error, page_scroll, page_title, segment, segmented};
 use crate::theme::scale::{self, ui_px};
 use crate::ui::workspace::Workspace;
 
@@ -166,6 +166,7 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
+                    .max_w(ui_px(760.))
                     .child(limit_row(
                         &jump,
                         "limits-row-max-runs",
@@ -221,7 +222,7 @@ fn limit_row(
     div()
         .id(id)
         .aria_label(label)
-        .child(setting(jump, field_id, label, Some(help), content))
+        .child(field(jump, field_id, label, Some(help), content))
         .test_support()
 }
 
