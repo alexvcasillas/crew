@@ -11,11 +11,10 @@ use crew_core::ids::{AgentId, ProjectId};
 use crew_core::policy::HandoffPolicy;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Task, TestAppContext};
 
-use super::first_launch::STARTER_NAME;
+use super::first_launch::STARTER_GAP;
 use super::palette::DEBOUNCE as PALETTE_DEBOUNCE;
 use super::palette::catalog::Item;
 use super::settings::agents::{AUTOSAVE_PAUSE, COMING_RUNTIMES, CREDENTIALS, INSTALL_CLAUDE};
-use super::settings::runtimes::runtime_state;
 use super::settings::{JUMP_HIGHLIGHT, Page};
 use super::test_ui::{
     bounds_of, click, click_quickly, has, label_of, notifications, open_sized_tall, open_tall,
@@ -78,41 +77,26 @@ fn first_launch_creates_project_agent_and_lands_in_general(cx: &mut TestAppConte
     let repo = git_repo(&tmp.path().join("demo"));
 
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
+    wait_to_show(cx, window, "Your crew is getting ready");
     assert!(has(cx, window, "first-launch-skip"));
-    wait_until(cx, "the runtimes", |cx| {
-        ws.read_with(cx, |ws, _| !ws.runtimes.is_empty())
+    wait_until(cx, "the three starters", |cx| {
+        cx.executor().advance_clock(STARTER_GAP);
+        label_of(cx, window, "first-launch-card-scout").as_deref() == Some("Scout Added")
     });
-    let word = ws.read_with(cx, |ws, _| runtime_state(&ws.runtimes[0]).0);
-    assert!(shows(cx, window, &format!("Claude Code 9.9.9 {word}")));
+    let runtimes = label_of(cx, window, "status-runtimes").unwrap_or_default();
+    assert!(
+        runtimes.starts_with("Claude Code "),
+        "the status bar: {runtimes}"
+    );
 
     picks(cx, &ws, &plain);
-    click(cx, window, "first-launch-pick");
+    click(cx, window, "first-launch-add-project");
     wait_to_show(cx, window, "Plain folder, no git");
     picks(cx, &ws, &repo);
     click(cx, window, "add-project-change");
     wait_to_show(cx, window, "Git repo on main");
     ws.read_with(cx, |ws, _| assert!(ws.state().projects().is_empty()));
     click(cx, window, "dialog-confirm");
-    wait_to_show(cx, window, "demo added");
-    ws.read_with(cx, |ws, _| {
-        let projects = ws.state().projects();
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].name, "demo");
-        assert_eq!(projects[0].root, repo);
-        assert_eq!(projects[0].main_branch, "main");
-    });
-    assert!(shows(cx, window, "demo added"));
-    assert!(!has(cx, window, "add-project"), "the dialog closed");
-    assert!(!has(cx, window, "first-launch-pick"), "step 1 is done");
-    wait_until(cx, "#general with the project", |cx| {
-        ws.read_with(cx, |ws, _| {
-            let project = ws.state().projects()[0].id;
-            ws.state().channels(project).len() == 1
-        })
-    });
-
-    click(cx, window, "first-launch-starter");
     wait_until(cx, "the new thread in #general", |cx| {
         ws.read_with(cx, |ws, _| {
             let general = ws
@@ -124,16 +108,20 @@ fn first_launch_creates_project_agent_and_lands_in_general(cx: &mut TestAppConte
         })
     });
     ws.read_with(cx, |ws, _| {
+        let projects = ws.state().projects();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "demo");
+        assert_eq!(projects[0].root, repo);
+        assert_eq!(projects[0].main_branch, "main");
         let agents = ws.state().agents();
-        assert_eq!(agents.len(), 1);
+        let names: Vec<&str> = agents.iter().map(|a| a.spec.name.as_str()).collect();
+        assert_eq!(names, ["Forge", "Sentinel", "Scout"]);
         let spec = &agents[0].spec;
-        assert_eq!(spec.name, STARTER_NAME);
         assert_eq!(spec.role, "Engineer");
         assert_eq!(spec.model, "sonnet");
         assert_eq!(spec.runtime, Runtime::ClaudeCode);
         assert_eq!(spec.permission_mode, PermissionMode::EditFiles);
-        let project = ws.state().projects()[0].id;
-        assert_eq!(ws.state().channels(project).len(), 1);
+        assert_eq!(ws.state().channels(projects[0].id).len(), 1);
     });
     assert!(!has(cx, window, "first-launch"));
     assert!(
@@ -148,13 +136,16 @@ fn skipping_the_first_launch_opens_projects(cx: &mut TestAppContext) {
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
+    wait_to_show(cx, window, "Your crew is getting ready");
     click(cx, window, "first-launch-skip");
     assert_eq!(page(cx, &ws), Some(Page::Projects));
     ws.read_with(cx, |ws, _| assert!(ws.first_launch.is_none()));
     press(cx, window, "cmd-1");
     assert_eq!(page(cx, &ws), None);
-    assert!(!shows(cx, window, "Welcome to Crew"), "it stays skipped");
+    assert!(
+        !shows(cx, window, "Your crew is getting ready"),
+        "it stays skipped"
+    );
     assert!(shows(cx, window, "Nothing selected"));
 }
 
@@ -262,17 +253,18 @@ fn editing_an_agent_changes_its_next_run(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn coming_soon_runtimes_are_disabled(cx: &mut TestAppContext) {
-    // No claude at all: crewd finds it isn't installed.
+    // No claude at all: crewd finds it isn't installed. A project, so no first launch.
+    let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
     let _daemon = Daemon::start(home.path().to_path_buf());
+    let _w = world(home.path(), &tmp.path().join("repo"), &[]);
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
     wait_until(cx, "the runtimes", |cx| {
         ws.read_with(cx, |ws, _| !ws.runtimes.is_empty())
     });
     assert!(
-        shows(cx, window, "Claude Code Not installed"),
-        "the first launch's word"
+        !shows(cx, window, "Claude Code installed"),
+        "the status bar leaves it out"
     );
 
     press(cx, window, "cmd-,");
@@ -702,10 +694,14 @@ fn choosing_a_folder_twice_adds_one_project(cx: &mut TestAppContext) {
     let _daemon = Daemon::start(home.path().to_path_buf());
     let repo = git_repo(&tmp.path().join("demo"));
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
+    wait_to_show(cx, window, "Your crew is getting ready");
     let picker = slow_picker(cx, &ws);
 
-    click(cx, window, "first-launch-pick");
+    wait_until(cx, "the starters", |cx| {
+        cx.executor().advance_clock(STARTER_GAP);
+        label_of(cx, window, "first-launch-card-scout").as_deref() == Some("Scout Added")
+    });
+    click(cx, window, "first-launch-add-project");
     click(cx, window, "add-project-choose");
     assert_eq!(picker.opened.get(), 1, "one picker at a time");
     picker
@@ -721,13 +717,14 @@ fn choosing_a_folder_twice_adds_one_project(cx: &mut TestAppContext) {
         window,
         &["dialog-confirm".into(), "dialog-confirm".into()],
     );
-    wait_to_show(cx, window, "demo added");
+    wait_until(cx, "the first launch ends", |cx| {
+        ws.read_with(cx, |ws, _| ws.first_launch.is_none())
+    });
     for _ in 0..20 {
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     ws.read_with(cx, |ws, _| assert_eq!(ws.state().projects().len(), 1));
-    assert!(!has(cx, window, "first-launch-pick"));
 
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_add_project(window, cx))
@@ -854,15 +851,15 @@ fn slow_runtimes_fill_in_later(cx: &mut TestAppContext) {
         },
     );
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
+    wait_to_show(cx, window, "Your crew is getting ready");
     let started = std::time::Instant::now();
-    wait_to_show(cx, window, "Claude Code Installed");
+    wait_to_show(cx, window, "Claude Code installed");
     assert!(
         started.elapsed() < std::time::Duration::from_millis(3500),
         "found before the CLI answered: {:?}",
         started.elapsed()
     );
-    wait_to_show(cx, window, "Claude Code 9.9.9 Signed in");
+    wait_to_show(cx, window, "Claude Code signed in");
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.runtimes[0].version.as_deref(), Some("9.9.9"));
     });
@@ -1350,7 +1347,7 @@ fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppConte
     }
 
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
+    wait_to_show(cx, window, "Your crew is getting ready");
     press(cx, window, "cmd-,");
     click(cx, window, "settings-nav-disk");
     assert_eq!(page(cx, &ws), Some(Page::Disk));

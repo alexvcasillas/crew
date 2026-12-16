@@ -539,17 +539,29 @@ fn the_first_launch_adds_its_project_through_the_dialog(cx: &mut TestAppContext)
     std::fs::create_dir_all(&notes).unwrap();
     let notes = notes.canonicalize().unwrap();
     let (window, ws) = open_tall(cx, home.path());
-    wait_to_show(cx, window, "Welcome to Crew");
+    wait_to_show(cx, window, "Your crew is getting ready");
+    wait_until(cx, "the starters", |cx| {
+        cx.executor()
+            .advance_clock(super::first_launch::STARTER_GAP);
+        label_of(cx, window, "first-launch-card-scout").as_deref() == Some("Scout Added")
+    });
 
     picks(cx, &ws, &notes);
-    click(cx, window, "first-launch-pick");
+    click(cx, window, "first-launch-add-project");
     wait_to_show(cx, window, "Plain folder, no git");
     click(cx, window, "dialog-confirm");
     wait_closed(cx, window, &ws);
-    wait_to_show(cx, window, "notes added");
-    assert!(!has(cx, window, "first-launch-pick"), "step 1 is done");
+    wait_until(cx, "the first launch ends in #general", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.first_launch.is_none()
+                && ws
+                    .nav
+                    .channel
+                    .and_then(|c| ws.state().channel(c))
+                    .is_some_and(|c| c.name == "general")
+        })
+    });
     ws.read_with(cx, |ws, _| {
-        assert!(ws.first_launch.is_some(), "the first launch goes on");
         let projects = ws.state().projects();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].work_mode, WorkMode::InPlace);

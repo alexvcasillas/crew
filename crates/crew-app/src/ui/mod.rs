@@ -62,6 +62,8 @@ mod dialog_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
+mod first_launch_tests;
+#[cfg(test)]
 mod folder_tests;
 #[cfg(test)]
 mod images_tests;

@@ -639,6 +639,7 @@ impl Workspace {
         if snapshot && !std::mem::replace(&mut self.snapshot_seen, true) {
             if self.state.projects().is_empty() {
                 self.first_launch = Some(FirstLaunch::default());
+                self.add_starters(cx);
             }
             self.page_opened(window, cx);
             self.preload_all = Some(self.preload_overviews(cx));
@@ -1432,6 +1433,7 @@ impl Workspace {
                     Ok(runtimes) => {
                         let kept = this.update(cx, |this, cx| {
                             this.runtimes = merge_runtimes(&this.runtimes, runtimes);
+                            this.add_starters(cx);
                             cx.notify();
                         });
                         if kept.is_err() {
@@ -2217,7 +2219,10 @@ mod gpui_tests {
         wait_connected(cx, &ws);
         wait_for_projects(cx, &ws);
         assert!(shows(cx, window, "Nothing selected"));
-        assert!(!shows(cx, window, "Welcome to Crew"), "not a first launch");
+        assert!(
+            !shows(cx, window, "Your crew is getting ready"),
+            "not a first launch"
+        );
         assert!(!has(cx, window, "connect-start"));
         assert!(
             !has(cx, window, "status-connection"),

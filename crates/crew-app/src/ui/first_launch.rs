@@ -1,27 +1,25 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::ids::{AgentId, ChannelId, ProjectId};
 use crew_library::{AgentFile, SuggestedPermission};
 use crew_proto::{Request, RuntimeInfo};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::common::provider_icon;
+use super::common::{monogram, runtime_badge_for, spinner};
 use super::settings::Page;
 use super::settings::agents::{
     INSTALL_CLAUDE, auto_allowed, blank_spec, default_codex_model, models_of,
 };
 use super::settings::projects::FIRST_CHANNEL;
-use super::settings::runtimes::{runtime_name, runtime_state};
-use super::title_bar::home_relative;
+use super::settings::runtimes::runtime_name;
 use super::workspace::{Place, Workspace};
 use crate::theme::color;
-use crate::theme::scale::{self, code_family, ui_px, weight};
-
-pub const STARTER_NAME: &str = "Forge";
+use crate::theme::scale::{self, ui_px, weight};
 
 pub fn permission_of(s: SuggestedPermission) -> PermissionMode {
     match s {
@@ -89,26 +87,43 @@ pub fn starter_note(runtimes: &[RuntimeInfo]) -> Option<&'static str> {
     (only_codex(runtimes) == Some(false)).then_some(CODEX_LOGIN_FIRST)
 }
 
-fn starter_about(spec: &AgentSpec, runtimes: &[RuntimeInfo]) -> String {
-    let model = match spec.runtime {
-        Runtime::ClaudeCode => "Sonnet".to_string(),
-        Runtime::Codex => models_of(runtimes, &Runtime::Codex)
-            .iter()
-            .find(|m| m.id == spec.model)
-            .map_or_else(|| "its default model".to_string(), |m| m.label.clone()),
-    };
-    let runtime = super::settings::runtimes::runtime_name(&spec.runtime);
-    format!("{STARTER_NAME}: {runtime} · {model} · edits files. You can change it in Settings.")
+pub const STARTER_GAP: Duration = Duration::from_millis(120);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum StarterState {
+    #[default]
+    Waiting,
+    Adding,
+    Added,
+    Failed(String),
+}
+
+impl StarterState {
+    fn word(&self) -> &'static str {
+        match self {
+            StarterState::Waiting => "Waiting",
+            StarterState::Adding => "Adding",
+            StarterState::Added => "Added",
+            StarterState::Failed(_) => "Failed",
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct FirstLaunch {
-    /// Set once: step 1 is then done.
+    pub starters: [StarterState; 3],
+    adding: Option<Task<()>>,
     pub project: Option<ProjectId>,
     pub channel: Option<ChannelId>,
     pub added: Option<AddedFolder>,
     pub error: Option<String>,
     pub busy: bool,
+}
+
+impl FirstLaunch {
+    fn ready(&self) -> bool {
+        self.starters.iter().all(|s| *s == StarterState::Added)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,7 +134,105 @@ pub struct AddedFolder {
 }
 
 impl Workspace {
-    /// If step 1 was done already, the first launch ends and `project` opens.
+    /// Adds the starters that are missing, one after another, once the runtimes are known.
+    pub(super) fn add_starters(&mut self, cx: &mut Context<Self>) {
+        if self.runtimes.is_empty() {
+            return;
+        }
+        let specs = starter_specs(&self.runtimes);
+        let state = self.state();
+        let exists = |name: &str| {
+            state
+                .agents()
+                .iter()
+                .any(|a| a.spec.name.eq_ignore_ascii_case(name))
+        };
+        let present: Vec<bool> = specs.iter().map(|s| exists(&s.name)).collect();
+        let Some(first) = self.first_launch.as_mut() else {
+            return;
+        };
+        let idle = first.adding.is_none()
+            && !first
+                .starters
+                .iter()
+                .any(|s| matches!(s, StarterState::Failed(_)));
+        if !idle || first.ready() {
+            return;
+        }
+        let mut queue = Vec::new();
+        for (i, spec) in specs.into_iter().enumerate() {
+            if first.starters[i] == StarterState::Added {
+                continue;
+            }
+            if present[i] {
+                first.starters[i] = StarterState::Added;
+            } else {
+                queue.push((i, spec));
+            }
+        }
+        if queue.is_empty() {
+            cx.notify();
+            return;
+        }
+        let client = self.client.clone();
+        let set = |this: &mut Self, i: usize, to: StarterState| {
+            if let Some(first) = this.first_launch.as_mut() {
+                first.starters[i] = to;
+            }
+        };
+        first.adding = Some(cx.spawn(async move |this, cx| {
+            for (n, (i, spec)) in queue.into_iter().enumerate() {
+                if n > 0 {
+                    cx.background_executor().timer(STARTER_GAP).await;
+                }
+                let updated = this.update(cx, |this, cx| {
+                    set(this, i, StarterState::Adding);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    return;
+                }
+                let made = client
+                    .request(Request::CreateAgent { spec })
+                    .await
+                    .and_then(|v| serde_json::from_value::<AgentId>(v).map_err(|e| e.to_string()));
+                let failed = made.is_err();
+                this.update(cx, |this, cx| {
+                    set(
+                        this,
+                        i,
+                        made.map_or_else(StarterState::Failed, |_| StarterState::Added),
+                    );
+                    cx.notify();
+                })
+                .ok();
+                if failed {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                if let Some(first) = this.first_launch.as_mut() {
+                    first.adding = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn retry_starters(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.first_launch.as_mut() {
+            for s in &mut first.starters {
+                if matches!(s, StarterState::Failed(_)) {
+                    *s = StarterState::Waiting;
+                }
+            }
+        }
+        self.add_starters(cx);
+    }
+
+    /// If the project was added already, the first launch ends and `project` opens.
     pub(super) fn first_launch_added(
         &mut self,
         project: ProjectId,
@@ -134,6 +247,7 @@ impl Workspace {
                 first.channel = channel;
                 first.added = Some(added);
                 first.error = None;
+                self.finish_first_launch(window, cx);
             }
             _ => {
                 self.first_launch = None;
@@ -147,7 +261,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn create_starter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lands in the project's #general, made if it has no channel yet, with a new thread.
+    fn finish_first_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, made_channel)) = self
             .first_launch
             .as_ref()
@@ -160,12 +275,7 @@ impl Workspace {
             first.busy = true;
             first.error = None;
         }
-        let state = self.state();
-        let has_starter = state
-            .agents()
-            .iter()
-            .any(|a| a.spec.name.eq_ignore_ascii_case(STARTER_NAME));
-        let channels = state.channels(project);
+        let channels = self.state().channels(project);
         let existing = made_channel.or_else(|| {
             channels
                 .iter()
@@ -174,27 +284,19 @@ impl Workspace {
                 .map(|c| c.id)
         });
         let client = self.client.clone();
-        let [spec, ..] = starter_specs(&self.runtimes);
         self.spawn_request(window, cx, async move |this, cx| {
-            let made = async {
-                if !has_starter {
-                    let agent = client.request(Request::CreateAgent { spec }).await?;
-                    serde_json::from_value::<AgentId>(agent).map_err(|e| e.to_string())?;
-                }
-                match existing {
-                    Some(channel) => Ok(channel),
-                    None => {
-                        let channel = client
-                            .request(Request::CreateChannel {
-                                project,
-                                name: FIRST_CHANNEL.into(),
-                            })
-                            .await?;
-                        serde_json::from_value::<ChannelId>(channel).map_err(|e| e.to_string())
-                    }
-                }
-            }
-            .await;
+            let made = match existing {
+                Some(channel) => Ok(channel),
+                None => client
+                    .request(Request::CreateChannel {
+                        project,
+                        name: FIRST_CHANNEL.into(),
+                    })
+                    .await
+                    .and_then(|v| {
+                        serde_json::from_value::<ChannelId>(v).map_err(|e| e.to_string())
+                    }),
+            };
             this.update_in(cx, |this, window, cx| match made {
                 Ok(channel) => {
                     this.first_launch = None;
@@ -224,83 +326,23 @@ impl Workspace {
         let Some(first) = &self.first_launch else {
             return div().into_any_element();
         };
-        // Done once the project is added, even if crewd's notice of it hasn't arrived.
-        let added = first.added.as_ref().filter(|_| first.project.is_some());
-        let step1 = match added {
-            Some(added) => {
-                let name = added.name.clone();
-                let place = match &added.branch {
-                    Some(branch) => format!("{} · {branch}", home_relative(&added.root)),
-                    None => home_relative(&added.root),
-                };
-                div()
-                    .id("first-launch-project")
-                    .flex()
-                    .items_center()
-                    .gap(ui_px(8.))
-                    .aria_label(format!("{name} added"))
-                    .child(div().text_color(color("success")).child("✓"))
-                    .child(div().font_weight(weight(FontWeight::MEDIUM)).child(name))
-                    .child(
-                        div()
-                            .font_family(code_family())
-                            .text_size(scale::mono(12.))
-                            .text_color(color("text-tertiary"))
-                            .child(place),
-                    )
-                    .test_support()
-                    .into_any_element()
-            }
-            None => div()
-                .flex()
-                .child(
-                    Button::new("first-launch-pick")
-                        .outline()
-                        .small()
-                        .label("Choose a folder…")
-                        .disabled(first.busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_add_project_and_pick(window, cx);
-                        })),
-                )
-                .into_any_element(),
-        };
-        let runtimes: Vec<AnyElement> = if self.runtimes.is_empty() {
-            vec![muted_line("Checking which agent CLIs are installed…").into_any_element()]
-        } else {
-            self.runtimes
-                .iter()
-                .map(|info| {
-                    let name = runtime_name(&info.runtime);
-                    let (word, token) = runtime_state(info);
-                    let version = info
-                        .version
-                        .as_ref()
-                        .map(|v| format!(" {v}"))
-                        .unwrap_or_default();
-                    div()
-                        .id(SharedString::from(format!("first-launch-runtime-{name}")))
-                        .flex()
-                        .items_center()
-                        .gap(ui_px(6.))
-                        .aria_label(format!("{name}{version} {word}"))
-                        .child(provider_icon(&info.runtime, 16.))
-                        .child(div().child(format!("{name}{version}")))
-                        .child(div().text_color(color(token)).child(word))
-                        .test_support()
-                        .into_any_element()
-                })
-                .collect()
-        };
-        let [starter, ..] = starter_specs(&self.runtimes);
-        // No word on installing Claude Code when Codex makes the starter.
-        let claude_missing = starter.runtime == Runtime::ClaudeCode
+        let specs = starter_specs(&self.runtimes);
+        let cards = specs
+            .iter()
+            .zip(starters())
+            .zip(&first.starters)
+            .map(|((spec, file), state)| starter_card(spec, &file, state).into_any_element());
+        let failed = first
+            .starters
+            .iter()
+            .any(|s| matches!(s, StarterState::Failed(_)));
+        let claude_missing = specs[0].runtime == Runtime::ClaudeCode
             && self
                 .runtimes
                 .iter()
                 .any(|r| r.runtime == Runtime::ClaudeCode && !r.installed);
-        let about = starter_about(&starter, &self.runtimes);
-        let note = starter_note(&self.runtimes);
+        let note = starter_note(&self.runtimes).or(claude_missing.then_some(INSTALL_CLAUDE));
+        let ready = first.ready() && first.adding.is_none();
 
         div()
             .id("first-launch")
@@ -308,104 +350,103 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .justify_center()
+            .items_center()
             .overflow_y_scroll()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .w_full()
-                    .max_w(ui_px(560.))
-                    .py(ui_px(48.))
-                    .px(ui_px(16.))
+                    .max_w(ui_px(680.))
+                    .py(ui_px(32.))
+                    .px(ui_px(24.))
                     .gap(ui_px(24.))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(ui_px(4.))
+                            .gap(ui_px(6.))
                             .child(
                                 div()
                                     .id("first-launch-title")
-                                    .text_size(scale::text(24.))
-                                    .line_height(scale::line(32.))
+                                    .text_size(scale::text(28.))
+                                    .line_height(scale::line(36.))
                                     .font_weight(weight(FontWeight::SEMIBOLD))
-                                    .aria_label("Welcome to Crew")
-                                    .child("Welcome to Crew")
+                                    .aria_label(TITLE)
+                                    .child(TITLE)
                                     .test_support(),
                             )
-                            .child(muted_line(
-                                "Your coding agents work as members of a chat. Three steps and you can give them a task.",
-                            )),
-                    )
-                    .child(step(
-                        1,
-                        "Add your first project",
-                        "A folder on this Mac: a git repo, a folder of repos or a plain folder.",
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(ui_px(6.))
-                            .child(step1)
-                            .when_some(first.error.clone(), |col, e| {
-                                col.child(super::settings::form_error("first-launch-error", e))
-                            }),
-                    ))
-                    .child(step(
-                        2,
-                        "Check your agent CLIs",
-                        "Crew runs the CLIs you installed and signed in to.",
-                        div()
-                            .id("first-launch-runtimes")
-                            .flex()
-                            .flex_col()
-                            .gap(ui_px(4.))
-                            .children(runtimes)
-                            .when(claude_missing, |col| col.child(muted_line(INSTALL_CLAUDE)))
-                            .test_support(),
-                    ))
-                    .child(step(
-                        3,
-                        "Create a starter agent",
-                        about,
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(ui_px(6.))
-                            .when_some(note, |col, note| {
-                                col.child(
-                                    div()
-                                        .id("first-launch-starter-note")
-                                        .text_color(color("warning"))
-                                        .aria_label(note)
-                                        .child(note)
-                                        .test_support(),
-                                )
-                            })
                             .child(
-                                div().flex().child(
-                                    Button::new("first-launch-starter")
-                                        .primary()
-                                        .small()
-                                        .label("Create Forge and start")
-                                        .disabled(first.project.is_none() || first.busy)
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.create_starter(window, cx);
-                                        })),
-                                ),
+                                div()
+                                    .text_size(scale::text(14.))
+                                    .line_height(scale::line(22.))
+                                    .text_color(color("text-secondary"))
+                                    .child(SUBTITLE),
                             ),
-                    ))
+                    )
+                    .child(div().flex().flex_col().gap(ui_px(10.)).children(cards))
+                    .when_some(note, |col, note| {
+                        col.child(
+                            div()
+                                .id("first-launch-starter-note")
+                                .text_color(color("warning"))
+                                .aria_label(note)
+                                .child(note)
+                                .test_support(),
+                        )
+                    })
                     .child(
                         div()
-                            .id("first-launch-skip")
-                            .text_color(color("accent-blue"))
-                            .cursor_pointer()
-                            .role(Role::Link)
-                            .aria_label("Set up in Settings instead")
-                            .child("Set up in Settings instead")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.skip_first_launch(window, cx);
-                            }))
-                            .test_support(),
+                            .flex()
+                            .flex_col()
+                            .gap(ui_px(14.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(ui_px(10.))
+                                    .child(
+                                        Button::new("first-launch-add-project")
+                                            .primary()
+                                            .label("Add your first project")
+                                            .disabled(!ready || first.busy)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_add_project_and_pick(window, cx);
+                                            })),
+                                    )
+                                    .when(failed, |row| {
+                                        row.child(
+                                            Button::new("first-launch-retry")
+                                                .outline()
+                                                .label("Try again")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.retry_starters(cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(scale::text(12.))
+                                            .text_color(color("text-tertiary"))
+                                            .child("You can change or remove any of them later in Settings."),
+                                    ),
+                            )
+                            .when_some(first.error.clone(), |col, e| {
+                                col.child(super::settings::form_error("first-launch-error", e))
+                            })
+                            .child(
+                                div()
+                                    .id("first-launch-skip")
+                                    .text_color(color("text-secondary"))
+                                    .cursor_pointer()
+                                    .role(Role::Link)
+                                    .aria_label("Set up in Settings instead")
+                                    .child("Set up in Settings instead")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.skip_first_launch(window, cx);
+                                    }))
+                                    .test_support(),
+                            ),
                     ),
             )
             .test_support()
@@ -413,53 +454,106 @@ impl Workspace {
     }
 }
 
-fn muted_line(text: &'static str) -> impl IntoElement {
-    div().text_color(color("text-secondary")).child(text)
-}
+const TITLE: &str = "Your crew is getting ready";
+const SUBTITLE: &str = "Three agents come with Crew. They know how Crew works: handoffs, review drafts, pull requests and tests.";
 
-fn step(
-    n: u8,
-    title: &'static str,
-    about: impl Into<SharedString>,
-    body: impl IntoElement,
-) -> impl IntoElement {
-    let about: SharedString = about.into();
+fn starter_card(spec: &AgentSpec, file: &AgentFile, state: &StarterState) -> impl IntoElement {
+    let slug = file.slug.clone();
+    let status = match state {
+        StarterState::Waiting => div().into_any_element(),
+        StarterState::Adding => div()
+            .flex()
+            .items_center()
+            .gap(ui_px(6.))
+            .text_size(scale::text(12.))
+            .text_color(color("text-secondary"))
+            .child(spinner(
+                SharedString::from(format!("first-launch-spin-{slug}")),
+                12.,
+                "accent-blue",
+            ))
+            .child("Adding")
+            .into_any_element(),
+        StarterState::Added => div()
+            .flex()
+            .items_center()
+            .gap(ui_px(4.))
+            .text_size(scale::text(12.))
+            .text_color(color("success"))
+            .child("✓")
+            .child("Added")
+            .into_any_element(),
+        StarterState::Failed(reason) => div()
+            .id(SharedString::from(format!(
+                "first-launch-card-error-{slug}"
+            )))
+            .text_size(scale::text(12.))
+            .text_color(color("danger"))
+            .aria_label(reason.clone())
+            .child(format!("Couldn't add: {reason}"))
+            .test_support()
+            .into_any_element(),
+    };
+    let can = file.can.clone().unwrap_or_default();
+    let chip = format!("{} · {can}", runtime_name(&spec.runtime));
     div()
+        .id(SharedString::from(format!("first-launch-card-{slug}")))
         .flex()
-        .gap(ui_px(12.))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(ui_px(24.))
-                .rounded_full()
-                .border_1()
-                .border_color(color("border-200"))
-                .text_size(scale::text(12.))
-                .font_weight(weight(FontWeight::MEDIUM))
-                .text_color(color("text-secondary"))
-                .child(n.to_string()),
-        )
+        .items_center()
+        .gap(ui_px(14.))
+        .px(ui_px(16.))
+        .py(ui_px(14.))
+        .border_1()
+        .border_color(color("border-100"))
+        .rounded(ui_px(10.))
+        .bg(color("surface-100"))
+        .aria_label(format!("{} {}", spec.name, state.word()))
+        .child(monogram(&spec.name, 40.).rounded_full())
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .gap(ui_px(8.))
-                .child(div().font_weight(weight(FontWeight::SEMIBOLD)).child(title))
+                .min_w_0()
+                .gap(ui_px(2.))
                 .child(
                     div()
-                        .text_size(scale::text(12.))
-                        .text_color(color("text-tertiary"))
-                        .id(SharedString::from(format!("first-launch-step-{n}")))
-                        .aria_label(about.clone())
-                        .child(about)
-                        .test_support(),
+                        .flex()
+                        .items_baseline()
+                        .gap(ui_px(8.))
+                        .child(
+                            div()
+                                .text_size(scale::text(15.))
+                                .font_weight(weight(FontWeight::SEMIBOLD))
+                                .child(spec.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(scale::text(13.))
+                                .text_color(color("text-secondary"))
+                                .child(spec.role.clone()),
+                        ),
                 )
-                .child(body),
+                .child(
+                    div()
+                        .text_size(scale::text(13.))
+                        .line_height(scale::line(20.))
+                        .text_color(color("text-secondary"))
+                        .child(file.description.clone()),
+                ),
         )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_end()
+                .gap(ui_px(6.))
+                .w(ui_px(230.))
+                .child(status)
+                .child(runtime_badge_for(&spec.runtime, chip)),
+        )
+        .test_support()
 }
 
 #[cfg(test)]
