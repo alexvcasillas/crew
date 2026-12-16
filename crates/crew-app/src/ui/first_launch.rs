@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::ids::{AgentId, ChannelId, ProjectId};
+use crew_library::{AgentFile, SuggestedPermission};
 use crew_proto::{Request, RuntimeInfo};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
@@ -10,7 +11,9 @@ use gpui_kit::*;
 
 use super::common::provider_icon;
 use super::settings::Page;
-use super::settings::agents::{INSTALL_CLAUDE, blank_spec, default_codex_model, models_of};
+use super::settings::agents::{
+    INSTALL_CLAUDE, auto_allowed, blank_spec, default_codex_model, models_of,
+};
 use super::settings::projects::FIRST_CHANNEL;
 use super::settings::runtimes::{runtime_name, runtime_state};
 use super::title_bar::home_relative;
@@ -20,32 +23,58 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 pub const STARTER_NAME: &str = "Forge";
 
-pub fn starter_spec() -> AgentSpec {
-    AgentSpec {
-        name: STARTER_NAME.into(),
-        role: "Engineer".into(),
-        model: "sonnet".into(),
-        permission_mode: PermissionMode::EditFiles,
-        ..blank_spec()
+pub fn permission_of(s: SuggestedPermission) -> PermissionMode {
+    match s {
+        SuggestedPermission::ReadOnly => PermissionMode::ReadOnly,
+        SuggestedPermission::EditFiles => PermissionMode::EditFiles,
+        SuggestedPermission::Auto => PermissionMode::Auto,
     }
 }
 
-/// Claude Code unless it isn't installed and Codex is.
-pub fn starter_for(runtimes: &[RuntimeInfo]) -> AgentSpec {
-    match only_codex(runtimes) {
-        Some(true) => AgentSpec {
-            runtime: Runtime::Codex,
-            model: default_codex_model(models_of(runtimes, &Runtime::Codex)),
-            ..starter_spec()
-        },
-        _ => starter_spec(),
-    }
+/// Forge, Sentinel and Scout from the bundled library files, on Claude Code unless it isn't
+/// installed and Codex is.
+pub fn starter_specs(runtimes: &[RuntimeInfo]) -> [AgentSpec; 3] {
+    let codex = only_codex(runtimes).is_some();
+    let codex_model = default_codex_model(models_of(runtimes, &Runtime::Codex));
+    starters().map(|file| {
+        let (runtime, model) = if codex {
+            (Runtime::Codex, codex_model.clone())
+        } else {
+            (
+                Runtime::ClaudeCode,
+                file.model.clone().unwrap_or_else(|| "sonnet".into()),
+            )
+        };
+        let wanted = file
+            .permission
+            .map_or(PermissionMode::EditFiles, permission_of);
+        let permission_mode = if wanted == PermissionMode::Auto && !auto_allowed(&runtime, &model) {
+            PermissionMode::EditFiles
+        } else {
+            wanted
+        };
+        AgentSpec {
+            name: file.name,
+            role: file.role,
+            runtime,
+            model,
+            instructions: file.instructions,
+            permission_mode,
+            ..blank_spec()
+        }
+    })
+}
+
+fn starters() -> [AgentFile; 3] {
+    crew_library::starters()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("three bundled starters"))
 }
 
 pub const CODEX_LOGIN_FIRST: &str = "Run `codex login` in a terminal, then come back.";
 
 /// `None` unless Claude Code is known missing and Codex installed; then whether Codex can run
-/// the starter (it isn't known to be signed out).
+/// the starters (it isn't known to be signed out).
 fn only_codex(runtimes: &[RuntimeInfo]) -> Option<bool> {
     let find = |runtime: Runtime| runtimes.iter().find(|r| r.runtime == runtime);
     match (find(Runtime::ClaudeCode), find(Runtime::Codex)) {
@@ -145,7 +174,7 @@ impl Workspace {
                 .map(|c| c.id)
         });
         let client = self.client.clone();
-        let spec = starter_for(&self.runtimes);
+        let [spec, ..] = starter_specs(&self.runtimes);
         self.spawn_request(window, cx, async move |this, cx| {
             let made = async {
                 if !has_starter {
@@ -263,7 +292,7 @@ impl Workspace {
                 })
                 .collect()
         };
-        let starter = starter_for(&self.runtimes);
+        let [starter, ..] = starter_specs(&self.runtimes);
         // No word on installing Claude Code when Codex makes the starter.
         let claude_missing = starter.runtime == Runtime::ClaudeCode
             && self
@@ -435,23 +464,14 @@ fn step(
 
 #[cfg(test)]
 mod tests {
-    use super::{CODEX_LOGIN_FIRST, starter_for, starter_note, starter_spec};
+    use super::super::settings::agents::default_codex_model;
+    use super::{CODEX_LOGIN_FIRST, permission_of, starter_note, starter_specs};
     use crew_core::agent::{PermissionMode, Runtime};
+    use crew_library::SuggestedPermission;
     use crew_proto::{ModelInfo, RuntimeInfo};
 
-    #[test]
-    fn the_starter_is_forge_on_sonnet_editing_files() {
-        let spec = starter_spec();
-        assert_eq!(spec.name, "Forge");
-        assert_eq!(spec.role, "Engineer");
-        assert_eq!(spec.model, "sonnet");
-        assert_eq!(spec.permission_mode, PermissionMode::EditFiles);
-        assert_eq!(spec.runtime, crew_core::agent::Runtime::ClaudeCode);
-    }
-
-    #[test]
-    fn the_starter_runs_on_codex_only_without_claude() {
-        let info = |runtime, installed| RuntimeInfo {
+    fn info(runtime: Runtime, installed: bool) -> RuntimeInfo {
+        RuntimeInfo {
             runtime,
             installed,
             version: None,
@@ -467,25 +487,83 @@ mod tests {
                     label: "GPT-6-Luna".into(),
                 },
             ],
-        };
+        }
+    }
+
+    #[test]
+    fn the_starters_are_forge_sentinel_and_scout() {
+        let specs = starter_specs(&[]);
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        let roles: Vec<&str> = specs.iter().map(|s| s.role.as_str()).collect();
+        assert_eq!(names, ["Forge", "Sentinel", "Scout"]);
+        assert_eq!(roles, ["Engineer", "Reviewer", "Explorer"]);
+        for (spec, file) in specs.iter().zip(crew_library::starters()) {
+            assert_eq!(spec.instructions, file.instructions);
+            assert!(!spec.instructions.is_empty());
+            assert_eq!(spec.model, "sonnet");
+            assert_eq!(spec.runtime, Runtime::ClaudeCode);
+        }
+    }
+
+    #[test]
+    fn permissions_follow_the_files() {
+        assert_eq!(
+            permission_of(SuggestedPermission::ReadOnly),
+            PermissionMode::ReadOnly
+        );
+        assert_eq!(
+            permission_of(SuggestedPermission::EditFiles),
+            PermissionMode::EditFiles
+        );
+        assert_eq!(
+            permission_of(SuggestedPermission::Auto),
+            PermissionMode::Auto
+        );
+        let modes: Vec<PermissionMode> = starter_specs(&[])
+            .iter()
+            .map(|s| s.permission_mode.clone())
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                PermissionMode::EditFiles,
+                PermissionMode::Auto,
+                PermissionMode::ReadOnly
+            ]
+        );
+    }
+
+    #[test]
+    fn all_three_run_on_codex_when_only_codex_is_installed() {
         let both = [info(Runtime::ClaudeCode, true), info(Runtime::Codex, true)];
-        assert_eq!(starter_for(&both), starter_spec());
-        assert_eq!(starter_for(&[]), starter_spec(), "still checking");
+        assert_eq!(starter_specs(&both), starter_specs(&[]));
         let codex_only = [info(Runtime::ClaudeCode, false), info(Runtime::Codex, true)];
-        let spec = starter_for(&codex_only);
-        assert_eq!(spec.runtime, Runtime::Codex);
-        assert_eq!(spec.model, "gpt-6-luna");
-        assert_eq!(spec.name, "Forge");
-        assert_eq!(spec.permission_mode, PermissionMode::EditFiles);
+        let specs = starter_specs(&codex_only);
+        for spec in &specs {
+            assert_eq!(spec.runtime, Runtime::Codex, "{}", spec.name);
+            assert_eq!(spec.model, default_codex_model(&codex_only[1].models));
+        }
+        assert_eq!(specs[0].permission_mode, PermissionMode::EditFiles);
+        assert_eq!(specs[1].permission_mode, PermissionMode::Auto);
+        assert_eq!(specs[2].permission_mode, PermissionMode::ReadOnly);
         let neither = [
             info(Runtime::ClaudeCode, false),
             info(Runtime::Codex, false),
         ];
-        assert_eq!(starter_for(&neither), starter_spec());
-        assert_eq!(starter_note(&neither), None);
+        assert_eq!(starter_specs(&neither), starter_specs(&[]));
+    }
+
+    #[test]
+    fn a_signed_out_codex_still_gets_the_note() {
+        let both = [info(Runtime::ClaudeCode, true), info(Runtime::Codex, true)];
+        let codex_only = [info(Runtime::ClaudeCode, false), info(Runtime::Codex, true)];
         let mut signed_out = codex_only.clone();
         signed_out[1].signed_in = Some(false);
-        assert_eq!(starter_for(&signed_out), starter_spec());
+        assert!(
+            starter_specs(&signed_out)
+                .iter()
+                .all(|s| s.runtime == Runtime::Codex)
+        );
         assert_eq!(starter_note(&signed_out), Some(CODEX_LOGIN_FIRST));
         assert_eq!(starter_note(&codex_only), None);
         assert_eq!(starter_note(&both), None);

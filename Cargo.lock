@@ -1292,6 +1292,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crew-core",
+ "crew-library",
  "crew-proto",
  "crewd",
  "futures",
