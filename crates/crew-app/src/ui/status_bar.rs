@@ -137,6 +137,7 @@ impl Workspace {
             .when_some(terminal, |bar, text| {
                 bar.child(item("status-terminal", "accent-blue", text))
             })
+            .children(self.test_build_status(cx).filter(|_| connected))
             .child(div().flex_1())
             .when_some(
                 super::usage_view::plan_chip(&super::usage_view::live_limits(
@@ -202,6 +203,7 @@ impl Workspace {
                     .child(STOP_HINT)
                     .test_support(),
             )
+            .children(self.test_build_status(cx).filter(|_| connection.is_none()))
             .child(div().flex_1())
             .when(connection.is_none(), |bar| {
                 bar.child(

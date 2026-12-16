@@ -85,28 +85,42 @@ impl RunHandle {
     }
 }
 
-/// Runs `command` with `sh -lc` in `cwd`, in its own process group, streaming stdout and stderr together
-/// in order. A stop on `stop_rx` ends it as for a run; a failure holds the last lines. When the command
-/// exits its whole group is killed, so background children stop too.
 pub fn spawn_setup(
     command: &str,
     cwd: &Path,
-    mut stop_rx: watch::Receiver<bool>,
+    stop_rx: watch::Receiver<bool>,
 ) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>) {
+    let (rx, join, _) = spawn_command("setup command", command, cwd, stop_rx);
+    (rx, join)
+}
+
+/// Runs `command` with `sh -lc` in `cwd`, in its own process group, streaming stdout and stderr together
+/// in order. A stop on `stop_rx` ends it as for a run; a failure holds the last lines, after a first line
+/// that names it `what`. When the command exits its whole group is killed, so background children stop too.
+/// Also gives the group's id, when it started.
+pub fn spawn_command(
+    what: &str,
+    command: &str,
+    cwd: &Path,
+    mut stop_rx: watch::Receiver<bool>,
+) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>, Option<i32>) {
+    let what = what.to_string();
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let failed = |e: &dyn std::fmt::Display| {
-        let msg = format!("Couldn't start the setup command: {e}");
+        let msg = format!("Couldn't start the {what}: {e}");
         tokio::spawn(async { RunOutcome::Failed(msg) })
     };
     // One pipe for both streams keeps their lines in the order written.
     let (read, write) = match output_pipe() {
         Ok(pipe) => pipe,
-        Err(e) => return (rx, failed(&e)),
+        Err(e) => return (rx, failed(&e), None),
     };
     let spawned = Command::new("sh")
         .arg("-lc")
         .arg(command)
         .current_dir(cwd)
+        // A run's id means nothing to what this starts, even when crewd runs inside one.
+        .env_remove("CREW_RUN_ID")
         .stdin(Stdio::null())
         .stdout(write.0)
         .stderr(write.1)
@@ -114,9 +128,10 @@ pub fn spawn_setup(
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        Err(e) => return (rx, failed(&e)),
+        Err(e) => return (rx, failed(&e), None),
     };
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
+    let group = pgid.map(Pid::as_raw);
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
     let reader = tokio::spawn(read_lines(read, tx, tail.clone()));
 
@@ -139,9 +154,9 @@ pub fn spawn_setup(
             Ok(s) if s.success() => RunOutcome::Done,
             Ok(s) => {
                 let head = match (s.code(), s.signal()) {
-                    (Some(code), _) => format!("The setup command exited with code {code}."),
-                    (None, Some(sig)) => format!("The setup command was ended by signal {sig}."),
-                    (None, None) => format!("The setup command exited: {s}."),
+                    (Some(code), _) => format!("The {what} exited with code {code}."),
+                    (None, Some(sig)) => format!("The {what} was ended by signal {sig}."),
+                    (None, None) => format!("The {what} exited: {s}."),
                 };
                 let mut lines = vec![head];
                 lines.extend(tail);
@@ -150,7 +165,7 @@ pub fn spawn_setup(
             Err(e) => RunOutcome::Failed(format!("Lost track of the setup command: {e}")),
         }
     });
-    (rx, join)
+    (rx, join, group)
 }
 
 fn output_pipe() -> std::io::Result<(pipe::Receiver, (Stdio, Stdio))> {

@@ -46,6 +46,9 @@ actions!(
         ShowScheduled,
         /// Start a new scheduled job. No shortcut; the palette runs it.
         NewScheduledJob,
+        /// Try the open project's PRs together in one test build. No
+        /// shortcut; the palette runs it.
+        TryPrsTogether,
     ]
 );
 

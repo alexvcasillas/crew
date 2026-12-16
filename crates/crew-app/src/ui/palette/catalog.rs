@@ -6,7 +6,7 @@ use gpui_kit::{Action, App, OperatingSystem};
 
 use crate::app::{
     AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, RenameThread,
-    ShowScheduled, StopAll, ZoomIn, ZoomOut, bindings as app_bindings,
+    ShowScheduled, StopAll, TryPrsTogether, ZoomIn, ZoomOut, bindings as app_bindings,
 };
 use crate::prefs::{Density, LineHeight, SidebarMode};
 use crate::theme::scale;
@@ -489,6 +489,13 @@ pub fn commands() -> Vec<CommandEntry> {
         sub: "",
         keys: None,
         action: Box::new(AddProject),
+        needs: Needs::Nothing,
+    });
+    commands.push(CommandEntry {
+        label: "Try PRs together…",
+        sub: "Merge open PRs onto main and run the tests",
+        keys: None,
+        action: Box::new(TryPrsTogether),
         needs: Needs::Nothing,
     });
     commands.push(CommandEntry {

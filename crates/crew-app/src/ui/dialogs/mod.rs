@@ -9,6 +9,7 @@ mod pr_actions;
 mod project;
 mod rename;
 mod restore;
+mod try_prs;
 
 use crew_core::ids::{ChannelId, ProjectId, ThreadId};
 use crew_core::worktree::Diff;
@@ -33,6 +34,9 @@ pub(crate) use job::JobForm;
 #[cfg(test)]
 pub(crate) use job::{ROW_PAD, TITLE_GAP, TITLE_LINE, next_times};
 pub(crate) use project::REMOVE_BODY;
+#[cfg(test)]
+pub(crate) use try_prs::{COMMAND_NOTE, FORK_NOTE};
+pub(crate) use try_prs::{TryPrs, build_label};
 
 const WIDTH: f32 = 420.;
 const PADDING_X: f32 = 20.;
@@ -126,6 +130,7 @@ pub(super) enum DialogKind {
         agent: String,
         since: Option<crew_core::worktree::SinceCheckpoint>,
     },
+    TryPrs(Box<TryPrs>),
 }
 
 impl Workspace {
@@ -177,6 +182,7 @@ impl Workspace {
         let (width, top) = match self.dialog.as_ref().map(|d| &d.kind) {
             Some(DialogKind::AddProject(_)) => (add_project::WIDTH, None),
             Some(DialogKind::Job(_)) => (job::WIDTH, Some(job::TOP)),
+            Some(DialogKind::TryPrs(_)) => (try_prs::WIDTH, None),
             _ => (WIDTH, None),
         };
         let this = cx.entity().downgrade();
@@ -291,6 +297,7 @@ impl Workspace {
                 ..
             } => self.open_pr_body(title, body, base, repos, this.clone(), cx),
             DialogKind::Job(form) => self.job_form_body(form, this.clone(), cx),
+            DialogKind::TryPrs(form) => self.try_prs_body(form, this.clone(), cx),
         };
         let (confirm, danger) = match &open.kind {
             DialogKind::AddProject(_) => ("Add project".to_string(), false),
@@ -320,6 +327,7 @@ impl Workspace {
             DialogKind::OpenPr { .. } => ("Open PR".to_string(), false),
             DialogKind::Job(form) if form.editing().is_some() => ("Save".to_string(), false),
             DialogKind::Job(_) => ("Create job".to_string(), false),
+            DialogKind::TryPrs(form) => (build_label(form.picked().len()), false),
         };
         let busy = open.busy;
         let confirm = match &open.kind {
@@ -332,13 +340,15 @@ impl Workspace {
             DialogKind::MergePr { auto: false, .. } => "Merging…".to_string(),
             DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
             DialogKind::AddProject(_) => "Adding…".to_string(),
+            DialogKind::TryPrs(_) => "Starting…".to_string(),
             _ => confirm,
         };
         let job = self.job_form_ready(cx);
         let off = busy
             || matches!(open.kind, DialogKind::Restore { since: None, .. })
             || (matches!(open.kind, DialogKind::AddProject(_)) && !self.add_project_ready())
-            || job.is_some_and(|(ready, _)| !ready);
+            || job.is_some_and(|(ready, _)| !ready)
+            || matches!(&open.kind, DialogKind::TryPrs(form) if !form.ready(cx));
         let cancel = this.clone();
         let test_run = this.clone();
         dialog
@@ -559,6 +569,12 @@ impl Workspace {
                 }
                 form.request(cx)
             }
+            DialogKind::TryPrs(form) => {
+                if !form.ready(cx) {
+                    return;
+                }
+                form.request(cx)
+            }
         };
         let request = match checked {
             Ok(request) => request,
@@ -578,6 +594,7 @@ impl Workspace {
             _ => None,
         };
         let deleted_folder = matches!(open.kind, DialogKind::DeleteFolder { .. });
+        let started_build = matches!(open.kind, DialogKind::TryPrs(_));
         let answer = self.client.request(request);
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -611,6 +628,12 @@ impl Workspace {
                         }
                         if deleted_folder {
                             this.refresh_disk(cx);
+                            if let Ok(said) = &result {
+                                this.show_notice(said, window, cx);
+                            }
+                        }
+                        if started_build {
+                            this.show_running(window, cx);
                         }
                         if let Some(channel) = made {
                             this.leave_pages(cx);
@@ -658,6 +681,7 @@ impl Workspace {
                 }
             }
             Some(DialogKind::Job(form)) => form.name.clone(),
+            Some(DialogKind::TryPrs(form)) => form.command.clone(),
             _ => return,
         };
         field.update(cx, |input, cx| input.focus(window, cx));

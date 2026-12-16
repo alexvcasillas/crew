@@ -28,13 +28,61 @@ impl Service {
     pub(crate) async fn disk_usage(&self) -> Reply {
         let owners = self.disk_owners()?;
         let root = self.worktrees().to_path_buf();
-        let entries = blocking(move || Ok::<_, String>(measure(&root, owners))).await?;
+        let builds: Vec<(PathBuf, String, String, bool)> = {
+            let found = self.test_build_folders();
+            let db = self.db();
+            found
+                .into_iter()
+                .map(|(folder, project, title, live)| {
+                    let name = db
+                        .store
+                        .project(project)
+                        .map(|p| p.name)
+                        .unwrap_or_default();
+                    (folder, name, title, live)
+                })
+                .collect()
+        };
+        let entries = blocking(move || {
+            let mut entries = measure(&root, owners);
+            entries.extend(builds.into_iter().filter(|(f, ..)| f.is_dir()).map(
+                |(path, project, title, live)| DiskEntry {
+                    bytes: size_of(&path),
+                    build_bytes: build_folders(&path).iter().map(|p| size_of(p)).sum(),
+                    path,
+                    kind: DiskKind::TestBuild,
+                    project,
+                    thread: None,
+                    title,
+                    state: if live {
+                        DiskState::Working
+                    } else {
+                        DiskState::Active
+                    },
+                },
+            ));
+            entries.sort_by_key(|e| std::cmp::Reverse(e.bytes));
+            Ok::<_, String>(entries)
+        })
+        .await?;
         json(entries)
     }
 
     pub(crate) async fn free_disk(&self, path: PathBuf, what: FreeWhat) -> Reply {
         let root = self.worktrees().to_path_buf();
         let path = fs::canonicalize(&path).unwrap_or(path);
+        if let Some((project, live)) = self.test_build_at(&path) {
+            return match (what, live) {
+                (_, true) => Err("Stop the test build first.".into()),
+                (FreeWhat::Folder, false) => json(crate::test_builds::closed_text(
+                    self.end_project_test_build(project).await,
+                )),
+                (FreeWhat::BuildFolders, false) => {
+                    blocking(move || remove_build_folders(&path)).await?;
+                    Ok(serde_json::Value::Null)
+                }
+            };
+        }
         if !is_folder_under(&root, &path) {
             return Err(format!(
                 "Crew only frees folders in {}, one level inside a project's folder.",

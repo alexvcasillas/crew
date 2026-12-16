@@ -241,6 +241,20 @@ fn ended_line(ended: i64, now: i64) -> String {
         })
 }
 
+/// The summary with the live test builds after it.
+pub fn with_test_builds(summary: String, builds: usize) -> String {
+    let builds = match builds {
+        0 => return summary,
+        1 => "1 test build running.".to_string(),
+        n => format!("{n} test builds running."),
+    };
+    if summary == "Nothing is running." {
+        builds
+    } else {
+        format!("{summary} {builds}")
+    }
+}
+
 /// "3 agents working across 2 projects. 1 is waiting on you."
 pub fn summary_line(working: usize, projects: usize, waiting: usize) -> String {
     let plural = |n: usize, one: &str, many: &str| {
@@ -829,7 +843,15 @@ impl Workspace {
             .iter()
             .filter_map(|r| state.thread_project(r.thread))
             .collect();
-        let summary = summary_line(groups.working.len(), projects.len(), groups.needs_you.len());
+        let builds = state
+            .test_builds()
+            .iter()
+            .filter(|b| b.state.is_live() && shown_project.is_none_or(|p| p == b.project))
+            .count();
+        let summary = with_test_builds(
+            summary_line(groups.working.len(), projects.len(), groups.needs_you.len()),
+            builds,
+        );
         let paused = state
             .limits()
             .paused
@@ -874,6 +896,7 @@ impl Workspace {
             })
             .child(self.render_running_bar(view, cx))
             .child(div().h(scale::row(16.)))
+            .children(self.render_test_builds(shown_project, cx))
             .children(super::usage_view::render_plan_limits(
                 self.state().plan_limits(),
             ));
@@ -1688,7 +1711,7 @@ fn filter_item(id: String, label: SharedString, on: bool) -> Stateful<Div> {
 mod tests {
     use super::{
         local_midnight, max_runs_line, merge_history, paused_line, queued_line, spend_line,
-        stop_all_look, summary_line, token_count, usage_line, usage_time,
+        stop_all_look, summary_line, token_count, usage_line, usage_time, with_test_builds,
     };
     use crate::ui::common::clock;
     use crew_core::agent::Runtime;
@@ -1828,6 +1851,14 @@ mod tests {
     #[test]
     fn the_summary_counts_agents_projects_and_asks() {
         assert_eq!(summary_line(0, 0, 0), "Nothing is running.");
+        assert_eq!(
+            with_test_builds(summary_line(0, 0, 0), 1),
+            "1 test build running."
+        );
+        assert_eq!(
+            with_test_builds(summary_line(1, 1, 0), 2),
+            "1 agent working across 1 project. 2 test builds running."
+        );
         assert_eq!(
             summary_line(3, 3, 2),
             "3 agents working across 3 projects. 2 are waiting on you."

@@ -184,13 +184,15 @@ impl Workspace {
                     this.free_build_folders(path.clone(), window, cx);
                 }))
         });
-        let delete = (e.kind == DiskKind::Leftover).then(|| {
+        let delete = matches!(e.kind, DiskKind::Leftover | DiskKind::TestBuild).then(|| {
             let (path, name) = (e.path.clone(), e.title.clone());
             Button::new(SharedString::from(format!("disk-delete-{key}")))
                 .ghost()
                 .small()
                 .label("Delete folder")
                 .text_color(color("danger"))
+                .disabled(working)
+                .when(working, |b| b.tooltip("Stop the test build first."))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let kind = DialogKind::DeleteFolder {
                         path: path.clone(),

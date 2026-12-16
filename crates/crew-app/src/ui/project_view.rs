@@ -980,6 +980,18 @@ impl Workspace {
                             .children(meta),
                     ),
             )
+            .when(
+                stored.is_some_and(|p| matches!(p.kind, ProjectKind::Repo)),
+                |header| {
+                    header.child(
+                        page_button("overview-try-prs", "Try PRs together".into(), Look::Outline)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_try_prs(Some(project), window, cx)
+                            }))
+                            .test_support(),
+                    )
+                },
+            )
             .child(
                 page_button("overview-reveal", "Reveal in Finder".into(), Look::Outline)
                     .on_click(cx.listener(move |this, _, window, cx| {

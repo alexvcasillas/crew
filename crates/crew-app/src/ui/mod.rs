@@ -38,6 +38,7 @@ mod slash_menu;
 mod status_bar;
 mod terminal_tab;
 mod terminal_view;
+mod test_build;
 mod thread_settings;
 mod thread_view;
 mod title_bar;
@@ -102,6 +103,8 @@ mod suggest_tests;
 mod terminal_tab_tests;
 #[cfg(test)]
 mod terminal_tests;
+#[cfg(test)]
+mod test_build_tests;
 #[cfg(test)]
 mod test_ui;
 #[cfg(test)]

@@ -170,6 +170,7 @@ pub struct State {
     limits: Limits,
     /// The newest plan limits each runtime reported.
     plan_limits: Vec<crew_proto::RuntimeLimits>,
+    test_builds: Vec<crew_proto::TestBuild>,
     /// Counts what crewd sent, so views can tell when to rebuild.
     revision: u64,
     /// Limits sent to crewd and not yet reported back.
@@ -378,6 +379,10 @@ impl State {
             }
             ServerMsg::LimitsChanged { limits } => self.limits_changed(limits),
             ServerMsg::PlanLimitsChanged { limits } => self.set_plan_limits(vec![limits]),
+            ServerMsg::TestBuildChanged { build } => self.set_test_build(*build),
+            ServerMsg::TestBuildGone { project } => {
+                self.test_builds.retain(|b| b.project != project);
+            }
             ServerMsg::TitleSettingsChanged { titles } => self.titles_changed(titles),
             ServerMsg::ThreadPrChanged { pr } => self.pr_changed(*pr),
             ServerMsg::PrSettingsChanged { settings } => {
@@ -411,6 +416,7 @@ impl State {
 
     fn remove_project(&mut self, project: ProjectId) {
         self.projects.remove(&project);
+        self.test_builds.retain(|b| b.project != project);
         self.channels.retain(|_, c| c.project != project);
         let channels = &self.channels;
         self.threads
@@ -685,6 +691,39 @@ impl State {
     /// else crewd's.
     pub fn limits(&self) -> &Limits {
         self.sent_limits.as_ref().unwrap_or(&self.limits)
+    }
+
+    pub fn pr_thread(&self, project: ProjectId, number: u64) -> Option<ThreadId> {
+        self.prs
+            .iter()
+            .find(|(thread, prs)| {
+                self.thread_project(**thread) == Some(project)
+                    && prs.iter().any(|p| p.number == number)
+            })
+            .map(|(thread, _)| *thread)
+    }
+
+    pub fn test_builds(&self) -> &[crew_proto::TestBuild] {
+        &self.test_builds
+    }
+
+    pub fn test_build(&self, project: ProjectId) -> Option<&crew_proto::TestBuild> {
+        self.test_builds.iter().find(|b| b.project == project)
+    }
+
+    pub fn set_test_build(&mut self, build: crew_proto::TestBuild) {
+        match self
+            .test_builds
+            .iter_mut()
+            .find(|b| b.project == build.project)
+        {
+            Some(old) => *old = build,
+            None => self.test_builds.push(build),
+        }
+    }
+
+    pub fn replace_test_builds(&mut self, builds: Vec<crew_proto::TestBuild>) {
+        self.test_builds = builds;
     }
 
     pub fn plan_limits(&self) -> &[crew_proto::RuntimeLimits] {

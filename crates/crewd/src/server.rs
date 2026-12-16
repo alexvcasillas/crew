@@ -205,6 +205,7 @@ pub async fn serve_until(
     let terminal = opts
         .claude_home
         .map(|claude_home| service.watch_terminal(claude_home, terminal_stopped));
+    service.clean_test_builds();
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
@@ -648,6 +649,9 @@ async fn requests_and_notices(
                     | Request::CleanUp { .. }
                     | Request::DiskUsage
                     | Request::FreeDisk { .. }
+                    | Request::PrsToTry { .. }
+                    | Request::StartTestBuild { .. }
+                    | Request::StopTestBuild { .. }
                     | Request::PrDetails { .. }
                     | Request::PrThreads { .. }
                     | Request::PrAct { .. }

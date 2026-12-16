@@ -24,6 +24,7 @@ pub mod service;
 mod skills;
 mod suggest;
 mod terminal;
+mod test_builds;
 mod titles;
 
 pub use server::{AlreadyRunning, ServeOptions, claude_home_from, serve, serve_until};

@@ -19,12 +19,12 @@ use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
     StoredProject, StoredRun, StoredThread,
 };
-pub use crew_core::worktree::{Diff, FileChange, RootInfo};
+pub use crew_core::worktree::{Clash, Diff, FileChange, RootInfo};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 18;
+pub const PROTO_VERSION: u32 = 19;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -531,6 +531,29 @@ pub enum Request {
     /// over a second, the answer says only which CLIs were found, and
     /// `ServerMsg::RuntimesChanged` follows with the rest.
     Runtimes,
+    /// The project's open pull requests as GitHub lists them, and the test
+    /// command saved for it. Answered with [`PrsToTry`].
+    PrsToTry {
+        project: ProjectId,
+    },
+    /// Checks out the project's main branch in a folder of its own, merges
+    /// `prs` into it in that order, then runs `command` there. Nothing is
+    /// pushed. Replaces the project's earlier test build. Saves `command`
+    /// for the project. Answered with null; [`ServerMsg::TestBuildChanged`]
+    /// follows as it goes.
+    StartTestBuild {
+        project: ProjectId,
+        prs: Vec<u64>,
+        command: String,
+    },
+    /// Ends a live test build and everything its command started, and
+    /// removes its folder. One that already ended is forgotten. Answered
+    /// with null.
+    StopTestBuild {
+        project: ProjectId,
+    },
+    /// Answered with every project's `Vec<TestBuild>`.
+    TestBuilds,
     /// What each worktree and review checkout under crewd's home takes on
     /// disk, largest first. Slow: every folder is measured. Answered with
     /// a `Vec<DiskEntry>`.
@@ -1325,6 +1348,86 @@ pub struct CleanUpAnswer {
     pub blocked: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrsToTry {
+    pub prs: Vec<PrToTry>,
+    /// The project's saved test command; empty when none was saved.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrToTry {
+    pub number: u64,
+    pub title: String,
+    pub draft: bool,
+    /// `None` without checks.
+    pub ci: Option<CheckState>,
+    pub review: Option<ReviewDecision>,
+    /// The Crew thread that opened it.
+    pub thread: Option<ThreadId>,
+    #[serde(default)]
+    pub from_fork: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestBuild {
+    pub project: ProjectId,
+    pub base: String,
+    pub prs: Vec<TestBuildPr>,
+    pub command: String,
+    pub folder: PathBuf,
+    pub state: TestBuildState,
+    pub steps: Vec<TestBuildStep>,
+    /// The command's last lines of output.
+    pub output: Vec<String>,
+    /// Unix ms.
+    pub started_at: i64,
+    pub clash: Option<Clash>,
+    /// Why it failed before the command ran, or how the command ended.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestBuildPr {
+    pub number: u64,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestBuildState {
+    Building,
+    Running,
+    /// The command exited 0.
+    Passed,
+    Clashed,
+    Failed,
+    Stopped,
+}
+
+impl TestBuildState {
+    pub fn is_live(self) -> bool {
+        matches!(self, TestBuildState::Building | TestBuildState::Running)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestBuildStep {
+    pub text: String,
+    pub state: StepState,
+    /// Unix ms.
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Working,
+    Done,
+    Failed,
+}
+
 /// One folder in [`Request::DiskUsage`]'s answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskEntry {
@@ -1351,6 +1454,8 @@ pub enum DiskKind {
     Review,
     /// A folder no thread owns any more.
     Leftover,
+    /// Where PRs were tried together.
+    TestBuild,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1566,6 +1671,12 @@ pub enum ServerMsg {
     },
     PlanLimitsChanged {
         limits: RuntimeLimits,
+    },
+    TestBuildChanged {
+        build: Box<TestBuild>,
+    },
+    TestBuildGone {
+        project: ProjectId,
     },
     TitleSettingsChanged {
         titles: TitleSettings,
