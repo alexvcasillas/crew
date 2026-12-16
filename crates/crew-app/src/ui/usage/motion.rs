@@ -24,7 +24,7 @@ pub(super) fn ease_out_cubic(t: f32) -> f32 {
 
 /// How far along a change that waits `delay` and then eases over `EASE` is,
 /// `elapsed` after it started.
-pub(super) fn progress(elapsed: Duration, delay: Duration) -> f32 {
+pub(in crate::ui) fn progress(elapsed: Duration, delay: Duration) -> f32 {
     ease_out_cubic(elapsed.saturating_sub(delay).as_secs_f32() / EASE.as_secs_f32())
 }
 
@@ -42,6 +42,12 @@ pub(super) fn rise_delay(index: usize, count: usize) -> Duration {
         n => STAGGER.min(RISE_SPREAD / (n as u32 - 1)),
     };
     step * index as u32
+}
+
+/// How far off its place sliding content still is `elapsed` after it began.
+#[cfg(test)]
+pub(in crate::ui) fn slide_offset(elapsed: Duration) -> f32 {
+    SLIDE_PX * (1. - ease_out_cubic(elapsed.as_secs_f32() / SLIDE.as_secs_f32()))
 }
 
 /// Content comes in from the right when the new tab is to the right.

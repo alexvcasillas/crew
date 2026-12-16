@@ -12,6 +12,8 @@ mod split;
 
 #[cfg(test)]
 pub(super) use chart::{day_label, day_line, hours_today, short_tokens};
+#[cfg(test)]
+pub(super) use motion::{progress, slide_offset};
 
 use crew_core::agent::Runtime;
 use crew_core::event::{PlanWindow, Spend};

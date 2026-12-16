@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crew_core::event::RunStatus;
 use crew_core::store::StoredRun;
@@ -1439,6 +1439,12 @@ fn switch_now(
     .unwrap();
 }
 
+/// The most an ease begun no earlier than `since` can have done by now: a
+/// slow frame on a busy machine shows a change further along.
+fn eased(since: Instant) -> f32 {
+    super::usage::progress(since.elapsed(), Duration::ZERO)
+}
+
 fn frame_after(cx: &mut TestAppContext, window: AnyWindowHandle, ms: u64) {
     use gpui_kit::test::TestWindowExt as _;
     std::thread::sleep(Duration::from_millis(ms));
@@ -1532,22 +1538,32 @@ fn bars_grow_from_zero_the_first_time(cx: &mut TestAppContext) {
     let logs = Logs::new();
     let _daemon = logs.start(None);
     let (window, ws) = limits_tab(cx, &logs);
+    let fed = Instant::now();
     feed_limits(cx, window, &ws, limits_view(40., 3 * HOUR));
     let [track, first] = in_one_frame(cx, window, &[TRACK.into(), FILL.into()])[..] else {
         unreachable!()
     };
     let (track, first) = (track.size.width.as_f32(), first.size.width.as_f32());
-    assert!(first < track * 0.4 - 1., "{first} of {track}");
+    let gone = eased(fed);
+    assert!(first <= track * 0.4 * gone + 1., "{first} of {track}");
+    if gone < 0.9 {
+        assert!(first < track * 0.4 - 1., "{first} of {track}");
+    }
     frame_after(cx, window, 400);
     let grown = width(cx, window, FILL);
     assert!((grown - track * 0.4).abs() < 1., "{grown} of {track}");
+    let fed = Instant::now();
     feed_limits(cx, window, &ws, limits_view(80., 3 * HOUR));
     let easing = width(cx, window, FILL);
+    let gone = eased(fed);
+    let most = grown + (track * 0.8 - grown) * gone;
     assert!(
-        easing >= grown - 1. && easing < track * 0.8 - 1.,
-        "{easing} between {grown} and {}",
-        track * 0.8
+        easing >= grown - 1. && easing <= most + 1.,
+        "{easing} between {grown} and {most}"
     );
+    if gone < 0.9 {
+        assert!(easing < track * 0.8 - 1., "{easing} arrived at once");
+    }
     frame_after(cx, window, 400);
     assert!((width(cx, window, FILL) - track * 0.8).abs() < 1.);
 }
@@ -1562,9 +1578,18 @@ fn the_pace_tick_slides_to_its_new_spot(cx: &mut TestAppContext) {
     let (track, start) = (width(cx, window, TRACK), left(cx, window, TRACK));
     let old = left(cx, window, TICK) - start;
     assert!((old - track * 0.4).abs() < 2., "{old} of {track}");
+    let fed = Instant::now();
     feed_limits(cx, window, &ws, limits_view(40., 2 * HOUR));
     let first = left(cx, window, TICK) - start;
-    assert!((first - old).abs() < track * 0.1, "{first} from {old}");
+    let gone = eased(fed);
+    let most = old + (track * 0.6 - old) * gone;
+    assert!(
+        first >= old - 1. && first <= most + 1.,
+        "{first} from {old}, at most {most}"
+    );
+    if gone < 0.9 {
+        assert!(first < track * 0.6 - 2., "{first} arrived at once");
+    }
     frame_after(cx, window, 400);
     let new = left(cx, window, TICK) - start;
     assert!((new - track * 0.6).abs() < 2., "{new} of {track}");
@@ -1648,14 +1673,24 @@ fn switching_breakdowns_slides_14_px_in_the_direction_of_the_change(cx: &mut Tes
     breakdown(cx, window, "agents");
     frame_after(cx, window, 300);
     let rest = left(cx, window, CONTENT);
+    let switched = Instant::now();
     switch_now(cx, window, &ws, crate::prefs::Breakdown::Threads);
     let ahead = left(cx, window, CONTENT) - rest;
-    assert!(ahead > 0. && ahead <= 14.01, "{ahead}");
+    let least = super::usage::slide_offset(switched.elapsed());
+    assert!(
+        ahead >= least - 0.5 && ahead <= 14.01,
+        "{ahead}, at least {least}"
+    );
     frame_after(cx, window, 300);
     assert!((left(cx, window, CONTENT) - rest).abs() < 0.5);
+    let switched = Instant::now();
     switch_now(cx, window, &ws, crate::prefs::Breakdown::Agents);
     let back = left(cx, window, CONTENT) - rest;
-    assert!((-14.01..0.).contains(&back), "{back}");
+    let least = super::usage::slide_offset(switched.elapsed());
+    assert!(
+        back <= 0.5 - least && back >= -14.01,
+        "{back}, at least {least} back"
+    );
     frame_after(cx, window, 300);
     assert!((left(cx, window, CONTENT) - rest).abs() < 0.5);
 }
