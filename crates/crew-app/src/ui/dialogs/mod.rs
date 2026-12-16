@@ -573,7 +573,7 @@ impl Workspace {
                 if !form.ready(cx) {
                     return;
                 }
-                Ok(form.request(cx))
+                form.request(cx)
             }
         };
         let request = match checked {

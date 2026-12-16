@@ -986,7 +986,7 @@ impl Workspace {
                     header.child(
                         page_button("overview-try-prs", "Try PRs together".into(), Look::Outline)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_try_prs(project, window, cx)
+                                this.open_try_prs(Some(project), window, cx)
                             }))
                             .test_support(),
                     )

@@ -124,12 +124,23 @@ impl Workspace {
         .detach();
     }
 
+    /// For the project on screen, else the only repo project; with several, the dialog asks.
     pub(super) fn try_prs_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.page_project().or_else(|| self.current_project());
-        match project {
-            Some(project) => self.open_try_prs(project, window, cx),
-            None => self.show_error("Open a project first.".into(), window, cx),
+        let state = self.state();
+        let repos: Vec<ProjectId> = state
+            .projects()
+            .into_iter()
+            .filter(|p| matches!(p.kind, crew_proto::ProjectKind::Repo))
+            .map(|p| p.id)
+            .collect();
+        let project = self
+            .page_project()
+            .or_else(|| self.current_project())
+            .or_else(|| (repos.len() == 1).then(|| repos[0]));
+        if project.is_none() && repos.is_empty() {
+            return self.show_error("Add a project with a git repo first.".into(), window, cx);
         }
+        self.open_try_prs(project, window, cx);
     }
 
     fn stop_test_build(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,9 +5,12 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::dialogs::{COMMAND_NOTE, build_label};
 use super::diff_tests::repo_with_readme;
+use super::palette::DEBOUNCE;
 use super::pr_tests::git;
 use super::test_build::NOTHING_BUILT;
-use super::test_ui::{click, has, label_of, open, shows, wait_until};
+use super::test_ui::{
+    click, has, label_of, open, press, shows, shows_within, type_text, wait_until,
+};
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fake_gh, short_home};
@@ -308,4 +311,95 @@ fn a_clash_offers_to_ask_forge_or_try_without(cx: &mut TestAppContext) {
         build_state(cx, &ws, &s) == Some(TestBuildState::Passed)
     });
     assert!(s.folder().join("README.md").exists());
+}
+
+fn palette_try_prs(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    press(cx, window, "cmd-k");
+    wait_until(cx, "the palette", |cx| has(cx, window, "palette"));
+    type_text(cx, window, "Try PRs");
+    cx.executor()
+        .advance_clock(DEBOUNCE + std::time::Duration::from_millis(30));
+    wait_until(cx, "the command", |cx| {
+        shows_within(cx, window, "palette", "Try PRs together…")
+    });
+    press(cx, window, "enter");
+}
+
+#[gpui_kit::test]
+fn the_palette_opens_the_dialog_for_the_only_project(cx: &mut TestAppContext) {
+    let s = setup();
+    s.list(r#"[{"number":46,"title":"Add x"}]"#);
+    let (window, ws) = open(cx, s.home.path());
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.show_running(window, cx));
+    })
+    .unwrap();
+
+    palette_try_prs(cx, window);
+
+    wait_until(cx, "the dialog", |cx| {
+        ws.read_with(cx, |ws, _| ws.try_prs().is_some_and(|f| f.prs.is_some()))
+    });
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.try_prs().and_then(|f| f.project)),
+        Some(s.w.project)
+    );
+    assert_eq!(order(cx, &ws), [(46, true)]);
+}
+
+#[gpui_kit::test]
+fn with_several_projects_the_dialog_asks_which(cx: &mut TestAppContext) {
+    let s = setup();
+    s.list(r#"[{"number":46,"title":"Add x"}]"#);
+    let second = s.tmp.path().join("second");
+    repo_with_readme(&second);
+    let other: crew_core::ids::ProjectId = s.w.ask(Request::CreateProject {
+        name: "second".into(),
+        root: second.to_string_lossy().into_owned(),
+        main_branch: "main".into(),
+        work_mode: None,
+        copy_files: vec![],
+        setup_command: None,
+    });
+    let (window, ws) = open(cx, s.home.path());
+    wait_until(cx, "both projects", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(other).is_some())
+    });
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.show_running(window, cx));
+    })
+    .unwrap();
+
+    palette_try_prs(cx, window);
+
+    wait_until(cx, "the question", |cx| has(cx, window, "try-prs-which"));
+    assert!(order(cx, &ws).is_empty());
+    click(cx, window, format!("try-prs-project-{}", s.w.project));
+    wait_until(cx, "the open PRs", |cx| order(cx, &ws) == [(46, true)]);
+}
+
+#[gpui_kit::test]
+fn running_now_counts_a_test_build(cx: &mut TestAppContext) {
+    let s = setup();
+    s.open_pr(46, "x.txt", "x\n");
+    let (window, ws) = open(cx, s.home.path());
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.show_running(window, cx));
+    })
+    .unwrap();
+    wait_label(cx, window, "running-summary", "Nothing is running.");
+
+    let _: serde_json::Value = s.w.ask(Request::StartTestBuild {
+        project: s.w.project,
+        prs: vec![46],
+        command: "sleep 600".into(),
+    });
+
+    wait_label(cx, window, "running-summary", "1 test build running.");
+    wait_label(cx, window, "title-running", "1 test build running");
+    let _: serde_json::Value = s.w.ask(Request::StopTestBuild {
+        project: s.w.project,
+    });
+    wait_label(cx, window, "running-summary", "Nothing is running.");
+    wait_label(cx, window, "title-running", "Nothing running");
 }

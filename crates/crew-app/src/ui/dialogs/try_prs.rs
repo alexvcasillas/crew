@@ -18,7 +18,8 @@ pub(crate) const COMMAND_NOTE: &str =
 const NOTE: &str = "Crew checks out main in a folder of its own and merges the picked PRs into it, top to bottom. Nothing is pushed, and your checkout is left alone.";
 
 pub(crate) struct TryPrs {
-    pub(crate) project: ProjectId,
+    /// `None` until you say which project.
+    pub(crate) project: Option<ProjectId>,
     /// `None` while crewd is asked; then the PRs in merge order, each with whether it is picked.
     pub(crate) prs: Option<Vec<(PrToTry, bool)>>,
     pub(crate) command: Entity<InputState>,
@@ -66,22 +67,24 @@ impl TryPrs {
     }
 
     pub(super) fn ready(&self, cx: &App) -> bool {
-        !self.picked().is_empty() && !self.command.read(cx).value().trim().is_empty()
+        self.project.is_some()
+            && !self.picked().is_empty()
+            && !self.command.read(cx).value().trim().is_empty()
     }
 
-    pub(super) fn request(&self, cx: &App) -> Request {
-        Request::StartTestBuild {
-            project: self.project,
+    pub(super) fn request(&self, cx: &App) -> Result<Request, String> {
+        Ok(Request::StartTestBuild {
+            project: self.project.ok_or("Pick a project.")?,
             prs: self.picked(),
             command: self.command.read(cx).value().trim().to_string(),
-        }
+        })
     }
 }
 
 impl Workspace {
     pub(crate) fn open_try_prs(
         &mut self,
-        project: ProjectId,
+        project: Option<ProjectId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -99,6 +102,25 @@ impl Workspace {
             window,
             cx,
         );
+        if let Some(project) = project {
+            self.load_prs_to_try(project, window, cx);
+        }
+    }
+
+    fn pick_try_project(
+        &mut self,
+        project: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(form) = self.try_prs_mut() {
+            form.project = Some(project);
+            self.load_prs_to_try(project, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn load_prs_to_try(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
         let answer = self.client.request(Request::PrsToTry { project });
         let handle = window.window_handle();
         let task = cx.spawn(async move |this, cx| {
@@ -139,7 +161,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = self.try_prs_mut().filter(|f| f.project == project) else {
+        let Some(form) = self.try_prs_mut().filter(|f| f.project == Some(project)) else {
             return;
         };
         form.loading = None;
@@ -193,6 +215,42 @@ impl Workspace {
         }
     }
 
+    fn try_prs_which(&self, this: WeakEntity<Self>) -> AnyElement {
+        let mut projects: Vec<(ProjectId, String)> = self
+            .state()
+            .projects()
+            .into_iter()
+            .filter(|p| matches!(p.kind, crew_proto::ProjectKind::Repo))
+            .map(|p| (p.id, p.name.clone()))
+            .collect();
+        projects.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        div()
+            .id("try-prs-which")
+            .flex()
+            .flex_col()
+            .gap(ui_px(8.))
+            .child(field_label("Which project?"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(ui_px(8.))
+                    .children(projects.into_iter().map(|(project, name)| {
+                        let this = this.clone();
+                        Button::new(SharedString::from(format!("try-prs-project-{project}")))
+                            .outline()
+                            .small()
+                            .label(name)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |ws, cx| ws.pick_try_project(project, window, cx))
+                                    .ok();
+                            })
+                    })),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
     pub(super) fn try_prs_body(
         &self,
         form: &TryPrs,
@@ -200,6 +258,7 @@ impl Workspace {
         cx: &App,
     ) -> AnyElement {
         let list = match (&form.prs, &form.load_error) {
+            _ if form.project.is_none() => self.try_prs_which(this.clone()),
             (None, _) => hint()
                 .child("Asking GitHub for the open PRs…")
                 .into_any_element(),

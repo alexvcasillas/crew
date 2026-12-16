@@ -114,10 +114,21 @@ impl Workspace {
     pub(super) fn render_title_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (running, needs) = self.run_counts();
         let live = running + needs > 0;
-        let label = if live {
-            format!("{running} running · {needs} need you")
-        } else {
-            "Nothing running".to_string()
+        let builds = self
+            .state()
+            .test_builds()
+            .iter()
+            .filter(|b| b.state.is_live())
+            .count();
+        let builds_text = match builds {
+            1 => "1 test build running".to_string(),
+            n => format!("{n} test builds running"),
+        };
+        let label = match (live, builds) {
+            (true, 0) => format!("{running} running · {needs} need you"),
+            (true, _) => format!("{running} running · {needs} need you · {builds_text}"),
+            (false, 0) => "Nothing running".to_string(),
+            (false, _) => builds_text.clone(),
         };
         let mut actions = vec![
             div()
@@ -137,17 +148,19 @@ impl Workspace {
                 .hover(|s| s.bg(color("surface-100")))
                 .role(Role::Button)
                 .aria_label(label)
-                .map(|button| {
-                    if live {
-                        button
-                            .child(dot("accent-blue"))
-                            .child(format!("{running} running"))
-                            .child(div().text_color(color("text-tertiary")).child("·"))
-                            .child(dot("warning"))
-                            .child(format!("{needs} need you"))
-                    } else {
-                        button.child("Nothing running")
-                    }
+                .map(|button| match (live, builds) {
+                    (true, _) => button
+                        .child(dot("accent-blue"))
+                        .child(format!("{running} running"))
+                        .child(div().text_color(color("text-tertiary")).child("·"))
+                        .child(dot("warning"))
+                        .child(format!("{needs} need you"))
+                        .when(builds > 0, |b| {
+                            b.child(div().text_color(color("text-tertiary")).child("·"))
+                                .child(builds_text.clone())
+                        }),
+                    (false, 0) => button.child("Nothing running"),
+                    (false, _) => button.child(dot("accent-blue")).child(builds_text.clone()),
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.show_running(window, cx)))
                 .test_support()
