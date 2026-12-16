@@ -89,6 +89,8 @@ pub struct Workspace {
     focus: FocusHandle,
     pub(super) nav: Nav,
     drafts: HashMap<DraftKey, String>,
+    pub(super) hovered_queued: Option<RunId>,
+    pub(super) queued_edit: Option<super::queued::QueuedEdit>,
     /// Put back with the text if the send fails.
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
@@ -241,6 +243,7 @@ impl Workspace {
                         this.open_settings(Page::Skills, window, cx);
                     }
                     ComposerEvent::Cancel => this.cancel_new_thread(window, cx),
+                    ComposerEvent::EditLastQueued => this.edit_last_queued(window, cx),
                     ComposerEvent::LookUpPr(pr) => this.look_up_pr(pr.clone(), cx),
                     ComposerEvent::StartReview { pr, message } => {
                         this.start_review(pr.clone(), message.clone(), window, cx);
@@ -306,6 +309,8 @@ impl Workspace {
                 ..Nav::default()
             },
             drafts: HashMap::new(),
+            hovered_queued: None,
+            queued_edit: None,
             sent_picks: HashMap::new(),
             draft_picks: HashMap::new(),
             creating: None,
@@ -1195,6 +1200,34 @@ impl Workspace {
         }
     }
 
+    /// Into the thread's message box, after what is there.
+    pub(super) fn put_back(
+        &mut self,
+        thread: ThreadId,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = DraftKey::Thread(thread);
+        let joined = |before: &str| {
+            if before.trim().is_empty() {
+                text.clone()
+            } else {
+                format!("{before}\n\n{text}")
+            }
+        };
+        if self.draft_key() == Some(key) {
+            let text = joined(&self.composer.read(cx).text(cx));
+            self.composer.update(cx, |composer, cx| {
+                composer.set_text(&text, window, cx);
+                composer.focus(window, cx);
+            });
+        } else {
+            let text = joined(self.drafts.get(&key).map_or("", String::as_str));
+            self.drafts.insert(key, text);
+        }
+    }
+
     pub(super) fn leave_for_terminal(&mut self, cx: &mut Context<Self>) {
         self.stash_draft(cx);
         self.close_thread(cx);
@@ -1650,6 +1683,8 @@ fn touched_thread(msg: &crew_proto::ServerMsg) -> Option<ThreadId> {
     use crew_proto::ServerMsg;
     match msg {
         ServerMsg::Message { thread, .. }
+        | ServerMsg::MessageRemoved { thread, .. }
+        | ServerMsg::RunRemoved { thread, .. }
         | ServerMsg::RunStatus { thread, .. }
         | ServerMsg::Approval { thread, .. } => Some(*thread),
         ServerMsg::ThreadCreated { thread, .. } | ServerMsg::ThreadChanged { thread } => {

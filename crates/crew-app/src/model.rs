@@ -355,6 +355,14 @@ impl State {
             }
             ServerMsg::RunStatus { details, .. } => self.run_changed(*details),
             ServerMsg::Message { thread, message } => self.add_message(thread, message),
+            ServerMsg::MessageRemoved { thread, message } => {
+                if let Some(messages) = self.messages.get_mut(&thread) {
+                    messages.retain(|m| m.id != message);
+                }
+            }
+            ServerMsg::RunRemoved { run, .. } => {
+                self.runs.remove(&run);
+            }
             ServerMsg::Approval { approval, .. } => self.add_approval(approval),
             ServerMsg::Event {
                 thread,
@@ -1522,6 +1530,7 @@ pub(crate) mod tests {
             approval: None,
             quiet: false,
             job_message: false,
+            edited: false,
         }
     }
 

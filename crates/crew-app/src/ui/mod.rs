@@ -23,6 +23,7 @@ mod notify;
 pub mod palette;
 mod pr_view;
 mod project_view;
+mod queued;
 mod restore;
 pub(crate) mod review_drafts;
 mod run_card;
@@ -81,6 +82,8 @@ mod palette_catalog_tests;
 mod palette_tests;
 #[cfg(test)]
 mod pr_tests;
+#[cfg(test)]
+mod queued_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]

@@ -56,6 +56,7 @@ fn message_at(
         approval: None,
         quiet: false,
         job_message: false,
+        edited: false,
     }
 }
 

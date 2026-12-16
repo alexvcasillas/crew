@@ -35,6 +35,8 @@ actions!(
         CancelNewThread,
         /// Start the thread written in the new thread composer.
         StartThread,
+        /// Edit your latest queued message in the thread.
+        EditLastQueued,
     ]
 );
 
@@ -113,6 +115,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CancelNewThread, Some("NewThread > Input")),
         // Bound after the app's ⌘↵, so it wins while you write a thread.
         KeyBinding::new("cmd-enter", StartThread, Some("NewThread > Input")),
+        KeyBinding::new("alt-up", EditLastQueued, Some("Composer > Input")),
     ]
 }
 
@@ -140,6 +143,7 @@ pub enum ComposerEvent {
     ManageSkills,
     Cancel,
     OpenAgentSettings,
+    EditLastQueued,
     /// The pull request field holds this: look it up.
     LookUpPr(String),
     /// Start a review of the pull request `pr`, with `message` as your
@@ -1014,6 +1018,14 @@ impl Composer {
         }
     }
 
+    fn edit_last_queued(&mut self, cx: &mut Context<Self>) {
+        if self.mode == ComposerMode::Reply && self.skill.is_none() && self.text(cx).is_empty() {
+            cx.emit(ComposerEvent::EditLastQueued);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(mention) = self.mention.take() {
             self.dismissed = Some(mention.at);
@@ -1156,6 +1168,7 @@ impl Render for Composer {
             .on_action(cx.listener(|this, _: &MentionClose, _, cx| this.close_menu(cx)))
             .on_action(cx.listener(|this, _: &CancelNewThread, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &StartThread, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &EditLastQueued, _, cx| this.edit_last_queued(cx)))
             .child({
                 let top = self.top.clone();
                 canvas(
