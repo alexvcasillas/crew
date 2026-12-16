@@ -27,10 +27,14 @@ impl Service {
     pub(crate) async fn take_checkpoint(&self, run: RunId, wt: &ThreadWorktree) {
         let (dirs, name) = (dirs(wt), checkpoint_ref(&wt.branch, &run.to_string()));
         // A restore can't be undone past a later run.
-        let undo = checkpoint_ref(&wt.branch, "undo");
+        let (undo, restored) = (
+            checkpoint_ref(&wt.branch, "undo/"),
+            checkpoint_ref(&wt.branch, "restored/"),
+        );
         let taken = blocking(move || {
             dirs.iter().try_for_each(|(_, dir)| {
                 worktree::drop_checkpoints(dir, &undo)?;
+                worktree::drop_checkpoints(dir, &restored)?;
                 worktree::checkpoint(dir, &name).map(drop)
             })
         })
@@ -70,78 +74,119 @@ impl Service {
     pub(crate) async fn restore_run(&self, run: RunId) -> Reply {
         let stored = self.db().store.run(run).map_err(|e| e.to_string())?;
         let name = self.agent_name(stored.agent);
-        let body = |files: usize| {
-            let files = if files == 1 {
-                "1 file".to_string()
-            } else {
-                format!("{files} files")
-            };
-            format!("You restored the files to before {name}'s run. {files} went back.")
-        };
-        self.restore_to(stored.thread, run.to_string(), true, body)
-            .await
-    }
-
-    pub(crate) async fn undo_restore(&self, thread: ThreadId) -> Reply {
-        self.restore_to(thread, "undo".into(), false, |_| {
-            "You undid the restore. The files are back as they were.".to_string()
-        })
-        .await
-        .map_err(|e| {
-            if e == NONE {
-                "There's no restore to undo.".into()
-            } else {
-                e
-            }
-        })
-    }
-
-    /// Restores the point `point` of the thread's worktree. With `undoable`,
-    /// what's there now is saved first, so it can be put back.
-    async fn restore_to(
-        &self,
-        thread: ThreadId,
-        point: String,
-        undoable: bool,
-        note: impl FnOnce(usize) -> String,
-    ) -> Reply {
+        let thread = stored.thread;
         let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
         let result = match &work {
             Work::Copy(wt) => {
                 let wt = wt.clone();
-                blocking(move || {
-                    let name = checkpoint_ref(&wt.branch, &point);
-                    let undo = checkpoint_ref(&wt.branch, "undo");
-                    let dirs = dirs(&wt);
-                    let mut files = 0;
-                    for (_, dir) in &dirs {
-                        files += worktree::since_checkpoint(dir, &name)
-                            .map_err(|_| NONE.to_string())?
-                            .files
-                            .len();
-                    }
-                    for (_, dir) in &dirs {
-                        if undoable {
-                            worktree::checkpoint(dir, &undo).map_err(|e| e.to_string())?;
-                        }
-                        worktree::restore_checkpoint(dir, &name).map_err(|e| e.to_string())?;
-                        if !undoable {
-                            worktree::drop_checkpoints(dir, &name).map_err(|e| e.to_string())?;
-                        }
-                    }
-                    Ok::<_, String>(files)
-                })
-                .await
+                blocking(move || restore(&wt, &run.to_string())).await
             }
             _ => Err(NONE.to_string()),
         };
         self.after_change(thread, &project, &work);
         self.thread_overview_stale(thread);
-        let files = result?;
+        let files = match result? {
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
+        self.restore_note(
+            thread,
+            &format!("You restored the files to before {name}'s run. {files} went back."),
+        )
+    }
+
+    pub(crate) async fn undo_restore(&self, thread: ThreadId) -> Reply {
+        let (project, work) = self.claim_work(thread, |name| format!("Stop {name} first."))?;
+        let result = match &work {
+            Work::Copy(wt) => {
+                let wt = wt.clone();
+                blocking(move || undo(&wt)).await
+            }
+            _ => Err(NO_UNDO.to_string()),
+        };
+        self.after_change(thread, &project, &work);
+        self.thread_overview_stale(thread);
+        result?;
+        self.restore_note(
+            thread,
+            "You undid the restore. The files are back as they were.",
+        )
+    }
+
+    fn restore_note(&self, thread: ThreadId, body: &str) -> Reply {
         let mut db = self.db();
-        self.add_message(&mut db, thread, Author::System, &note(files), None)
+        self.add_message(&mut db, thread, Author::System, body, None)
             .map_err(|e| e.to_string())?;
         self.thread_changed_or_log(&mut db, thread);
         Ok(serde_json::Value::Null)
     }
+}
+
+const NO_UNDO: &str = "There's no restore to undo.";
+
+/// Each restore saves where it left from, `undo/<n>`, and where it left
+/// the files, `restored/<n>`; undo takes back the latest.
+fn level(branch: &str, n: usize) -> (String, String) {
+    (
+        checkpoint_ref(branch, &format!("undo/{n}")),
+        checkpoint_ref(branch, &format!("restored/{n}")),
+    )
+}
+
+fn levels(wt: &ThreadWorktree, dir: &std::path::Path) -> Result<usize, String> {
+    worktree::checkpoint_names(dir, &checkpoint_ref(&wt.branch, "undo/"))
+        .map(|names| names.len())
+        .map_err(|e| e.to_string())
+}
+
+/// How many files went back. A repo that fails puts every repo back.
+fn restore(wt: &ThreadWorktree, run: &str) -> Result<usize, String> {
+    let dirs = dirs(wt);
+    let point = checkpoint_ref(&wt.branch, run);
+    let mut files = 0;
+    for (_, dir) in &dirs {
+        files += worktree::since_checkpoint(dir, &point)
+            .map_err(|_| NONE.to_string())?
+            .files
+            .len();
+    }
+    let (undo, restored) = level(&wt.branch, levels(wt, &dirs[0].1)? + 1);
+    let one = |dir: &std::path::Path| -> worktree::Result<()> {
+        worktree::checkpoint_keeping(dir, &undo, &point)?;
+        worktree::restore_checkpoint(dir, &point)?;
+        worktree::copy_checkpoint(dir, &point, &restored)
+    };
+    for (i, (_, dir)) in dirs.iter().enumerate() {
+        if let Err(e) = one(dir) {
+            for (_, done) in &dirs[..=i] {
+                if worktree::checkpoint_names(done, &undo).is_ok_and(|n| !n.is_empty()) {
+                    let _ = worktree::restore_checkpoint(done, &undo);
+                }
+                let _ = worktree::drop_checkpoints(done, &undo);
+                let _ = worktree::drop_checkpoints(done, &restored);
+            }
+            return Err(e.to_string());
+        }
+    }
+    Ok(files)
+}
+
+fn undo(wt: &ThreadWorktree) -> Result<(), String> {
+    let dirs = dirs(wt);
+    let n = levels(wt, &dirs[0].1)?;
+    if n == 0 {
+        return Err(NO_UNDO.into());
+    }
+    let (undo, restored) = level(&wt.branch, n);
+    for (_, dir) in &dirs {
+        if !worktree::matches_checkpoint(dir, &restored).map_err(|e| e.to_string())? {
+            return Err("Files changed since the restore, so Undo would lose them.".into());
+        }
+    }
+    for (_, dir) in &dirs {
+        worktree::restore_checkpoint(dir, &undo).map_err(|e| e.to_string())?;
+        worktree::drop_checkpoints(dir, &undo).map_err(|e| e.to_string())?;
+        worktree::drop_checkpoints(dir, &restored).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }

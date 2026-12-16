@@ -119,3 +119,39 @@ fn a_threads_checkpoints_are_dropped_together() {
     assert_eq!(left, "refs/crew/checkpoints/t2/r3");
     assert!(worktree::restore_checkpoint(&dest, POINT).is_err());
 }
+
+#[test]
+fn an_ignored_file_the_restore_writes_over_is_kept_for_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, _base) = setup(tmp.path());
+    fs::write(dest.join(".env"), "old\n").unwrap();
+    git(&dest, &["add", ".env"]);
+    git(&dest, &["commit", "-q", "-m", "env"]);
+    worktree::checkpoint(&dest, POINT).unwrap();
+    // The run stops tracking it; your own copy stays, ignored.
+    git(&dest, &["rm", "-q", "--cached", ".env"]);
+    git(&dest, &["commit", "-q", "-m", "untrack env"]);
+    let exclude = git(&dest, &["rev-parse", "--git-path", "info/exclude"]);
+    fs::write(dest.join(exclude.trim()), ".env\n").unwrap();
+    fs::write(dest.join(".env"), "mine\n").unwrap();
+
+    let undo = "refs/crew/checkpoints/t1/undo/1";
+    worktree::checkpoint_keeping(&dest, undo, POINT).unwrap();
+    worktree::restore_checkpoint(&dest, POINT).unwrap();
+    assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "old\n");
+    worktree::restore_checkpoint(&dest, undo).unwrap();
+    assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_worktree_matches_the_point_it_was_restored_to_until_it_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, _base) = before_the_run(tmp.path());
+    worktree::checkpoint(&dest, POINT).unwrap();
+    the_run(&dest);
+    assert!(!worktree::matches_checkpoint(&dest, POINT).unwrap());
+    worktree::restore_checkpoint(&dest, POINT).unwrap();
+    assert!(worktree::matches_checkpoint(&dest, POINT).unwrap());
+    fs::write(dest.join("keep.txt"), "edited after\n").unwrap();
+    assert!(!worktree::matches_checkpoint(&dest, POINT).unwrap());
+}

@@ -2075,3 +2075,61 @@ async fn a_new_run_after_a_restore_ends_its_undo() {
         "written by the agent\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_restores_are_undone_one_at_a_time() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let wt = d.home.join("worktrees/demo/fix-login");
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    std::fs::write(wt.join("notes.txt"), "between runs\n").unwrap();
+    post(&mut c, s.thread, "@Forge again").await;
+    c.until_status(RunStatus::Done).await;
+    std::fs::write(wt.join("notes.txt"), "at the end\n").unwrap();
+    let runs = done_runs(&mut c, s.thread).await;
+    let notes = || std::fs::read_to_string(wt.join("notes.txt")).ok();
+
+    c.call(Request::RestoreRun { run: runs[1] }).await.unwrap();
+    assert_eq!(notes().as_deref(), Some("between runs\n"));
+    c.call(Request::RestoreRun { run: runs[0] }).await.unwrap();
+    assert_eq!(notes(), None);
+
+    c.call(Request::UndoRestore { thread: s.thread })
+        .await
+        .unwrap();
+    assert_eq!(notes().as_deref(), Some("between runs\n"));
+    c.call(Request::UndoRestore { thread: s.thread })
+        .await
+        .unwrap();
+    assert_eq!(notes().as_deref(), Some("at the end\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_keeps_what_you_changed_after_the_restore() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let wt = d.home.join("worktrees/demo/fix-login");
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let run = done_runs(&mut c, s.thread).await[0];
+    c.call(Request::RestoreRun { run }).await.unwrap();
+    std::fs::write(wt.join("mine.txt"), "after the restore\n").unwrap();
+
+    let err = c
+        .call(Request::UndoRestore { thread: s.thread })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "Files changed since the restore, so Undo would lose them."
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join("mine.txt")).unwrap(),
+        "after the restore\n"
+    );
+}

@@ -336,6 +336,7 @@ impl Workspace {
         };
         let job = self.job_form_ready(cx);
         let off = busy
+            || matches!(open.kind, DialogKind::Restore { since: None, .. })
             || (matches!(open.kind, DialogKind::AddProject(_)) && !self.add_project_ready())
             || job.is_some_and(|(ready, _)| !ready);
         let cancel = this.clone();

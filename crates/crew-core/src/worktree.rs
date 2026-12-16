@@ -54,8 +54,60 @@ pub fn checkpoint_ref(branch: &str, name: &str) -> String {
 /// Saves the worktree as it is under the ref `name`: untracked files are
 /// in it, ignored ones (build folders) aren't. Its parent is HEAD.
 pub fn checkpoint(dir: &Path, name: &str) -> Result<String> {
+    save_checkpoint(dir, name, &[])
+}
+
+/// A checkpoint that also keeps the ignored files restoring `target`
+/// would write over, so undoing that restore brings them back.
+pub fn checkpoint_keeping(dir: &Path, name: &str, target: &str) -> Result<String> {
+    let commit = checkpoint_commit(dir, target)?;
+    let tracked = |rev: &str| -> Result<std::collections::HashSet<String>> {
+        Ok(git(dir, ["ls-tree", "-r", "-z", "--name-only", rev])?
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect())
+    };
+    let mut written = tracked(&commit)?;
+    written.extend(tracked(&format!("{commit}^1"))?);
+    let ignored: Vec<String> = git(
+        dir,
+        [
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ],
+    )?
+    .split('\0')
+    .filter(|p| written.contains(*p))
+    .map(str::to_string)
+    .collect();
+    save_checkpoint(dir, name, &ignored)
+}
+
+/// Whether the worktree is still exactly as restoring to `name` left it.
+pub fn matches_checkpoint(dir: &Path, name: &str) -> Result<bool> {
+    let commit = checkpoint_commit(dir, name)?;
+    if head_sha(dir)? != git(dir, ["rev-parse", &format!("{commit}^1")])?.trim() {
+        return Ok(false);
+    }
     let index = TempIndex::new(dir)?;
     index.git(["add", "-A"])?;
+    let now = index.git(["write-tree"])?;
+    let then = git(dir, ["rev-parse", &format!("{commit}^{{tree}}")])?;
+    Ok(now.trim() == then.trim())
+}
+
+fn save_checkpoint(dir: &Path, name: &str, ignored: &[String]) -> Result<String> {
+    let index = TempIndex::new(dir)?;
+    index.git(["add", "-A"])?;
+    if !ignored.is_empty() {
+        let mut add = vec!["add", "-f", "--"];
+        add.extend(ignored.iter().map(String::as_str));
+        index.git(add)?;
+    }
     let tree = index.git(["write-tree"])?.trim().to_string();
     let head = head_sha(dir)?;
     let commit = git(
@@ -120,12 +172,28 @@ pub fn restore_checkpoint(dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The checkpoints whose ref starts with `prefix`.
+pub fn checkpoint_names(dir: &Path, prefix: &str) -> Result<Vec<String>> {
+    let refs = git(dir, ["for-each-ref", "--format=%(refname)", prefix])?;
+    Ok(refs
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Removes every checkpoint whose ref starts with `prefix`.
 pub fn drop_checkpoints(dir: &Path, prefix: &str) -> Result<()> {
-    let refs = git(dir, ["for-each-ref", "--format=%(refname)", prefix])?;
-    for name in refs.lines().filter(|l| !l.is_empty()) {
-        git(dir, ["update-ref", "-d", name])?;
+    for name in checkpoint_names(dir, prefix)? {
+        git(dir, ["update-ref", "-d", &name])?;
     }
+    Ok(())
+}
+
+/// Saves checkpoint `from` under `to` as well.
+pub fn copy_checkpoint(dir: &Path, from: &str, to: &str) -> Result<()> {
+    let commit = checkpoint_commit(dir, from)?;
+    git(dir, ["update-ref", to, &commit])?;
     Ok(())
 }
 
