@@ -379,6 +379,8 @@ impl State {
             }
             ServerMsg::LimitsChanged { limits } => self.limits_changed(limits),
             ServerMsg::PlanLimitsChanged { limits } => self.set_plan_limits(vec![limits]),
+            // The Usage tab asks for these itself.
+            ServerMsg::UsageLimitsChanged { .. } | ServerMsg::UsageChanged { .. } => {}
             ServerMsg::TestBuildChanged { build } => self.set_test_build(*build),
             ServerMsg::TestBuildGone { project } => {
                 self.test_builds.retain(|b| b.project != project);

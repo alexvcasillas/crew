@@ -11,6 +11,7 @@ use crew_core::ids::{
 };
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
+pub use crew_core::store::ScanProgress;
 pub use crew_core::store::{
     Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RunUsage,
     RuntimeUsage, Side, ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
@@ -19,12 +20,15 @@ use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
     StoredProject, StoredRun, StoredThread,
 };
+pub use crew_core::usage::{
+    LimitProblem, LimitSource, LimitWindow, ProviderLimits, Tool, UsageQuery, UsageSummary,
+};
 pub use crew_core::worktree::{Clash, Diff, FileChange, RootInfo};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 19;
+pub const PROTO_VERSION: u32 = 20;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -364,6 +368,22 @@ pub enum Request {
     },
     /// The newest plan limits each runtime reported. Answered with `Vec<RuntimeLimits>`.
     PlanLimits,
+    /// Usage from the CLIs' logs on this Mac over the local days whose
+    /// starts are given, the last ending at `until_ms`. Answered with
+    /// `UsageSummary`.
+    UsageSummary {
+        day_starts_ms: Vec<i64>,
+        until_ms: i64,
+    },
+    /// The start of the first 15 minutes with any usage. Answered with
+    /// `Option<i64>`.
+    UsageFirst,
+    /// Answered with `UsageLimitsView`. Refreshes live limits when they are stale.
+    UsageLimits,
+    /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
+    SetLiveLimits {
+        on: bool,
+    },
     ListRuns {
         status: Option<RunStatus>,
     },
@@ -1055,6 +1075,13 @@ impl Default for PrSettings {
     }
 }
 
+/// Plan limits for Claude Code, then Codex. `live` is the Live plan limits setting.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageLimitsView {
+    pub live: bool,
+    pub providers: Vec<ProviderLimits>,
+}
+
 /// What a runtime last said about its plan's limits, and when.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeLimits {
@@ -1671,6 +1698,13 @@ pub enum ServerMsg {
     },
     PlanLimitsChanged {
         limits: RuntimeLimits,
+    },
+    UsageLimitsChanged {
+        limits: UsageLimitsView,
+    },
+    /// New usage was read. `scan` is empty once a first scan ends.
+    UsageChanged {
+        scan: Vec<ScanProgress>,
     },
     TestBuildChanged {
         build: Box<TestBuild>,

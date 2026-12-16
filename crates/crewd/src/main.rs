@@ -31,6 +31,7 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
         std::env::var_os("CLAUDE_CONFIG_DIR"),
         std::env::var_os("HOME"),
     );
+    opts.usage = crewd::UsageOptions::from_env(&|k| std::env::var_os(k));
     Ok((home, opts))
 }
 

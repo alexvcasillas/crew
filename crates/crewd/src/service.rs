@@ -141,6 +141,7 @@ struct Inner {
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
     plan_limits: Mutex<Vec<crew_proto::RuntimeLimits>>,
+    usage: crate::usage::UsageState,
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
     test_builds: crate::test_builds::TestBuilds,
@@ -250,6 +251,7 @@ impl Service {
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
             plan_limits: Mutex::new(Vec::new()),
+            usage: Default::default(),
             prs: crate::prs::Prs::default(),
             test_builds: crate::test_builds::TestBuilds::default(),
             titles: Mutex::new(JoinSet::new()),
@@ -286,6 +288,14 @@ impl Service {
                     .map(|f| f.path.clone())
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn usage(&self) -> &crate::usage::UsageState {
+        &self.0.usage
+    }
+
+    pub(crate) fn plan_limits_now(&self) -> Vec<crew_proto::RuntimeLimits> {
+        self.0.plan_limits.lock().unwrap().clone()
     }
 
     pub(crate) fn clock(&self) -> &crate::jobs::Clock {
@@ -545,6 +555,10 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
+            req @ (Request::UsageSummary { .. }
+            | Request::UsageFirst
+            | Request::UsageLimits
+            | Request::SetLiveLimits { .. }) => self.usage_request(req).await,
             req @ (Request::AddDraft { .. }
             | Request::EditDraft { .. }
             | Request::DropDraft { .. }
@@ -779,6 +793,10 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
+            Request::UsageSummary { .. }
+            | Request::UsageFirst
+            | Request::UsageLimits
+            | Request::SetLiveLimits { .. } => unreachable!("handled in `handle`"),
             Request::OpenPr { .. }
             | Request::SuggestCommitMessage { .. }
             | Request::SuggestPr { .. } => unreachable!("handled in `handle`"),
@@ -2612,6 +2630,7 @@ impl Service {
         while let Some(mut event) = rx.recv().await {
             if let Event::PlanLimits { windows } = event {
                 self.note_plan_limits(run, windows);
+                self.publish_usage_limits_if_changed();
                 continue;
             }
             match &event {
