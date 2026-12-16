@@ -287,6 +287,29 @@ fn a_stop_flag_pauses_and_a_later_pass_resumes() {
     assert_eq!(h.sums("claude"), other.sums("claude"));
 }
 
+#[test]
+fn a_log_deleted_mid_scan_lets_progress_finish() {
+    let h = Home::new();
+    big_claude_log(&h, "claude/projects/-p/big.jsonl", 4 * MIB);
+    let opts = IndexOptions {
+        chunk_bytes: MIB,
+        pause: Duration::ZERO,
+        progress_from_bytes: 0,
+    };
+    let stop = AtomicBool::new(false);
+    scan_pass(&h.roots(), &h.store, &opts, &stop, &mut |_| {
+        stop.store(true, Ordering::SeqCst);
+    })
+    .unwrap();
+    let before = h.sums("claude");
+    fs::remove_file(h.path("claude/projects/-p/big.jsonl")).unwrap();
+    h.pass_with(&h.roots(), &opts);
+    let progress = h.store.lock().unwrap().usage_progress().unwrap();
+    assert_eq!(progress[0].done_bytes, progress[0].total_bytes);
+    assert_eq!(h.sums("claude"), before);
+    assert!(h.store.lock().unwrap().usage_pending().unwrap().is_empty());
+}
+
 struct Timed<'a> {
     inner: &'a Mutex<Store>,
     took: Mutex<Vec<Duration>>,

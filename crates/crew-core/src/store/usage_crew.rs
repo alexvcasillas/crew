@@ -26,6 +26,8 @@ pub(crate) struct Piece {
     pub run: usize,
     pub row: usize,
     pub tokens: TokenCounts,
+    /// The run's share of the row; the row's cost is split by it.
+    pub weight: u64,
 }
 
 /// Gives each bucket row of a Crew session to its runs. Several runs on one
@@ -55,6 +57,7 @@ pub(crate) fn attribute(rows: &[BucketRow], runs: &[StoredRun], until_ms: i64) -
                 run: *only,
                 row: row_i,
                 tokens: row.tokens,
+                weight: 1,
             });
             continue;
         }
@@ -92,6 +95,7 @@ pub(crate) fn attribute(rows: &[BucketRow], runs: &[StoredRun], until_ms: i64) -
                 run: nearest,
                 row: row_i,
                 tokens: row.tokens,
+                weight: 1,
             });
             continue;
         }
@@ -113,13 +117,12 @@ pub(crate) fn attribute(rows: &[BucketRow], runs: &[StoredRun], until_ms: i64) -
                 output: fields[4][k],
                 reasoning: fields[5][k],
             };
-            if !tokens.is_empty() {
-                pieces.push(Piece {
-                    run: *run,
-                    row: row_i,
-                    tokens,
-                });
-            }
+            pieces.push(Piece {
+                run: *run,
+                row: row_i,
+                tokens,
+                weight: weights[k],
+            });
         }
     }
     pieces
@@ -262,28 +265,38 @@ impl Store {
 
         let mut acc = Acc::default();
 
-        for piece in attribute(rows, &runs, q.until_ms) {
-            let row = &rows[piece.row];
+        let pieces = attribute(rows, &runs, q.until_ms);
+        for group in pieces.chunk_by(|a, b| a.row == b.row) {
+            let row = &rows[group[0].row];
             let Some(day) = day_of(q, row.hour * HOUR_MS) else {
                 continue;
             };
-            let cost = prices
-                .cost(&row.model, &piece.tokens)
+            // Priced once per row, like the global totals, so Crew never
+            // rounds past them.
+            let row_cost = prices
+                .cost(&row.model, &row.tokens)
                 .map_or(0, |p| p.total_micros());
-            acc.sessions.insert((row.tool, row.session.clone()));
-            acc.add(
-                s,
-                &runs[piece.run],
-                places.get(&runs[piece.run].thread),
-                Share {
-                    run: piece.run,
-                    day,
-                    model: Some(&row.model),
-                    cost,
-                    tokens: piece.tokens.processed(),
-                    from_record: false,
-                },
-            );
+            let weights: Vec<u64> = group.iter().map(|p| p.weight).collect();
+            let costs = split(row_cost, &weights);
+            for (piece, cost) in group.iter().zip(costs) {
+                if piece.tokens.is_empty() && cost == 0 {
+                    continue;
+                }
+                acc.sessions.insert((row.tool, row.session.clone()));
+                acc.add(
+                    s,
+                    &runs[piece.run],
+                    places.get(&runs[piece.run].thread),
+                    Share {
+                        run: piece.run,
+                        day,
+                        model: Some(&row.model),
+                        cost,
+                        tokens: piece.tokens.processed(),
+                        from_record: false,
+                    },
+                );
+            }
         }
 
         let logged = self.logged_sessions(&runs)?;

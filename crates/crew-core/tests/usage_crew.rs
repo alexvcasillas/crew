@@ -490,3 +490,26 @@ fn no_runs_means_an_empty_crew() {
     assert!(s.threads.is_empty() && s.jobs.is_empty());
     assert!(s.days.iter().all(|d| d.crew.cost_micros == 0));
 }
+
+#[test]
+fn a_split_bucket_never_rounds_crew_past_the_total() {
+    let mut w = World::new();
+    w.prices = PriceTable::from_json(
+        r#"{"models": {"cheap": {"input": 1.25, "output": 1, "cacheRead": 1, "cacheWrite5m": 0.1, "cacheWrite1h": 1}}}"#,
+    )
+    .unwrap();
+    let m = 60_000;
+    w.run(w.ada, "s", T0, Some(T0 + 30 * m));
+    w.run(w.bo, "s", T0 + 30 * m, Some(T0 + HOUR_MS));
+    let tokens = TokenCounts {
+        cache_write_5m: 10,
+        ..TokenCounts::default()
+    };
+    w.put(Tool::Claude, "s", "cheap", T0, tokens);
+    let s = w.summary(1);
+    assert_eq!(s.crew.cost_micros, s.totals.cost_micros);
+    assert_eq!(
+        s.agents.iter().map(|a| a.cost_micros).sum::<u64>(),
+        s.totals.cost_micros
+    );
+}

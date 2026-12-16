@@ -70,6 +70,7 @@ pub fn scan_pass(
     for dir in &sessions {
         walk(dir, &mut |p| is_codex_log(p), &mut files);
     }
+    let mut present = Vec::with_capacity(files.len());
     for (path, tool) in files.iter().map(|p| (p, tool_of(p, &projects))) {
         let Ok(meta) = fs::metadata(path) else {
             continue;
@@ -81,8 +82,9 @@ pub fn scan_pass(
             size: meta.len(),
             mtime_ms: meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000,
         };
-        store.with(|s| s.usage_sync_file(&stat))?;
+        present.push(store.with(|s| s.usage_sync_file(&stat))?.id);
     }
+    store.with(|s| s.usage_settle_missing(&present))?;
 
     let pending = store.with(|s| s.usage_pending())?;
     let report = pending.iter().map(|f| f.size - f.offset).sum::<u64>() >= opts.progress_from_bytes;

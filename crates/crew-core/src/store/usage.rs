@@ -95,6 +95,17 @@ impl Store {
         Ok(file)
     }
 
+    /// Files missing from the latest walk stop counting as unread, so the
+    /// scan can finish. Their buckets stay.
+    pub fn usage_settle_missing(&self, present: &[i64]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE usage_files SET size = read_offset \
+             WHERE read_offset < size AND id NOT IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(present)?],
+        )?;
+        Ok(())
+    }
+
     pub fn usage_pending(&self) -> Result<Vec<UsageFile>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, tool, path, size, read_offset, context FROM usage_files \

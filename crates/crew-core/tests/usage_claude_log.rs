@@ -78,3 +78,18 @@ fn a_line_with_a_bad_timestamp_is_skipped() {
         .replace("2026-10-20T09:00:01Z", "yesterday");
     assert_eq!(parse_claude_line(l.as_bytes()), None);
 }
+
+#[test]
+fn huge_token_counts_never_panic() {
+    let l = line(
+        "claude-opus-5",
+        r#"{"input_tokens":18446744073709551615,"cache_read_input_tokens":18446744073709551615,"output_tokens":1}"#,
+    );
+    let _ = parse_claude_line(l.as_bytes());
+    let mut t = TokenCounts {
+        input: u64::MAX,
+        ..TokenCounts::default()
+    };
+    t.add(&t.clone());
+    assert_eq!(t.input, u64::MAX);
+}
