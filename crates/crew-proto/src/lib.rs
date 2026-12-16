@@ -401,6 +401,20 @@ pub enum Request {
         #[serde(default)]
         delete_branch: bool,
     },
+    /// What restoring the worktree to before `run` would undo. Answered
+    /// with `SinceCheckpoint`.
+    RestorePreview {
+        run: RunId,
+    },
+    /// Puts the thread's worktree back to before `run`. Refused while a
+    /// run in the thread is live.
+    RestoreRun {
+        run: RunId,
+    },
+    /// Undoes the thread's last restore.
+    UndoRestore {
+        thread: ThreadId,
+    },
     /// From crew-mcp: the agent of `run` hands work to `agent`. Answered
     /// with a text for the agent.
     Handoff {

@@ -632,6 +632,9 @@ async fn requests_and_notices(
                     req @ (Request::ThreadDiff { .. }
                     | Request::Commit { .. }
                     | Request::Discard { .. }
+                    | Request::RestorePreview { .. }
+                    | Request::RestoreRun { .. }
+                    | Request::UndoRestore { .. }
                     | Request::ChannelOverview { .. }
                     | Request::ThreadSummaries { .. }
                     | Request::Skills { .. }

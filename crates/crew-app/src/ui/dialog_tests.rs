@@ -570,3 +570,158 @@ fn text_fields_keep_their_delete_shortcuts(cx: &mut TestAppContext) {
         "⌘⌫ while typing must not archive the selected thread"
     );
 }
+
+#[gpui_kit::test]
+fn a_run_can_be_restored_from_its_reply_and_undone(cx: &mut TestAppContext) {
+    use crew_core::store::Author;
+    let home = short_home();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_daemon, w, forge) = editing_world(
+        home.path(),
+        tmp.path(),
+        &format!(
+            "printf 'run\\n' >> notes.txt\ncat '{}'",
+            fixture("edit_and_test.jsonl").display()
+        ),
+    );
+    let (window, ws) = super::thread_tests::open_thread(cx, home.path(), &w);
+    w.post("@Forge one");
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    w.post("@Forge two");
+    let mut second = None;
+    wait_until(cx, "the second run", |cx| {
+        second = ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .into_iter()
+                .find(|r| r.id != first.id && r.status == RunStatus::Done)
+                .map(|r| r.id)
+        });
+        second.is_some()
+    });
+    let second = second.unwrap();
+    let path = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .thread(w.thread)
+            .unwrap()
+            .worktree
+            .clone()
+            .unwrap()
+            .path
+    });
+    let notes = || std::fs::read_to_string(path.join("notes.txt")).unwrap_or_default();
+    assert_eq!(notes(), "run\nrun\n");
+    let reply = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .messages(w.thread)
+            .iter()
+            .find(|m| m.run == Some(second) && matches!(m.author, Author::Agent(_)))
+            .map(|m| m.id)
+            .unwrap()
+    });
+
+    super::test_ui::hover(cx, window, format!("message-{reply}"));
+    click(cx, window, format!("message-restore-{reply}"));
+    wait_label(cx, window, "dialog-confirm", "Restore 1 file");
+    assert_eq!(
+        label_of(cx, window, "restore-heading").as_deref(),
+        Some("Restore the files to before Forge's run?")
+    );
+    click(cx, window, "dialog-confirm");
+    wait_dialog_closed(cx, window, &ws);
+    assert_eq!(notes(), "run\n");
+
+    let note_of = |cx: &mut TestAppContext, body: &'static str| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .messages(w.thread)
+                .iter()
+                .find(|m| m.author == Author::System && m.body == body)
+                .map(|m| m.id)
+        })
+    };
+    let restored = "You restored the files to before Forge's run. 1 file went back.";
+    wait_until(cx, "the restore note", |cx| note_of(cx, restored).is_some());
+    let note = note_of(cx, restored).unwrap();
+    wait_until(cx, "the undo action", |cx| {
+        has(cx, window, format!("message-undo-{note}"))
+    });
+    click(cx, window, format!("message-undo-{note}"));
+    wait_until(cx, "the files back", |_| notes() == "run\nrun\n");
+    wait_until(cx, "undo to go once used", |cx| {
+        !has(cx, window, format!("message-undo-{note}"))
+    });
+}
+
+#[gpui_kit::test]
+fn two_restores_are_undone_from_the_window_one_at_a_time(cx: &mut TestAppContext) {
+    use crew_core::store::Author;
+    let home = short_home();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_daemon, w, forge) = editing_world(
+        home.path(),
+        tmp.path(),
+        &format!(
+            "printf 'run\\n' >> notes.txt\ncat '{}'",
+            fixture("edit_and_test.jsonl").display()
+        ),
+    );
+    let (window, ws) = super::thread_tests::open_thread(cx, home.path(), &w);
+    w.post("@Forge one");
+    let first = run_of(cx, &ws, w.thread, forge, RunStatus::Done);
+    w.post("@Forge two");
+    wait_until(cx, "the second run", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .iter()
+                .any(|r| r.id != first.id && r.status == RunStatus::Done)
+        })
+    });
+    let path = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .thread(w.thread)
+            .unwrap()
+            .worktree
+            .clone()
+            .unwrap()
+            .path
+    });
+    let notes = || std::fs::read_to_string(path.join("notes.txt")).unwrap_or_default();
+    let replies = ws.read_with(cx, |ws, _| {
+        ws.state()
+            .messages(w.thread)
+            .iter()
+            .filter(|m| matches!(m.author, Author::Agent(_)))
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
+    });
+    let restores = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .messages(w.thread)
+                .iter()
+                .filter(|m| m.author == Author::System && m.body.starts_with("You restored"))
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        })
+    };
+    for (reply, count) in [(replies[1], 1), (replies[0], 2)] {
+        super::test_ui::hover(cx, window, format!("message-{reply}"));
+        click(cx, window, format!("message-restore-{reply}"));
+        wait_label(cx, window, "dialog-confirm", "Restore 1 file");
+        click(cx, window, "dialog-confirm");
+        wait_dialog_closed(cx, window, &ws);
+        wait_until(cx, "the restore note", |cx| restores(cx).len() == count);
+    }
+    assert_eq!(notes(), "");
+    let notes_ids = restores(cx);
+
+    click(cx, window, format!("message-undo-{}", notes_ids[1]));
+    wait_until(cx, "the first undo", |_| notes() == "run\n");
+    wait_until(cx, "undo on the earlier restore", |cx| {
+        has(cx, window, format!("message-undo-{}", notes_ids[0]))
+    });
+    click(cx, window, format!("message-undo-{}", notes_ids[0]));
+    wait_until(cx, "the second undo", |_| notes() == "run\nrun\n");
+}

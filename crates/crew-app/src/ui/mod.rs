@@ -23,6 +23,7 @@ mod notify;
 pub mod palette;
 mod pr_view;
 mod project_view;
+mod restore;
 pub(crate) mod review_drafts;
 mod run_card;
 pub mod running_view;

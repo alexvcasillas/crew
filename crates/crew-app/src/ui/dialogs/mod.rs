@@ -8,6 +8,7 @@ mod open_pr;
 mod pr_actions;
 mod project;
 mod rename;
+mod restore;
 
 use crew_core::ids::{ChannelId, ProjectId, ThreadId};
 use crew_core::worktree::Diff;
@@ -120,6 +121,11 @@ pub(super) enum DialogKind {
         suggesting: Option<Task<()>>,
     },
     Job(Box<JobForm>),
+    Restore {
+        run: crew_core::ids::RunId,
+        agent: String,
+        since: Option<crew_core::worktree::SinceCheckpoint>,
+    },
 }
 
 impl Workspace {
@@ -208,6 +214,7 @@ impl Workspace {
             DialogKind::AddProject(add) => self.add_project_body(add, this.clone()),
             DialogKind::Rename { thread, title, .. } => self.rename_body(*thread, title),
             DialogKind::Archive { thread } => self.archive_dialog_body(*thread),
+            DialogKind::Restore { agent, since, .. } => self.restore_body(agent, since.as_ref()),
             DialogKind::Discard {
                 thread,
                 diff,
@@ -289,6 +296,10 @@ impl Workspace {
             DialogKind::AddProject(_) => ("Add project".to_string(), false),
             DialogKind::Rename { .. } => ("Rename".to_string(), false),
             DialogKind::Archive { .. } => ("Archive".to_string(), false),
+            DialogKind::Restore { since, .. } => (
+                restore::restore_label(since.as_ref().map(|s| s.files.len())),
+                true,
+            ),
             DialogKind::Discard { thread, diff, .. } => (
                 discard_label(self.discard_count(*thread, diff.as_ref())),
                 true,
@@ -316,6 +327,7 @@ impl Workspace {
             DialogKind::OpenPr { .. } => "Opening PR…".to_string(),
             DialogKind::CleanUp { .. } => "Removing…".to_string(),
             DialogKind::DeleteFolder { .. } => "Deleting…".to_string(),
+            DialogKind::Restore { .. } => "Restoring…".to_string(),
             DialogKind::SendReview { .. } => "Sending…".to_string(),
             DialogKind::MergePr { auto: false, .. } => "Merging…".to_string(),
             DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
@@ -324,6 +336,7 @@ impl Workspace {
         };
         let job = self.job_form_ready(cx);
         let off = busy
+            || matches!(open.kind, DialogKind::Restore { since: None, .. })
             || (matches!(open.kind, DialogKind::AddProject(_)) && !self.add_project_ready())
             || job.is_some_and(|(ready, _)| !ready);
         let cancel = this.clone();
@@ -420,6 +433,10 @@ impl Workspace {
                     })
                 }
             }
+            DialogKind::Restore { since: None, .. } => {
+                Err("Wait until the files to restore are read.".to_string())
+            }
+            DialogKind::Restore { run, .. } => Ok(Request::RestoreRun { run: *run }),
             DialogKind::Archive { thread } => Ok(Request::ArchiveThread {
                 thread: *thread,
                 archived: true,

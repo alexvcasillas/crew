@@ -59,6 +59,7 @@ impl Workspace {
         // about it fold into the card's line.
         let mut carded: HashSet<ApprovalId> = HashSet::new();
         let messages = state.messages(thread);
+        let undoable = super::restore::undoable_restore(messages);
         let plan = quiet_plan(messages);
         // The latest run's card tells of the working copy, as the review
         // does; an earlier one of what that run edited.
@@ -126,7 +127,11 @@ impl Workspace {
                 }
                 continue;
             }
-            items.push(self.render_message(message, &names).into_any_element());
+            let mut row = self.render_message(message, &names);
+            if let Some(action) = self.message_action(message, undoable, cx) {
+                row = row.group(format!("message-{}", message.id)).child(action);
+            }
+            items.push(row.test_support().into_any_element());
             last_message = Some((message.id, items.len()));
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run) {
                 let pictures = super::images::pictures_of(events, run);
@@ -384,11 +389,7 @@ impl Workspace {
             .child(self.composer.clone())
     }
 
-    fn render_message(
-        &self,
-        message: &StoredMessage,
-        names: &[String],
-    ) -> impl IntoElement + use<> {
+    fn render_message(&self, message: &StoredMessage, names: &[String]) -> Stateful<Div> {
         let state = self.state();
         let id = message.id;
         let mut time = clock(message.created_at);
@@ -430,9 +431,7 @@ impl Workspace {
                         .child(message.body.clone())
                         .test_support(),
                 )
-                .child(format!("· {time}"))
-                .test_support()
-                .into_any_element();
+                .child(format!("· {time}"));
         }
         let (name, avatar, runtime) = match &message.author {
             Author::Agent(agent) => {
@@ -493,8 +492,6 @@ impl Workspace {
             None
         };
         message_row_tagged(key, avatar, name, runtime, tag, time, label, body)
-            .test_support()
-            .into_any_element()
     }
 
     fn render_your_body(
