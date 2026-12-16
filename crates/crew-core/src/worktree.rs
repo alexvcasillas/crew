@@ -1149,6 +1149,148 @@ pub fn remove_review(root: &Path, dest: &Path, number: u64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Combined {
+    pub base_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CombineStep {
+    CheckedOut { sha: String },
+    Merged { pr: u64 },
+}
+
+/// Pull request `pr` didn't merge on top of the ones before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clash {
+    pub pr: u64,
+    /// The earlier pull requests that changed a clashing file. Empty when
+    /// `pr` clashes with the base itself.
+    pub with: Vec<u64>,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CombineError {
+    #[error("#{} clashes with what was merged before it", .0.pr)]
+    Clash(Clash),
+    #[error(transparent)]
+    Git(#[from] WorktreeError),
+}
+
+fn try_ref(number: u64) -> String {
+    format!("refs/crew/try/{number}")
+}
+
+/// Checks out `origin/<base>` detached at `dest` and merges each of `prs`
+/// into it in order. Nothing is pushed, and `root`'s own checkout is left
+/// alone. When something doesn't merge, `dest` is removed again.
+pub fn combine(
+    root: &Path,
+    base: &str,
+    prs: &[u64],
+    dest: &Path,
+    on_step: &mut dyn FnMut(CombineStep),
+) -> std::result::Result<Combined, CombineError> {
+    let mut specs = vec![format!("+refs/heads/{base}:refs/remotes/origin/{base}")];
+    specs.extend(
+        prs.iter()
+            .map(|n| format!("+refs/pull/{n}/head:{}", try_ref(*n))),
+    );
+    let mut args = vec!["fetch".to_string(), "-q".into(), "origin".into()];
+    args.extend(specs);
+    remote(root, &args)?;
+    let base_sha = git(root, ["rev-parse", format!("origin/{base}").as_str()])?
+        .trim()
+        .to_string();
+    add_detached(root, dest, &base_sha)?;
+    on_step(CombineStep::CheckedOut {
+        sha: base_sha.clone(),
+    });
+    let merged = merge_each(dest, &base_sha, prs, on_step);
+    if merged.is_err() {
+        let _ = remove_combined(root, dest);
+    }
+    merged?;
+    clone_build_folders(root, dest);
+    Ok(Combined { base_sha })
+}
+
+fn merge_each(
+    dest: &Path,
+    base_sha: &str,
+    prs: &[u64],
+    on_step: &mut dyn FnMut(CombineStep),
+) -> std::result::Result<(), CombineError> {
+    for (i, &pr) in prs.iter().enumerate() {
+        let message = format!("Merge #{pr}");
+        let refname = try_ref(pr);
+        // Throwaway commits: no signing, hooks or identity of yours.
+        let merged = git(
+            dest,
+            [
+                "-c",
+                "user.name=Crew",
+                "-c",
+                "user.email=crew@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "merge",
+                "-q",
+                "--no-edit",
+                "-m",
+                message.as_str(),
+                refname.as_str(),
+            ],
+        );
+        if let Err(e) = merged {
+            let files = git(dest, ["diff", "--name-only", "--diff-filter=U"])?;
+            let files: Vec<String> = files.lines().map(str::to_string).collect();
+            if files.is_empty() {
+                return Err(e.into());
+            }
+            let _ = git(dest, ["merge", "--abort"]);
+            let with = prs[..i]
+                .iter()
+                .copied()
+                .filter(|earlier| {
+                    let range = format!("{base_sha}...{}", try_ref(*earlier));
+                    git(dest, ["diff", "--name-only", range.as_str()])
+                        .is_ok_and(|changed| changed.lines().any(|f| files.iter().any(|c| c == f)))
+                })
+                .collect();
+            return Err(CombineError::Clash(Clash { pr, with, files }));
+        }
+        on_step(CombineStep::Merged { pr });
+    }
+    Ok(())
+}
+
+/// Removes what [`combine`] made at `dest`, even when the folder is gone
+/// already.
+pub fn remove_combined(root: &Path, dest: &Path) -> Result<()> {
+    if dest.exists() {
+        let removed = git(
+            root,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                dest.as_os_str(),
+            ],
+        );
+        if dest.exists() {
+            fs::remove_dir_all(dest)?;
+        }
+        if removed.is_ok() {
+            return Ok(());
+        }
+    }
+    git(root, ["worktree", "prune"]).map(drop)
+}
+
 /// How many commits `sha` has that `from` doesn't.
 pub fn commits_between(dir: &Path, from: &str, sha: &str) -> Result<u32> {
     let range = format!("{from}..{sha}");

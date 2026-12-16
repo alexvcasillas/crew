@@ -527,6 +527,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn test_command(&self, project: ProjectId) -> Result<Option<String>> {
+        self.setting(&format!("test_command:{project}"))
+    }
+
+    pub fn set_test_command(&self, project: ProjectId, command: &str) -> Result<()> {
+        self.set_setting(&format!("test_command:{project}"), command)
+    }
+
     pub fn skill_shown(&self, key: &str) -> Result<bool> {
         Ok(self.setting(&format!("skill_shown:{key}"))?.as_deref() != Some("0"))
     }
