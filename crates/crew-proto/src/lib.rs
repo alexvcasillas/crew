@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, PlanWindow, RunStatus};
-use crew_core::ids::{AgentId, ApprovalId, ChannelId, DraftId, JobId, ProjectId, RunId, ThreadId};
+use crew_core::ids::{
+    AgentId, ApprovalId, ChannelId, DraftId, JobId, MessageId, ProjectId, RunId, ThreadId,
+};
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::{
@@ -125,6 +127,25 @@ pub enum Request {
     /// `Subscribe` for those. Also `TerminalSessionChanged`.
     SubscribeAll,
     StopRun {
+        run: RunId,
+    },
+    /// Changes the text of the message a queued run of yours waits on, and what each of its queued
+    /// runs will be told. Answered with null; the message comes again, marked edited. These three
+    /// are refused once the run started.
+    EditQueued {
+        run: RunId,
+        body: String,
+    },
+    /// Removes the message a queued run waits on with its queued runs, as if never sent. Answered
+    /// with the message's text; clients get a [`ServerMsg::RunRemoved`] per run and a
+    /// [`ServerMsg::MessageRemoved`].
+    TakeBack {
+        run: RunId,
+    },
+    /// Stops the live run of the queued run's agent in its thread, keeping its changes, and starts
+    /// this one right after in the same session. Only the agent's next queued run may. Answered
+    /// with null.
+    SteerNow {
         run: RunId,
     },
     StopThread {
@@ -1489,6 +1510,16 @@ pub enum ServerMsg {
     Message {
         thread: ThreadId,
         message: StoredMessage,
+    },
+    /// A message you took back.
+    MessageRemoved {
+        thread: ThreadId,
+        message: MessageId,
+    },
+    /// A queued run that went with a message you took back.
+    RunRemoved {
+        thread: ThreadId,
+        run: RunId,
     },
     Approval {
         thread: ThreadId,

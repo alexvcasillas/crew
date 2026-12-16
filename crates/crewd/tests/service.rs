@@ -5,7 +5,7 @@ use std::time::Duration;
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::claude::parse_line;
 use crew_core::event::{Event, RunStatus};
-use crew_core::ids::{AgentId, ChannelId, ProjectId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
 use crew_core::store::{Author, StoredMessage, StoredRun};
 use crew_proto::{ClientMsg, PROTO_VERSION, Request, ServerMsg, read_frame, write_frame};
 use crewd::{ServeOptions, serve};
@@ -1683,3 +1683,6 @@ async fn a_run_that_ends_with_background_work_says_it_stopped() {
         ]
     );
 }
+
+#[path = "service/queued.rs"]
+mod queued;

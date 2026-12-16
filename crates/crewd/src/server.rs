@@ -655,7 +655,10 @@ async fn requests_and_notices(
                     | Request::StartReview { .. }
                     | Request::UpdateReview { .. }
                     | Request::ReviewTool { .. }
-                    | Request::SendReview { .. }) => {
+                    | Request::SendReview { .. }
+                    | Request::EditQueued { .. }
+                    | Request::TakeBack { .. }
+                    | Request::SteerNow { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

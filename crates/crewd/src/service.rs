@@ -105,6 +105,9 @@ pub(crate) struct State {
     /// Allow rules a queued run gets for itself only: the call you let a
     /// retry make.
     pub(crate) retry_rules: HashMap<RunId, Vec<String>>,
+    /// Live runs stopped to start a queued run now, and those queued runs.
+    pub(crate) steered: HashSet<RunId>,
+    pub(crate) steering: HashSet<RunId>,
     pub(crate) writers: HashMap<ProjectId, RunId>,
     pub(crate) changing: std::collections::HashSet<ProjectId>,
 }
@@ -225,6 +228,8 @@ impl Service {
                 timers: HashMap::new(),
                 timed_out: HashMap::new(),
                 retry_rules: HashMap::new(),
+                steered: HashSet::new(),
+                steering: HashSet::new(),
                 writers: HashMap::new(),
                 changing: std::collections::HashSet::new(),
             }),
@@ -518,6 +523,15 @@ impl Service {
             Request::SendFindings { thread } => self.send_findings(thread),
             Request::FindingsTarget { thread } => self.findings_target_of(thread),
             Request::SetAutoFix { thread, repo, on } => self.set_auto_fix(thread, &repo, on),
+            Request::EditQueued { run, body } => {
+                self.edit_queued(run, &body)?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::TakeBack { run } => json(self.take_back(run)?),
+            Request::SteerNow { run } => {
+                self.steer_now(run)?;
+                Ok(serde_json::Value::Null)
+            }
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
             req @ (Request::AddDraft { .. }
             | Request::EditDraft { .. }
@@ -769,6 +783,9 @@ impl Service {
                 unreachable!("handled in `handle`")
             }
             Request::UpdateReview { .. } | Request::ReviewTool { .. } => {
+                unreachable!("handled in `handle`")
+            }
+            Request::EditQueued { .. } | Request::TakeBack { .. } | Request::SteerNow { .. } => {
                 unreachable!("handled in `handle`")
             }
             Request::AddDraft { .. }
@@ -1785,6 +1802,7 @@ impl Service {
             Some(job) => {
                 state.pending.remove(&run);
                 state.retry_rules.remove(&run);
+                state.steering.remove(&run);
                 self.note_dropped(&[job], RunStatus::Stopped)
                     .map_err(|e| e.to_string())
             }
@@ -1812,6 +1830,7 @@ impl Service {
         for job in &dropped {
             state.pending.remove(&job.run);
             state.retry_rules.remove(&job.run);
+            state.steering.remove(&job.run);
         }
         self.note_dropped(&dropped, RunStatus::Stopped)
     }
@@ -1825,6 +1844,7 @@ impl Service {
         let dropped = state.scheduler.clear();
         state.pending.clear();
         state.retry_rules.clear();
+        state.steering.clear();
         self.note_dropped(&dropped, RunStatus::Stopped)
     }
 
@@ -1855,7 +1875,7 @@ impl Service {
     }
 
     /// Denies its pending permission asks at once, so nobody decides them while the run winds down.
-    fn stop_live(&self, state: &mut State, run: RunId) {
+    pub(crate) fn stop_live(&self, state: &mut State, run: RunId) {
         if let Some((_, handle)) = state.live.get(&run) {
             handle.stop();
         }
@@ -1961,12 +1981,15 @@ impl Service {
                 let db = self.db();
                 scheduler.next_ready_where(|job| self.may_write(&db, writers, changing, job))
             };
-            let Some(job) = job else { break };
+            let Some(mut job) = job else { break };
+            let mut pending = state.pending.remove(&job.run);
+            if state.steering.remove(&job.run) {
+                crate::queued::tell_steered(&mut job, pending.as_mut());
+            }
             let writes_in = self.in_place_writer(&self.db(), &job);
             if let Some(project) = writes_in {
                 state.writers.insert(project, job.run);
             }
-            let pending = state.pending.remove(&job.run);
             while state.watchers.try_join_next().is_some() {}
             // A run that writes in place first notes what the folder holds.
             if self.needs_worktree(&job) || self.ready_copy(&job).is_some() || writes_in.is_some() {
@@ -2696,6 +2719,7 @@ impl Service {
         // A run that ended in its worktree setup never used its rule.
         state.retry_rules.remove(&run);
         let limit = state.timed_out.remove(&run);
+        let steered = state.steered.remove(&run);
         let handed = state.handed.remove(&run).unwrap_or_default();
         state.scheduler.finished(thread);
         let mut db = self.db();
@@ -2720,6 +2744,11 @@ impl Service {
                     "{name} hit its {} min limit and was stopped. Its changes are kept.",
                     limit.unwrap_or_default()
                 ),
+            ),
+            RunOutcome::Stopped if steered => (
+                RunStatus::Stopped,
+                Author::System,
+                crate::queued::STEERED_AWAY.to_string(),
             ),
             RunOutcome::Done => (RunStatus::Done, Author::Agent(agent), reply.clone()),
             RunOutcome::Failed(msg) => (

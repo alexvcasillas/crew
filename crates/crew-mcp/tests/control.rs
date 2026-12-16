@@ -162,6 +162,9 @@ async fn control_serves_its_own_tools() {
         "new_thread",
         "post",
         "stop",
+        "edit_queued",
+        "take_back",
+        "steer_now",
         "decide",
         "changes",
         "commit",
@@ -388,6 +391,7 @@ async fn a_thread_is_read_as_its_messages() {
             approval: None,
             quiet: false,
             job_message: Default::default(),
+            edited: false,
         },
     };
     let history = vec![
@@ -676,4 +680,29 @@ async fn sending_by_itself_asks_first() {
         json!({"request": {"type": "set_auto_send", "thread": thread.to_string(), "on": false}});
     mcp.call("request", off).await;
     assert_eq!(got(&mut rx), [Request::SetAutoSend { thread, on: false }]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_is_edited_taken_back_or_steered() {
+    let (_tmp, home) = home();
+    let mut rx = willing(&home, Value::Null);
+    let mut mcp = Mcp::start(&home);
+    let run = crew_core::ids::RunId::new();
+    let r = run.to_string();
+    for (tool, args, want) in [
+        (
+            "edit_queued",
+            json!({"run": r, "body": "@Forge this"}),
+            Request::EditQueued {
+                run,
+                body: "@Forge this".into(),
+            },
+        ),
+        ("take_back", json!({"run": r}), Request::TakeBack { run }),
+        ("steer_now", json!({"run": r}), Request::SteerNow { run }),
+    ] {
+        let (text, is_error) = mcp.call(tool, args).await;
+        assert!(!is_error, "{tool}: {text}");
+        assert_eq!(got(&mut rx), [want]);
+    }
 }
