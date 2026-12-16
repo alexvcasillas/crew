@@ -1,0 +1,63 @@
+use std::fs;
+use std::path::PathBuf;
+
+use crew_library::{DIVISIONS, Library, STARTER_SLUGS, check_dir, estimate_tokens, load_dir};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library")
+}
+
+fn library() -> Library {
+    load_dir(&root()).unwrap_or_else(|p| panic!("{p:?}"))
+}
+
+#[test]
+fn the_real_library_passes_the_checker() {
+    if let Err(problems) = check_dir(&root()) {
+        panic!("{}", problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("\n"));
+    }
+}
+
+#[test]
+fn the_seed_is_between_fifteen_and_twenty_five_agents() {
+    assert_eq!(library().agents.len(), 20);
+}
+
+#[test]
+fn every_adapted_agent_credits_its_source() {
+    for a in library().agents.iter().filter(|a| !STARTER_SLUGS.contains(&a.slug.as_str())) {
+        let source = a.based_on.as_deref().unwrap_or("");
+        assert!(
+            source.starts_with("https://github.com/msitarzewski/agency-agents/blob/"),
+            "{}: {source}",
+            a.slug
+        );
+    }
+    let notice = fs::read_to_string(root().join("NOTICE")).unwrap();
+    assert!(notice.contains("AgentLand Contributors"));
+}
+
+#[test]
+fn every_division_has_agents() {
+    let lib = library();
+    for division in DIVISIONS {
+        let n = lib.agents.iter().filter(|a| a.division == division).count();
+        assert!(n >= 2, "{division} has {n}");
+    }
+}
+
+#[test]
+fn adapted_agents_fit_the_cap_with_room() {
+    for a in library().agents {
+        assert!(estimate_tokens(&a.instructions) < 9000, "{}", a.slug);
+    }
+}
+
+#[test]
+fn adapted_agents_dropped_persona_padding() {
+    for a in library().agents {
+        assert!(!a.instructions.contains("Your Identity & Memory"), "{}", a.slug);
+        assert!(!a.instructions.lines().any(|l| l.starts_with("color:")), "{}", a.slug);
+        assert!(!a.text.contains("\nvibe:"), "{}", a.slug);
+    }
+}
