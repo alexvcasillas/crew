@@ -223,9 +223,8 @@ impl Workspace {
                     )
                     .child(
                         // Title and channel share one line, as on the board.
-                        // A long title is cut with an ellipsis first; the
-                        // channel label is cut only when big text leaves no
-                        // room at all. Both sit in boxes of the same line
+                        // The channel label, also in the breadcrumb, is cut
+                        // before the title. Both sit in boxes of the same line
                         // height, tops aligned, and the label drops by the
                         // gap between the two baselines.
                         div()
@@ -239,7 +238,6 @@ impl Workspace {
                             .child(
                                 div()
                                     .id("thread-title")
-                                    .flex_shrink(GIVES_WAY_FIRST)
                                     .min_w(title_min)
                                     .truncate()
                                     .text_size(scale::text(14.))
@@ -270,6 +268,7 @@ impl Workspace {
                                 ),
                                 None => row.child(
                                     link("thread-channel")
+                                        .flex_shrink(GIVES_WAY_FIRST)
                                         .pt(label_drop)
                                         .text_size(scale::text(12.))
                                         .line_height(header_line)

@@ -247,6 +247,12 @@ fn big_text_and_zoom_fit_the_smallest_window(cx: &mut TestAppContext) {
         "Crew shows: {title:?}"
     );
 
+    let title = bounds(cx, window, "thread-title".into());
+    let channel = bounds(cx, window, "thread-channel".into());
+    assert!(
+        title.size.width >= gpui_kit::px(40.) && channel.size.width < title.size.width,
+        "the channel label gives way before the title: {title:?} {channel:?}"
+    );
     let header: Vec<Bounds<Pixels>> = ["toggle-activity", "thread-handoffs"]
         .into_iter()
         .map(|id| bounds(cx, window, id.into()))

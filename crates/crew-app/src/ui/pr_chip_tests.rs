@@ -10,7 +10,7 @@ use super::workspace::Workspace;
 
 const BRANCH: &str = "crew/usage-easier-to-reach-no-overflowing-text-provider-cards";
 const TITLE: &str = "Settings: the usage page is easier to reach and never overflows";
-const TITLE_MIN: f32 = 120.;
+const TITLE_MIN: f32 = 160.;
 
 fn hold_a_run(s: &Setup, cx: &mut TestAppContext, window: AnyWindowHandle, thread: ThreadId) {
     std::fs::write(s.tmp.path().join("run-hold"), "").unwrap();
@@ -77,7 +77,7 @@ fn fits(
     let shown = branch.top() < number.bottom();
     if shown {
         assert!(branch.right() <= chip_box.right(), "the branch spills out");
-        assert!(branch.size.width >= px(40.), "a sliver of branch");
+        assert!(branch.size.width >= px(30.), "a sliver of branch");
     }
     shown
 }
@@ -129,17 +129,17 @@ fn review_thread_fits(cx: &mut TestAppContext, width: f32) {
     check(&s, cx, window, thread, "thread-header-review");
 }
 
-fn pr_thread_fits(cx: &mut TestAppContext, width: f32) {
+fn pr_thread_fits(cx: &mut TestAppContext, width: f32, base: &str) {
     let s = setup();
     let (window, ws) = open_at(cx, &s, width);
     let branch = s.work(cx, &ws);
     let head = s.push(cx, &ws);
-    s.set_pr(&branch, 57, "OPEN", BRANCH, &head);
+    s.set_pr(&branch, 57, "OPEN", base, &head);
     s.check();
     wait_until(cx, "the chip", |cx| has(cx, window, "thread-header-pr"));
     assert_eq!(
         label_of(cx, window, "thread-header-pr").as_deref(),
-        Some(format!("#57 → {BRANCH}").as_str())
+        Some(format!("#57 → {base}").as_str())
     );
     check(&s, cx, window, s.w.thread, "thread-header-pr");
 }
@@ -156,10 +156,20 @@ fn a_review_chip_fits_a_normal_window(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_pr_chip_fits_the_narrowest_window(cx: &mut TestAppContext) {
-    pr_thread_fits(cx, crate::app::WINDOW_MIN_WIDTH);
+    pr_thread_fits(cx, crate::app::WINDOW_MIN_WIDTH, BRANCH);
 }
 
 #[gpui_kit::test]
 fn a_pr_chip_fits_a_normal_window(cx: &mut TestAppContext) {
-    pr_thread_fits(cx, 1440.);
+    pr_thread_fits(cx, 1440., BRANCH);
+}
+
+#[gpui_kit::test]
+fn a_pr_into_main_shows_its_base_in_the_narrowest_window(cx: &mut TestAppContext) {
+    pr_thread_fits(cx, crate::app::WINDOW_MIN_WIDTH, "main");
+}
+
+#[gpui_kit::test]
+fn a_pr_into_main_shows_its_base_in_a_normal_window(cx: &mut TestAppContext) {
+    pr_thread_fits(cx, 1440., "main");
 }

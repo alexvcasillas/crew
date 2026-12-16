@@ -335,7 +335,8 @@ pub fn pr_ref_chip(
     // Both sides' padding, and a border if the frame has one.
     let edges = ui_px(6.) * 2. + px(2.);
     let gap = ui_px(4.);
-    let whole = mono(&number) + gap + mono(&branch) + edges;
+    let branch_width = mono(&branch);
+    let whole = mono(&number) + gap + branch_width + edges + px(1.);
     frame
         .id(id.clone())
         .flex()
@@ -361,7 +362,7 @@ pub fn pr_ref_chip(
             div()
                 .id(SharedString::from(format!("{id}-branch")))
                 .flex_grow(1.)
-                .flex_basis(ui_px(PR_BRANCH_MIN))
+                .flex_basis(branch_width.min(ui_px(PR_BRANCH_MIN)))
                 .min_w_0()
                 .truncate()
                 .child(branch)
