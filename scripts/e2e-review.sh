@@ -57,6 +57,8 @@ cat > "$E/bin/state/graphql_reviewThreads.json" <<'EOF'
 EOF
 
 export CREW_HOME="$HOME_DIR" CREW_CLAUDE_BIN="$E/bin/claude" PATH="$E/bin:$PATH"
+# Your real Claude Code and Codex logs, Keychain and limits stay out unless you say so.
+export CREW_USAGE_SCAN="${CREW_USAGE_SCAN:-off}" CREW_LIVE_LIMITS="${CREW_LIVE_LIMITS:-off}"
 "$BIN/crewd" > "$E/crewd.log" 2>&1 &
 CREWD=$!
 APP=""
@@ -106,7 +108,7 @@ class Crewd:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(os.path.join(home, "crewd.sock"))
         self.n = 0
-        self.ask({"type": "hello", "version": 16})
+        self.ask({"type": "hello", "version": 20})
     def ask(self, req):
         self.n += 1
         body = json.dumps({"type": "request", "id": self.n, "req": req}).encode()

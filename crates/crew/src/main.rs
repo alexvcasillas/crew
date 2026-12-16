@@ -723,6 +723,8 @@ async fn watch(
             | ServerMsg::RuntimesChanged { .. }
             | ServerMsg::LimitsChanged { .. }
             | ServerMsg::PlanLimitsChanged { .. }
+            | ServerMsg::UsageLimitsChanged { .. }
+            | ServerMsg::UsageChanged { .. }
             | ServerMsg::TestBuildChanged { .. }
             | ServerMsg::TestBuildGone { .. }
             | ServerMsg::JobChanged { .. }

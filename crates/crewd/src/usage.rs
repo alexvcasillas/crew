@@ -1,0 +1,500 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use crew_core::agent::Runtime;
+use crew_core::store::{ScanProgress, Store};
+use crew_core::usage::{
+    LimitProblem, LimitSource, PriceTable, ProviderLimits, RefreshPolicy, Tool, UsageQuery,
+    window_from_run,
+};
+use crew_proto::{Request, RuntimeLimits, ServerMsg, UsageLimitsView};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+
+use crate::Curl;
+use crate::server::claude_home_from;
+use crate::service::{Reply, Service, blocking, json, log, now_ms};
+use crate::usage_index::{IndexOptions, StoreLock, UsageRoots, lower_priority, scan_pass};
+use crate::usage_limits::{Credentials, HttpGet, LimitsPoller, SecurityCli};
+
+const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
+const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+/// A live reading older than this stops showing once fetching fails.
+const LIVE_STALE_MS: i64 = 15 * 60 * 1000;
+
+/// What crewd reads and calls for the Usage tab. The default reads no
+/// folder and makes no call; only the `crewd` binary uses [`UsageOptions::from_env`].
+#[derive(Clone, Debug)]
+pub struct UsageOptions {
+    /// Claude config homes, each holding `projects/`.
+    pub claude_roots: Vec<PathBuf>,
+    pub codex_home: Option<PathBuf>,
+    pub credentials: Option<Arc<dyn Credentials>>,
+    pub http: Option<Arc<dyn HttpGet>>,
+    /// Whether to index the logs under the roots. `CREW_USAGE_SCAN=off`
+    /// turns it off for the `crewd` binary.
+    pub scan: bool,
+    /// How long to wait between passes over the logs.
+    pub rescan: Duration,
+    pub index: IndexOptions,
+}
+
+impl Default for UsageOptions {
+    fn default() -> Self {
+        Self::off()
+    }
+}
+
+impl UsageOptions {
+    pub fn off() -> Self {
+        UsageOptions {
+            claude_roots: Vec::new(),
+            codex_home: None,
+            credentials: None,
+            http: None,
+            scan: true,
+            rescan: Duration::from_secs(30),
+            index: IndexOptions::default(),
+        }
+    }
+
+    pub fn from_env(env: &dyn Fn(&str) -> Option<OsString>) -> Self {
+        let set = |k: &str| env(k).filter(|v| !v.is_empty());
+        let home = set("HOME").map(PathBuf::from);
+        let mut claude_roots: Vec<PathBuf> = claude_home_from(
+            set("CREW_CLAUDE_HOME"),
+            set("CLAUDE_CONFIG_DIR"),
+            set("HOME"),
+        )
+        .into_iter()
+        .collect();
+        if let Some(default) = home.as_ref().map(|h| h.join(".claude"))
+            && !claude_roots.contains(&default)
+        {
+            claude_roots.push(default);
+        }
+        let codex_home = set("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".codex")));
+        let live = set("CREW_LIVE_LIMITS").is_none_or(|v| v != "off");
+        let mut index = IndexOptions::default();
+        if let Some(ms) = set("CREW_USAGE_SCAN_PAUSE_MS").and_then(|v| v.to_str()?.parse().ok()) {
+            index.pause = Duration::from_millis(ms);
+        }
+        UsageOptions {
+            claude_roots,
+            codex_home,
+            credentials: live.then(|| Arc::new(SecurityCli::default()) as Arc<dyn Credentials>),
+            http: live.then(|| Arc::new(Curl::default()) as Arc<dyn HttpGet>),
+            scan: set("CREW_USAGE_SCAN").is_none_or(|v| v != "off"),
+            index,
+            ..Self::off()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Polled {
+    live: Option<ProviderLimits>,
+    problem: Option<LimitProblem>,
+    last_fetch_ms: Option<i64>,
+    last_attempt_ms: Option<i64>,
+    /// No try starts before this, whatever wakes the poller.
+    not_before_ms: Option<i64>,
+    /// Whether the last try asked the provider.
+    last_called: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct UsageState {
+    prices: OnceLock<PriceTable>,
+    scan: Mutex<Vec<ScanProgress>>,
+    polled: Mutex<[Polled; 2]>,
+    wake: [Notify; 2],
+    shown: Mutex<Option<UsageLimitsView>>,
+    poller: OnceLock<Arc<LimitsPoller>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn index_of(tool: Tool) -> usize {
+    match tool {
+        Tool::Claude => 0,
+        Tool::Codex => 1,
+    }
+}
+
+fn runtime_of(tool: Tool) -> Runtime {
+    match tool {
+        Tool::Claude => Runtime::ClaudeCode,
+        Tool::Codex => Runtime::Codex,
+    }
+}
+
+fn merge(
+    tool: Tool,
+    live: bool,
+    polled: &Polled,
+    run: Option<&RuntimeLimits>,
+    now: i64,
+) -> ProviderLimits {
+    let problem = if live { polled.problem } else { None };
+    if live
+        && let Some(l) = &polled.live
+        && (problem.is_none() || now - l.at_ms.unwrap_or(0) <= LIVE_STALE_MS)
+    {
+        return ProviderLimits {
+            problem,
+            ..l.clone()
+        };
+    }
+    match run.filter(|r| !r.windows.is_empty()) {
+        Some(r) => ProviderLimits {
+            tool,
+            plan: None,
+            windows: r.windows.iter().map(|w| window_from_run(w, tool)).collect(),
+            source: LimitSource::Runs,
+            at_ms: Some(r.at_ms),
+            problem,
+        },
+        None => ProviderLimits {
+            problem,
+            ..ProviderLimits::none(tool)
+        },
+    }
+}
+
+impl StoreLock for Service {
+    fn with<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
+        f(&mut self.db().store)
+    }
+}
+
+pub(crate) struct UsageTasks {
+    stop: Arc<AtomicBool>,
+    wake: Option<std::sync::mpsc::Sender<()>>,
+    indexer: Option<JoinHandle<()>>,
+    pollers: Vec<JoinHandle<()>>,
+}
+
+impl UsageTasks {
+    pub(crate) async fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.wake.take();
+        for p in &self.pollers {
+            p.abort();
+        }
+        if let Some(indexer) = self.indexer.take() {
+            let _ = indexer.await;
+        }
+    }
+}
+
+impl Service {
+    fn prices(&self) -> &PriceTable {
+        self.usage().prices.get_or_init(PriceTable::bundled)
+    }
+
+    fn live_limits_on(&self) -> bool {
+        self.db().store.live_limits().unwrap_or(true)
+    }
+
+    pub(crate) fn start_usage(&self, opts: UsageOptions) -> UsageTasks {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut tasks = UsageTasks {
+            stop: stop.clone(),
+            wake: None,
+            indexer: None,
+            pollers: Vec::new(),
+        };
+        let roots = UsageRoots {
+            claude: opts.claude_roots,
+            codex_home: opts.codex_home.clone(),
+        };
+        if opts.scan && (!roots.claude.is_empty() || roots.codex_home.is_some()) {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            tasks.wake = Some(tx);
+            let svc = self.clone();
+            let (index, rescan) = (opts.index, opts.rescan);
+            tasks.indexer = Some(tokio::task::spawn_blocking(move || {
+                lower_priority();
+                loop {
+                    svc.index_pass(&roots, &index, &stop);
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match rx.recv_timeout(rescan) {
+                        Err(RecvTimeoutError::Timeout) => {}
+                        _ => return,
+                    }
+                }
+            }));
+        }
+        if let (Some(credentials), Some(http)) = (opts.credentials, opts.http) {
+            let codex_home = opts.codex_home.clone().unwrap_or_default();
+            let poller = Arc::new(LimitsPoller::new(credentials, http, codex_home));
+            let _ = self.usage().poller.set(poller.clone());
+            // Without a Codex home there is no auth.json to read.
+            let tools = if opts.codex_home.is_some() {
+                &TOOLS[..]
+            } else {
+                &TOOLS[..1]
+            };
+            for &tool in tools {
+                let svc = self.clone();
+                let poller = poller.clone();
+                tasks
+                    .pollers
+                    .push(tokio::spawn(async move { svc.poll(tool, poller).await }));
+            }
+        }
+        tasks
+    }
+
+    fn index_pass(&self, roots: &UsageRoots, index: &IndexOptions, stop: &AtomicBool) {
+        let mut scanning = false;
+        let mut sent: Option<Instant> = None;
+        let counted = scan_pass(roots, self, index, stop, &mut |progress| {
+            scanning = true;
+            *lock(&self.usage().scan) = progress.to_vec();
+            if sent.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
+                sent = Some(Instant::now());
+                self.publish_usage(progress.to_vec());
+            }
+        });
+        let counted = counted.unwrap_or_else(|e| {
+            log(format!("couldn't read usage logs: {e:#}"));
+            0
+        });
+        if scanning {
+            lock(&self.usage().scan).clear();
+        }
+        if scanning || counted > 0 {
+            self.publish_usage(Vec::new());
+        }
+    }
+
+    fn publish_usage(&self, scan: Vec<ScanProgress>) {
+        let mut db = self.db();
+        self.publish_global(&mut db, ServerMsg::UsageChanged { scan });
+    }
+
+    async fn poll(&self, tool: Tool, poller: Arc<LimitsPoller>) {
+        let i = index_of(tool);
+        let mut delay = RefreshPolicy::MIN_SECS;
+        let mut last_problem = None;
+        loop {
+            let mut wait = Duration::from_secs(RefreshPolicy::MIN_SECS);
+            if self.live_limits_on() {
+                let now = now_ms();
+                let not_before = lock(&self.usage().polled)[i].not_before_ms;
+                if not_before.is_none_or(|t| now >= t) {
+                    lock(&self.usage().polled)[i].last_attempt_ms = Some(now);
+                    // Its own thread, not the blocking pool: a Keychain
+                    // prompt or curl that hangs must not hold up shutdown.
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let p = poller.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(p.fetch(tool, now));
+                    });
+                    let fetched = rx.await.ok();
+                    let problem = fetched
+                        .as_ref()
+                        .map_or(Some(LimitProblem::Unreachable), |f| f.limits.problem);
+                    let retry_after = fetched.as_ref().and_then(|f| f.retry_after_secs);
+                    delay = RefreshPolicy::next_delay(problem, last_problem, delay, retry_after);
+                    last_problem = problem;
+                    {
+                        let mut all = lock(&self.usage().polled);
+                        let polled = &mut all[i];
+                        polled.not_before_ms = Some(now + delay as i64 * 1000);
+                        polled.last_called = fetched.as_ref().is_some_and(|f| f.called);
+                        match fetched {
+                            Some(f) if f.limits.source == LimitSource::Live => {
+                                polled.live = Some(f.limits);
+                                polled.problem = None;
+                                polled.last_fetch_ms = Some(now);
+                            }
+                            _ if problem.is_some() => polled.problem = problem,
+                            _ => {
+                                polled.live = None;
+                                polled.problem = None;
+                            }
+                        }
+                    }
+                    self.publish_usage_limits_if_changed();
+                }
+                let not_before = lock(&self.usage().polled)[i].not_before_ms.unwrap_or(0);
+                wait = Duration::from_millis((not_before - now_ms()).max(0) as u64);
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = self.usage().wake[i].notified() => {}
+            }
+        }
+    }
+
+    fn usage_limits_view(&self) -> UsageLimitsView {
+        let live = self.live_limits_on();
+        let polling = live && self.usage().poller.get().is_some();
+        let runs = self.plan_limits_now();
+        let polled = lock(&self.usage().polled).clone();
+        let now = now_ms();
+        let providers = TOOLS
+            .iter()
+            .map(|&tool| {
+                let run = runs.iter().find(|r| r.runtime == runtime_of(tool));
+                merge(tool, polling, &polled[index_of(tool)], run, now)
+            })
+            .collect();
+        UsageLimitsView { live, providers }
+    }
+
+    pub(crate) fn publish_usage_limits_if_changed(&self) {
+        let view = self.usage_limits_view();
+        {
+            let mut shown = lock(&self.usage().shown);
+            if shown.as_ref() == Some(&view) {
+                return;
+            }
+            *shown = Some(view.clone());
+        }
+        let mut db = self.db();
+        self.publish_global(&mut db, ServerMsg::UsageLimitsChanged { limits: view });
+    }
+
+    pub(crate) async fn usage_request(&self, req: Request) -> Reply {
+        match req {
+            Request::UsageSummary {
+                day_starts_ms,
+                until_ms,
+            } => {
+                let svc = self.clone();
+                let q = UsageQuery {
+                    day_starts_ms,
+                    until_ms,
+                };
+                let mut summary =
+                    blocking(move || svc.db().store.usage_summary(&q, svc.prices())).await?;
+                summary.scan = lock(&self.usage().scan).clone();
+                json(summary)
+            }
+            Request::UsageFirst => json(
+                self.db()
+                    .store
+                    .usage_first_ms()
+                    .map_err(|e| e.to_string())?,
+            ),
+            Request::UsageLimits => {
+                let view = self.usage_limits_view();
+                if view.live && self.usage().poller.get().is_some() {
+                    let polled = lock(&self.usage().polled).clone();
+                    let now = now_ms();
+                    for (i, p) in polled.iter().enumerate() {
+                        if RefreshPolicy::refresh_on_open(p.last_fetch_ms, p.last_attempt_ms, now) {
+                            self.usage().wake[i].notify_one();
+                        }
+                    }
+                }
+                json(view)
+            }
+            Request::SetLiveLimits { on } => {
+                self.db()
+                    .store
+                    .set_live_limits(on)
+                    .map_err(|e| e.to_string())?;
+                if on && let Some(poller) = self.usage().poller.get() {
+                    // A try that never reached the provider may run again
+                    // at once; a provider's own wait still holds.
+                    poller.retry_denied();
+                    for p in lock(&self.usage().polled).iter_mut() {
+                        if !p.last_called {
+                            p.not_before_ms = None;
+                        }
+                    }
+                    for wake in &self.usage().wake {
+                        wake.notify_one();
+                    }
+                }
+                let view = self.usage_limits_view();
+                *lock(&self.usage().shown) = Some(view.clone());
+                let mut db = self.db();
+                self.publish_global(&mut db, ServerMsg::UsageLimitsChanged { limits: view });
+                Ok(serde_json::Value::Null)
+            }
+            _ => unreachable!("not a usage request"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crew_core::event::PlanWindow;
+    use crew_core::usage::LimitWindow;
+
+    fn live_at(at_ms: i64) -> ProviderLimits {
+        ProviderLimits {
+            tool: Tool::Claude,
+            plan: Some("Team".into()),
+            windows: vec![LimitWindow::default()],
+            source: LimitSource::Live,
+            at_ms: Some(at_ms),
+            problem: None,
+        }
+    }
+
+    fn run_limits() -> RuntimeLimits {
+        RuntimeLimits {
+            runtime: Runtime::ClaudeCode,
+            windows: vec![PlanWindow {
+                minutes: 300,
+                used_percent: 40,
+                resets_at_ms: None,
+            }],
+            at_ms: 5,
+        }
+    }
+
+    #[test]
+    fn a_stale_live_reading_with_a_problem_falls_back_to_runs() {
+        let now = 100 * 60 * 1000;
+        let polled = Polled {
+            live: Some(live_at(now - 16 * 60 * 1000)),
+            problem: Some(LimitProblem::Unreachable),
+            ..Polled::default()
+        };
+        let got = merge(Tool::Claude, true, &polled, Some(&run_limits()), now);
+        assert_eq!(got.source, LimitSource::Runs);
+        assert_eq!(got.problem, Some(LimitProblem::Unreachable));
+        assert_eq!(got.windows[0].used_percent, 40.0);
+
+        let fresh = Polled {
+            live: Some(live_at(now - 60_000)),
+            ..polled
+        };
+        let got = merge(Tool::Claude, true, &fresh, Some(&run_limits()), now);
+        assert_eq!(got.source, LimitSource::Live);
+        assert_eq!(got.problem, Some(LimitProblem::Unreachable));
+    }
+
+    #[test]
+    fn with_live_limits_off_only_runs_count() {
+        let polled = Polled {
+            live: Some(live_at(1)),
+            problem: Some(LimitProblem::SignInNeeded),
+            ..Polled::default()
+        };
+        let got = merge(Tool::Claude, false, &polled, None, 2);
+        assert_eq!(got, ProviderLimits::none(Tool::Claude));
+        let got = merge(Tool::Claude, false, &polled, Some(&run_limits()), 2);
+        assert_eq!(got.source, LimitSource::Runs);
+        assert_eq!(got.problem, None);
+    }
+}

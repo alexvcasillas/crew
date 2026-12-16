@@ -55,6 +55,7 @@ pub struct ServeOptions {
     pub gh_bin: Option<PathBuf>,
     /// How long one `gh` call may take. `None` is 20 seconds.
     pub gh_timeout: Option<Duration>,
+    pub usage: crate::UsageOptions,
 }
 
 /// Claude Code's home: `CREW_CLAUDE_HOME`, else `CLAUDE_CONFIG_DIR` (where
@@ -87,6 +88,7 @@ impl Default for ServeOptions {
             no_title_runs: false,
             gh_bin: None,
             gh_timeout: None,
+            usage: crate::UsageOptions::off(),
         }
     }
 }
@@ -206,6 +208,7 @@ pub async fn serve_until(
         .claude_home
         .map(|claude_home| service.watch_terminal(claude_home, terminal_stopped));
     service.clean_test_builds();
+    let usage = service.start_usage(opts.usage);
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
@@ -233,6 +236,7 @@ pub async fn serve_until(
     jobs.abort();
     pruner.abort();
     prs.abort();
+    usage.stop().await;
     drop(listener);
     if let Err(e) = std::fs::remove_file(&sock) {
         log(format!("couldn't remove {}: {e}", sock.display()));
@@ -707,6 +711,23 @@ mod tests {
             serial,
             thread: None,
             msg,
+        }
+    }
+
+    #[test]
+    fn agent_runs_may_not_ask_for_usage() {
+        let own = Some(RunId::new());
+        for req in [
+            Request::UsageSummary {
+                day_starts_ms: vec![0],
+                until_ms: 1,
+            },
+            Request::UsageFirst,
+            Request::UsageLimits,
+            Request::SetLiveLimits { on: false },
+        ] {
+            assert!(!agent_may(&req, None));
+            assert!(!agent_may(&req, own));
         }
     }
 

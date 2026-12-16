@@ -18,8 +18,8 @@ use super::settings::agents::{AUTOSAVE_PAUSE, COMING_RUNTIMES, CREDENTIALS, INST
 use super::settings::runtimes::runtime_state;
 use super::settings::{JUMP_HIGHLIGHT, Page};
 use super::test_ui::{
-    bounds_of, click, click_quickly, has, label_of, notifications, open_sized_tall, open_tall,
-    press, saved, shows, type_text, wait_saved, wait_to_show, wait_until,
+    bounds_of, click, click_quickly, description_of, has, label_of, notifications, open_sized_tall,
+    open_tall, press, saved, shows, type_text, wait_saved, wait_to_show, wait_until,
 };
 use super::thread_tests::{live_run, world};
 use super::workspace::Workspace;
@@ -1388,4 +1388,48 @@ fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppConte
         !scratch.exists() && !has(cx, window, "disk-row-demo/scratch")
     });
     assert!(spike.is_dir(), "only the one asked for");
+}
+
+fn live_limits_saved(home: &Path) -> Option<bool> {
+    crew_core::store::Store::open(&home.join(crewd::server::DB_NAME))
+        .ok()?
+        .live_limits()
+        .ok()
+}
+
+#[gpui_kit::test]
+fn live_plan_limits_switch_is_on_and_turns_off(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "crewd's limits view", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().usage_limits().is_some())
+    });
+    click(cx, window, "title-settings");
+    click(cx, window, "settings-nav-general");
+    assert_eq!(page(cx, &ws), Some(Page::General));
+    assert_eq!(
+        label_of(cx, window, "settings-live-limits").as_deref(),
+        Some("Live plan limits")
+    );
+    let state = |cx: &mut TestAppContext| description_of(cx, window, "settings-live-limits");
+    assert_eq!(state(cx).as_deref(), Some("on"));
+
+    click(cx, window, "settings-live-limits");
+    assert_eq!(state(cx).as_deref(), Some("off"));
+    wait_until(cx, "crewd to say off", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state().usage_limits().is_some_and(|v| !v.live)
+        })
+    });
+    assert_eq!(live_limits_saved(home.path()), Some(false));
+
+    click(cx, window, "settings-live-limits");
+    assert_eq!(state(cx).as_deref(), Some("on"));
+    wait_until(cx, "crewd to say on", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state().usage_limits().is_some_and(|v| v.live)
+        })
+    });
+    assert_eq!(live_limits_saved(home.path()), Some(true));
 }
