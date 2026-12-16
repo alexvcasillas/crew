@@ -3,12 +3,12 @@ use crew_proto::{UsageLimitsView, UsageSummary};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::chart::short_tokens;
 use super::motion::Motion;
 use super::{CLOSE_TO_LIMIT, money, share, value_of};
 use crate::prefs::UsageUnit;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
-use crate::ui::running_view::token_count;
 
 pub(super) const COST_NOTE: &str =
     "Cost is tokens times API prices, not a bill. Plan limits stay with each provider.";
@@ -70,7 +70,7 @@ pub(super) fn cards(
     let tokens = unit == UsageUnit::Tokens;
     let show = |cost: u64, tokens_n: u64| {
         if tokens {
-            token_count(tokens_n)
+            short_tokens(tokens_n)
         } else {
             money(cost)
         }
@@ -147,7 +147,7 @@ pub(super) fn cards(
         None => Card {
             key: "limit",
             title: "Closest to the limit",
-            value: "0%".into(),
+            value: "—".into(),
             line: "No limits yet".into(),
             info: false,
             warn: false,
@@ -159,7 +159,11 @@ pub(super) fn cards(
     let per_run = Card {
         key: "per-run",
         title: "Cost per Crew run",
-        value: show(per(s.crew.cost_micros, runs), per(s.crew.tokens, runs)),
+        value: if runs == 0 {
+            "—".into()
+        } else {
+            show(per(s.crew.cost_micros, runs), per(s.crew.tokens, runs))
+        },
         line: if runs == 0 {
             "No runs yet".into()
         } else {
@@ -290,4 +294,38 @@ pub(super) fn render(
         .gap(ui_px(12.))
         .mb(scale::row(16.))
         .children(cards(s, unit, limits, now).into_iter().map(|c| card(c, m)))
+}
+
+#[cfg(test)]
+mod tests {
+    use crew_proto::UsageSummary;
+
+    use super::cards;
+    use crate::prefs::UsageUnit;
+
+    #[test]
+    fn cards_use_the_short_token_form_with_billions() {
+        let mut s = UsageSummary::default();
+        s.totals.tokens.cache_read = 2_810_000_000;
+        s.totals.tokens.input = 592_000;
+        let [total, ..] = cards(&s, UsageUnit::Tokens, None, 0);
+        assert_eq!(total.value, "2.8B");
+        s.totals.tokens.cache_read = 0;
+        let [total, ..] = cards(&s, UsageUnit::Tokens, None, 0);
+        assert_eq!(total.value, "592k");
+    }
+
+    #[test]
+    fn nothing_yet_shows_a_dash_not_a_zero() {
+        let s = UsageSummary::default();
+        let [.., limit, per_run] = cards(&s, UsageUnit::Cost, None, 0);
+        assert_eq!(
+            (limit.value.as_str(), limit.line.as_str()),
+            ("—", "No limits yet")
+        );
+        assert_eq!(
+            (per_run.value.as_str(), per_run.line.as_str()),
+            ("—", "No runs yet")
+        );
+    }
 }

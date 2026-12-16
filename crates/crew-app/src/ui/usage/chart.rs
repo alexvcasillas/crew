@@ -16,10 +16,11 @@ const HOUR: i64 = 3_600_000;
 
 /// "600k", "1.2M", "3.4B": short, for axes.
 pub(in crate::ui) fn short_tokens(n: u64) -> String {
+    // A unit starts where the one below would round up to 1000.
     let (v, suffix) = match n {
         0..1_000 => return n.to_string(),
-        1_000..1_000_000 => (n as f64 / 1e3, "k"),
-        1_000_000..1_000_000_000 => (n as f64 / 1e6, "M"),
+        1_000..999_950 => (n as f64 / 1e3, "k"),
+        999_950..999_950_000 => (n as f64 / 1e6, "M"),
         _ => (n as f64 / 1e9, "B"),
     };
     let text = format!("{v:.1}");
@@ -32,6 +33,9 @@ pub(super) fn axis_ticks(max: u64, unit: UsageUnit) -> [String; 3] {
         UsageUnit::Cost => money(n),
         UsageUnit::Tokens => short_tokens(n),
     };
+    if max == 0 {
+        return [show(0), String::new(), String::new()];
+    }
     [show(0), show(max / 2), show(max)]
 }
 
@@ -342,7 +346,14 @@ pub(super) fn render_chart(
         .border_color(color("border-100"))
         .bg(color("surface-100"))
         .aria_label(title)
-        .aria_description(ticks.join(" · "))
+        .aria_description(
+            ticks
+                .iter()
+                .filter(|t| !t.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
         .child(
             div()
                 .flex()
@@ -409,9 +420,14 @@ mod tests {
             axis_ticks(1_200_000, UsageUnit::Tokens),
             ["0", "600k", "1.2M"]
         );
-        assert_eq!(axis_ticks(0, UsageUnit::Cost), ["$0.00", "$0.00", "$0.00"]);
+        assert_eq!(axis_ticks(0, UsageUnit::Cost), ["$0.00", "", ""]);
+        assert_eq!(axis_ticks(0, UsageUnit::Tokens), ["0", "", ""]);
         assert_eq!(short_tokens(2_810_000_000), "2.8B");
         assert_eq!(short_tokens(999), "999");
+        assert_eq!(short_tokens(999_949), "999.9k");
+        assert_eq!(short_tokens(999_950), "1M");
+        assert_eq!(short_tokens(999_960_000), "1B");
+        assert_eq!(short_tokens(592_000), "592k");
     }
 
     #[test]

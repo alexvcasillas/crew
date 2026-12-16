@@ -370,14 +370,22 @@ fn an_empty_mac_says_no_usage_yet(cx: &mut TestAppContext) {
         label_of(cx, window, "usage-empty").as_deref(),
         Some("No usage yet")
     );
-    for key in ["total", "crew", "savings", "per-run"] {
+    for key in ["total", "crew", "savings"] {
         let d = description_of(cx, window, format!("usage-card-{key}")).unwrap();
         assert!(d.starts_with("$0.00"), "{key}: {d}");
         assert!(!d.contains("NaN"), "{key}: {d}");
     }
     assert_eq!(
+        description_of(cx, window, "usage-card-per-run").as_deref(),
+        Some("— · No runs yet")
+    );
+    assert_eq!(
         description_of(cx, window, "usage-card-limit").as_deref(),
-        Some("0% · No limits yet")
+        Some("— · No limits yet")
+    );
+    assert_eq!(
+        description_of(cx, window, "usage-chart").as_deref(),
+        Some("$0.00")
     );
     assert!(!has(cx, window, "usage-error"));
 }
