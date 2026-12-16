@@ -5,9 +5,10 @@ mod cards;
 mod chart;
 mod controls;
 mod limits;
+mod split;
 
 #[cfg(test)]
-pub(super) use chart::{day_line, hours_today};
+pub(super) use chart::{day_line, hours_today, short_tokens};
 
 use crew_core::agent::Runtime;
 use crew_core::event::{PlanWindow, Spend};
@@ -35,7 +36,7 @@ pub(super) fn value_of(cost_micros: u64, tokens: u64, unit: UsageUnit) -> u64 {
 }
 
 /// "86%", "<1%" for a sliver, "0%" of nothing.
-pub(super) fn share(part: u64, whole: u64) -> String {
+pub(in crate::ui) fn share(part: u64, whole: u64) -> String {
     if whole == 0 || part == 0 {
         return "0%".into();
     }
@@ -530,6 +531,26 @@ impl Workspace {
                 };
                 chart::render_chart(&summary.days, tab.prefs.unit, slots, hourly)
             })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(ui_px(16.))
+                    .mb(scale::row(16.))
+                    .child(split::render_tools(
+                        &summary.tools,
+                        &summary.totals,
+                        &summary.crew,
+                        tab.prefs.unit,
+                    ))
+                    .child(split::render_cost_by_type(summary, tab.prefs.unit)),
+            )
+            .child(split::render_totals(
+                &summary.totals,
+                controls::range_label(tab.shown),
+            ))
+            .children(split::render_notes(summary))
             .child(
                 div()
                     .mt(scale::row(24.))

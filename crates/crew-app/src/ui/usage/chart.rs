@@ -15,7 +15,7 @@ pub(super) const CODEX: &str = "brand-cyan";
 const HOUR: i64 = 3_600_000;
 
 /// "600k", "1.2M", "3.4B": short, for axes.
-pub(super) fn short_tokens(n: u64) -> String {
+pub(in crate::ui) fn short_tokens(n: u64) -> String {
     let (v, suffix) = match n {
         0..1_000 => return n.to_string(),
         1_000..1_000_000 => (n as f64 / 1e3, "k"),
@@ -117,7 +117,6 @@ pub(super) fn columns(
         .children(values.iter().map(|v| {
             div()
                 .flex_1()
-                .max_w(ui_px(10.))
                 .min_h(ui_px(1.))
                 .h(ui_px(height * *v as f32 / most as f32))
                 .rounded_t(ui_px(1.5))

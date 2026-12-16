@@ -923,3 +923,216 @@ fn the_chart_sits_under_the_limits(cx: &mut TestAppContext) {
     let chart = super::test_ui::bounds_of(cx, window, "usage-chart").unwrap();
     assert!(limits.bottom() <= chart.top(), "{limits:?} vs {chart:?}");
 }
+
+fn y_of(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    super::test_ui::bounds_of(cx, window, id.to_string())
+        .unwrap_or_else(|| panic!("{id} is not shown"))
+        .top()
+        .as_f32()
+}
+
+fn tools_world(logs: &Logs) -> (Daemon, World) {
+    two_peaks(logs);
+    crew_world(logs)
+}
+
+fn settled(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    client: &ClientHandle,
+) -> UsageSummary {
+    let mut s = UsageSummary::default();
+    wait_until(cx, "the numbers to settle", |cx| {
+        s = summary_now(client, 7);
+        s.crew.runs == 1
+            && s.tools.iter().all(|t| t.cost_micros > 0)
+            && description_of(cx, window, "usage-card-total")
+                .is_some_and(|d| d.starts_with(&format!("{} ", money(s.totals.cost_micros))))
+    });
+    s
+}
+
+#[gpui_kit::test]
+fn tool_rows_show_sessions_value_share_and_the_other_unit(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = tools_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let s = settled(cx, window, &w.client);
+    for (tool, key) in [(0, "claude"), (1, "codex")] {
+        let t = &s.tools[tool];
+        let d = description_of(cx, window, format!("usage-tool-{key}")).unwrap();
+        let want_share = super::usage::share(t.cost_micros, s.totals.cost_micros);
+        assert_eq!(
+            d,
+            format!(
+                "{} · {} · {want_share} · {} tokens",
+                if t.sessions == 1 {
+                    "1 session".to_string()
+                } else {
+                    format!("{} sessions", t.sessions)
+                },
+                money(t.cost_micros),
+                super::usage::short_tokens(t.tokens)
+            )
+        );
+    }
+    assert_eq!(
+        label_of(cx, window, "usage-tool-codex").as_deref(),
+        Some("Codex")
+    );
+    click(cx, window, "usage-unit-tokens");
+    let d = description_of(cx, window, "usage-tool-codex").unwrap();
+    assert!(d.ends_with(&money(s.tools[1].cost_micros)), "{d}");
+}
+
+#[gpui_kit::test]
+fn the_crew_split_adds_to_the_total(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = tools_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let s = settled(cx, window, &w.client);
+    let split = description_of(cx, window, "usage-split").unwrap();
+    assert_eq!(
+        split,
+        format!(
+            "Crew {} · Your terminal {}",
+            money(s.crew.cost_micros),
+            money(s.totals.cost_micros - s.crew.cost_micros)
+        )
+    );
+    let (crew, terminal) = split.split_once(" · Your terminal ").unwrap();
+    let sum = money_micros(crew.trim_start_matches("Crew ")) + money_micros(terminal);
+    let total = money_micros(&description_of(cx, window, "usage-card-total").unwrap());
+    assert!(sum.abs_diff(total) <= 10_000, "{sum} vs {total}");
+}
+
+#[gpui_kit::test]
+fn cost_by_type_items_add_to_the_total(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = tools_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let s = settled(cx, window, &w.client);
+    let c = &s.cost_by_type;
+    assert_eq!(
+        c.input_micros + c.cache_read_micros + c.cache_write_micros + c.output_micros,
+        s.totals.cost_micros
+    );
+    for (key, name, micros) in [
+        ("input", "Input", c.input_micros),
+        ("cache-read", "Cache read", c.cache_read_micros),
+        ("cache-write", "Cache write", c.cache_write_micros),
+        ("output", "Output", c.output_micros),
+    ] {
+        assert_eq!(
+            label_of(cx, window, format!("usage-by-type-{key}")),
+            Some(format!("{name} {}", money(micros)))
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn totals_list_every_token_kind(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = tools_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let s = settled(cx, window, &w.client);
+    let t = &s.totals.tokens;
+    assert_eq!(
+        t.processed(),
+        t.input + t.cache_read + t.cache_write() + t.output
+    );
+    let short = super::usage::short_tokens;
+    for (key, want) in [
+        ("processed", short(t.processed())),
+        ("uncached-input", short(t.input)),
+        ("output", short(t.output)),
+    ] {
+        assert_eq!(
+            description_of(cx, window, format!("usage-total-{key}")),
+            Some(want)
+        );
+    }
+    let cached = description_of(cx, window, "usage-total-cached-input").unwrap();
+    assert!(
+        cached.starts_with(&format!("{} · ", short(t.cache_read))),
+        "{cached}"
+    );
+    assert_eq!(
+        description_of(cx, window, "usage-total-savings"),
+        Some(format!(
+            "{} · vs. no caching",
+            money(s.totals.savings_micros)
+        ))
+    );
+}
+
+#[gpui_kit::test]
+fn an_unpriced_model_is_named_and_left_out(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../crew-core/tests/fixtures/usage/claude-session.jsonl");
+    std::fs::create_dir_all(logs.claude_projects()).unwrap();
+    std::fs::copy(fixture, logs.claude_projects().join("sess-0001.jsonl")).unwrap();
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    click(cx, window, "usage-range-all");
+    wait_until(cx, "the unpriced note", |cx| {
+        has(cx, window, "usage-unpriced")
+    });
+    assert_eq!(
+        label_of(cx, window, "usage-unpriced").as_deref(),
+        Some("Left out of cost: claude-opus-4-1, claude-sonnet-4-5 have no published price.")
+    );
+    let claude = description_of(cx, window, "usage-tool-claude").unwrap();
+    assert!(claude.starts_with("1 session · $0.00 · 0% · "), "{claude}");
+    assert!(!claude.ends_with(" 0 tokens"), "{claude}");
+    assert!(!has(cx, window, "usage-from-record"));
+}
+
+#[gpui_kit::test]
+fn older_runs_are_marked_from_crews_record(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let init =
+        r#"{"type":"system","subtype":"init","session_id":"s-1","model":"m","cwd":"/work/demo"}"#;
+    let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","duration_ms":1,"num_turns":1,"total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":1000,"outputTokens":500,"contextWindow":200000}},"session_id":"s-1"}"#;
+    let claude = fake_claude(
+        logs.tmp.path(),
+        &format!("printf '%s\\n' '{init}' '{result}'"),
+    );
+    let _daemon = logs.start(Some(claude));
+    let w = world(logs.home.path(), &logs.tmp.path().join("repo"), &["Forge"]);
+    w.post("@Forge go");
+    run_done(&w);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the record note", |cx| {
+        has(cx, window, "usage-from-record")
+    });
+    assert_eq!(
+        label_of(cx, window, "usage-from-record").as_deref(),
+        Some("1 older Crew run is counted from Crew's record.")
+    );
+    assert!(
+        description_of(cx, window, "usage-card-crew")
+            .unwrap()
+            .starts_with("$0.25 · 100% of total")
+    );
+}
+
+#[gpui_kit::test]
+fn the_sections_follow_board_b(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let order = [
+        "usage-range-week",
+        "usage-card-total",
+        "usage-limits",
+        "usage-chart",
+        "usage-tool-claude",
+        "usage-totals",
+    ];
+    let ys: Vec<f32> = order.iter().map(|id| y_of(cx, window, id)).collect();
+    assert!(ys.windows(2).all(|w| w[0] < w[1]), "{order:?} at {ys:?}");
+    assert!(y_of(cx, window, "usage-by-type") < y_of(cx, window, "usage-totals"));
+}

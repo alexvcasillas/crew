@@ -262,13 +262,13 @@ fn card(c: Card) -> impl IntoElement {
                 .items_center()
                 .gap(ui_px(3.))
                 .text_size(scale::text(12.))
+                .flex_wrap()
                 .text_color(color("text-secondary"))
-                .whitespace_nowrap()
-                .overflow_hidden()
                 .child(before)
                 .children(info)
                 .when(!after.is_empty(), |l| l.child(after)),
         )
+        .child(div().flex_1())
         .child(div().mt(ui_px(6.)).child(trend(&c)))
         .test_support()
 }
