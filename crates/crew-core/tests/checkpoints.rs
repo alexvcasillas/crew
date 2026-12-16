@@ -155,3 +155,22 @@ fn a_worktree_matches_the_point_it_was_restored_to_until_it_changes() {
     fs::write(dest.join("keep.txt"), "edited after\n").unwrap();
     assert!(!worktree::matches_checkpoint(&dest, POINT).unwrap());
 }
+
+#[test]
+fn the_preview_lists_ignored_files_as_staying() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_root, dest, _base) = setup(tmp.path());
+    fs::write(dest.join("settings.json"), "mine\n").unwrap();
+    git(&dest, &["add", "settings.json"]);
+    git(&dest, &["commit", "-q", "-m", "settings"]);
+    worktree::checkpoint(&dest, POINT).unwrap();
+    git(&dest, &["rm", "-q", "--cached", "settings.json"]);
+    git(&dest, &["commit", "-q", "-m", "untrack"]);
+    let exclude = git(&dest, &["rev-parse", "--git-path", "info/exclude"]);
+    fs::write(dest.join(exclude.trim()), "settings.json\n").unwrap();
+    fs::write(dest.join("settings.json"), "agent\n").unwrap();
+
+    let since = worktree::since_checkpoint(&dest, POINT).unwrap();
+    assert!(since.files.iter().all(|f| f.path != "settings.json"));
+    assert_eq!(since.kept, vec!["settings.json".to_string()]);
+}

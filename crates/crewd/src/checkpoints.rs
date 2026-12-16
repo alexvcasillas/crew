@@ -59,6 +59,8 @@ impl Service {
             for (repo, dir) in dirs(&wt) {
                 let since = worktree::since_checkpoint(&dir, &name)?;
                 all.commits += since.commits;
+                all.kept
+                    .extend(since.kept.iter().map(|k| format!("{}{k}", prefix(&repo))));
                 all.files.extend(since.files.into_iter().map(|mut f| {
                     f.path = format!("{}{}", prefix(&repo), f.path);
                     f

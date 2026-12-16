@@ -21,6 +21,18 @@ pub fn restore_label(files: Option<usize>) -> String {
 }
 
 /// What restoring takes away besides the files, if anything.
+/// Ignored files the restore leaves alone, which a reader might expect back.
+pub fn kept_note(kept: &[String]) -> Option<String> {
+    match kept {
+        [] => None,
+        [one] => Some(format!("{one} stays as it is now: Git ignores it.")),
+        many => Some(format!(
+            "{} stay as they are now: Git ignores them.",
+            many.join(", ")
+        )),
+    }
+}
+
 pub fn commits_note(commits: usize) -> Option<String> {
     match commits {
         0 => None,
@@ -88,6 +100,7 @@ impl Workspace {
             .map(|s| s.files.iter().map(|f| f.path.clone()).collect())
             .unwrap_or_default();
         let note = since.and_then(|s| commits_note(s.commits));
+        let kept = since.and_then(|s| kept_note(&s.kept));
         let label = title.clone();
         let shown = files.len().min(ROWS);
         let body = div()
@@ -118,7 +131,8 @@ impl Workspace {
                         )
                     }),
             )
-            .children(note);
+            .children(note)
+            .children(kept.map(|k| div().id("restore-kept").aria_label(k.clone()).child(k)));
         heading(
             "restore-heading",
             title,

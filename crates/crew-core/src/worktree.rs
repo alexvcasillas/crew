@@ -43,6 +43,9 @@ pub struct SinceCheckpoint {
     pub files: Vec<FileChange>,
     /// Commits made on the branch since.
     pub commits: usize,
+    /// Ignored files a restore leaves as they are.
+    #[serde(default)]
+    pub kept: Vec<String>,
 }
 
 /// The ref of a worktree's restore point `name`. Keyed by branch, so they
@@ -137,12 +140,18 @@ fn save_checkpoint(dir: &Path, name: &str, ignored: &[String]) -> Result<String>
 
 pub fn since_checkpoint(dir: &Path, name: &str) -> Result<SinceCheckpoint> {
     let commit = checkpoint_commit(dir, name)?;
-    let files = diff(dir, &commit, &[])?.files;
+    let kept = ignored_in(dir, &commit)?;
+    let mut files = diff(dir, &commit, &[])?.files;
+    files.retain(|f| !kept.contains(&f.path));
     let commits = git(dir, ["rev-list", "--count", &format!("{commit}^1..HEAD")])?
         .trim()
         .parse()
         .unwrap_or(0);
-    Ok(SinceCheckpoint { files, commits })
+    Ok(SinceCheckpoint {
+        files,
+        commits,
+        kept,
+    })
 }
 
 /// Puts the worktree and its branch back as they were at the checkpoint.
