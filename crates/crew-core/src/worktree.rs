@@ -37,6 +37,107 @@ pub struct Diff {
     pub patch: String,
 }
 
+/// What restoring a checkpoint would undo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SinceCheckpoint {
+    pub files: Vec<FileChange>,
+    /// Commits made on the branch since.
+    pub commits: usize,
+}
+
+/// The ref of a worktree's restore point `name`. Keyed by branch, so they
+/// go when the worktree does.
+pub fn checkpoint_ref(branch: &str, name: &str) -> String {
+    format!("refs/crew/checkpoints/{branch}/{name}")
+}
+
+/// Saves the worktree as it is under the ref `name`: untracked files are
+/// in it, ignored ones (build folders) aren't. Its parent is HEAD.
+pub fn checkpoint(dir: &Path, name: &str) -> Result<String> {
+    let index = TempIndex::new(dir)?;
+    index.git(["add", "-A"])?;
+    let tree = index.git(["write-tree"])?.trim().to_string();
+    let head = head_sha(dir)?;
+    let commit = git(
+        dir,
+        [
+            "-c",
+            "user.name=Crew",
+            "-c",
+            "user.email=crew@localhost",
+            "commit-tree",
+            &tree,
+            "-p",
+            &head,
+            "-m",
+            "crew checkpoint",
+        ],
+    )?
+    .trim()
+    .to_string();
+    git(dir, ["update-ref", name, &commit])?;
+    Ok(commit)
+}
+
+pub fn since_checkpoint(dir: &Path, name: &str) -> Result<SinceCheckpoint> {
+    let commit = checkpoint_commit(dir, name)?;
+    let files = diff(dir, &commit, &[])?.files;
+    let commits = git(dir, ["rev-list", "--count", &format!("{commit}^1..HEAD")])?
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    Ok(SinceCheckpoint { files, commits })
+}
+
+/// Puts the worktree and its branch back as they were at the checkpoint.
+/// Ignored files are left alone.
+pub fn restore_checkpoint(dir: &Path, name: &str) -> Result<()> {
+    let commit = checkpoint_commit(dir, name)?;
+    let parent = format!("{commit}^1");
+    git(dir, ["reset", "-q", "--hard", &parent])?;
+    git(dir, ["clean", "-fdq"])?;
+    let index = TempIndex::new(dir)?;
+    index.git(["read-tree", &commit])?;
+    index.git(["checkout-index", "-a", "-f"])?;
+    let gone = git(
+        dir,
+        [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            "-z",
+            &parent,
+            &commit,
+        ],
+    )?;
+    for path in gone.split('\0').filter(|p| !p.is_empty()) {
+        let file = dir.join(path);
+        if file.symlink_metadata().is_ok() {
+            fs::remove_file(file)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes every checkpoint whose ref starts with `prefix`.
+pub fn drop_checkpoints(dir: &Path, prefix: &str) -> Result<()> {
+    let refs = git(dir, ["for-each-ref", "--format=%(refname)", prefix])?;
+    for name in refs.lines().filter(|l| !l.is_empty()) {
+        git(dir, ["update-ref", "-d", name])?;
+    }
+    Ok(())
+}
+
+fn checkpoint_commit(dir: &Path, name: &str) -> Result<String> {
+    Ok(git(
+        dir,
+        ["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")],
+    )?
+    .trim()
+    .to_string())
+}
+
 /// Uncommitted changes in `root` are not carried over. Returns the base sha.
 pub fn create(root: &Path, main_branch: &str, dest: &Path, branch: &str) -> Result<String> {
     if let Some(parent) = dest.parent() {
@@ -629,6 +730,7 @@ pub fn ignored_top_level(dir: &Path) -> Result<Vec<String>> {
 
 /// A `dest` that is already gone is pruned instead.
 pub fn remove(root: &Path, dest: &Path, branch: &str, delete_branch: bool) -> Result<()> {
+    let _ = drop_checkpoints(root, &checkpoint_ref(branch, ""));
     if dest.exists() {
         git(
             root,

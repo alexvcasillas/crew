@@ -538,6 +538,9 @@ impl Service {
                 repos,
                 delete_branch,
             } => self.discard_in(thread, repos, delete_branch).await,
+            Request::RestorePreview { run } => self.restore_preview(run).await,
+            Request::RestoreRun { run } => self.restore_run(run).await,
+            Request::UndoRestore { thread } => self.undo_restore(thread).await,
             Request::InspectFolder { path } => self.inspect_folder(path).await,
             Request::CreateProject {
                 name,
@@ -861,6 +864,9 @@ impl Service {
             | Request::InspectFolder { .. }
             | Request::Commit { .. }
             | Request::Discard { .. }
+            | Request::RestorePreview { .. }
+            | Request::RestoreRun { .. }
+            | Request::UndoRestore { .. }
             | Request::ChannelOverview { .. }
             | Request::ThreadSummaries { .. }
             | Request::Search { .. }
@@ -1963,7 +1969,7 @@ impl Service {
             let pending = state.pending.remove(&job.run);
             while state.watchers.try_join_next().is_some() {}
             // A run that writes in place first notes what the folder holds.
-            if self.needs_worktree(&job) || writes_in.is_some() {
+            if self.needs_worktree(&job) || self.ready_copy(&job).is_some() || writes_in.is_some() {
                 self.begin_setup(&mut state, job, pending);
             } else if let Some(watch) = self.launch(&mut state, job, pending, true) {
                 state.watchers.spawn(watch);
@@ -1995,6 +2001,22 @@ impl Service {
                 .store
                 .thread(job.thread)
                 .is_ok_and(|t| t.worktree.is_none_or(|wt| !wt.ready))
+    }
+
+    /// The thread's own worktree, set up already, when the job's agent may
+    /// write in it. Its runs start once a restore point is saved.
+    fn ready_copy(&self, job: &Job) -> Option<ThreadWorktree> {
+        let db = self.db();
+        if db.store.thread_review(job.thread).ok()?.is_some() {
+            return None;
+        }
+        let writes =
+            db.store.agents().ok()?.iter().any(|(id, spec)| {
+                *id == job.agent && spec.permission_mode != PermissionMode::ReadOnly
+            });
+        let own_copy = db.store.project_of_thread(job.thread).ok()?.work_mode == WorkMode::OwnCopy;
+        let wt = db.store.thread(job.thread).ok()?.worktree?;
+        (writes && own_copy && wt.ready).then_some(wt)
     }
 
     /// The run counts as live, so it can be stopped meanwhile.
@@ -2095,6 +2117,9 @@ impl Service {
         let in_place = self.in_place_writer(&self.db(), &job).is_some();
         let prepared = if in_place {
             self.take_snapshot(&job).await;
+            Ok(())
+        } else if let Some(wt) = self.ready_copy(&job) {
+            self.take_checkpoint(job.run, &wt).await;
             Ok(())
         } else {
             self.set_up_worktree(&job, stop_rx).await
@@ -2267,6 +2292,7 @@ impl Service {
             self.run_setup(job, &command, &wt.path, stop_rx).await?;
         }
         let ready = ThreadWorktree { ready: true, ..wt };
+        self.take_checkpoint(job.run, &ready).await;
         self.save_worktree(job.thread, &ready)
             .map_err(|e| failed("Couldn't save the worktree", &e))
     }

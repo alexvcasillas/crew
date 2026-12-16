@@ -1902,3 +1902,176 @@ async fn a_folder_still_being_filled_is_not_a_leftover_yet() {
     let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
     assert!(entries.iter().all(|e| e.path != leftover), "{entries:?}");
 }
+
+async fn done_runs(c: &mut Client, thread: ThreadId) -> Vec<RunId> {
+    let mut runs: Vec<crew_core::store::StoredRun> = c
+        .ok(Request::ListRuns {
+            status: Some(RunStatus::Done),
+        })
+        .await;
+    runs.retain(|r| r.thread == thread);
+    runs.sort_by_key(|r| r.started_at);
+    runs.into_iter().map(|r| r.id).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_can_be_undone_from_its_restore_point() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let wt = d.home.join("worktrees/demo/fix-login");
+    std::fs::write(wt.join("file.txt"), "mine\n").unwrap();
+    std::fs::write(wt.join("notes.txt"), "my notes\n").unwrap();
+
+    post(&mut c, s.thread, "@Forge again").await;
+    c.until_status(RunStatus::Done).await;
+    std::fs::write(wt.join("extra.txt"), "after the run\n").unwrap();
+    let second = done_runs(&mut c, s.thread).await[1];
+
+    let since: crew_core::worktree::SinceCheckpoint =
+        c.ok(Request::RestorePreview { run: second }).await;
+    let paths: Vec<&str> = since.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["extra.txt", "file.txt"]);
+
+    let seen = c.call(Request::RestoreRun { run: second }).await;
+    assert!(seen.is_ok(), "{seen:?}");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("file.txt")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join("notes.txt")).unwrap(),
+        "my notes\n"
+    );
+    assert!(!wt.join("extra.txt").exists());
+    let notes = system_messages(
+        &c.until(
+            |m| matches!(m, ServerMsg::Message { message, .. } if message.author == Author::System),
+        )
+        .await,
+    );
+    assert_eq!(
+        notes.last().map(String::as_str),
+        Some("You restored the files to before Forge's run. 2 files went back.")
+    );
+
+    c.call(Request::UndoRestore { thread: s.thread })
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(wt.join("file.txt")).unwrap(),
+        "written by the agent\n"
+    );
+    assert!(wt.join("extra.txt").exists());
+    let err = c
+        .call(Request::UndoRestore { thread: s.thread })
+        .await
+        .unwrap_err();
+    assert_eq!(err, "There's no restore to undo.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restoring_waits_for_the_thread_to_stop() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(session_then_sleep_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge wait").await;
+    c.until(|m| {
+        matches!(
+            m,
+            ServerMsg::Event {
+                event: Event::SessionStarted { .. },
+                ..
+            }
+        )
+    })
+    .await;
+    let working: Vec<crew_core::store::StoredRun> = c
+        .ok(Request::ListRuns {
+            status: Some(RunStatus::Working),
+        })
+        .await;
+
+    let err = c
+        .call(Request::RestoreRun { run: working[0].id })
+        .await
+        .unwrap_err();
+    assert_eq!(err, "Stop Forge first.");
+
+    c.call(Request::StopThread { thread: s.thread })
+        .await
+        .unwrap();
+    c.until_status(RunStatus::Stopped).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_points_go_with_the_worktree() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let refs = |d: &Daemon| {
+        git(
+            &d.root(),
+            &["for-each-ref", "--format=%(refname)", "refs/crew/"],
+        )
+    };
+    assert_eq!(refs(&d).lines().count(), 1);
+
+    c.call(Request::Discard {
+        thread: s.thread,
+        repos: None,
+        delete_branch: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(refs(&d), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_in_the_project_folder_has_no_restore_point() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Scout look").await;
+    c.until_status(RunStatus::Done).await;
+    let run = done_runs(&mut c, s.thread).await[0];
+    let err = c.call(Request::RestorePreview { run }).await.unwrap_err();
+    assert_eq!(err, "This run has no restore point.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_run_after_a_restore_ends_its_undo() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let first = done_runs(&mut c, s.thread).await[0];
+    c.call(Request::RestoreRun { run: first }).await.unwrap();
+
+    post(&mut c, s.thread, "@Forge again").await;
+    c.until_status(RunStatus::Done).await;
+    let wt = d.home.join("worktrees/demo/fix-login");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("file.txt")).unwrap(),
+        "written by the agent\n"
+    );
+    let err = c
+        .call(Request::UndoRestore { thread: s.thread })
+        .await
+        .unwrap_err();
+    assert_eq!(err, "There's no restore to undo.");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("file.txt")).unwrap(),
+        "written by the agent\n"
+    );
+}
