@@ -188,7 +188,7 @@ class Crewd:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(os.path.join(crew_home, "crewd.sock"))
         self.n = 0
-        self.ask({"type": "hello", "version": 21})
+        self.ask({"type": "hello", "version": 22})
     def ask(self, req):
         self.n += 1
         body = json.dumps({"type": "request", "id": self.n, "req": req}).encode()
