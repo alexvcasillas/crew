@@ -190,6 +190,42 @@ fn spills(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
     .unwrap()
 }
 
+const CARDS: [&str; 5] = [
+    "usage-card-total",
+    "usage-card-crew",
+    "usage-card-savings",
+    "usage-card-limit",
+    "usage-card-per-run",
+];
+
+/// Five cards sit in one row or as 3 + 2, each row's cards the same width.
+fn unbalanced_rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    let mut rows: Vec<(f32, Vec<(String, f32)>)> = Vec::new();
+    for id in CARDS {
+        let b = super::test_ui::bounds_of(cx, window, id).expect(id);
+        let top = b.top().as_f32();
+        let width = b.size.width.as_f32();
+        match rows.iter_mut().find(|(y, _)| (*y - top).abs() < 1.) {
+            Some((_, row)) => row.push((id.to_string(), width)),
+            None => rows.push((top, vec![(id.to_string(), width)])),
+        }
+    }
+    let counts: Vec<usize> = rows.iter().map(|(_, r)| r.len()).collect();
+    let mut out = Vec::new();
+    if counts != [5] && counts != [3, 2] {
+        out.push(format!("cards in rows of {counts:?}"));
+    }
+    for (_, row) in &rows {
+        let (min, max) = row.iter().fold((f32::MAX, 0f32), |(lo, hi), (_, w)| {
+            (lo.min(*w), hi.max(*w))
+        });
+        if max - min > 1. {
+            out.push(format!("uneven widths in a row: {row:?}"));
+        }
+    }
+    out
+}
+
 fn nothing_spills_at(cx: &mut TestAppContext, width: f32) {
     let logs = Logs::new();
     let _daemon = full_tab(&logs);
@@ -209,6 +245,7 @@ fn nothing_spills_at(cx: &mut TestAppContext, width: f32) {
         found.extend(
             spills(cx, window)
                 .into_iter()
+                .chain(unbalanced_rows(cx, window))
                 .map(|s| format!("{width}px, text {size}: {s}")),
         );
     }

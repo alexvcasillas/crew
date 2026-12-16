@@ -13,6 +13,9 @@ use crate::theme::scale::{self, ui_px, weight};
 pub(super) const COST_NOTE: &str =
     "Cost is tokens times API prices, not a bill. Plan limits stay with each provider.";
 const TREND_HEIGHT: f32 = 28.;
+/// Below this, at the default text size, five cards go 3 + 2.
+const CARD_WIDTH: f32 = 170.;
+const GAP: f32 = 12.;
 
 pub(super) enum Trend {
     Columns(Vec<u64>, &'static str),
@@ -249,7 +252,7 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
         .flex()
         .flex_col()
         .flex_1()
-        .min_w(scale::text(170.))
+        .min_w_0()
         .gap(ui_px(4.))
         .p(ui_px(14.))
         .rounded(ui_px(8.))
@@ -264,7 +267,6 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
                 .text_size(scale::text(11.))
                 .font_weight(weight(FontWeight::MEDIUM))
                 .text_color(color(if c.warn { "warning" } else { "text-tertiary" }))
-                .truncate()
                 .child(c.title.to_uppercase())
                 .test_support(),
         )
@@ -285,12 +287,12 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
                 .items_center()
                 .gap(ui_px(3.))
                 .text_size(scale::text(12.))
+                .flex_wrap()
                 .text_color(color("text-secondary"))
                 .child(
                     div()
                         .id(SharedString::from(format!("usage-card-{}-line", c.key)))
                         .min_w_0()
-                        .truncate()
                         .child(before)
                         .test_support(),
                 )
@@ -300,7 +302,6 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
                         div()
                             .id(SharedString::from(format!("usage-card-{}-after", c.key)))
                             .min_w_0()
-                            .truncate()
                             .child(after)
                             .test_support(),
                     )
@@ -312,7 +313,6 @@ fn card(c: Card, m: &mut Motion) -> AnyElement {
                     .id(SharedString::from(format!("usage-card-{}-sub", c.key)))
                     .text_size(scale::text(12.))
                     .text_color(color("text-tertiary"))
-                    .truncate()
                     .child(sub)
                     .test_support(),
             )
@@ -330,12 +330,25 @@ pub(super) fn render(
     now: i64,
     m: &mut Motion,
 ) -> Div {
+    let [a, b, c, d, e] = cards(s, unit, limits, now).map(|c| card(c, m));
+    // Each group's basis is its cards' widths plus its inner gaps, and it
+    // grows by its card count, so cards side by side end up the same width.
+    let group = |n: f32, cards: Vec<AnyElement>| {
+        div()
+            .flex()
+            .gap(ui_px(GAP))
+            .flex_grow(n)
+            .flex_basis(scale::text(CARD_WIDTH) * n + ui_px(GAP) * (n - 1.))
+            .min_w_0()
+            .children(cards)
+    };
     div()
         .flex()
         .flex_wrap()
-        .gap(ui_px(12.))
+        .gap(ui_px(GAP))
         .mb(scale::row(16.))
-        .children(cards(s, unit, limits, now).into_iter().map(|c| card(c, m)))
+        .child(group(3., vec![a, b, c]))
+        .child(group(2., vec![d, e]))
 }
 
 #[cfg(test)]
