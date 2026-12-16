@@ -22,7 +22,7 @@ const COMMAND: &str = "rm -rf /work/demo/build";
 const REASON: &str = "Reason: Destructive or unwanted actions";
 
 /// A claude whose first run tries `rm -rf /work/demo/build` and is stopped by the safety check.
-/// Each run's args go to `args-<n>`, one per line.
+/// Each run's args go to `args-<n>`, one per line, before the run is counted in `n`.
 fn checked_claude(dir: &Path) -> PathBuf {
     let dir_text = dir.display();
     fake_claude(
@@ -30,8 +30,9 @@ fn checked_claude(dir: &Path) -> PathBuf {
         &format!(
             r#"n=$(cat '{dir_text}/n' 2>/dev/null || echo 0)
 n=$((n + 1))
+printf '%s\n' "$@" > '{dir_text}/args.tmp'
+mv '{dir_text}/args.tmp' '{dir_text}/args-'$n
 echo $n > '{dir_text}/n'
-printf '%s\n' "$@" > '{dir_text}/args-'$n
 if [ $n = 1 ]; then
   cat '{fixture}'
 else
@@ -343,8 +344,9 @@ fn stopped_claude(dir: &Path, tool: &str, command: &str) -> PathBuf {
         &format!(
             r#"n=$(cat '{dir_text}/n' 2>/dev/null || echo 0)
 n=$((n + 1))
+printf '%s\n' "$@" > '{dir_text}/args.tmp'
+mv '{dir_text}/args.tmp' '{dir_text}/args-'$n
 echo $n > '{dir_text}/n'
-printf '%s\n' "$@" > '{dir_text}/args-'$n
 if [ $n = 1 ]; then
   cat '{stream}'
 else

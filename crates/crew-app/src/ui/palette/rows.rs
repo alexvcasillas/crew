@@ -10,7 +10,7 @@ use super::super::common::runtime_chip;
 use super::catalog::{CommandEntry, Item, Needs, Scope, SettingEntry, settings_entries};
 use crate::app::{
     AddProject, ApproveLatest, NewScheduledJob, NewThread, OpenSettings, ResetZoom, Search,
-    ShowRunning, ShowScheduled, StopAll, ZoomIn, ZoomOut,
+    ShowRunning, ShowScheduled, ShowUsage, StopAll, ZoomIn, ZoomOut,
 };
 use crate::model::{State, ThreadStatus};
 use crate::recents::Recents;
@@ -591,7 +591,7 @@ fn command_lead(c: &CommandEntry) -> Lead {
         Lead::Plus
     } else if is(&ShowScheduled) {
         Lead::Clock
-    } else if is(&ShowRunning) {
+    } else if is(&ShowRunning) || is(&ShowUsage) {
         Lead::Pulse
     } else if is(&StopAll) {
         Lead::Stop

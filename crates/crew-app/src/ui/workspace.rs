@@ -28,8 +28,8 @@ use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
 use crate::app::{
     AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, NewThread,
-    OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads, StopAll,
-    TryPrsTogether,
+    OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads, ShowUsage,
+    StopAll, TryPrsTogether,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -138,6 +138,8 @@ pub struct Workspace {
     /// Numbers the thread diff reads, so only the latest lands.
     pub(super) diff_seq: u64,
     pub(super) running: Option<RunningView>,
+    /// The Running page's tab, kept while the page is closed.
+    pub(super) running_section: super::running_view::Section,
     pub(super) scheduled: Option<super::scheduled_view::ScheduledView>,
     job_open_pending: Option<crew_core::ids::JobId>,
     pub(super) job_run_shown: Option<crew_core::ids::RunId>,
@@ -358,6 +360,7 @@ impl Workspace {
             commit_suggestions: HashMap::new(),
             diff_seq: 0,
             running,
+            running_section: super::running_view::Section::All,
             scheduled: None,
             job_open_pending: None,
             job_folds_open: HashSet::new(),
@@ -1867,6 +1870,7 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowRunning, window, cx| this.show_running(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_usage(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowThreads, window, cx| this.show_threads(window, cx)),
             )
