@@ -33,6 +33,18 @@ fn real_ms() -> i64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as i64
 }
 
+/// When column `index` of `count` starts to rise: 30 ms apart, closer
+/// together on long ranges so every range rises in a week's time.
+pub(super) fn rise_delay(index: usize, count: usize) -> Duration {
+    let spread = STAGGER * 6;
+    let step = if count > 7 {
+        spread / (count as u32 - 1)
+    } else {
+        STAGGER
+    };
+    step * index as u32
+}
+
 /// Content comes in from the right when the new tab is to the right.
 pub(super) fn direction(was: usize, now: usize) -> f32 {
     match now.cmp(&was) {
@@ -69,7 +81,7 @@ pub(in crate::ui) struct Motion {
     rolls: RollMemory,
     eases: HashMap<String, Change>,
     pulses: HashMap<String, (String, Option<(Instant, u32)>)>,
-    rise: Option<(usize, Instant)>,
+    rise: Option<(u8, Instant)>,
     slide: Option<(usize, f32, Instant, u32)>,
 }
 
@@ -88,6 +100,7 @@ impl Motion {
     pub(super) fn roll(&mut self, id: &str, cur: String) -> AnyElement {
         let sid = SharedString::from(id.to_string());
         if self.reduced {
+            let _ = self.rolls.from(&sid, &cur, real_ms());
             return div()
                 .id(sid)
                 .flex_none()
@@ -182,23 +195,28 @@ impl Motion {
         })
     }
 
-    /// A chart column: they rise left to right when the number of columns
-    /// is new, and otherwise ease to their new height.
+    /// A chart column. They rise left to right when the chart shows a new
+    /// range (`key`), and otherwise ease to their new height, so days a
+    /// first scan adds just grow in.
     pub(super) fn rise<E: Styled + IntoElement + 'static>(
         &mut self,
         index: usize,
         count: usize,
+        key: u8,
         el: E,
         height: f32,
     ) -> AnyElement {
         let now = self.now();
-        if self.rise.is_none_or(|(n, _)| n != count) {
-            self.rise = Some((count, now));
-            for i in 0..count {
-                self.eases.remove(&format!("usage-day-{i}-bar"));
-            }
+        if self.rise.is_none_or(|(k, _)| k != key) {
+            self.rise = Some((key, now));
+            self.eases.retain(|id, _| !id.starts_with("usage-day-"));
         }
-        let delay = STAGGER * index as u32;
+        let started_now = self.rise.is_some_and(|(_, at)| at == now);
+        let delay = if started_now {
+            rise_delay(index, count)
+        } else {
+            Duration::ZERO
+        };
         self.animate(
             &format!("usage-day-{index}-bar"),
             el,
@@ -275,10 +293,7 @@ impl Motion {
         el.with_animation(
             SharedString::from(format!("usage-breakdown-slide-{generation}")),
             Animation::new(SLIDE).with_easing(ease_out_cubic),
-            move |el, t| {
-                el.left(px(SLIDE_PX * dir * (1. - t)))
-                    .opacity(0.4 + 0.6 * t)
-            },
+            move |el, t| el.left(px(SLIDE_PX * dir * (1. - t))),
         )
         .into_any_element()
     }
@@ -340,6 +355,52 @@ mod tests {
         assert!((half - super::ease_out_cubic(0.5)).abs() < 1e-6, "{half}");
         assert!(c.at(start + EASE * 9 / 10) < 1.);
         assert_eq!(c.at(start + EASE), 1.);
+    }
+
+    #[test]
+    fn a_long_range_rises_in_the_normal_time() {
+        let normal = super::rise_delay(6, 7);
+        assert_eq!(normal, STAGGER * 6);
+        assert!(super::rise_delay(399, 400) <= normal);
+        assert!(super::rise_delay(29, 30) <= normal);
+        assert!(super::rise_delay(1, 400) < super::rise_delay(2, 400));
+    }
+
+    #[test]
+    fn days_added_by_a_scan_dont_restart_the_rise() {
+        let mut m = Motion::default();
+        let start = Instant::now();
+        at(&mut m, start, false);
+        for i in 0..7 {
+            m.rise(i, 7, 1, gpui_kit::div(), 100.);
+        }
+        at(&mut m, start + Duration::from_millis(100), false);
+        for i in 0..8 {
+            m.rise(i, 8, 1, gpui_kit::div(), 100.);
+        }
+        assert_eq!(m.eases["usage-day-0-bar"].at, start);
+        assert_eq!(m.eases["usage-day-7-bar"].delay, Duration::ZERO);
+        at(&mut m, start + Duration::from_millis(200), false);
+        m.rise(0, 30, 2, gpui_kit::div(), 100.);
+        assert_eq!(m.eases["usage-day-0-bar"].generation, 0);
+        assert_eq!(
+            m.eases["usage-day-0-bar"].at,
+            start + Duration::from_millis(200)
+        );
+    }
+
+    #[test]
+    fn the_first_roll_after_reduce_motion_starts_from_the_last_value() {
+        use crate::ui::common::test_motion::ROLLS;
+        let mut m = Motion::default();
+        at(&mut m, Instant::now(), true);
+        let _ = m.roll("n", "$1".into());
+        let _ = m.roll("n", "$2".into());
+        at(&mut m, Instant::now(), false);
+        ROLLS.with(|r| r.borrow_mut().clear());
+        let _ = m.roll("n", "$3".into());
+        let from = ROLLS.with(|r| r.borrow().last().map(|(_, from, _)| from.clone()));
+        assert_eq!(from.as_deref(), Some("$2"));
     }
 
     #[test]

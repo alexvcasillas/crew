@@ -543,7 +543,14 @@ impl Workspace {
                 } else {
                     summary.days.len()
                 };
-                chart::render_chart(&summary.days, tab.prefs.unit, slots, hourly, m)
+                chart::render_chart(
+                    &summary.days,
+                    tab.prefs.unit,
+                    slots,
+                    hourly,
+                    tab.shown as u8,
+                    m,
+                )
             })
             .child(
                 div()

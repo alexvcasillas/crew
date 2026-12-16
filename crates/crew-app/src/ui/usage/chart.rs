@@ -209,6 +209,7 @@ pub(super) fn render_chart(
     unit: UsageUnit,
     slots: usize,
     hourly: bool,
+    key: u8,
     m: &mut super::motion::Motion,
 ) -> AnyElement {
     let count = slots.max(days.len());
@@ -267,6 +268,7 @@ pub(super) fn render_chart(
                 m.rise(
                     i,
                     count,
+                    key,
                     div()
                         .id(SharedString::from(format!("usage-day-{i}-bar")))
                         .flex()
