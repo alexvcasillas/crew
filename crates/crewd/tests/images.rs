@@ -311,3 +311,84 @@ async fn a_run_attaches_twenty_pictures_at_most() {
     let err = attach(&mut c, thread, &shot, "x").await.unwrap_err();
     assert_eq!(err, "This run already has 20 pictures.");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn special_files_are_refused_without_reading_them() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let fifo = d.dir().join("pipe.png");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let zero = d.dir().join("zero.png");
+    std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+    for path in [Path::new("/dev/zero"), &fifo, &zero] {
+        let err = timeout(Duration::from_secs(5), attach(&mut c, thread, path, "x"))
+            .await
+            .unwrap_or_else(|_| panic!("attaching {path:?} hung"))
+            .unwrap_err();
+        assert_eq!(
+            err, "Only PNG and JPEG pictures can be attached.",
+            "{path:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parallel_attaches_each_keep_their_picture() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let run = c.runs(thread).await[0].id;
+    let mut shots = Vec::new();
+    for i in 0..30 {
+        let shot = d.dir().join(format!("shot-{i}.png"));
+        std::fs::write(&shot, [PNG, format!("{i}").as_bytes()].concat()).unwrap();
+        shots.push(shot);
+    }
+    let mut tasks = Vec::new();
+    for shot in shots {
+        let mut c = d.client().await;
+        tasks.push(tokio::spawn(async move {
+            c.call(Request::AttachImage {
+                run,
+                path: shot.to_string_lossy().into_owned(),
+                caption: "x".into(),
+            })
+            .await
+        }));
+    }
+    let mut attached = 0;
+    for t in tasks {
+        if t.await.unwrap().is_ok() {
+            attached += 1;
+        }
+    }
+    assert_eq!(attached, 20);
+    let kept: std::collections::HashSet<Vec<u8>> =
+        std::fs::read_dir(d.home.join("images").join(run.to_string()))
+            .unwrap()
+            .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+            .collect();
+    assert_eq!(kept.len(), 20, "every attached picture is kept apart");
+}
+
+#[tokio::test]
+async fn a_relative_path_is_read_from_the_agents_folder() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let folder = d.home.join("worktrees/demo/work");
+    assert!(folder.is_dir(), "{folder:?}");
+    std::fs::write(folder.join("shot.png"), PNG).unwrap();
+    let said = attach(&mut c, thread, Path::new("shot.png"), "x").await;
+    assert_eq!(said, Ok(serde_json::json!("Attached.")));
+}

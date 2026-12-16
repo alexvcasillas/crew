@@ -2732,24 +2732,52 @@ impl Service {
     ) -> Result<&'static str, String> {
         const MAX_BYTES: u64 = 10 * 1024 * 1024;
         const MAX_PER_RUN: usize = 20;
+        static ATTACHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        use std::io::Read as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let not_picture = || "Only PNG and JPEG pictures can be attached.".to_string();
+        let unread = |e: std::io::Error| format!("Couldn't read {path}: {e}");
         let thread = self.db().store.run(run).map_err(|e| e.to_string())?.thread;
-        let src = std::path::Path::new(path);
-        let size = std::fs::metadata(src)
-            .map_err(|e| format!("Couldn't read {path}: {e}"))?
-            .len();
-        if size > MAX_BYTES {
+        let mut src = PathBuf::from(path);
+        if src.is_relative() {
+            src = self
+                .db()
+                .store
+                .thread_cwd(thread)
+                .map_err(|e| e.to_string())?
+                .join(src);
+        }
+        // A pipe or a device would never end: only regular files are read,
+        // opened without waiting and never past the limit.
+        if !std::fs::metadata(&src).map_err(unread)?.is_file() {
+            return Err(not_picture());
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&src)
+            .map_err(unread)?;
+        if !file.metadata().map_err(unread)?.is_file() {
+            return Err(not_picture());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unread)?;
+        if bytes.len() as u64 > MAX_BYTES {
             return Err("Pictures are 10 MB at most.".into());
         }
-        let bytes = std::fs::read(src).map_err(|e| format!("Couldn't read {path}: {e}"))?;
         let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             "png"
         } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
             "jpg"
         } else {
-            return Err("Only PNG and JPEG pictures can be attached.".into());
+            return Err(not_picture());
         };
         let dir = self.images_dir().join(run.to_string());
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't keep the picture: {e}"))?;
+        // Each tool call comes on its own connection, so attaches can race.
+        let _one_at_a_time = ATTACHING.lock().unwrap_or_else(|e| e.into_inner());
         let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
         if n >= MAX_PER_RUN {
             return Err(format!("This run already has {MAX_PER_RUN} pictures."));

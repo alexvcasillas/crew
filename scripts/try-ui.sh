@@ -17,8 +17,13 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN="$ROOT/target/debug"
 E="${1:-$(mktemp -d /tmp/crew-try.XXXXXX)}"
+# Only a folder this script made before is cleared, never anything else.
+if [ -e "$E" ] && [ ! -e "$E/.crew-try" ] && [ -n "$(ls -A "$E")" ]; then
+  echo "$E isn't empty and wasn't made by this script. Pick another folder."; exit 2
+fi
 rm -rf "$E"
 mkdir -p "$E/bin" "$E/h"
+touch "$E/.crew-try"
 E=$(cd "$E" && pwd -P)
 
 for b in crewd crew-mcp crew-app; do

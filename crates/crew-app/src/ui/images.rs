@@ -33,6 +33,9 @@ pub(super) fn pictures_of(events: &[LoggedEvent], run: RunId) -> Vec<Picture> {
         .collect()
 }
 
+/// The viewer's picture box, inside its 920 px dialog.
+const VIEWER_W: f32 = 860.;
+
 impl Workspace {
     pub(super) fn render_pictures(
         &self,
@@ -70,7 +73,10 @@ impl Workspace {
                         .hover(|d| d.border_color(color("text-tertiary")))
                         .child(
                             img(PathBuf::from(&p.path))
-                                .size_full()
+                                .w(ui_px(198.))
+                                .h(ui_px(123.))
+                                // Else the box takes the picture's own shape and crops it.
+                                .aspect_ratio(198. / 123.)
                                 .object_fit(ObjectFit::Contain),
                         ),
                 )
@@ -161,6 +167,8 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(ui_px(8.))
+                            // Clear of the dialog's close button.
+                            .pr(ui_px(28.))
                             .child(
                                 div()
                                     .id("image-viewer-caption")
@@ -194,7 +202,9 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .w(ui_px(VIEWER_W))
                             .h(ui_px(540.))
+                            .mx_auto()
                             .rounded(ui_px(8.))
                             .border_1()
                             .border_color(color("border-200"))
@@ -202,7 +212,9 @@ impl Workspace {
                             .overflow_hidden()
                             .child(
                                 img(PathBuf::from(&shown.path))
-                                    .size_full()
+                                    .w(ui_px(VIEWER_W - 2.))
+                                    .h(ui_px(538.))
+                                    .aspect_ratio((VIEWER_W - 2.) / 538.)
                                     .object_fit(ObjectFit::Contain),
                             ),
                     )
