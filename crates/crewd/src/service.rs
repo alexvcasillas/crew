@@ -2999,6 +2999,7 @@ impl Service {
                 return;
             }
         };
+        let ended = !matches!(status, RunStatus::Queued | RunStatus::Working);
         self.publish(
             db,
             thread,
@@ -3009,6 +3010,9 @@ impl Service {
                 details: Box::new(details),
             },
         );
+        if ended {
+            self.rescan_usage();
+        }
     }
 
     /// `run` is the run it is about, if any.

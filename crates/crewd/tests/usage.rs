@@ -476,6 +476,28 @@ async fn a_crew_run_is_tagged_to_its_log() {
     d.stop().await;
 }
 
+/// The rescan waits a minute; the run's own log is read when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_run_is_read_at_once() {
+    let log = r#"{"type":"assistant","sessionId":"SID","timestamp":"2026-10-20T10:00:00Z","message":{"id":"msg_crew_1","model":"claude-sonnet-5","usage":{"input_tokens":1000,"output_tokens":200}}}"#;
+    let mut s = Setup::new().fake_claude(&[INIT, RESULT], Some(log));
+    s.usage.rescan = Duration::from_secs(60);
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    one_run(&mut c, &s.path("repo")).await;
+    c.wait_for(
+        summary_req(vec![OCT_20], OCT_20 + DAY),
+        |s: &UsageSummary| s.crew.runs == 1 && s.crew.cost_micros > 0,
+    )
+    .await;
+    let started = Instant::now();
+    d.stop().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "stopping waited for the rescan"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_first_names_the_first_quarter_hour_with_data() {
     let s = Setup::new();

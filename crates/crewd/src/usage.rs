@@ -132,6 +132,7 @@ pub(crate) struct UsageState {
     shown: Mutex<Option<UsageLimitsView>>,
     poller: OnceLock<Arc<LimitsPoller>>,
     open_recheck: OnceLock<Duration>,
+    rescan: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -202,7 +203,9 @@ pub(crate) struct UsageTasks {
 impl UsageTasks {
     pub(crate) async fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.wake.take();
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(());
+        }
         for p in &self.pollers {
             p.abort();
         }
@@ -239,6 +242,7 @@ impl Service {
         };
         if opts.scan && (!roots.claude.is_empty() || roots.codex_home.is_some()) {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
+            *lock(&self.usage().rescan) = Some(tx.clone());
             tasks.wake = Some(tx);
             let svc = self.clone();
             let (index, rescan) = (opts.index, opts.rescan);
@@ -250,8 +254,11 @@ impl Service {
                         return;
                     }
                     match rx.recv_timeout(rescan) {
-                        Err(RecvTimeoutError::Timeout) => {}
-                        _ => return,
+                        Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                    if stop.load(Ordering::SeqCst) {
+                        return;
                     }
                 }
             }));
@@ -298,6 +305,13 @@ impl Service {
         }
         if scanning || counted > 0 {
             self.publish_usage(Vec::new());
+        }
+    }
+
+    /// Reads the logs again now, as when a run has just written its own.
+    pub(crate) fn rescan_usage(&self) {
+        if let Some(wake) = lock(&self.usage().rescan).as_ref() {
+            let _ = wake.send(());
         }
     }
 
