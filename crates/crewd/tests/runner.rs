@@ -510,6 +510,7 @@ async fn a_command_runs_at_the_priority_given() {
         tmp.path(),
         stop_rx,
         AgentPriority::Lower,
+        None,
     );
     wait_for_pid_file(&pid_file).await;
     assert_eq!(ps(read_pid(&pid_file), "nice"), lowered(own));
@@ -548,6 +549,7 @@ fn a_dropped_runtime_ends_the_runs_whole_group() {
             tmp.path(),
             stop_rx,
             AgentPriority::Normal,
+            None,
         );
         wait_for_pid_file(&run_child).await;
         wait_for_pid_file(&command_child).await;

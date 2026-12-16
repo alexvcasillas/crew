@@ -19,6 +19,7 @@ mod review;
 mod review_drafts;
 pub mod runner;
 mod runtimes;
+mod scratch;
 mod search;
 pub mod server;
 pub mod service;

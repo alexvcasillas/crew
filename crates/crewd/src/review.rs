@@ -465,7 +465,7 @@ impl Service {
             log(format!("couldn't remove the checkout of #{number}: {e}"));
             return false;
         }
-        self.remove_scratch(thread);
+        self.remove_scratch(&self.db(), thread);
         review.checked_out = false;
         if let Some(state) = state {
             review.state = state;

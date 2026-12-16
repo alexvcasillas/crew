@@ -841,7 +841,7 @@ impl Service {
             if saved.is_ok() {
                 self.thread_changed_or_log(&mut db, thread);
                 if next.is_none() {
-                    self.remove_scratch(thread);
+                    self.remove_scratch(&db, thread);
                 }
             }
             for repo in &kept {

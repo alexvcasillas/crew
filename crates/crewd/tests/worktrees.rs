@@ -61,6 +61,44 @@ fn scratch_script(dir: &Path) -> PathBuf {
     path
 }
 
+/// Like [`scratch_script`], but waits for `dir/go` before it answers.
+fn gated_scratch_script(dir: &Path) -> PathBuf {
+    let path = scratch_script(dir);
+    let go = dir.join("go");
+    let body = std::fs::read_to_string(&path).unwrap().replacen(
+        "\nexec ",
+        &format!(
+            "\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec ",
+            go.display()
+        ),
+        1,
+    );
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+async fn noted_tmpdir(dir: &Path) -> PathBuf {
+    let file = dir.join("tmpdir");
+    timeout(WAIT, async {
+        while std::fs::read_to_string(&file).map_or(true, |s| s.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run never noted its TMPDIR");
+    PathBuf::from(std::fs::read_to_string(&file).unwrap())
+}
+
+async fn until_gone(path: &Path) {
+    timeout(WAIT, async {
+        while path.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} is still there", path.display()));
+}
+
 fn session_then_sleep_script(dir: &Path) -> PathBuf {
     let path = dir.join("claude-session-sleeps.sh");
     std::fs::write(
@@ -127,8 +165,23 @@ impl Daemon {
         Self::start_with(claude_bin, ServeOptions::default(), false).await
     }
 
-    async fn start_with(claude_bin: PathBuf, opts: ServeOptions, relative: bool) -> Daemon {
+    /// `seed` gets crewd's home before crewd starts.
+    async fn start_seeded(claude_bin: PathBuf, seed: impl FnOnce(&Path)) -> Daemon {
         let tmp = tempfile::tempdir().unwrap();
+        seed(&tmp.path().join("crew"));
+        Self::start_in(tmp, claude_bin, ServeOptions::default(), false).await
+    }
+
+    async fn start_with(claude_bin: PathBuf, opts: ServeOptions, relative: bool) -> Daemon {
+        Self::start_in(tempfile::tempdir().unwrap(), claude_bin, opts, relative).await
+    }
+
+    async fn start_in(
+        tmp: TempDir,
+        claude_bin: PathBuf,
+        opts: ServeOptions,
+        relative: bool,
+    ) -> Daemon {
         let home = tmp.path().join("crew");
         let path = if relative {
             relative_to_cwd(&home)
@@ -778,6 +831,140 @@ async fn a_run_gets_a_scratch_tmpdir_that_goes_with_the_worktree() {
     .await
     .unwrap();
     assert!(!tmpdir.exists(), "{} is still there", tmpdir.display());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_after_a_run_removes_its_scratch() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(scratch_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let tmpdir = noted_tmpdir(scripts.path()).await;
+    assert!(tmpdir.join("target/out").is_file());
+
+    c.call(Request::ArchiveThread {
+        thread: s.thread,
+        archived: true,
+    })
+    .await
+    .unwrap();
+    until_gone(&tmpdir).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_during_a_run_keeps_its_scratch_until_the_run_ends() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(gated_scratch_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    let tmpdir = noted_tmpdir(scripts.path()).await;
+
+    c.call(Request::ArchiveThread {
+        thread: s.thread,
+        archived: true,
+    })
+    .await
+    .unwrap();
+    let err = c
+        .call(Request::FreeDisk {
+            path: tmpdir.clone(),
+            what: FreeWhat::Folder,
+        })
+        .await
+        .unwrap_err();
+    assert!(err.contains("Stop"), "{err}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(tmpdir.join("target/out").is_file(), "removed mid-run");
+
+    std::fs::write(scripts.path().join("go"), "").unwrap();
+    c.until_status(RunStatus::Done).await;
+    until_gone(&tmpdir).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_project_removes_its_threads_scratch() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(scratch_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let tmpdir = noted_tmpdir(scripts.path()).await;
+
+    c.call(Request::RemoveProject { project: s.project })
+        .await
+        .unwrap();
+    until_gone(&tmpdir).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_sweeps_scratch_of_threads_that_are_gone() {
+    let scripts = tempfile::tempdir().unwrap();
+    let seeded = |home: &Path| {
+        for name in [
+            "0123456789ab",
+            "0123456789abc",
+            "not-a-thread",
+            "0123456789AG",
+        ] {
+            std::fs::create_dir_all(home.join("tmp").join(name).join("target")).unwrap();
+        }
+    };
+    let d = Daemon::start_seeded(scratch_script(scripts.path()), seeded).await;
+    let tmp = d.home.join("tmp");
+    until_gone(&tmp.join("0123456789ab")).await;
+    for kept in ["0123456789abc", "not-a-thread", "0123456789AG"] {
+        assert!(tmp.join(kept).is_dir(), "{kept} isn't a scratch name");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_disk_page_counts_and_frees_scratch() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(scratch_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let tmpdir = noted_tmpdir(scripts.path()).await;
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    let entry = entries
+        .iter()
+        .find(|e| e.kind == DiskKind::Scratch)
+        .unwrap_or_else(|| panic!("{entries:?}"));
+    assert_eq!(entry.thread, Some(s.thread));
+    assert!(entry.bytes > 0);
+    let _: serde_json::Value = c
+        .ok(Request::FreeDisk {
+            path: entry.path.clone(),
+            what: FreeWhat::Folder,
+        })
+        .await;
+    assert!(!tmpdir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setup_command_gets_the_threads_scratch_too() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(scratch_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let noted = scripts.path().join("setup-tmpdir");
+    c.call(Request::UpdateProject {
+        project: s.project,
+        setup_command: Some(format!("printf %s \"$TMPDIR\" > '{}'", noted.display())),
+        copy_files: vec![],
+    })
+    .await
+    .unwrap();
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+    let run = noted_tmpdir(scripts.path()).await;
+    assert_eq!(PathBuf::from(std::fs::read_to_string(&noted).unwrap()), run);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1566,6 +1566,8 @@ pub enum DiskKind {
     Leftover,
     /// Where PRs were tried together.
     TestBuild,
+    /// A thread's scratch folder: its runs' `TMPDIR`.
+    Scratch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

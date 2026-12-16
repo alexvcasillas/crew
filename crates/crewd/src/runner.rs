@@ -91,8 +91,9 @@ pub fn spawn_setup(
     cwd: &Path,
     stop_rx: watch::Receiver<bool>,
     priority: AgentPriority,
+    tmpdir: Option<&Path>,
 ) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>) {
-    let (rx, join, _) = spawn_command("setup command", command, cwd, stop_rx, priority);
+    let (rx, join, _) = spawn_command("setup command", command, cwd, stop_rx, priority, tmpdir);
     (rx, join)
 }
 
@@ -106,6 +107,7 @@ pub fn spawn_command(
     cwd: &Path,
     mut stop_rx: watch::Receiver<bool>,
     priority: AgentPriority,
+    tmpdir: Option<&Path>,
 ) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>, Option<i32>) {
     let what = what.to_string();
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
@@ -128,6 +130,9 @@ pub fn spawn_command(
         .stdout(write.0)
         .stderr(write.1)
         .process_group(0);
+    if let Some(dir) = tmpdir {
+        cmd.env("TMPDIR", format!("{}/", dir.display()));
+    }
     set_priority(&mut cmd, priority);
     let spawned = cmd.spawn();
     let mut child = match spawned {

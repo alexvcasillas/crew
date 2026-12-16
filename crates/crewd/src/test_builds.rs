@@ -482,7 +482,7 @@ impl Service {
         });
         let priority = self.agent_priority();
         let (mut lines, ended, pgid) =
-            spawn_command("command", &command, &folder, stop_rx, priority);
+            spawn_command("command", &command, &folder, stop_rx, priority, None);
         let record = {
             let mut live = self.test_builds();
             live.get_mut(&project).map(|e| {

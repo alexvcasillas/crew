@@ -1389,6 +1389,31 @@ fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppConte
     assert!(spike.is_dir(), "only the one asked for");
 }
 
+#[gpui_kit::test]
+fn the_disk_page_lists_and_deletes_a_scratch_folder(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let scratch = home.path().join("tmp/0123456789ab");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("shot.png"), vec![1u8; 4096]).unwrap();
+
+    let (window, _ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, "Your crew is getting ready");
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-disk");
+    wait_until(cx, "the scratch folder listed", |cx| {
+        has(cx, window, "disk-row-tmp/0123456789ab")
+    });
+    click(cx, window, "disk-delete-tmp/0123456789ab");
+    wait_until(cx, "the dialog", |cx| {
+        has(cx, window, "delete-folder-dialog")
+    });
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the scratch folder gone", |cx| {
+        !scratch.exists() && !has(cx, window, "disk-row-tmp/0123456789ab")
+    });
+}
+
 fn live_limits_saved(home: &Path) -> Option<bool> {
     crew_core::store::Store::open(&home.join(crewd::server::DB_NAME))
         .ok()?
