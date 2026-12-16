@@ -111,13 +111,15 @@ fn title(text: impl Into<SharedString>, note: Option<String>) -> impl IntoElemen
         }))
 }
 
-fn bar(id: &str, fill: f32, token: &'static str, m: &mut Motion) -> Div {
+fn bar(id: &str, fill: f32, token: &'static str, m: &mut Motion) -> impl IntoElement + use<> {
     div()
+        .id(SharedString::from(id.replace("-fill", "-track")))
         .w_full()
         .h(ui_px(5.))
         .rounded(ui_px(3.))
         .bg(color("surface-300"))
         .child(m.grow(id, div().h_full().rounded(ui_px(3.)).bg(color(token)), fill))
+        .test_support()
 }
 
 fn fraction(part: u64, whole: u64) -> f32 {
@@ -201,6 +203,9 @@ pub(super) fn render_tools(
                     .child(
                         div()
                             .flex_none()
+                            .w(ui_px(230.))
+                            .flex()
+                            .justify_end()
                             .text_size(scale::text(12.))
                             .text_color(color("text-tertiary"))
                             .child(format!(

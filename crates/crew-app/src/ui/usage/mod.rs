@@ -575,6 +575,7 @@ impl Workspace {
                     .text_color(color("text-tertiary"))
                     .child(USAGE_NOTE),
             )
+            .test_support()
             .into_any_element()
     }
 }

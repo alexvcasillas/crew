@@ -1789,3 +1789,21 @@ fn reduce_motion_sets_the_bar_without_easing(cx: &mut TestAppContext) {
         b[1].size.width.as_f32()
     );
 }
+
+#[gpui_kit::test]
+fn tool_bars_line_up(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let (_daemon, w) = tools_world(&logs);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    settled(cx, window, &w.client);
+    let tracks = in_one_frame(
+        cx,
+        window,
+        &[
+            "usage-tool-claude-track".into(),
+            "usage-tool-codex-track".into(),
+        ],
+    );
+    assert_eq!(tracks[0].left(), tracks[1].left());
+    assert_eq!(tracks[0].size.width, tracks[1].size.width);
+}
