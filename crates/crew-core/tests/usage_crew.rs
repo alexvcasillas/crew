@@ -306,13 +306,13 @@ fn a_resumed_session_splits_by_active_time() {
         w.ada,
         "s",
         T0 + 10 * HOUR_MS,
-        Some(T0 + 10 * HOUR_MS + 20 * m),
+        Some(T0 + 10 * HOUR_MS + 5 * m),
     );
     w.run(
         w.bo,
         "s",
-        T0 + 10 * HOUR_MS + 20 * m,
-        Some(T0 + 11 * HOUR_MS),
+        T0 + 10 * HOUR_MS + 5 * m,
+        Some(T0 + 10 * HOUR_MS + 15 * m),
     );
     w.put(
         Tool::Claude,
@@ -499,8 +499,8 @@ fn a_split_bucket_never_rounds_crew_past_the_total() {
     )
     .unwrap();
     let m = 60_000;
-    w.run(w.ada, "s", T0, Some(T0 + 30 * m));
-    w.run(w.bo, "s", T0 + 30 * m, Some(T0 + HOUR_MS));
+    w.run(w.ada, "s", T0, Some(T0 + 7 * m + 30_000));
+    w.run(w.bo, "s", T0 + 7 * m + 30_000, Some(T0 + 15 * m));
     let tokens = TokenCounts {
         cache_write_5m: 10,
         ..TokenCounts::default()

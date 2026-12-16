@@ -310,6 +310,108 @@ fn a_log_deleted_mid_scan_lets_progress_finish() {
     assert!(h.store.lock().unwrap().usage_pending().unwrap().is_empty());
 }
 
+#[test]
+fn a_partial_last_line_lets_progress_finish() {
+    let h = Home::new();
+    let complete = assistant("m1", Some("s"), 5);
+    let partial = assistant("m2", Some("s"), 7);
+    let p = h.write(
+        "claude/projects/-p/crashed.jsonl",
+        format!("{complete}{}", partial.trim_end()).as_bytes(),
+    );
+    assert_eq!(h.pass(), 1);
+    assert_eq!(h.pass(), 0);
+    let progress = h.store.lock().unwrap().usage_progress().unwrap();
+    assert_eq!(progress[0].done_bytes, progress[0].total_bytes);
+    assert!(h.store.lock().unwrap().usage_pending().unwrap().is_empty());
+
+    append(&p, b"\n");
+    assert_eq!(h.pass(), 1);
+    assert_eq!(h.sums("claude")[0], 12);
+}
+
+fn new_log(n: u64) -> String {
+    (0..n)
+        .map(|i| assistant(&format!("new_{i}"), Some("fresh"), 5))
+        .collect()
+}
+
+fn set_mtime(path: &Path, secs: u64) {
+    fs::File::options()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[test]
+fn a_log_replaced_before_it_is_read_is_read_from_the_start() {
+    let h = Home::new();
+    let old = big_claude_log(&h, "claude/projects/-p/old.jsonl", 3 * MIB);
+    let opts = IndexOptions {
+        chunk_bytes: MIB,
+        pause: Duration::ZERO,
+        progress_from_bytes: 0,
+    };
+    let stop = AtomicBool::new(false);
+    scan_pass(&h.roots(), &h.store, &opts, &stop, &mut |_| {
+        stop.store(true, Ordering::SeqCst);
+    })
+    .unwrap();
+    set_mtime(&old, 1_000);
+    let first = h.write("claude/projects/-p/first.jsonl", new_log(0).as_bytes());
+    fs::write(&first, assistant("first_0", Some("first"), 1)).unwrap();
+    set_mtime(&first, 2_000);
+
+    let replacement = h.write("replacement.jsonl", new_log(40).as_bytes());
+    let mut replaced = false;
+    scan_pass(
+        &h.roots(),
+        &h.store,
+        &opts,
+        &AtomicBool::new(false),
+        &mut |_| {
+            if !replaced {
+                fs::rename(&replacement, &old).unwrap();
+                replaced = true;
+            }
+        },
+    )
+    .unwrap();
+    assert!(replaced);
+    assert_eq!(h.sums("claude")[0], 1 + 40 * 5);
+    assert_eq!(h.sessions(), ["first", "fresh"]);
+}
+
+#[test]
+fn a_log_replaced_while_it_is_read_counts_only_the_new_one() {
+    let h = Home::new();
+    let old = big_claude_log(&h, "claude/projects/-p/old.jsonl", 3 * MIB);
+    let replacement = h.write("replacement.jsonl", new_log(40).as_bytes());
+    let opts = IndexOptions {
+        chunk_bytes: MIB,
+        pause: Duration::ZERO,
+        progress_from_bytes: 0,
+    };
+    let mut replaced = false;
+    scan_pass(
+        &h.roots(),
+        &h.store,
+        &opts,
+        &AtomicBool::new(false),
+        &mut |_| {
+            if !replaced {
+                fs::rename(&replacement, &old).unwrap();
+                replaced = true;
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(h.sums("claude")[0], 40 * 5);
+    assert_eq!(h.sessions(), ["fresh"]);
+}
+
 struct Timed<'a> {
     inner: &'a Mutex<Store>,
     took: Mutex<Vec<Duration>>,

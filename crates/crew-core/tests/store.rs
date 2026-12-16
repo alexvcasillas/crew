@@ -3045,7 +3045,7 @@ fn a_message_seen_twice_counts_once() {
 }
 
 #[test]
-fn events_in_one_hour_share_a_bucket() {
+fn events_in_one_quarter_hour_share_a_bucket() {
     let (_dir, mut store, raw) = usage_store();
     let f = store
         .usage_sync_file(&file_stat(Tool::Claude, "/a.jsonl", 1, 100))
@@ -3055,8 +3055,8 @@ fn events_in_one_hour_share_a_bucket() {
         100,
         vec![
             ev(Tool::Claude, "m1", "s", "opus", H, 1),
-            ev(Tool::Claude, "m2", "s", "opus", H + 59 * 60_000, 2),
-            ev(Tool::Claude, "m3", "s", "opus", H + 60 * 60_000, 4),
+            ev(Tool::Claude, "m2", "s", "opus", H + 14 * 60_000, 2),
+            ev(Tool::Claude, "m3", "s", "opus", H + 15 * 60_000, 4),
         ],
     );
     assert_eq!(store.usage_apply(&c).unwrap(), 3);
@@ -3066,8 +3066,8 @@ fn events_in_one_hour_share_a_bucket() {
     assert_eq!(buckets, 2);
     let first: i64 = raw
         .query_row(
-            "SELECT input FROM usage_buckets WHERE hour = ?1",
-            [H / HOUR_MS],
+            "SELECT input FROM usage_buckets WHERE slot = ?1",
+            [H / (15 * 60_000)],
             |r| r.get(0),
         )
         .unwrap();

@@ -72,15 +72,8 @@ pub fn scan_pass(
     }
     let mut present = Vec::with_capacity(files.len());
     for (path, tool) in files.iter().map(|p| (p, tool_of(p, &projects))) {
-        let Ok(meta) = fs::metadata(path) else {
+        let Some(stat) = stat_of(path, tool) else {
             continue;
-        };
-        let stat = FileStat {
-            tool,
-            path: path.to_string_lossy().into_owned(),
-            inode: meta.ino(),
-            size: meta.len(),
-            mtime_ms: meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000,
         };
         present.push(store.with(|s| s.usage_sync_file(&stat))?.id);
     }
@@ -98,6 +91,21 @@ pub fn scan_pass(
     Ok(counted)
 }
 
+fn stat_of(path: &Path, tool: Tool) -> Option<FileStat> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStat {
+        tool,
+        path: path.to_string_lossy().into_owned(),
+        inode: meta.ino(),
+        size: meta.len(),
+        mtime_ms: meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000,
+    })
+}
+
+/// How many times one read may start a replaced file over before leaving
+/// it for the next pass.
+const MAX_RESTARTS: u32 = 3;
+
 fn read_file(
     file: UsageFile,
     projects: &[PathBuf],
@@ -108,23 +116,31 @@ fn read_file(
     on_progress: &mut dyn FnMut(&[ScanProgress]),
 ) -> anyhow::Result<u32> {
     let path = PathBuf::from(&file.path);
-    let Ok(meta) = fs::metadata(&path) else {
-        return Ok(0);
-    };
     let fallback_session = claude_session_of(&path, projects);
     let mut cursor = FileCursor {
-        inode: meta.ino(),
+        inode: file.inode,
         offset: file.offset,
     };
     let mut context = file.context;
     let mut counted = 0;
+    let mut restarts = 0;
     loop {
         let Ok(tail) = read_tail(&path, Some(cursor), opts.chunk_bytes) else {
             return Ok(counted);
         };
         if tail.reset {
-            // Replaced since the last stat; the next pass forgets and rereads it.
-            return Ok(counted);
+            restarts += 1;
+            let Some(stat) = stat_of(&path, file.tool).filter(|_| restarts <= MAX_RESTARTS) else {
+                return Ok(counted);
+            };
+            // Syncing the new inode drops what the old file counted.
+            let fresh = store.with(|s| s.usage_sync_file(&stat))?;
+            cursor = FileCursor {
+                inode: fresh.inode,
+                offset: fresh.offset,
+            };
+            context = fresh.context;
+            continue;
         }
         let events = match file.tool {
             Tool::Claude => tail
@@ -158,6 +174,9 @@ fn read_file(
             events,
         };
         counted += store.with(|s| s.usage_apply(&chunk))?;
+        if tail.at_eof && cursor.offset < tail.size {
+            store.with(|s| s.usage_set_partial(file.id, tail.size))?;
+        }
         if report {
             let progress = store.with(|s| s.usage_progress())?;
             on_progress(&progress);

@@ -2,20 +2,20 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rusqlite::params;
 
+use super::usage::SLOT_MS;
 use super::{Result, Store, StoreError};
 use crate::usage::{
     CostByType, DayUsage, ModelUsage, Part, PriceTable, TokenCounts, Tool, ToolUsage, UsageQuery,
     UsageSummary,
 };
 
-const HOUR_MS: i64 = 3_600_000;
 const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
 
 pub(crate) struct BucketRow {
     pub tool: Tool,
     pub session: String,
     pub model: String,
-    pub hour: i64,
+    pub slot: i64,
     pub tokens: TokenCounts,
 }
 
@@ -47,14 +47,14 @@ impl Store {
     pub(super) fn usage_rows(&self, q: &UsageQuery) -> Result<Vec<BucketRow>> {
         let first = q.day_starts_ms[0];
         let mut stmt = self.conn.prepare_cached(
-            "SELECT f.tool, b.session, b.model, b.hour, SUM(b.input), SUM(b.cache_read), \
+            "SELECT f.tool, b.session, b.model, b.slot, SUM(b.input), SUM(b.cache_read), \
              SUM(b.cache_write_5m), SUM(b.cache_write_1h), SUM(b.output), SUM(b.reasoning) \
              FROM usage_buckets b JOIN usage_files f ON f.id = b.file_id \
-             WHERE b.hour >= ?1 AND b.hour < ?2 \
-             GROUP BY f.tool, b.session, b.model, b.hour",
+             WHERE b.slot >= ?1 AND b.slot < ?2 \
+             GROUP BY f.tool, b.session, b.model, b.slot",
         )?;
-        let lo = first.div_euclid(HOUR_MS) + i64::from(first.rem_euclid(HOUR_MS) != 0);
-        let hi = q.until_ms.div_euclid(HOUR_MS) + i64::from(q.until_ms.rem_euclid(HOUR_MS) != 0);
+        let lo = first.div_euclid(SLOT_MS) + i64::from(first.rem_euclid(SLOT_MS) != 0);
+        let hi = q.until_ms.div_euclid(SLOT_MS) + i64::from(q.until_ms.rem_euclid(SLOT_MS) != 0);
         let rows = stmt.query_map(params![lo, hi], |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
             Ok((
@@ -63,7 +63,7 @@ impl Store {
                     tool: Tool::Claude,
                     session: r.get(1)?,
                     model: r.get(2)?,
-                    hour: r.get(3)?,
+                    slot: r.get(3)?,
                     tokens: TokenCounts {
                         input: n(4)?,
                         cache_read: n(5)?,
@@ -120,7 +120,7 @@ impl Store {
         let mut by_type = CostByType::default();
 
         for row in &rows {
-            let Some(day) = day_of(q, row.hour * HOUR_MS) else {
+            let Some(day) = day_of(q, row.slot * SLOT_MS) else {
                 continue;
             };
             let priced = prices.cost(&row.model, &row.tokens);

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::params;
 
+use super::usage::SLOT_MS;
 use super::usage_summary::{BucketRow, day_of, day_part, tool_index};
 use super::{RUN_COLUMNS, Result, Store, StoredRun, read_run};
 use crate::agent::Runtime;
@@ -11,7 +12,6 @@ use crate::usage::{
     UsageQuery, UsageSummary,
 };
 
-const HOUR_MS: i64 = 3_600_000;
 const TOP_THREADS: usize = 10;
 
 fn run_tool(r: &StoredRun) -> Tool {
@@ -31,7 +31,7 @@ pub(crate) struct Piece {
 }
 
 /// Gives each bucket row of a Crew session to its runs. Several runs on one
-/// session (resumed runs) split an hour by how long each was active in it,
+/// session (resumed runs) split a slot by how long each was active in it,
 /// field by field with the largest-remainder method so sums stay exact.
 pub(crate) fn attribute(rows: &[BucketRow], runs: &[StoredRun], until_ms: i64) -> Vec<Piece> {
     let mut by_session: HashMap<(Tool, &str), Vec<usize>> = HashMap::new();
@@ -61,7 +61,7 @@ pub(crate) fn attribute(rows: &[BucketRow], runs: &[StoredRun], until_ms: i64) -
             });
             continue;
         }
-        let (h0, h1) = (row.hour * HOUR_MS, (row.hour + 1) * HOUR_MS);
+        let (h0, h1) = (row.slot * SLOT_MS, (row.slot + 1) * SLOT_MS);
         let span = |i: usize| {
             let r = &runs[i];
             (
@@ -268,7 +268,7 @@ impl Store {
         let pieces = attribute(rows, &runs, q.until_ms);
         for group in pieces.chunk_by(|a, b| a.row == b.row) {
             let row = &rows[group[0].row];
-            let Some(day) = day_of(q, row.hour * HOUR_MS) else {
+            let Some(day) = day_of(q, row.slot * SLOT_MS) else {
                 continue;
             };
             // Priced once per row, like the global totals, so Crew never

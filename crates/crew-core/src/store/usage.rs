@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use super::{Result, Store, StoreError};
 use crate::usage::{Tool, UsageEvent, dedupe_hash};
 
-const HOUR_MS: i64 = 3_600_000;
+/// Buckets are 15 minutes, so every time zone's midnight (India +5:30,
+/// Nepal +5:45, Chatham +12:45) falls on a bucket edge.
+pub(crate) const SLOT_MS: i64 = 900_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileStat {
@@ -20,6 +22,9 @@ pub struct UsageFile {
     pub id: i64,
     pub tool: Tool,
     pub path: String,
+    /// The inode saved at the last sync; reading from it notices a file
+    /// replaced since.
+    pub inode: u64,
     pub size: u64,
     pub offset: u64,
     pub context: String,
@@ -62,7 +67,8 @@ impl Store {
                     tx.execute("DELETE FROM usage_buckets WHERE file_id = ?1", [id])?;
                     tx.execute("DELETE FROM usage_seen WHERE file_id = ?1", [id])?;
                     tx.execute(
-                        "UPDATE usage_files SET read_offset = 0, context = '' WHERE id = ?1",
+                        "UPDATE usage_files SET read_offset = 0, context = '', partial_size = -1 \
+                         WHERE id = ?1",
                         [id],
                     )?;
                 }
@@ -87,7 +93,7 @@ impl Store {
             }
         };
         let file = tx.query_row(
-            "SELECT id, tool, path, size, read_offset, context FROM usage_files WHERE id = ?1",
+            "SELECT id, tool, path, inode, size, read_offset, context FROM usage_files WHERE id = ?1",
             [id],
             read_file,
         )??;
@@ -108,11 +114,21 @@ impl Store {
 
     pub fn usage_pending(&self) -> Result<Vec<UsageFile>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, tool, path, size, read_offset, context FROM usage_files \
-             WHERE read_offset < size ORDER BY mtime_ms DESC, id",
+            "SELECT id, tool, path, inode, size, read_offset, context FROM usage_files \
+             WHERE read_offset < size AND size <> partial_size ORDER BY mtime_ms DESC, id",
         )?;
         let rows = stmt.query_map([], read_file)?;
         rows.map(|r| r?).collect()
+    }
+
+    /// Notes that a read reached the end of a file of `size` bytes on a line
+    /// with no newline yet. Until the file grows, it counts as read.
+    pub fn usage_set_partial(&self, file_id: i64, size: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE usage_files SET partial_size = ?2 WHERE id = ?1",
+            params![file_id, size as i64],
+        )?;
+        Ok(())
     }
 
     /// Counts each event once across every file, then moves the file's
@@ -124,10 +140,10 @@ impl Store {
             let mut seen =
                 tx.prepare("INSERT OR IGNORE INTO usage_seen (hash, file_id) VALUES (?1, ?2)")?;
             let mut add = tx.prepare(
-                "INSERT INTO usage_buckets (file_id, session, model, hour, input, cache_read, \
+                "INSERT INTO usage_buckets (file_id, session, model, slot, input, cache_read, \
                  cache_write_5m, cache_write_1h, output, reasoning) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
-                 ON CONFLICT (file_id, session, model, hour) DO UPDATE SET \
+                 ON CONFLICT (file_id, session, model, slot) DO UPDATE SET \
                  input = input + excluded.input, cache_read = cache_read + excluded.cache_read, \
                  cache_write_5m = cache_write_5m + excluded.cache_write_5m, \
                  cache_write_1h = cache_write_1h + excluded.cache_write_1h, \
@@ -142,7 +158,7 @@ impl Store {
                     chunk.file_id,
                     e.session,
                     e.model,
-                    e.at_ms.div_euclid(HOUR_MS),
+                    e.at_ms.div_euclid(SLOT_MS),
                     t.input as i64,
                     t.cache_read as i64,
                     t.cache_write_5m as i64,
@@ -163,7 +179,8 @@ impl Store {
 
     pub fn usage_progress(&self) -> Result<Vec<ScanProgress>> {
         let mut stmt = self.conn.prepare(
-            "SELECT tool, SUM(MIN(read_offset, size)), SUM(size) FROM usage_files \
+            "SELECT tool, SUM(CASE WHEN size = partial_size THEN size ELSE MIN(read_offset, size) END), \
+             SUM(size) FROM usage_files \
              GROUP BY tool ORDER BY tool",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -185,10 +202,10 @@ impl Store {
     }
 
     pub fn usage_first_ms(&self) -> Result<Option<i64>> {
-        let hour: Option<i64> =
+        let slot: Option<i64> =
             self.conn
-                .query_row("SELECT MIN(hour) FROM usage_buckets", [], |r| r.get(0))?;
-        Ok(hour.map(|h| h * HOUR_MS))
+                .query_row("SELECT MIN(slot) FROM usage_buckets", [], |r| r.get(0))?;
+        Ok(slot.map(|s| s * SLOT_MS))
     }
 }
 
@@ -198,9 +215,10 @@ fn read_file(r: &rusqlite::Row) -> rusqlite::Result<Result<UsageFile>> {
         id: r.get(0)?,
         tool: Tool::Claude,
         path: r.get(2)?,
-        size: r.get::<_, i64>(3)? as u64,
-        offset: r.get::<_, i64>(4)? as u64,
-        context: r.get(5)?,
+        inode: r.get::<_, i64>(3)? as u64,
+        size: r.get::<_, i64>(4)? as u64,
+        offset: r.get::<_, i64>(5)? as u64,
+        context: r.get(6)?,
     };
     Ok(parse_tool(&tool).map(|tool| UsageFile { tool, ..file }))
 }

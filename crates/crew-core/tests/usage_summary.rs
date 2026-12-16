@@ -335,3 +335,18 @@ fn a_year_of_buckets_answers_quickly() {
     );
     assert_eq!(s.totals.tokens.input, 12_000_000);
 }
+
+#[test]
+fn a_quarter_past_midnight_in_india_is_that_day() {
+    let kolkata: Tz = "Asia/Kolkata".parse().unwrap();
+    let (days, until) = midnights(kolkata, NaiveDate::from_ymd_opt(2026, 6, 1).unwrap(), 2);
+    let quarter_past = kolkata
+        .with_ymd_and_hms(2026, 6, 2, 0, 15, 0)
+        .unwrap()
+        .timestamp_millis();
+    let mut f = Fixture::new();
+    f.put(Tool::Claude, "s", "claude-opus-5", quarter_past, input(100));
+    let s = f.summary(days, until);
+    assert_eq!(s.days[0].claude.tokens, 0);
+    assert_eq!(s.days[1].claude.tokens, 100);
+}

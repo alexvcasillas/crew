@@ -16,6 +16,8 @@ pub struct Tail {
     /// The file was replaced or shrank, so this read started over at 0.
     pub reset: bool,
     pub at_eof: bool,
+    /// The file's size when it was read.
+    pub size: u64,
 }
 
 /// Reads complete lines from `from` on, at most `max_bytes` of them unless a
@@ -45,6 +47,7 @@ pub fn read_tail(path: &Path, from: Option<FileCursor>, max_bytes: usize) -> std
                     },
                     reset,
                     at_eof: true,
+                    size,
                 });
             }
             limit = limit.saturating_mul(2);
@@ -62,6 +65,7 @@ pub fn read_tail(path: &Path, from: Option<FileCursor>, max_bytes: usize) -> std
             cursor: FileCursor { inode, offset },
             reset,
             at_eof,
+            size,
         });
     }
 }
