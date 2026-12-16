@@ -226,11 +226,13 @@ pub(super) fn render_chart(
     };
     let legend = |token: &'static str, name: &'static str| {
         div()
+            .id(SharedString::from(format!("usage-legend-{name}")))
             .flex()
             .items_center()
             .gap(ui_px(6.))
             .child(div().size(ui_px(8.)).rounded(ui_px(2.)).bg(color(token)))
             .child(name)
+            .test_support()
     };
     let bars = (0..count).map(|i| {
         let day = days.get(i).unwrap_or(&empty);
@@ -364,9 +366,11 @@ pub(super) fn render_chart(
                 .text_size(scale::text(12.))
                 .child(
                     div()
+                        .id("usage-chart-title")
                         .text_size(scale::text(13.))
                         .font_weight(weight(FontWeight::SEMIBOLD))
-                        .child(title),
+                        .child(title)
+                        .test_support(),
                 )
                 .child(div().flex_1())
                 .child(legend(CLAUDE, "Claude Code"))

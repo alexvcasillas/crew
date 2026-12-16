@@ -22,8 +22,10 @@ actions!(
         OpenSettings,
         /// Show the threads (⌘1).
         ShowThreads,
-        /// Show what is running now (⌘2).
+        /// Show what is running now (⌘2), on the tab open last.
         ShowRunning,
+        /// Show the Usage tab (⌘3).
+        ShowUsage,
         /// Go from the open thread to its channel (⌘[).
         BackToChannel,
         /// Approve the newest request in the open thread (⌘↵).
@@ -94,6 +96,7 @@ pub fn bindings() -> Vec<Shortcut> {
         shortcut("cmd-1", ShowThreads, "Threads"),
         shortcut("cmd-2", ShowRunning, "Running now"),
         shortcut("cmd-shift-r", ShowRunning, "Running now"),
+        shortcut("cmd-3", ShowUsage, "Usage"),
         shortcut("cmd-[", BackToChannel, "Back to channel"),
         shortcut("cmd-enter", ApproveLatest, "Approve the newest request"),
         outside_text("cmd-r", RenameThread, "Rename thread"),
@@ -115,6 +118,7 @@ fn menus() -> Vec<Menu> {
         Menu::new("View").items([
             MenuItem::action("Threads", ShowThreads),
             MenuItem::action("Running now", ShowRunning),
+            MenuItem::action("Usage", ShowUsage),
             MenuItem::separator(),
             MenuItem::action("Search…", Search),
         ]),
@@ -161,6 +165,19 @@ pub fn follow_reduce_motion(cx: &mut App) {
     }
 }
 
+/// `CREW_APP_SIZE=960x600`, in debug builds only, for screenshots at other sizes.
+fn dev_window_size() -> Option<(f32, f32)> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let value = std::env::var("CREW_APP_SIZE").ok()?;
+    let (w, h) = value.split_once('x')?;
+    Some((
+        w.trim().parse::<f32>().ok()?.max(WINDOW_MIN_WIDTH),
+        h.trim().parse::<f32>().ok()?.max(WINDOW_MIN_HEIGHT),
+    ))
+}
+
 pub fn run() {
     let app = application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
@@ -168,7 +185,8 @@ pub fn run() {
         gpui_kit::init(cx);
         follow_reduce_motion(cx);
         init(&conn.crew_home, cx);
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let (width, height) = dev_window_size().unwrap_or((1440., 900.));
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -231,6 +249,7 @@ mod tests {
                 "cmd-1",
                 "cmd-2",
                 "cmd-shift-r",
+                "cmd-3",
                 "cmd-[",
                 "cmd-enter",
                 "cmd-r",
