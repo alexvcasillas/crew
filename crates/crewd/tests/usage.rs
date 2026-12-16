@@ -818,6 +818,53 @@ fn a_hanging_keychain_never_holds_up_requests_or_shutdown() {
     );
 }
 
+/// A Keychain prompt left open when crewd quits must not stay on screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_ends_a_keychain_read_still_waiting() {
+    let mut s = Setup::new();
+    let stub = s.path("security");
+    let pid_file = s.path("security.pid");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.usage.credentials = Some(Arc::new(SecurityCli::with_binary(
+        stub,
+        Duration::from_secs(60),
+    )));
+    s.usage.http = Some(Arc::new(FakeHttp::default()));
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let started = Instant::now();
+    let pid: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(started.elapsed() < WAIT, "security never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let alive = |pid: i32| {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(alive(pid));
+    d.stop().await;
+    let stopped = Instant::now();
+    while alive(pid) && stopped.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!alive(pid), "security {pid} outlived crewd");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_scan_off_no_log_is_read() {
     let mut s = Setup::new();

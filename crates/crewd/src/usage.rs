@@ -181,6 +181,7 @@ pub(crate) struct UsageTasks {
     wake: Option<std::sync::mpsc::Sender<()>>,
     indexer: Option<JoinHandle<()>>,
     pollers: Vec<JoinHandle<()>>,
+    credentials: Option<Arc<dyn Credentials>>,
 }
 
 impl UsageTasks {
@@ -189,6 +190,9 @@ impl UsageTasks {
         self.wake.take();
         for p in &self.pollers {
             p.abort();
+        }
+        if let Some(c) = self.credentials.take() {
+            c.stop();
         }
         if let Some(indexer) = self.indexer.take() {
             let _ = indexer.await;
@@ -212,6 +216,7 @@ impl Service {
             wake: None,
             indexer: None,
             pollers: Vec::new(),
+            credentials: opts.credentials.clone(),
         };
         let roots = UsageRoots {
             claude: opts.claude_roots,

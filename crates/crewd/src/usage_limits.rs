@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,8 @@ pub enum CredentialError {
 pub trait Credentials: Send + Sync + Debug {
     fn keychain(&self, service: &str) -> Result<String, CredentialError>;
     fn file(&self, path: &Path) -> Result<Vec<u8>, CredentialError>;
+    /// Ends any read still waiting, as on a Keychain prompt, and refuses new ones.
+    fn stop(&self) {}
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +49,8 @@ pub trait HttpGet: Send + Sync + Debug {
 pub struct SecurityCli {
     binary: PathBuf,
     timeout: Duration,
+    running: Mutex<HashSet<u32>>,
+    stopped: AtomicBool,
 }
 
 impl Default for SecurityCli {
@@ -56,12 +61,21 @@ impl Default for SecurityCli {
 
 impl SecurityCli {
     pub fn with_binary(binary: PathBuf, timeout: Duration) -> Self {
-        SecurityCli { binary, timeout }
+        SecurityCli {
+            binary,
+            timeout,
+            running: Mutex::default(),
+            stopped: AtomicBool::new(false),
+        }
     }
 }
 
 impl Credentials for SecurityCli {
     fn keychain(&self, service: &str) -> Result<String, CredentialError> {
+        let mut running = self.running.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(CredentialError::Denied);
+        }
         let mut child = Command::new(&self.binary)
             .args(["find-generic-password", "-s", service, "-w"])
             .stdin(Stdio::null())
@@ -69,6 +83,9 @@ impl Credentials for SecurityCli {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| CredentialError::NotFound)?;
+        let pid = child.id();
+        running.insert(pid);
+        drop(running);
         let deadline = Instant::now() + self.timeout;
         let status = loop {
             match child.try_wait() {
@@ -79,10 +96,12 @@ impl Credentials for SecurityCli {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    self.running.lock().unwrap().remove(&pid);
                     return Err(CredentialError::Denied);
                 }
             }
         };
+        self.running.lock().unwrap().remove(&pid);
         match status.code() {
             Some(0) => {}
             Some(44) => return Err(CredentialError::NotFound),
@@ -103,6 +122,15 @@ impl Credentials for SecurityCli {
             std::io::ErrorKind::NotFound => CredentialError::NotFound,
             _ => CredentialError::Denied,
         })
+    }
+
+    fn stop(&self) {
+        let running = self.running.lock().unwrap();
+        self.stopped.store(true, Ordering::SeqCst);
+        for &pid in running.iter() {
+            // SAFETY: a plain syscall; the child isn't reaped yet, so the pid is still its.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
     }
 }
 
