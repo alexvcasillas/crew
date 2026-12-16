@@ -27,9 +27,11 @@ pub(crate) struct TryPrs {
     loading: Option<Task<()>>,
 }
 
-/// Drafts and PRs whose checks failed aren't picked at first.
+pub(crate) const FORK_NOTE: &str = "Its code runs on your Mac as you.";
+
+/// Drafts, forks and PRs whose checks failed aren't picked at first.
 pub(crate) fn picked_at_first(pr: &PrToTry) -> bool {
-    !pr.draft && pr.ci != Some(CheckState::Failed)
+    !pr.draft && !pr.from_fork && pr.ci != Some(CheckState::Failed)
 }
 
 pub(crate) fn build_label(picked: usize) -> String {
@@ -356,6 +358,9 @@ fn pr_row(
     if pr.draft {
         label.push_str(" · Draft");
     }
+    if pr.from_fork {
+        label.push_str(" · From a fork");
+    }
     let (toggle, up, down) = (this.clone(), this.clone(), this);
     div()
         .id(SharedString::from(format!("try-pr-{n}")))
@@ -385,6 +390,18 @@ fn pr_row(
         )
         .child(div().flex_1().min_w_0().truncate().child(pr.title.clone()))
         .when(pr.draft, |row| row.child(tag(("Draft", "text-tertiary"))))
+        .when(pr.from_fork, |row| {
+            row.child(
+                tag(("From a fork", "warning"))
+                    .id(SharedString::from(format!("try-pr-fork-{n}")))
+                    .aria_label("From a fork")
+                    .aria_description(FORK_NOTE)
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(FORK_NOTE).build(window, cx)
+                    })
+                    .test_support(),
+            )
+        })
         .children(ci_words(pr.ci).map(tag))
         .children(review_words(pr.review).map(tag))
         .child(
@@ -425,7 +442,13 @@ mod tests {
             ci,
             review: None,
             thread: None,
+            from_fork: false,
         };
+        let fork = PrToTry {
+            from_fork: true,
+            ..pr(false, Some(CheckState::Passed))
+        };
+        assert!(!picked_at_first(&fork));
         assert!(picked_at_first(&pr(false, None)));
         assert!(picked_at_first(&pr(false, Some(CheckState::Running))));
         assert!(!picked_at_first(&pr(true, Some(CheckState::Passed))));

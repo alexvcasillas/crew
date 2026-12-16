@@ -1200,6 +1200,22 @@ pub fn combine(
     let mut args = vec!["fetch".to_string(), "-q".into(), "origin".into()];
     args.extend(specs);
     remote(root, &args)?;
+    let made = check_out_and_merge(root, base, prs, dest, on_step);
+    if made.is_err() {
+        let _ = remove_combined(root, dest, prs);
+    }
+    let base_sha = made?;
+    clone_build_folders(root, dest);
+    Ok(Combined { base_sha })
+}
+
+fn check_out_and_merge(
+    root: &Path,
+    base: &str,
+    prs: &[u64],
+    dest: &Path,
+    on_step: &mut dyn FnMut(CombineStep),
+) -> std::result::Result<String, CombineError> {
     let base_sha = git(root, ["rev-parse", format!("origin/{base}").as_str()])?
         .trim()
         .to_string();
@@ -1207,13 +1223,8 @@ pub fn combine(
     on_step(CombineStep::CheckedOut {
         sha: base_sha.clone(),
     });
-    let merged = merge_each(dest, &base_sha, prs, on_step);
-    if merged.is_err() {
-        let _ = remove_combined(root, dest);
-    }
-    merged?;
-    clone_build_folders(root, dest);
-    Ok(Combined { base_sha })
+    merge_each(dest, &base_sha, prs, on_step)?;
+    Ok(base_sha)
 }
 
 fn merge_each(
@@ -1268,10 +1279,10 @@ fn merge_each(
     Ok(())
 }
 
-/// Removes what [`combine`] made at `dest`, even when the folder is gone
-/// already.
-pub fn remove_combined(root: &Path, dest: &Path) -> Result<()> {
-    if dest.exists() {
+/// Removes what [`combine`] made at `dest` for `prs`, even when the folder is
+/// gone already.
+pub fn remove_combined(root: &Path, dest: &Path, prs: &[u64]) -> Result<()> {
+    let removed = if dest.exists() {
         let removed = git(
             root,
             [
@@ -1284,11 +1295,23 @@ pub fn remove_combined(root: &Path, dest: &Path) -> Result<()> {
         if dest.exists() {
             fs::remove_dir_all(dest)?;
         }
-        if removed.is_ok() {
-            return Ok(());
+        removed.is_ok()
+    } else {
+        false
+    };
+    if !removed {
+        git(root, ["worktree", "prune"])?;
+    }
+    for pr in prs {
+        let refname = try_ref(*pr);
+        let known = command(root)
+            .args(["rev-parse", "-q", "--verify", refname.as_str()])
+            .output()?;
+        if known.status.success() {
+            git(root, ["update-ref", "-d", refname.as_str()])?;
         }
     }
-    git(root, ["worktree", "prune"]).map(drop)
+    Ok(())
 }
 
 /// How many commits `sha` has that `from` doesn't.

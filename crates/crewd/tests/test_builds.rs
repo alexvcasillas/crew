@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use crew_core::ids::ProjectId;
 use crew_proto::{
-    CheckState, Clash, ClientMsg, PROTO_VERSION, PrsToTry, Request, ReviewDecision, ServerMsg,
-    StepState, TestBuild, TestBuildState, read_frame, write_frame,
+    CheckState, Clash, ClientMsg, DiskEntry, DiskKind, DiskState, FreeWhat, PROTO_VERSION,
+    PrsToTry, Request, ReviewDecision, ServerMsg, StepState, TestBuild, TestBuildState, read_frame,
+    write_frame,
 };
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
@@ -51,7 +52,52 @@ struct World {
     server: Option<JoinHandle<anyhow::Result<()>>>,
 }
 
+fn serve(home: &Path, gh: PathBuf) -> (oneshot::Sender<()>, JoinHandle<anyhow::Result<()>>) {
+    let opts = crewd::ServeOptions {
+        no_title_runs: true,
+        crew_mcp_bin: None,
+        gh_bin: Some(gh),
+        gh_timeout: Some(Duration::from_secs(5)),
+        ..Default::default()
+    };
+    let (stop, stop_rx) = oneshot::channel::<()>();
+    let serve_home = home.to_path_buf();
+    let server = tokio::spawn(async move {
+        crewd::serve_until(&serve_home, opts, async {
+            let _ = stop_rx.await;
+        })
+        .await
+    });
+    (stop, server)
+}
+
 impl World {
+    /// Drops crewd without its shutdown, as a crash would, and starts another on the same home.
+    async fn crash_and_restart(&mut self) {
+        let server = self.server.take().unwrap();
+        server.abort();
+        let _ = server.await;
+        self.stop = None;
+        let (stop, server) = serve(&self.home, self.tmp.path().join("gh/gh.sh"));
+        self.stop = Some(stop);
+        self.server = Some(server);
+        self.c = Client::connect(&self.home.join("crewd.sock")).await;
+    }
+
+    fn try_refs(&self) -> String {
+        git(&self.root, &["for-each-ref", "refs/crew/try"])
+    }
+
+    /// A command whose child leaves the process group with `setsid` and sleeps, its pid in `name`.
+    fn escaping_sleeper(&self, name: &str, then: &str) -> String {
+        // The pid is written only once it has left, so the command can wait for that.
+        let pid = self.pid_file(name).display().to_string();
+        format!(
+            "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", \"{pid}\"); print F $$; close(F); exec \"sleep\", \"600\"' & \
+             while [ ! -s '{pid}' ]; do sleep 0.05; done; echo built; {then}"
+        )
+    }
+
     async fn start() -> World {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("crew");
@@ -89,21 +135,7 @@ impl World {
         let other = tmp.path().join("other");
         identify(&other);
 
-        let opts = crewd::ServeOptions {
-            no_title_runs: true,
-            crew_mcp_bin: None,
-            gh_bin: Some(gh),
-            gh_timeout: Some(Duration::from_secs(5)),
-            ..Default::default()
-        };
-        let (stop, stop_rx) = oneshot::channel::<()>();
-        let serve_home = home.clone();
-        let server = tokio::spawn(async move {
-            crewd::serve_until(&serve_home, opts, async {
-                let _ = stop_rx.await;
-            })
-            .await
-        });
+        let (stop, server) = serve(&home, gh);
         let mut c = Client::connect(&home.join("crewd.sock")).await;
         let project: ProjectId = c
             .ok(Request::CreateProject {
@@ -373,7 +405,7 @@ async fn a_failing_command_says_how_it_ended_and_the_command_is_saved() {
         r#"[{"number":46,"title":"Add x","isDraft":true,"reviewDecision":"APPROVED",
              "statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"},
                                   {"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"}]},
-            {"number":48,"title":"Other","isDraft":false,"reviewDecision":"","statusCheckRollup":[]}]"#,
+            {"number":48,"title":"Other","isDraft":false,"reviewDecision":"","statusCheckRollup":[],"isCrossRepository":true}]"#,
     )
     .unwrap();
 
@@ -404,6 +436,7 @@ async fn a_failing_command_says_how_it_ended_and_the_command_is_saved() {
     assert_eq!(pr.ci, Some(CheckState::Failed));
     assert_eq!(pr.review, Some(ReviewDecision::Approved));
     assert_eq!((listed.prs[1].ci, listed.prs[1].review), (None, None));
+    assert_eq!((pr.from_fork, listed.prs[1].from_fork), (false, true));
 
     w.c.call(Request::StopTestBuild { project: w.project })
         .await
@@ -456,6 +489,139 @@ async fn a_build_needs_prs_and_a_command() {
     let mut w = World::start().await;
     assert!(w.start_build(&[], "echo hi").await.is_err());
     assert!(w.start_build(&[1], "  ").await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passed_build_once_removed_leaves_no_refs_and_no_escaped_child() {
+    let mut w = World::start().await;
+    w.open(46, "x.txt", "x\n");
+    w.open(47, "y.txt", "y\n");
+    let command = w.escaping_sleeper("escaped.pid", "true");
+    w.start_build(&[46, 47], &command).await.unwrap();
+    let seen = w.until_build(|b| !b.state.is_live()).await;
+    assert_eq!(seen.last().unwrap().state, TestBuildState::Passed);
+    let escaped = pid_in(&w.pid_file("escaped.pid")).await;
+    assert!(kill(escaped, None).is_ok(), "it outlives the command");
+    assert_ne!(w.try_refs(), "");
+
+    w.c.call(Request::StopTestBuild { project: w.project })
+        .await
+        .unwrap();
+
+    assert_gone(escaped).await;
+    assert!(!w.folder().exists());
+    assert_eq!(w.worktree_count(), 1);
+    assert_eq!(w.try_refs(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_also_ends_a_child_that_left_the_process_group() {
+    let mut w = World::start().await;
+    w.open(46, "x.txt", "x\n");
+    let command = w.escaping_sleeper("escaped.pid", "sleep 600");
+    w.start_build(&[46], &command).await.unwrap();
+    let escaped = pid_in(&w.pid_file("escaped.pid")).await;
+    w.until_build(|b| b.output.iter().any(|l| l == "built"))
+        .await;
+
+    w.c.call(Request::StopTestBuild { project: w.project })
+        .await
+        .unwrap();
+
+    assert_gone(escaped).await;
+    assert!(!w.folder().exists());
+    assert_eq!(w.try_refs(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_crash_the_next_crewd_ends_and_removes_the_build_by_its_project() {
+    let mut w = World::start().await;
+    w.open(46, "x.txt", "x\n");
+    let command = w.escaping_sleeper("escaped.pid", "sleep 600 & echo $! > ../grouped.pid; wait");
+    let command = command.replace(
+        "../grouped.pid",
+        &w.pid_file("grouped.pid").display().to_string(),
+    );
+    w.start_build(&[46], &command).await.unwrap();
+    let escaped = pid_in(&w.pid_file("escaped.pid")).await;
+    let grouped = pid_in(&w.pid_file("grouped.pid")).await;
+    let folder = w.folder();
+    // Its folder keeps the old name.
+    w.c.call(Request::RenameProject {
+        project: w.project,
+        name: "renamed".into(),
+    })
+    .await
+    .unwrap();
+
+    w.crash_and_restart().await;
+
+    assert_gone(grouped).await;
+    assert_gone(escaped).await;
+    let deadline = Instant::now() + WAIT;
+    while folder.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!folder.exists());
+    assert_eq!(w.worktree_count(), 1);
+    assert_eq!(w.try_refs(), "");
+    assert_eq!(
+        std::fs::read_dir(w.home.join("test-builds"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_disk_page_lists_a_test_build_and_frees_it_once_it_ended() {
+    let mut w = World::start().await;
+    w.open(46, "x.txt", "x\n");
+    let command = w.sleeper("a.pid");
+    w.start_build(&[46], &command).await.unwrap();
+    let _ = pid_in(&w.pid_file("a.pid")).await;
+    let folder = std::fs::canonicalize(w.folder()).unwrap();
+
+    let entries: Vec<DiskEntry> = w.c.ok(Request::DiskUsage).await;
+    let entry = entries
+        .iter()
+        .find(|e| e.kind == DiskKind::TestBuild)
+        .expect("the test build is listed");
+    assert_eq!(std::fs::canonicalize(&entry.path).unwrap(), folder);
+    assert_eq!(
+        (entry.project.as_str(), entry.title.as_str()),
+        ("demo", "Test build · #46")
+    );
+    assert_eq!(entry.state, DiskState::Working);
+    let free = Request::FreeDisk {
+        path: entry.path.clone(),
+        what: FreeWhat::Folder,
+    };
+    assert!(w.c.call(free.clone()).await.is_err(), "not while it runs");
+
+    w.c.call(Request::StopTestBuild { project: w.project })
+        .await
+        .unwrap();
+    w.start_build(&[46], "echo ok").await.unwrap();
+    w.until_build(|b| b.state == TestBuildState::Passed).await;
+    let entries: Vec<DiskEntry> = w.c.ok(Request::DiskUsage).await;
+    let entry = entries
+        .iter()
+        .find(|e| e.kind == DiskKind::TestBuild)
+        .unwrap();
+    assert_eq!(entry.state, DiskState::Active);
+    w.c.call(Request::FreeDisk {
+        path: entry.path.clone(),
+        what: FreeWhat::Folder,
+    })
+    .await
+    .unwrap();
+
+    assert!(!w.folder().exists());
+    assert_eq!(w.worktree_count(), 1);
+    assert_eq!(w.try_refs(), "");
+    let builds: Vec<TestBuild> = w.c.ok(Request::TestBuilds).await;
+    assert!(builds.is_empty());
 }
 
 struct Client {

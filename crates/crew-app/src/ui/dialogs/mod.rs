@@ -35,7 +35,7 @@ pub(crate) use job::JobForm;
 pub(crate) use job::{ROW_PAD, TITLE_GAP, TITLE_LINE, next_times};
 pub(crate) use project::REMOVE_BODY;
 #[cfg(test)]
-pub(crate) use try_prs::COMMAND_NOTE;
+pub(crate) use try_prs::{COMMAND_NOTE, FORK_NOTE};
 pub(crate) use try_prs::{TryPrs, build_label};
 
 const WIDTH: f32 = 420.;

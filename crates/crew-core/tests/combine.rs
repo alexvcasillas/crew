@@ -49,6 +49,10 @@ impl Origin {
     }
 }
 
+fn try_refs(root: &Path) -> String {
+    git(root, &["for-each-ref", "refs/crew/try"])
+}
+
 fn worktrees(root: &Path) -> usize {
     git(root, &["worktree", "list", "--porcelain"])
         .lines()
@@ -98,9 +102,10 @@ fn two_pull_requests_merge_onto_main_in_order() {
     assert_eq!(fs::read_to_string(o.root.join("a.txt")).unwrap(), "dirty\n");
     assert!(git(&dest, &["status", "--porcelain"]).is_empty());
 
-    worktree::remove_combined(&o.root, &dest).unwrap();
+    worktree::remove_combined(&o.root, &dest, &[46, 47]).unwrap();
     assert!(!dest.exists());
     assert_eq!(worktrees(&o.root), 1);
+    assert_eq!(try_refs(&o.root), "");
 }
 
 #[test]
@@ -127,6 +132,7 @@ fn a_clash_names_the_pull_request_and_the_file_and_leaves_nothing_behind() {
     }
     assert!(!dest.exists());
     assert_eq!(worktrees(&o.root), 1);
+    assert_eq!(try_refs(&o.root), "");
 }
 
 #[test]
@@ -167,6 +173,7 @@ fn removing_a_combined_folder_that_is_already_gone_tidies_git() {
     let dest = tmp.path().join("tb");
     worktree::combine(&o.root, "main", &[46], &dest, &mut |_| {}).unwrap();
     fs::remove_dir_all(&dest).unwrap();
-    worktree::remove_combined(&o.root, &dest).unwrap();
+    worktree::remove_combined(&o.root, &dest, &[46]).unwrap();
     assert_eq!(worktrees(&o.root), 1);
+    assert_eq!(try_refs(&o.root), "");
 }

@@ -90,18 +90,20 @@ pub fn spawn_setup(
     cwd: &Path,
     stop_rx: watch::Receiver<bool>,
 ) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>) {
-    spawn_command("setup command", command, cwd, stop_rx)
+    let (rx, join, _) = spawn_command("setup command", command, cwd, stop_rx);
+    (rx, join)
 }
 
 /// Runs `command` with `sh -lc` in `cwd`, in its own process group, streaming stdout and stderr together
 /// in order. A stop on `stop_rx` ends it as for a run; a failure holds the last lines, after a first line
 /// that names it `what`. When the command exits its whole group is killed, so background children stop too.
+/// Also gives the group's id, when it started.
 pub fn spawn_command(
     what: &str,
     command: &str,
     cwd: &Path,
     mut stop_rx: watch::Receiver<bool>,
-) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>) {
+) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>, Option<i32>) {
     let what = what.to_string();
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let failed = |e: &dyn std::fmt::Display| {
@@ -111,7 +113,7 @@ pub fn spawn_command(
     // One pipe for both streams keeps their lines in the order written.
     let (read, write) = match output_pipe() {
         Ok(pipe) => pipe,
-        Err(e) => return (rx, failed(&e)),
+        Err(e) => return (rx, failed(&e), None),
     };
     let spawned = Command::new("sh")
         .arg("-lc")
@@ -126,9 +128,10 @@ pub fn spawn_command(
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        Err(e) => return (rx, failed(&e)),
+        Err(e) => return (rx, failed(&e), None),
     };
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
+    let group = pgid.map(Pid::as_raw);
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
     let reader = tokio::spawn(read_lines(read, tx, tail.clone()));
 
@@ -162,7 +165,7 @@ pub fn spawn_command(
             Err(e) => RunOutcome::Failed(format!("Lost track of the setup command: {e}")),
         }
     });
-    (rx, join)
+    (rx, join, group)
 }
 
 fn output_pipe() -> std::io::Result<(pipe::Receiver, (Stdio, Stdio))> {

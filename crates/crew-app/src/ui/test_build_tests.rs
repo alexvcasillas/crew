@@ -9,7 +9,7 @@ use super::palette::DEBOUNCE;
 use super::pr_tests::git;
 use super::test_build::NOTHING_BUILT;
 use super::test_ui::{
-    click, has, label_of, open, press, shows, shows_within, type_text, wait_until,
+    click, description_of, has, label_of, open, press, shows, shows_within, type_text, wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -145,7 +145,8 @@ fn the_dialog_leaves_drafts_and_failed_checks_out_and_keeps_the_command(cx: &mut
     s.list(
         r#"[{"number":46,"title":"Add x","statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}],"reviewDecision":"APPROVED"},
             {"number":47,"title":"Half done","isDraft":true},
-            {"number":48,"title":"Breaks CI","statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}]}]"#,
+            {"number":48,"title":"Breaks CI","statusCheckRollup":[{"status":"COMPLETED","conclusion":"FAILURE"}]},
+            {"number":49,"title":"Outside help","isCrossRepository":true}]"#,
     );
     let _: serde_json::Value = s.w.ask(Request::StartTestBuild {
         project: s.w.project,
@@ -156,7 +157,18 @@ fn the_dialog_leaves_drafts_and_failed_checks_out_and_keeps_the_command(cx: &mut
 
     open_dialog(cx, window, &ws, &s);
 
-    assert_eq!(order(cx, &ws), [(46, true), (47, false), (48, false)]);
+    assert_eq!(
+        order(cx, &ws),
+        [(46, true), (47, false), (48, false), (49, false)]
+    );
+    assert_eq!(
+        label_of(cx, window, "try-pr-49").as_deref(),
+        Some("#49 Outside help · From a fork")
+    );
+    assert_eq!(
+        description_of(cx, window, "try-pr-fork-49").as_deref(),
+        Some(super::dialogs::FORK_NOTE)
+    );
     assert_eq!(
         label_of(cx, window, "try-pr-46").as_deref(),
         Some("#46 Add x · CI passed · Approved")
@@ -177,7 +189,10 @@ fn the_dialog_leaves_drafts_and_failed_checks_out_and_keeps_the_command(cx: &mut
 
     click(cx, window, "try-pr-check-48");
     click(cx, window, "try-pr-up-48");
-    assert_eq!(order(cx, &ws), [(46, true), (48, true), (47, false)]);
+    assert_eq!(
+        order(cx, &ws),
+        [(46, true), (48, true), (47, false), (49, false)]
+    );
     wait_label(cx, window, "dialog-confirm", "Build 2 PRs");
 
     click(cx, window, "try-pr-check-46");
@@ -402,4 +417,36 @@ fn running_now_counts_a_test_build(cx: &mut TestAppContext) {
     });
     wait_label(cx, window, "running-summary", "Nothing is running.");
     wait_label(cx, window, "title-running", "Nothing running");
+}
+
+#[gpui_kit::test]
+fn the_disk_page_deletes_a_finished_test_build(cx: &mut TestAppContext) {
+    let s = setup();
+    s.open_pr(46, "x.txt", "x\n");
+    let (window, ws) = open(cx, s.home.path());
+    let _: serde_json::Value = s.w.ask(Request::StartTestBuild {
+        project: s.w.project,
+        prs: vec![46],
+        command: "echo ok".into(),
+    });
+    wait_until(cx, "the build to pass", |cx| {
+        build_state(cx, &ws, &s) == Some(TestBuildState::Passed)
+    });
+
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-disk");
+    wait_until(cx, "the folders measured", |cx| {
+        has(cx, window, "disk-row-test-builds/demo")
+    });
+    let row = label_of(cx, window, "disk-row-test-builds/demo").unwrap();
+    assert!(row.starts_with("Test build · #46, demo, Active, "), "{row}");
+    click(cx, window, "disk-delete-test-builds/demo");
+    wait_until(cx, "the dialog", |cx| {
+        has(cx, window, "delete-folder-dialog")
+    });
+    click(cx, window, "dialog-confirm");
+
+    wait_until(cx, "the test build gone", |cx| {
+        !s.folder().exists() && build_state(cx, &ws, &s).is_none()
+    });
 }

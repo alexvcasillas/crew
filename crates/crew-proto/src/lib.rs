@@ -1344,6 +1344,8 @@ pub struct PrToTry {
     pub review: Option<ReviewDecision>,
     /// The Crew thread that opened it.
     pub thread: Option<ThreadId>,
+    #[serde(default)]
+    pub from_fork: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1431,6 +1433,8 @@ pub enum DiskKind {
     Review,
     /// A folder no thread owns any more.
     Leftover,
+    /// Where PRs were tried together.
+    TestBuild,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

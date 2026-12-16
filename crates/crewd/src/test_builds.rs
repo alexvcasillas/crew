@@ -13,13 +13,16 @@ use crew_proto::{
     CheckState, PrToTry, PrsToTry, ServerMsg, StepState, TestBuild, TestBuildPr, TestBuildState,
     TestBuildStep,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use nix::sys::signal::{Signal, kill, killpg};
+use nix::unistd::Pid;
+
 use crate::pr_details::{Check, check_state, review_decision};
 use crate::runner::{RunOutcome, spawn_command};
-use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
+use crate::service::{Reply, Service, json, log, now_ms, project_slug};
 
 pub(crate) const FOLDER: &str = "test-builds";
 const OUTPUT_LINES: usize = 200;
@@ -29,14 +32,100 @@ const FLUSH_EVERY: Duration = Duration::from_millis(200);
 pub(crate) struct TestBuilds {
     live: Mutex<HashMap<ProjectId, Entry>>,
     /// Held while a build starts or is ended, so two never overlap.
-    turn: tokio::sync::Mutex<()>,
+    turn: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Entry {
     build: TestBuild,
     root: PathBuf,
+    pgid: Option<i32>,
     stop: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
+}
+
+impl Entry {
+    fn record(&self) -> Record {
+        Record {
+            project: self.build.project,
+            root: self.root.clone(),
+            folder: self.build.folder.clone(),
+            prs: self.build.prs.iter().map(|p| p.number).collect(),
+            pgid: self.pgid,
+        }
+    }
+}
+
+/// What a build left on disk, kept beside its folder so a crewd that crashed is
+/// cleaned up after by the next.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Record {
+    project: ProjectId,
+    root: PathBuf,
+    folder: PathBuf,
+    prs: Vec<u64>,
+    pgid: Option<i32>,
+}
+
+impl Record {
+    fn path(&self) -> PathBuf {
+        record_path(&self.folder, self.project)
+    }
+
+    fn save(&self) {
+        let saved = serde_json::to_vec(self)
+            .map_err(|e| e.to_string())
+            .and_then(|json| std::fs::write(self.path(), json).map_err(|e| e.to_string()));
+        if let Err(e) = saved {
+            log(format!("couldn't save a test build's record: {e}"));
+        }
+    }
+
+    /// Ends what the command left running, then removes the folder, its refs and this record.
+    fn tear_down(&self) {
+        if let Some(pgid) = self.pgid {
+            let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+        }
+        kill_inside(&self.folder);
+        if let Err(e) = worktree::remove_combined(&self.root, &self.folder, &self.prs) {
+            log(format!("couldn't remove {}: {e}", self.folder.display()));
+        }
+        let _ = std::fs::remove_file(self.path());
+    }
+}
+
+fn record_path(folder: &Path, project: ProjectId) -> PathBuf {
+    folder
+        .parent()
+        .unwrap_or(folder)
+        .join(format!("{project}.json"))
+}
+
+/// Kills every process whose working folder is in `folder`, such as one a command started that
+/// left its process group with `setsid`.
+fn kill_inside(folder: &Path) {
+    let Ok(folder) = std::fs::canonicalize(folder) else {
+        return;
+    };
+    let Ok(out) = std::process::Command::new("lsof")
+        .args(["-n", "-P", "-w", "-d", "cwd", "-F", "pn"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return;
+    };
+    let me = std::process::id() as i32;
+    let mut pid = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.parse::<i32>().ok();
+        } else if let (Some(path), Some(p)) = (line.strip_prefix('n'), pid)
+            && p != me
+            && Path::new(path).starts_with(&folder)
+        {
+            let _ = kill(Pid::from_raw(p), Signal::SIGKILL);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -48,6 +137,7 @@ struct Listed {
     is_draft: bool,
     review_decision: Option<String>,
     status_check_rollup: Option<Vec<Check>>,
+    is_cross_repository: bool,
 }
 
 fn ci(checks: &[Check]) -> Option<CheckState> {
@@ -123,7 +213,7 @@ impl Service {
                     "--limit",
                     "100",
                     "--json",
-                    "number,title,isDraft,reviewDecision,statusCheckRollup",
+                    "number,title,isDraft,reviewDecision,statusCheckRollup,isCrossRepository",
                 ],
             )
             .await
@@ -164,6 +254,7 @@ impl Service {
                     .iter()
                     .find(|(n, _)| *n == l.number)
                     .map(|(_, t)| *t),
+                from_fork: l.is_cross_repository,
             })
             .collect();
         json(PrsToTry { prs, command })
@@ -230,15 +321,18 @@ impl Service {
             clash: None,
             error: None,
         };
-        self.test_builds().insert(
-            project,
-            Entry {
-                build: build.clone(),
-                root: root.clone(),
-                stop,
-                task: None,
-            },
-        );
+        let entry = Entry {
+            build: build.clone(),
+            root: root.clone(),
+            pgid: None,
+            stop,
+            task: None,
+        };
+        if let Err(e) = std::fs::create_dir_all(self.test_builds_folder()) {
+            log(format!("couldn't make the test builds folder: {e}"));
+        }
+        entry.record().save();
+        self.test_builds().insert(project, entry);
         self.publish_test_build(build);
         let svc = self.clone();
         let task = tokio::spawn(async move {
@@ -318,6 +412,7 @@ impl Service {
                     b.state = TestBuildState::Clashed;
                     b.clash = Some(clash);
                 });
+                self.tear_down(project).await;
                 return;
             }
             Err(CombineError::Git(e)) => {
@@ -326,19 +421,30 @@ impl Service {
                     b.state = TestBuildState::Failed;
                     b.error = Some(e.to_string());
                 });
+                self.tear_down(project).await;
                 return;
             }
             Ok(_) => {}
         }
         if *stop_rx.borrow() {
-            self.remove_test_folder(project, &root, &folder).await;
+            self.remove_test_folder(project).await;
             return;
         }
         self.update_test_build(project, |b| {
             b.steps.push(working(format!("Running `{}`", b.command)));
             b.state = TestBuildState::Running;
         });
-        let (mut lines, ended) = spawn_command("command", &command, &folder, stop_rx);
+        let (mut lines, ended, pgid) = spawn_command("command", &command, &folder, stop_rx);
+        let record = {
+            let mut live = self.test_builds();
+            live.get_mut(&project).map(|e| {
+                e.pgid = pgid;
+                e.record()
+            })
+        };
+        if let Some(record) = record {
+            record.save();
+        }
         let mut tick = tokio::time::interval(FLUSH_EVERY);
         let mut held: Vec<String> = Vec::new();
         loop {
@@ -358,7 +464,7 @@ impl Service {
             .unwrap_or_else(|e| RunOutcome::Failed(format!("Lost track of the command: {e}")));
         if outcome == RunOutcome::Stopped {
             self.update_test_build(project, |b| add_output(b, held));
-            self.remove_test_folder(project, &root, &folder).await;
+            self.remove_test_folder(project).await;
             return;
         }
         self.update_test_build(project, |b| {
@@ -377,12 +483,16 @@ impl Service {
         });
     }
 
-    /// Removes a stopped build's folder, then says it stopped.
-    async fn remove_test_folder(&self, project: ProjectId, root: &Path, folder: &Path) {
-        let (root, folder) = (root.to_path_buf(), folder.to_path_buf());
-        if let Err(e) = blocking(move || worktree::remove_combined(&root, &folder)).await {
-            log(format!("couldn't remove a test build's folder: {e}"));
+    async fn tear_down(&self, project: ProjectId) {
+        let record = self.test_builds().get(&project).map(Entry::record);
+        if let Some(record) = record {
+            let _ = tokio::task::spawn_blocking(move || record.tear_down()).await;
         }
+    }
+
+    /// Removes a stopped build's folder, then says it stopped.
+    async fn remove_test_folder(&self, project: ProjectId) {
+        self.tear_down(project).await;
         self.update_test_build(project, |b| {
             end_step(b, StepState::Failed, None);
             b.state = TestBuildState::Stopped;
@@ -447,12 +557,9 @@ impl Service {
         if let Some(task) = task {
             let _ = task.await;
         }
-        let Some(entry) = self.test_builds().remove(&project) else {
+        self.tear_down(project).await;
+        if self.test_builds().remove(&project).is_none() {
             return;
-        };
-        let (root, folder) = (entry.root, entry.build.folder);
-        if let Err(e) = blocking(move || worktree::remove_combined(&root, &folder)).await {
-            log(format!("couldn't remove a test build's folder: {e}"));
         }
         let mut db = self.db();
         self.publish_global(&mut db, ServerMsg::TestBuildGone { project });
@@ -466,33 +573,85 @@ impl Service {
     pub(crate) async fn end_all_test_builds(&self) {
         let _turn = self.test_builds_state().turn.lock().await;
         let projects: Vec<ProjectId> = self.test_builds().keys().copied().collect();
+        let mut ending = tokio::task::JoinSet::new();
         for project in projects {
-            self.end_test_build(project).await;
+            let svc = self.clone();
+            ending.spawn(async move { svc.end_test_build(project).await });
         }
+        while ending.join_next().await.is_some() {}
     }
 
-    /// Removes test build folders an earlier crewd left behind.
+    /// Ends and removes what an earlier crewd's builds left behind. Holds the turn from the
+    /// start, so no build starts before it is done.
     pub(crate) fn clean_test_builds(&self) {
-        let dir = self.test_builds_folder();
-        let Ok(found) = std::fs::read_dir(&dir) else {
+        let Ok(turn) = self.test_builds_state().turn.clone().try_lock_owned() else {
             return;
         };
-        let projects = match self.db().store.projects() {
-            Ok(p) => p,
-            Err(e) => return log(format!("couldn't list projects: {e}")),
-        };
-        for folder in found.flatten().map(|e| e.path()) {
-            let root = projects
-                .iter()
-                .find(|p| dir.join(project_slug(&projects, p.id)) == folder)
-                .map(|p| p.root.clone());
-            let removed = match root {
-                Some(root) => worktree::remove_combined(&root, &folder).map_err(|e| e.to_string()),
-                None => std::fs::remove_dir_all(&folder).map_err(|e| e.to_string()),
-            };
-            if let Err(e) = removed {
-                log(format!("couldn't remove {}: {e}", folder.display()));
+        let dir = self.test_builds_folder();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || clean_folder(&dir)).await;
+            drop(turn);
+        });
+    }
+
+    /// Each build's folder, project name, title and whether it is live, for the Disk page.
+    pub(crate) fn test_build_folders(&self) -> Vec<(PathBuf, ProjectId, String, bool)> {
+        self.test_builds()
+            .values()
+            .map(|e| {
+                let numbers: Vec<String> = e
+                    .build
+                    .prs
+                    .iter()
+                    .map(|p| format!("#{}", p.number))
+                    .collect();
+                (
+                    e.build.folder.clone(),
+                    e.build.project,
+                    format!("Test build · {}", numbers.join(" ")),
+                    e.build.state.is_live(),
+                )
+            })
+            .collect()
+    }
+
+    /// The project whose build has its folder at `path`, and whether it is live.
+    pub(crate) fn test_build_at(&self, path: &Path) -> Option<(ProjectId, bool)> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.test_builds().values().find_map(|e| {
+            let folder = &e.build.folder;
+            let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+            (folder == path).then_some((e.build.project, e.build.state.is_live()))
+        })
+    }
+}
+
+fn clean_folder(dir: &Path) {
+    let Ok(found) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let paths: Vec<PathBuf> = found.flatten().map(|e| e.path()).collect();
+    let mut kept = Vec::new();
+    for path in &paths {
+        if path.extension().is_some_and(|x| x == "json") {
+            match std::fs::read(path)
+                .ok()
+                .and_then(|json| serde_json::from_slice::<Record>(&json).ok())
+            {
+                Some(record) => {
+                    record.tear_down();
+                    kept.push(record.folder);
+                }
+                None => {
+                    let _ = std::fs::remove_file(path);
+                }
             }
+        }
+    }
+    for path in paths.iter().filter(|p| p.is_dir() && !kept.contains(p)) {
+        kill_inside(path);
+        if let Err(e) = std::fs::remove_dir_all(path) {
+            log(format!("couldn't remove {}: {e}", path.display()));
         }
     }
 }
