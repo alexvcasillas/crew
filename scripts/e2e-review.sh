@@ -4,7 +4,7 @@
 # tools. Everything runs in a throwaway home with a fake `gh` and a fake
 # `claude`; the real ~/.crew is never touched.
 #
-#   cargo build -p crewd -p crew-mcp && cargo build -p crew-app --features ui-control
+#   cargo build -p crewd -p crew-mcp -p crew-app
 #   scripts/e2e-review.sh [work folder]
 #
 # Prints each step and PASS, or the step that failed. Screenshots go in

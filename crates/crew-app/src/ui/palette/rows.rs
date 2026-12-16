@@ -617,7 +617,7 @@ fn local_settings(i: &Inputs, query: &str) -> Vec<Row> {
     let mut projects = state.projects();
     projects.sort_by_cached_key(|p| p.name.to_lowercase());
     let mut rows = Vec::new();
-    for entry in settings_entries() {
+    for &entry in settings_entries() {
         let page = page_name(entry.page);
         match entry.scope {
             Scope::Global => rows.extend(setting_row(i, entry, None, &[page], query)),
