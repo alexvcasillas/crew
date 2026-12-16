@@ -572,6 +572,7 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> Div {
 
 fn help_text(text: String) -> Div {
     div()
+        .max_w(ui_px(super::general::PAGE_WIDTH))
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
         .child(text)
@@ -579,6 +580,7 @@ fn help_text(text: String) -> Div {
 
 fn help(text: &'static str) -> Div {
     div()
+        .max_w(ui_px(super::general::PAGE_WIDTH))
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
         .child(text)

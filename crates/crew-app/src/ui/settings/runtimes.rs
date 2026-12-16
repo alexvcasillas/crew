@@ -124,7 +124,6 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .max_w(ui_px(760.))
                     .child(div().flex_1().child(page_title("Runtimes")))
                     .child(
                         Button::new("runtimes-refresh")
@@ -140,18 +139,21 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_runtimes(cx))),
                     ),
             )
-            .child(help(
-                "Crew runs the agent CLIs you installed. Sign in with each CLI's own login.",
-            ))
+            .child(
+                help("Crew runs the agent CLIs you installed. Sign in with each CLI's own login.")
+                    .id("runtimes-help")
+                    .test_support(),
+            )
             .child(
                 div()
+                    .id("runtimes-list")
                     .flex()
                     .flex_col()
-                    .max_w(ui_px(760.))
                     .children(rows)
                     .when(empty, |col| {
                         col.child(help("Checking which CLIs are installed…"))
-                    }),
+                    })
+                    .test_support(),
             )
             .into_any_element()
     }

@@ -111,7 +111,6 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .max_w(ui_px(760.))
                     .child(div().flex_1().child(page_title("Disk")))
                     .child(
                         Button::new("disk-refresh")
@@ -123,9 +122,13 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_disk(cx))),
                     ),
             )
-            .child(help(
-                "Worktrees and review checkouts Crew keeps on disk. Build folders come back with the next build. A build folder cloned from the project counts in full here, though most of it is shared with the project's.",
-            ))
+            .child(
+                help(
+                    "Worktrees and review checkouts Crew keeps on disk. Build folders come back with the next build. A build folder cloned from the project counts in full here, though most of it is shared with the project's.",
+                )
+                .id("disk-help")
+                .test_support(),
+            )
             .child(
                 div()
                     .relative()
@@ -133,7 +136,6 @@ impl Workspace {
                     .id("field-disk-folders")
                     .flex()
                     .flex_col()
-                    .max_w(ui_px(760.))
                     .when(!empty, |col| {
                         col.child(
                             div()

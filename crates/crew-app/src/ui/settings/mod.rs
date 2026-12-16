@@ -820,8 +820,9 @@ pub(super) fn form_error(id: &'static str, text: String) -> impl IntoElement {
         .test_support()
 }
 
-pub(super) fn help(text: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn help(text: impl Into<SharedString>) -> Div {
     div()
+        .max_w(ui_px(general::PAGE_WIDTH))
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))
         .child(text.into())

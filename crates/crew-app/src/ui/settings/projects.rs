@@ -616,7 +616,6 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_col()
-                    .max_w(ui_px(760.))
                     .child(
                         div()
                             .flex()
@@ -639,15 +638,19 @@ impl Workspace {
                                             .child(project.name.clone())
                                             .test_support(),
                                     )
-                                    .child(help(if project.main_branch.is_empty() {
-                                        home_relative(&project.root)
-                                    } else {
-                                        format!(
-                                            "{} · {}",
-                                            home_relative(&project.root),
-                                            project.main_branch
-                                        )
-                                    })),
+                                    .child(
+                                        help(if project.main_branch.is_empty() {
+                                            home_relative(&project.root)
+                                        } else {
+                                            format!(
+                                                "{} · {}",
+                                                home_relative(&project.root),
+                                                project.main_branch
+                                            )
+                                        })
+                                        .id("project-form-path")
+                                        .test_support(),
+                                    ),
                             )
                     )
                     .when_some(form.error.clone(), |col, e| {

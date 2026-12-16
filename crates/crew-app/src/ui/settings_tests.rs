@@ -1431,3 +1431,103 @@ fn live_plan_limits_switch_is_on_and_turns_off(cx: &mut TestAppContext) {
     });
     assert_eq!(live_limits_saved(home.path()), Some(true));
 }
+
+const WIDE: f32 = 2400.;
+
+fn open_wide_settings(cx: &mut TestAppContext, home: &Path, nav: &'static str) -> AnyWindowHandle {
+    let (window, ws) = open_sized_tall(cx, home, WIDE, 900.);
+    wait_until(cx, "the world", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().projects().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, nav);
+    window
+}
+
+/// The old cap was 760 px; on a 2400 px window the list must go well past it.
+fn assert_list_wide_and_help_read(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    list: &'static str,
+    help: &'static str,
+) {
+    let reading = super::settings::general::PAGE_WIDTH;
+    let list = bounds_of(cx, window, list).unwrap();
+    let help = bounds_of(cx, window, help).unwrap();
+    assert!(
+        f32::from(list.size.width) > reading + 600.,
+        "the list fills the width: {list:?}"
+    );
+    assert!(
+        f32::from(help.size.width) <= reading,
+        "the help keeps its reading width: {help:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_disk_list_fills_a_wide_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let window = open_wide_settings(cx, home.path(), "settings-nav-disk");
+    assert_list_wide_and_help_read(cx, window, "field-disk-folders", "disk-help");
+    let list = bounds_of(cx, window, "field-disk-folders").unwrap();
+    let refresh = bounds_of(cx, window, "disk-refresh").unwrap();
+    assert!(
+        (f32::from(refresh.right()) - f32::from(list.right())).abs() < 1.,
+        "Refresh sits at the right edge: {refresh:?} {list:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_skills_list_fills_a_wide_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let window = open_wide_settings(cx, home.path(), "settings-nav-skills");
+    assert_list_wide_and_help_read(cx, window, "skills-list", "skills-intro");
+    let list = bounds_of(cx, window, "skills-list").unwrap();
+    let search = bounds_of(cx, window, "skills-search").unwrap();
+    assert!(
+        (f32::from(search.right()) - f32::from(list.right())).abs() < 1.,
+        "the search box sits at the right edge: {search:?} {list:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_runtimes_list_fills_a_wide_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let window = open_wide_settings(cx, home.path(), "settings-nav-runtimes");
+    assert_list_wide_and_help_read(cx, window, "runtimes-list", "runtimes-help");
+}
+
+#[gpui_kit::test]
+fn the_agent_form_fills_a_wide_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let mut spec = super::thread_tests::agent("Old", "Engineer");
+    spec.model = "claude-3-opus".into();
+    let _: AgentId = w.ask(Request::CreateAgent { spec });
+    let window = open_wide_settings(cx, home.path(), "settings-nav-agents");
+    wait_until(cx, "the agent form", |cx| {
+        has(cx, window, "agent-auto-needs")
+    });
+    assert_list_wide_and_help_read(cx, window, "field-agent-name", "agent-auto-needs");
+}
+
+#[gpui_kit::test]
+fn the_project_form_fills_a_wide_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let window = open_wide_settings(cx, home.path(), "settings-nav-projects");
+    assert_list_wide_and_help_read(cx, window, "field-project-files", "project-form-path");
+}
