@@ -98,7 +98,8 @@ fn setup_full(gh: bool, suggest: bool) -> Setup {
     let claude = fake_claude(
         tmp.path(),
         &format!(
-            "{cheap}printf 'hello\\nthere\\n' > README.md\ncat '{}'",
+            "{cheap}while [ -f '{d}/run-hold' ]; do sleep 0.02; done\n\
+             printf 'hello\\nthere\\n' > README.md\ncat '{}'",
             fixture("edit_and_test.jsonl").display()
         ),
     );

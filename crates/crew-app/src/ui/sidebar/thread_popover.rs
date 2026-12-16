@@ -284,7 +284,7 @@ impl Workspace {
                                 .flex_wrap()
                                 .gap(ui_px(6.))
                                 .children(prs.iter().map(|pr| {
-                                    pr_chip(pr_chip_id("thread-popover-pr-chip", pr), pr)
+                                    pr_chip(pr_chip_id("thread-popover-pr-chip", pr), pr, cx)
                                 }))
                                 .into_any_element(),
                         ))

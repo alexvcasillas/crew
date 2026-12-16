@@ -13,8 +13,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{
-    clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id, pulsing, runtime_badge,
-    runtime_badge_for, runtime_chip, thread_title_text, with_fill, with_font_probe,
+    GIVES_WAY_FIRST, clock, elapsed, generating_title, link, monogram, pr_chip, pr_chip_id,
+    pr_ref_chip, pulsing, runtime_badge, runtime_badge_for, runtime_chip, text_width,
+    thread_title_text, with_fill, with_font_probe,
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
@@ -179,6 +180,16 @@ impl Workspace {
         let header_line = scale::line(20.);
         let label_drop = baseline_gap(cx, header_line);
         let live_count = live_count(live.len() - queued.len(), queued.len());
+        // Beside the title: the channel label, which may shrink to nothing, and the status.
+        let mut bold = font(ui_family());
+        bold.weight = weight(FontWeight::SEMIBOLD);
+        let beside = ui_px(10.)
+            + live_count.as_ref().map_or(px(0.), |count| {
+                text_width(cx, font(ui_family()), scale::text(12.), count) + ui_px(10.)
+            });
+        let title_min = text_width(cx, bold, scale::text(14.), &t.title)
+            .min(scale::chrome(TITLE_MIN))
+            .min((self.header_width() - scale::chrome(CONTROLS_ROOM) - beside).max(px(0.)));
         let (job_tag, run_now) = state
             .thread_job(thread)
             .map(|job| self.render_job_header(job, cx))
@@ -221,13 +232,15 @@ impl Workspace {
                             .flex()
                             .items_start()
                             .gap(ui_px(10.))
-                            .flex_1()
-                            .min_w_0()
+                            .flex_grow(1.)
+                            .flex_shrink(1.)
+                            .flex_basis(auto())
+                            .min_w(title_min + beside)
                             .child(
                                 div()
                                     .id("thread-title")
                                     .flex_shrink(GIVES_WAY_FIRST)
-                                    .min_w_0()
+                                    .min_w(title_min)
                                     .truncate()
                                     .text_size(scale::text(14.))
                                     .line_height(header_line)
@@ -323,6 +336,13 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn header_width(&self) -> Pixels {
+        match self.inspector_shown {
+            true => self.main_width() - scale::chrome(super::inspector::INSPECTOR_WIDTH),
+            false => self.main_width(),
+        }
+    }
+
     fn render_thread_controls(
         &self,
         thread: ThreadId,
@@ -337,7 +357,7 @@ impl Workspace {
             .state()
             .thread_prs(thread)
             .iter()
-            .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr).into_any_element())
+            .map(|pr| pr_chip(pr_chip_id("thread-header-pr", pr), pr, cx).into_any_element())
             .collect();
         if let Some(reason) = self.state().cleanup_waiting(thread) {
             controls.push(self.render_clean_up("thread-clean-up".into(), thread, cx));
@@ -355,7 +375,7 @@ impl Workspace {
             }));
         }
         if let Some(review) = self.state().thread_review(thread) {
-            controls.insert(0, review_chip(review).into_any_element());
+            controls.insert(0, review_chip(review, cx).into_any_element());
         }
         controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
@@ -809,6 +829,12 @@ fn live_count(working: usize, queued: usize) -> Option<String> {
 }
 
 const AVATAR: f32 = 32.;
+/// Narrower, the header's controls give way instead of the title.
+const TITLE_MIN: f32 = 160.;
+/// What the back button and the controls need at least; under big text
+/// and zoom, the title gives way to them.
+const CONTROLS_ROOM: f32 = 420.;
+
 /// How far the 12 px channel label's baseline sits above the 14 px semibold title's. GPUI gives a
 /// text box no baseline, so Taffy aligns at each box's bottom edge; this lines them up.
 fn baseline_gap(cx: &App, line: Pixels) -> Pixels {
@@ -822,9 +848,6 @@ fn baseline_gap(cx: &App, line: Pixels) -> Pixels {
     (title - label).max(px(0.))
 }
 
-/// A flex shrink so much bigger than the rest's that the element shrinks
-/// to nothing before they shrink at all.
-const GIVES_WAY_FIRST: f32 = 1000.;
 const RING_GAP: f32 = 2.;
 const RING_WIDTH: f32 = 2.;
 
@@ -1063,30 +1086,37 @@ fn code_spans(body: &str) -> Vec<Range<usize>> {
 
 /// The header's chip of a review thread: `#1766 ← nick/fix-sync`, purple,
 /// opening the pull request.
-fn review_chip(review: &crew_core::store::ThreadReview) -> impl IntoElement + use<> {
+fn review_chip(review: &crew_core::store::ThreadReview, cx: &App) -> impl IntoElement + use<> {
     let label = format!("#{} ← {}", review.number, review.head_ref);
     let url = review.url.clone();
-    div()
-        .id("thread-header-review")
-        .flex_none()
+    let frame = div()
         .px(ui_px(6.))
         .rounded(ui_px(4.))
         .border_1()
         .border_color(color("accent-purple"))
         .font_family(code_family())
         .text_size(scale::mono(11.))
-        .text_color(color("accent-purple"))
-        .cursor_pointer()
-        .aria_label(label.clone())
-        .aria_description("reviewing")
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            if url.starts_with("https://") {
-                cx.open_url(&url);
-            }
-        })
-        .child(label)
-        .test_support()
+        .line_height(scale::mono(16.))
+        .text_color(color("accent-purple"));
+    pr_ref_chip(
+        frame,
+        "thread-header-review".into(),
+        review.number,
+        format!("← {}", review.head_ref),
+        label.clone(),
+        cx,
+    )
+    .h(scale::mono(16.) + px(2.))
+    .cursor_pointer()
+    .aria_label(label)
+    .aria_description("reviewing")
+    .on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        if url.starts_with("https://") {
+            cx.open_url(&url);
+        }
+    })
+    .test_support()
 }
 
 #[cfg(test)]

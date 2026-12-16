@@ -385,7 +385,7 @@ impl Workspace {
                     .child(excerpt)
                     .test_support(),
             )
-            .child(self.render_card_people(card, working.map(|r| r.agent)))
+            .child(self.render_card_people(card, working.map(|r| r.agent), cx))
             .child(
                 div()
                     .flex()
@@ -513,7 +513,12 @@ impl Workspace {
             )
     }
 
-    fn render_card_people(&self, card: &Card, working: Option<AgentId>) -> impl IntoElement {
+    fn render_card_people(
+        &self,
+        card: &Card,
+        working: Option<AgentId>,
+        cx: &App,
+    ) -> impl IntoElement {
         let state = self.state();
         let id = card.thread;
         let agents: Vec<_> = card
@@ -574,7 +579,7 @@ impl Workspace {
                 state
                     .thread_prs(id)
                     .iter()
-                    .map(|pr| pr_chip(pr_chip_id(&format!("thread-pr-{id}"), pr), pr)),
+                    .map(|pr| pr_chip(pr_chip_id(&format!("thread-pr-{id}"), pr), pr, cx)),
             )
             .children(card.branch.clone().map(|branch| {
                 div()
