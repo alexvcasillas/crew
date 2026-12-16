@@ -1290,6 +1290,7 @@ dependencies = [
 name = "crew-app"
 version = "0.1.0"
 dependencies = [
+ "bstr",
  "chrono",
  "chrono-tz",
  "crew-core",
