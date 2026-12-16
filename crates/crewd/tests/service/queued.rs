@@ -269,3 +269,73 @@ async fn each_action_refuses_once_the_run_started() {
     assert_eq!(runs[0].agent, q.agent);
     q.c.call(Request::StopRun { run }).await.unwrap();
 }
+
+impl Queued {
+    async fn add_sun(&mut self) {
+        let mut sun = forge();
+        sun.name = "Sun".into();
+        let _: AgentId = self.c.ok(Request::CreateAgent { spec: sun }).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_taken_back_never_reaches_a_later_run() {
+    let mut q = Queued::start().await;
+    q.add_sun().await;
+    let (_, forge_run) = q.queue("@Forge the secret plan").await;
+    let (_, sun_run) = q.queue("@Sun look").await;
+
+    let _: String = q.c.ok(Request::TakeBack { run: forge_run }).await;
+    q.c.call(Request::StopRun { run: q.working }).await.unwrap();
+    q.c.until(|m| matches!(m, ServerMsg::RunStatus { run: r, status: RunStatus::Done, .. } if *r == sun_run))
+        .await;
+    let calls = logged_calls(&q.log);
+    assert_eq!(calls.len(), 2);
+    let prompt = prompt_of(&calls[1]);
+    assert!(prompt.ends_with("@Sun look"), "{prompt}");
+    assert!(!prompt.contains("secret plan"), "{prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_reaches_every_later_run() {
+    let mut q = Queued::start().await;
+    q.add_sun().await;
+    let (_, forge_run) = q.queue("@Forge first draft").await;
+    let (_, sun_run) = q.queue("@Sun look").await;
+
+    q.c.call(Request::EditQueued {
+        run: forge_run,
+        body: "@Forge second draft".into(),
+    })
+    .await
+    .unwrap();
+    q.c.call(Request::StopRun { run: q.working }).await.unwrap();
+    q.c.until(|m| matches!(m, ServerMsg::RunStatus { run: r, status: RunStatus::Done, .. } if *r == sun_run))
+        .await;
+    let calls = logged_calls(&q.log);
+    assert_eq!(calls.len(), 3);
+    let prompt = prompt_of(&calls[2]);
+    assert!(prompt.contains("@Forge second draft"), "{prompt}");
+    assert!(!prompt.contains("first draft"), "{prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_may_not_change_who_the_message_is_for() {
+    let mut q = Queued::start().await;
+    q.add_sun().await;
+    let (message, run) = q.queue("@Forge first draft").await;
+
+    assert_eq!(
+        q.c.call(Request::EditQueued {
+            run,
+            body: "@Sun first draft".into(),
+        })
+        .await,
+        Err("Take it back to change who it's for.".to_string())
+    );
+    let stored = q.backlog("@Forge first draft").await;
+    assert!(stored.iter().any(|m| m.id == message && !m.edited));
+    q.c.call(Request::StopThread { thread: q.thread })
+        .await
+        .unwrap();
+}

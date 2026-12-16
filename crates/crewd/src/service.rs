@@ -85,8 +85,6 @@ pub(crate) struct Pending {
     pub(crate) skill: Option<SkillRef>,
     pub(crate) model_override: Option<String>,
     pub(crate) message: MessageId,
-    /// The prompt to use if the run starts a new session.
-    pub(crate) fresh: String,
 }
 
 pub(crate) struct State {
@@ -105,8 +103,8 @@ pub(crate) struct State {
     /// Allow rules a queued run gets for itself only: the call you let a
     /// retry make.
     pub(crate) retry_rules: HashMap<RunId, Vec<String>>,
-    /// Live runs stopped to start a queued run now, and those queued runs.
-    pub(crate) steered: HashSet<RunId>,
+    /// Live runs stopped to start a queued run now, with that run, and the queued runs to tell so.
+    pub(crate) steered: HashMap<RunId, RunId>,
     pub(crate) steering: HashSet<RunId>,
     pub(crate) writers: HashMap<ProjectId, RunId>,
     pub(crate) changing: std::collections::HashSet<ProjectId>,
@@ -228,7 +226,7 @@ impl Service {
                 timers: HashMap::new(),
                 timed_out: HashMap::new(),
                 retry_rules: HashMap::new(),
-                steered: HashSet::new(),
+                steered: HashMap::new(),
                 steering: HashSet::new(),
                 writers: HashMap::new(),
                 changing: std::collections::HashSet::new(),
@@ -1664,15 +1662,6 @@ impl Service {
             } else {
                 None
             };
-            let context = render_context(
-                &earlier,
-                &db.store.agents_with_deleted().map_err(|e| e.to_string())?,
-            );
-            let fresh = if context.is_empty() {
-                body.to_string()
-            } else {
-                format!("{context}\n\n{body}")
-            };
             for agent in &called {
                 let run = db
                     .store
@@ -1699,7 +1688,6 @@ impl Service {
                         skill: skill.clone(),
                         model_override: model_override.clone(),
                         message: id,
-                        fresh: fresh.clone(),
                     },
                 );
             }
@@ -1982,9 +1970,9 @@ impl Service {
                 scheduler.next_ready_where(|job| self.may_write(&db, writers, changing, job))
             };
             let Some(mut job) = job else { break };
-            let mut pending = state.pending.remove(&job.run);
+            let pending = state.pending.remove(&job.run);
             if state.steering.remove(&job.run) {
-                crate::queued::tell_steered(&mut job, pending.as_mut());
+                crate::queued::tell_steered(&mut job);
             }
             let writes_in = self.in_place_writer(&self.db(), &job);
             if let Some(project) = writes_in {
@@ -2441,9 +2429,20 @@ impl Service {
                 break;
             }
         }
+        // Read now, so a message taken back or edited since is told as it is.
         let fresh = match &pending {
-            Some(p) => p.fresh.clone(),
-            None if job_run => job.prompt.clone(),
+            _ if job_run => job.prompt.clone(),
+            Some(p) => {
+                let messages = db.store.messages(job.thread)?;
+                let earlier: Vec<_> = messages
+                    .into_iter()
+                    .take_while(|m| m.id != p.message)
+                    .collect();
+                match render_context(&earlier, &agents) {
+                    context if context.is_empty() => job.prompt.clone(),
+                    context => format!("{context}\n\n{}", job.prompt),
+                }
+            }
             None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
         };
         let resume = match previous {
@@ -2719,7 +2718,15 @@ impl Service {
         // A run that ended in its worktree setup never used its rule.
         state.retry_rules.remove(&run);
         let limit = state.timed_out.remove(&run);
-        let steered = state.steered.remove(&run);
+        let steered = match state.steered.remove(&run) {
+            Some(_) if matches!(outcome, RunOutcome::Stopped) => true,
+            // It ended on its own first: the next run wasn't anything's interruption.
+            Some(next) => {
+                state.steering.remove(&next);
+                false
+            }
+            None => false,
+        };
         let handed = state.handed.remove(&run).unwrap_or_default();
         state.scheduler.finished(thread);
         let mut db = self.db();

@@ -4,27 +4,22 @@ use crew_core::scheduler::Job;
 use crew_core::store::{Author, RunFilter};
 use crew_proto::ServerMsg;
 
-use crate::service::{Pending, Service, State};
+use crate::service::{Service, State};
 
 pub(crate) const STEERED_AWAY: &str =
     "Stopped to take your new message. Its changes so far are kept.";
 const STEERED: &str =
     "Your last run was stopped so you could take this message now. Its changes so far are kept.";
 
-pub(crate) fn tell_steered(job: &mut Job, pending: Option<&mut Pending>) {
-    let told = format!("{STEERED}\n\n{}", job.prompt);
-    if let Some(p) = pending {
-        p.fresh = with_body(&p.fresh, &job.prompt, &told);
-    }
-    job.prompt = told;
+pub(crate) fn tell_steered(job: &mut Job) {
+    job.prompt = format!("{STEERED}\n\n{}", job.prompt);
 }
 
-/// `fresh` is the thread so far, then the message.
-fn with_body(fresh: &str, old: &str, new: &str) -> String {
-    match fresh.strip_suffix(old) {
-        Some(context) => format!("{context}{new}"),
-        None => new.to_string(),
-    }
+fn mentioned(body: &str, names: &[&str]) -> Vec<String> {
+    let mut known = crew_core::mention::parse_mentions(body, names).0;
+    known.sort();
+    known.dedup();
+    known
 }
 
 impl Service {
@@ -37,15 +32,17 @@ impl Service {
         let (message, runs) = self.queued_ask(&state, run)?;
         let mut db = self.db();
         let old = db.store.message(message).map_err(|e| e.to_string())?;
+        let agents = db.store.agents().map_err(|e| e.to_string())?;
+        let names: Vec<&str> = agents.iter().map(|(_, a)| a.name.as_str()).collect();
+        if mentioned(&old.body, &names) != mentioned(body, &names) {
+            return Err("Take it back to change who it's for.".into());
+        }
         db.store
             .edit_message(message, body)
             .map_err(|e| e.to_string())?;
         for run in &runs {
             if let Some(job) = state.scheduler.queued_mut(*run) {
                 job.prompt = body.to_string();
-            }
-            if let Some(p) = state.pending.get_mut(run) {
-                p.fresh = with_body(&p.fresh, &old.body, body);
             }
         }
         self.publish_message(&mut db, old.thread, message)
@@ -119,7 +116,7 @@ impl Service {
             });
         };
         state.scheduler.promote(run);
-        state.steered.insert(live);
+        state.steered.insert(live, run);
         state.steering.insert(run);
         self.stop_live(&mut state, live);
         Ok(())
