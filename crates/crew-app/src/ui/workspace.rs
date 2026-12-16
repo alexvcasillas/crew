@@ -1249,6 +1249,8 @@ impl Workspace {
             self.job_run_shown = None;
             self.editing = None;
         }
+        self.queued_edit = None;
+        self.hovered_queued = None;
     }
 
     fn look_at(&mut self, channel: Option<ChannelId>) {

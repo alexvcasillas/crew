@@ -6,7 +6,7 @@ use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 use super::test_ui::{
     click, description_of, has, hover, label_of, press, type_text, wait_to_show, wait_until,
 };
-use super::thread_tests::{World, open_thread, world};
+use super::thread_tests::{World, go_to, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, short_home};
 
@@ -210,5 +210,82 @@ fn option_up_in_an_empty_box_edits_the_latest_queued_message(cx: &mut TestAppCon
         !has(cx, q.window, "queued-editor"),
         "only from an empty box"
     );
+    q.stop();
+}
+
+impl Queue {
+    fn open_editor(&self, cx: &mut TestAppContext, ask: usize) {
+        let run = self.run(cx, ask).unwrap();
+        hover(cx, self.window, format!("queued-{run}"));
+        click(cx, self.window, format!("queued-edit-{run}"));
+        assert!(has(cx, self.window, "queued-editor"));
+    }
+
+    fn last_error(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.ws
+            .read_with(cx, |ws, _| ws.last_error.as_ref().map(|e| e.to_string()))
+    }
+}
+
+#[gpui_kit::test]
+fn a_refused_edit_stays_in_its_editor(cx: &mut TestAppContext) {
+    let q = Queue::start(cx);
+    q.open_editor(cx, 1);
+    press(cx, q.window, "cmd-a");
+    type_text(cx, q.window, "@Nobody one");
+    press(cx, q.window, "cmd-enter");
+    wait_until(cx, "the refusal", |cx| {
+        q.last_error(cx).as_deref() == Some("Take it back to change who it's for.")
+    });
+    assert!(has(cx, q.window, "queued-editor"));
+    assert_eq!(
+        q.ws.read_with(cx, |ws, cx| ws.queued_edit_text(cx)),
+        Some("@Nobody one".to_string())
+    );
+    assert_eq!(q.body(cx, 1), Some(("@Forge one".to_string(), false)));
+    q.stop();
+}
+
+#[gpui_kit::test]
+fn an_edit_too_late_goes_to_the_message_box(cx: &mut TestAppContext) {
+    let q = Queue::start(cx);
+    q.open_editor(cx, 1);
+    type_text(cx, q.window, " more");
+    let working = q.run(cx, 0).unwrap();
+    let () = q.w.ask(Request::StopRun { run: working });
+    wait_until(cx, "the next run started", |cx| {
+        q.status(cx, 1) == Some(RunStatus::Working)
+    });
+    press(cx, q.window, "cmd-enter");
+    wait_until(cx, "the text in the message box", |cx| {
+        q.composer_text(cx) == "@Forge one more"
+    });
+    assert!(!has(cx, q.window, "queued-editor"));
+    assert_eq!(
+        q.last_error(cx).as_deref(),
+        Some("Forge already started on this.")
+    );
+    q.stop();
+}
+
+#[gpui_kit::test]
+fn leaving_the_thread_closes_its_editor(cx: &mut TestAppContext) {
+    let q = Queue::start(cx);
+    let other: crew_core::ids::ThreadId = q.w.ask(Request::CreateThread {
+        channel: q.w.channel,
+        title: "another thing".into(),
+        first_line: false,
+    });
+    q.open_editor(cx, 1);
+    type_text(cx, q.window, " more");
+    go_to(cx, q.window, &q.ws, q.w.channel, other);
+    assert!(
+        q.ws.read_with(cx, |ws, cx| ws.queued_edit_text(cx))
+            .is_none()
+    );
+    press(cx, q.window, "cmd-enter");
+    go_to(cx, q.window, &q.ws, q.w.channel, q.w.thread);
+    assert!(!has(cx, q.window, "queued-editor"));
+    assert_eq!(q.body(cx, 1), Some(("@Forge one".to_string(), false)));
     q.stop();
 }

@@ -246,7 +246,11 @@ impl Workspace {
     /// handoffs only: a permission ask is never allowed by a reflex meant to send.
     pub(super) fn approve_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // ⌘↵ saves a queued message being edited.
-        if self.queued_edit.is_some() {
+        if self
+            .queued_edit
+            .as_ref()
+            .is_some_and(|e| Some(e.thread) == self.nav.thread)
+        {
             self.save_queued_edit(window, cx);
             return;
         }

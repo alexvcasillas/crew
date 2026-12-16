@@ -1,5 +1,5 @@
 use crew_core::event::RunStatus;
-use crew_core::ids::{MessageId, RunId};
+use crew_core::ids::{MessageId, RunId, ThreadId};
 use crew_core::store::Author;
 use crew_proto::Request;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,8 +14,11 @@ use crate::theme::scale::{self, ui_px};
 
 pub(super) struct QueuedEdit {
     run: RunId,
+    pub(super) thread: ThreadId,
     pub(super) message: MessageId,
     input: Entity<TextareaState>,
+    /// Sent, and crewd hasn't answered yet.
+    saving: bool,
 }
 
 /// What a queued line offers on hover.
@@ -165,7 +168,7 @@ impl Workspace {
         }) else {
             return;
         };
-        let (message, body) = (message.id, message.body.clone());
+        let (thread, message, body) = (message.thread, message.id, message.body.clone());
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
@@ -175,8 +178,10 @@ impl Workspace {
         window.dispatch_action(Box::new(MoveToEnd), cx);
         self.queued_edit = Some(QueuedEdit {
             run,
+            thread,
             message,
             input,
+            saving: false,
         });
         cx.notify();
     }
@@ -199,33 +204,66 @@ impl Workspace {
         }
     }
 
+    /// The editor stays until crewd answers. Refused, the text stays in it, or goes to the
+    /// message box once the run has started.
     pub(super) fn save_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.queued_edit.take() else {
+        let Some(edit) = self.queued_edit.as_mut().filter(|e| !e.saving) else {
             return;
         };
         let body = edit.input.read(cx).value().trim().to_string();
         if body.is_empty() {
-            self.queued_edit = Some(edit);
             return;
         }
-        self.request(
-            Request::EditQueued {
-                run: edit.run,
-                body,
-            },
-            window,
-            cx,
-        );
+        edit.saving = true;
+        let (run, thread, input) = (edit.run, edit.thread, edit.input.clone());
+        let answer = self.client.request(Request::EditQueued {
+            run,
+            body: body.clone(),
+        });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let answer = answer.await;
+            this.update_in(cx, |this, window, cx| {
+                let ours = this.queued_edit.as_ref().is_some_and(|e| e.input == input);
+                let started = |this: &Self| {
+                    this.state()
+                        .run(run)
+                        .is_none_or(|r| r.status != RunStatus::Queued)
+                };
+                match &answer {
+                    Ok(_) => {
+                        if ours {
+                            this.close_queued_edit(window, cx);
+                        }
+                    }
+                    Err(e) if e.ends_with("already started on this.") || started(this) => {
+                        if ours {
+                            this.close_queued_edit(window, cx);
+                        }
+                        this.put_back(thread, body, window, cx);
+                    }
+                    Err(_) => {
+                        if let Some(edit) = this.queued_edit.as_mut().filter(|_| ours) {
+                            edit.saving = false;
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+            answer.map(drop).map_err(|e| (e, None))
+        });
+        cx.notify();
+    }
+
+    fn close_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.queued_edit = None;
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
     }
 
     fn cancel_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.queued_edit = None;
-        self.composer
-            .update(cx, |composer, cx| composer.focus(window, cx));
-        cx.notify();
+        self.close_queued_edit(window, cx);
     }
 
     fn take_back(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>) {
