@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Agent,
@@ -38,6 +38,8 @@ pub struct AgentFile {
     pub min_crew: Option<String>,
     pub based_on: Option<String>,
     pub instructions: String,
+    /// The whole file, front matter included.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub struct TeamFile {
     pub name: String,
     pub description: String,
     pub agents: Vec<String>,
+    #[serde(skip)]
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

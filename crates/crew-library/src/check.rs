@@ -125,6 +125,7 @@ pub fn load_dir(root: &Path) -> Result<Library, Vec<Problem>> {
                     name: t.name,
                     description: t.description,
                     agents: t.agents,
+                    text: text.to_string(),
                 })
             }
             Err(e) => p.add(&rel, format!("bad team file: {e}")),
@@ -402,6 +403,7 @@ fn parse_agent(rel: &str, slug: &str, text: &str, p: &mut Problems) -> Option<Ag
         min_crew: f.min_crew(p),
         based_on: f.based_on(p),
         instructions,
+        text: text.to_string(),
     })
 }
 

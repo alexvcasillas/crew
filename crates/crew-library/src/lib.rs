@@ -1,5 +1,6 @@
 mod check;
 mod format;
+mod index;
 mod model;
 
 pub use check::{
@@ -7,6 +8,10 @@ pub use check::{
 };
 pub use format::{
     FormatError, FrontMatter, estimate_tokens, format_tokens, split_front, version_at_least,
+};
+pub use index::{
+    INDEX_VERSION, Index, IndexEntry, IndexFile, build_index, check_dir, render_index, sha256_hex,
+    skill_hash, write_index,
 };
 pub use model::{
     AgentFile, Kind, Library, SkillFile, SkillPart, SuggestedPermission, SuggestedRuntime, TeamFile,
