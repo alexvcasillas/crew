@@ -541,42 +541,37 @@ const FETCHERS: [&str; 6] = [
     "invoke-webrequest",
     "invoke-restmethod",
 ];
-const INTERPRETERS: [&str; 13] = [
-    "sh", "bash", "zsh", "fish", "dash", "ksh", "python", "python3", "ruby", "perl", "node",
-    "pwsh", "iex",
+const RUNNERS: [&str; 18] = [
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "eval",
+    "source",
+    "exec",
+    "iex",
+    "invoke-expression",
+    "python",
+    "python3",
+    "ruby",
+    "perl",
+    "node",
+    "pwsh",
+    "powershell",
 ];
 
-/// `curl … | sh` and the like, in or out of a code block.
+/// A download and a shell or `eval` on the same line: `curl … | sh`, `sh -c "$(curl …)"`,
+/// `bash <(curl …)`, `iex (irm …)` and the like, in or out of a code block.
 fn pipes_to_shell(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.lines().any(|line| {
-        let words = |s: &str| -> Vec<String> {
-            s.split(|c: char| c.is_whitespace() || c == '`' || c == '(' || c == ')' || c == ';')
-                .filter(|w| !w.is_empty())
-                .map(str::to_string)
-                .collect()
-        };
-        let mut parts = line.split('|');
-        let Some(first) = parts.next() else {
-            return false;
-        };
-        let mut fetched = words(first).iter().any(|w| FETCHERS.contains(&w.as_str()));
-        for part in parts {
-            let w = words(part);
-            let mut cmd = w
-                .iter()
-                .map(String::as_str)
-                .skip_while(|w| *w == "sudo" || w.starts_with('-'));
-            let runs = cmd.next().is_some_and(|c| {
-                let c = c.rsplit('/').next().unwrap_or(c);
-                INTERPRETERS.contains(&c) || c.starts_with("python")
-            });
-            if fetched && runs {
-                return true;
-            }
-            fetched = fetched || w.iter().any(|w| FETCHERS.contains(&w.as_str()));
-        }
-        false
+    text.to_ascii_lowercase().lines().any(|line| {
+        let words: Vec<&str> = line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')))
+            .filter(|w| !w.is_empty())
+            .map(|w| w.rsplit('/').next().unwrap_or(w))
+            .collect();
+        words.iter().any(|w| FETCHERS.contains(w)) && words.iter().any(|w| RUNNERS.contains(w))
     })
 }
 
@@ -607,13 +602,18 @@ fn has_script_url(text: &str) -> bool {
     false
 }
 
-const SECRET_PREFIXES: [(&str, usize, &str); 17] = [
+const SECRET_PREFIXES: [(&str, usize, &str); 24] = [
     ("AKIA", 16, "AWS access key"),
     ("ASIA", 16, "AWS access key"),
     ("ghp_", 36, "GitHub token"),
     ("gho_", 36, "GitHub token"),
     ("ghs_", 36, "GitHub token"),
     ("ghu_", 36, "GitHub token"),
+    ("ghr_", 36, "GitHub token"),
+    ("glpat-", 20, "GitLab token"),
+    ("npm_", 36, "npm token"),
+    ("sk_live_", 24, "Stripe key"),
+    ("rk_live_", 24, "Stripe key"),
     ("github_pat_", 22, "GitHub token"),
     ("sk-ant-", 20, "Anthropic key"),
     ("sk-proj-", 20, "OpenAI key"),
@@ -624,6 +624,8 @@ const SECRET_PREFIXES: [(&str, usize, &str); 17] = [
     ("xoxp-", 10, "Slack token"),
     ("xoxr-", 10, "Slack token"),
     ("xoxs-", 10, "Slack token"),
+    ("xoxe-", 10, "Slack token"),
+    ("xoxe.", 10, "Slack token"),
     ("AIza", 35, "Google API key"),
 ];
 
@@ -651,7 +653,8 @@ pub(crate) fn has_secret(text: &str) -> Option<&'static str> {
         }
     }
     let lower = text.to_ascii_lowercase();
-    for (at, key) in lower.match_indices("aws_secret_access_key") {
+    let keys = ["aws_secret_access_key", "secretaccesskey", "aws_secret_key"];
+    for (at, key) in keys.iter().flat_map(|k| lower.match_indices(k)) {
         let after = text[at + key.len()..].trim_start_matches([' ', '\t', '"', '\'']);
         let Some(value) = after.strip_prefix(['=', ':']) else {
             continue;
@@ -697,13 +700,25 @@ const ROOTS: [&str; 22] = [
 
 fn path_start(before: Option<char>) -> bool {
     before.is_none_or(|c| {
-        c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | '[' | '<' | '=' | ',' | '{')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '`' | '"' | '\'' | '(' | '[' | '<' | '>' | '|' | '=' | ':' | ',' | '{'
+            )
     })
 }
 
 fn has_absolute_path(text: &str) -> Option<String> {
     if text.contains("file://") {
         return Some("file://".into());
+    }
+    let lower = text.to_ascii_lowercase();
+    for home in ["$home", "${home}", "%userprofile%"] {
+        for (at, _) in lower.match_indices(home) {
+            if matches!(lower[at + home.len()..].chars().next(), Some('/' | '\\')) {
+                return Some(text[at..at + home.len()].to_string());
+            }
+        }
     }
     for (at, c) in text.char_indices() {
         if !matches!(c, '/' | '~') || !path_start(text[..at].chars().next_back()) {
@@ -723,7 +738,7 @@ fn has_absolute_path(text: &str) -> Option<String> {
                         && after == Some('/'))
             }
             _ => {
-                ROOTS.contains(&segment.as_str())
+                ROOTS.iter().any(|r| r.eq_ignore_ascii_case(&segment))
                     && after.is_none_or(|c| {
                         c == '/' || c.is_whitespace() || matches!(c, '`' | '"' | '\'' | ')')
                     })

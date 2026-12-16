@@ -187,3 +187,23 @@ fn sentinel_reads_build_scripts_before_running_an_outside_pr() {
         assert!(body.contains(needle), "{needle}");
     }
 }
+
+#[test]
+fn the_accessibility_auditor_reads_build_scripts_before_running_an_outside_pr() {
+    let lib = library();
+    let a11y = lib
+        .agents
+        .iter()
+        .find(|a| a.slug == "accessibility-auditor")
+        .unwrap();
+    for needle in [
+        "outside the project",
+        "build.rs",
+        "package.json",
+        "install hooks",
+        "dev server config",
+        "before you run",
+    ] {
+        assert!(a11y.instructions.contains(needle), "{needle}");
+    }
+}

@@ -8,15 +8,15 @@
       "description": "Audits interfaces against WCAG 2.2 AA and reports barriers with fixes.",
       "emoji": "♿",
       "division": "Testing",
-      "tokens": 1439,
+      "tokens": 1551,
       "runs_code": false,
       "based_on": "https://github.com/msitarzewski/agency-agents/blob/dca2ec4dfad654e7e0b355786aa79566ecdeb7d1/testing/testing-accessibility-auditor.md",
-      "hash": "2294930947c2a4bf24dde9f38504645e8fbe7d4d17a84e183800a956abf4328a",
+      "hash": "b5548257790af15f9f62383f30efd5fc4c796259e7aa0d97b2871c73c7e143ba",
       "files": [
         {
           "path": "agents/accessibility-auditor.md",
-          "sha256": "2294930947c2a4bf24dde9f38504645e8fbe7d4d17a84e183800a956abf4328a",
-          "bytes": 6152
+          "sha256": "b5548257790af15f9f62383f30efd5fc4c796259e7aa0d97b2871c73c7e143ba",
+          "bytes": 6598
         }
       ],
       "runtime": "claude-code",
