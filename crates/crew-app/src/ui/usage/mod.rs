@@ -3,6 +3,7 @@
 
 mod cards;
 mod controls;
+mod limits;
 
 use crew_core::agent::Runtime;
 use crew_core::event::{PlanWindow, Spend};
@@ -511,6 +512,7 @@ impl Workspace {
                 )
             })
             .child(cards::render(summary, tab.prefs.unit, limits, now))
+            .child(limits::render_limits(limits, now))
             .child(
                 div()
                     .mt(scale::row(24.))

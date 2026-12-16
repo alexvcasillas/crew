@@ -138,7 +138,7 @@ pub(super) fn cards(
             key: "limit",
             title: "Closest to the limit",
             value: format!("{}%", used.round() as u32),
-            line: format!("{} · {}", tool.name(), w.label),
+            line: format!("{} · {}", tool.name(), super::limits::window_label(tool, w)),
             info: false,
             warn: used >= f32::from(CLOSE_TO_LIMIT),
             trend: Trend::Bar(used / 100., used >= f32::from(CLOSE_TO_LIMIT)),

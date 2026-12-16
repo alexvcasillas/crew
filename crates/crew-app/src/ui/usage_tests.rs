@@ -442,3 +442,334 @@ fn a_new_log_line_updates_the_cards(cx: &mut TestAppContext) {
         "{before} -> {after}"
     );
 }
+
+fn usage_fixture(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crew-core/tests/fixtures/usage")
+            .join(name),
+    )
+    .unwrap()
+}
+
+fn iso(ms: i64) -> String {
+    use chrono::{SecondsFormat, TimeZone as _, Utc};
+    Utc.timestamp_millis_opt(ms)
+        .unwrap()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Claude's usage reply with the session and weekly windows at these
+/// percents, resetting at these times.
+pub(super) fn claude_usage(session: (f32, i64), weekly: (f32, i64)) -> String {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&usage_fixture("claude-usage.json")).unwrap();
+    v["five_hour"]["utilization"] = session.0.into();
+    v["five_hour"]["resets_at"] = iso(session.1).into();
+    v["seven_day"]["utilization"] = weekly.0.into();
+    v["seven_day"]["resets_at"] = iso(weekly.1).into();
+    for l in v["limits"].as_array_mut().unwrap() {
+        l["resets_at"] = iso(weekly.1).into();
+    }
+    v.to_string()
+}
+
+pub(super) fn codex_usage(session: (f32, i64), weekly: (f32, i64)) -> String {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&usage_fixture("codex-usage.json")).unwrap();
+    let r = &mut v["rate_limit"];
+    r["primary_window"]["used_percent"] = session.0.into();
+    r["primary_window"]["reset_at"] = (session.1 / 1000).into();
+    r["secondary_window"]["used_percent"] = weekly.0.into();
+    r["secondary_window"]["reset_at"] = (weekly.1 / 1000).into();
+    v.to_string()
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
+pub(super) struct FakeLogin {
+    pub claude: std::sync::Mutex<Result<String, crewd::CredentialError>>,
+    pub codex: std::sync::Mutex<Result<Vec<u8>, crewd::CredentialError>>,
+}
+
+impl FakeLogin {
+    pub fn new(claude_expires_ms: Option<i64>, codex: bool) -> std::sync::Arc<Self> {
+        let claude = claude_expires_ms
+            .map(|at| {
+                format!(
+                    r#"{{"claudeAiOauth":{{"accessToken":"tok","expiresAt":{at},"subscriptionType":"team"}}}}"#
+                )
+            })
+            .ok_or(crewd::CredentialError::NotFound);
+        let jwt = format!(
+            "e30.{}.sig",
+            base64url(format!(r#"{{"exp":{}}}"#, now_ms() / 1000 + 3600).as_bytes())
+        );
+        let codex = codex
+            .then(|| {
+                format!(r#"{{"tokens":{{"access_token":"{jwt}","account_id":"acct"}}}}"#)
+                    .into_bytes()
+            })
+            .ok_or(crewd::CredentialError::NotFound);
+        std::sync::Arc::new(FakeLogin {
+            claude: claude.into(),
+            codex: codex.into(),
+        })
+    }
+}
+
+impl crewd::Credentials for FakeLogin {
+    fn keychain(&self, _service: &str) -> Result<String, crewd::CredentialError> {
+        self.claude.lock().unwrap().clone()
+    }
+    fn file(&self, _path: &Path) -> Result<Vec<u8>, crewd::CredentialError> {
+        self.codex.lock().unwrap().clone()
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct FakeHttp {
+    pub claude: std::sync::Mutex<String>,
+    pub codex: std::sync::Mutex<String>,
+}
+
+impl FakeHttp {
+    pub fn new(claude: String, codex: String) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(FakeHttp {
+            claude: claude.into(),
+            codex: codex.into(),
+        })
+    }
+}
+
+impl crewd::HttpGet for FakeHttp {
+    fn get(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<crewd::HttpReply, crewd::HttpError> {
+        let body = if url.contains("anthropic") {
+            self.claude.lock().unwrap().clone()
+        } else {
+            self.codex.lock().unwrap().clone()
+        };
+        Ok(crewd::HttpReply {
+            status: 200,
+            retry_after_secs: None,
+            body: body.into_bytes(),
+        })
+    }
+}
+
+impl Logs {
+    pub fn start_live(
+        &self,
+        claude: Option<PathBuf>,
+        login: std::sync::Arc<FakeLogin>,
+        http: std::sync::Arc<FakeHttp>,
+    ) -> Daemon {
+        self.start_with(
+            claude,
+            crewd::UsageOptions {
+                credentials: Some(login),
+                http: Some(http),
+                ..self.options()
+            },
+        )
+    }
+}
+
+fn wait_limit(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> String {
+    wait_until(cx, id, |cx| has(cx, window, id.to_string()));
+    description_of(cx, window, id.to_string()).unwrap_or_default()
+}
+
+const WEEK: i64 = 7 * 24 * HOUR;
+
+#[gpui_kit::test]
+fn limits_sit_under_the_cards_and_show_pace_tick_and_source(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let now = now_ms();
+    // 40% of the 5 hours gone: 18% used is under pace.
+    let http = FakeHttp::new(
+        claude_usage((18., now + 3 * HOUR), (8., now + WEEK / 2)),
+        String::new(),
+    );
+    let _daemon = logs.start_live(None, FakeLogin::new(Some(now + HOUR), false), http);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let session = wait_limit(cx, window, "usage-limit-claude-session");
+    assert!(
+        session.starts_with("18% · Under pace · Resets in 2h 5"),
+        "{session}"
+    );
+    assert_eq!(
+        label_of(cx, window, "usage-limit-claude-session").as_deref(),
+        Some("Session 5h")
+    );
+    assert!(has(cx, window, "usage-limit-claude-weekly"));
+    assert!(has(cx, window, "usage-limit-claude-weekly.fable"));
+    assert!(has(cx, window, "usage-limit-claude-session-tick"));
+    assert!(!has(cx, window, "usage-limit-claude-session-hatch"));
+    assert_eq!(
+        label_of(cx, window, "usage-limit-source-claude").as_deref(),
+        Some("Live from Claude Code · updated just now")
+    );
+    assert_eq!(
+        label_of(cx, window, "usage-limit-source-codex").as_deref(),
+        Some("No limits yet. They show after a run.")
+    );
+    let card = super::test_ui::bounds_of(cx, window, "usage-card-total").unwrap();
+    let row = super::test_ui::bounds_of(cx, window, "usage-limit-claude-session").unwrap();
+    assert!(card.bottom() <= row.top(), "{card:?} vs {row:?}");
+    assert_eq!(
+        description_of(cx, window, "usage-card-limit").as_deref(),
+        Some("18% · Claude Code · Session 5h")
+    );
+}
+
+#[gpui_kit::test]
+fn a_window_past_its_reset_shows_zero(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let now = now_ms();
+    let http = FakeHttp::new(
+        claude_usage((97., now - 60_000), (8., now + WEEK / 2)),
+        String::new(),
+    );
+    let _daemon = logs.start_live(None, FakeLogin::new(Some(now + HOUR), false), http);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let session = wait_limit(cx, window, "usage-limit-claude-session");
+    assert_eq!(session, "0% · Resets now");
+    assert!(!has(cx, window, "usage-limit-claude-session-tick"));
+    assert!(!has(cx, window, "usage-limit-claude-session-hatch"));
+    assert!(!has(cx, window, "usage-limit-claude-warning"));
+}
+
+#[gpui_kit::test]
+fn an_ahead_of_pace_bar_is_hatched_and_warns_near_the_limit(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let now = now_ms();
+    let http = FakeHttp::new(
+        claude_usage((86., now + 3 * HOUR), (8., now + WEEK / 2)),
+        String::new(),
+    );
+    let _daemon = logs.start_live(None, FakeLogin::new(Some(now + HOUR), false), http);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let session = wait_limit(cx, window, "usage-limit-claude-session");
+    assert!(
+        session.starts_with("86% · Ahead of pace, may run out "),
+        "{session}"
+    );
+    assert!(has(cx, window, "usage-limit-claude-session-hatch"));
+    assert_eq!(
+        label_of(cx, window, "usage-limit-claude-warning").as_deref(),
+        Some("Close to the limit: new runs may wait")
+    );
+}
+
+#[gpui_kit::test]
+fn expired_login_says_open_the_cli(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let now = now_ms();
+    let rate = format!(
+        r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","unifiedWindows":{{"five_hour":{{"utilization":0.37,"resetsAt":{}}}}}}}}}"#,
+        now / 1000 + 3600
+    );
+    let init =
+        r#"{"type":"system","subtype":"init","session_id":"s-1","model":"m","cwd":"/work/demo"}"#;
+    let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"session_id":"s-1"}"#;
+    let claude = fake_claude(
+        logs.tmp.path(),
+        &format!("printf '%s\\n' '{init}' '{rate}' '{result}'"),
+    );
+    let _daemon = logs.start_live(
+        Some(claude),
+        FakeLogin::new(Some(now - 1000), false),
+        FakeHttp::new(String::new(), String::new()),
+    );
+    let w = world(logs.home.path(), &logs.tmp.path().join("repo"), &["Forge"]);
+    w.post("@Forge go");
+    run_done(&w);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    let mut line = String::new();
+    wait_until(cx, "the sign-in line", |cx| {
+        line = label_of(cx, window, "usage-limit-source-claude").unwrap_or_default();
+        line.contains("from the last run at")
+    });
+    let at = ws.read_with(cx, |ws, _| {
+        ws.state().usage_limits().unwrap().providers[0]
+            .at_ms
+            .unwrap()
+    });
+    let hhmm = {
+        use chrono::{Local, TimeZone as _};
+        Local
+            .timestamp_millis_opt(at)
+            .unwrap()
+            .format("%H:%M")
+            .to_string()
+    };
+    assert_eq!(
+        line,
+        format!("Open Claude Code to sign in again · from the last run at {hhmm}")
+    );
+    let session = description_of(cx, window, "usage-limit-claude-session").unwrap();
+    assert!(session.starts_with("37% · "), "{session}");
+}
+
+#[gpui_kit::test]
+fn no_login_and_no_runs_says_so(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let _daemon = logs.start_live(
+        None,
+        FakeLogin::new(None, false),
+        FakeHttp::new(String::new(), String::new()),
+    );
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "the source line", |cx| {
+        has(cx, window, "usage-limit-source-claude")
+    });
+    assert_eq!(
+        label_of(cx, window, "usage-limit-source-claude").as_deref(),
+        Some("No limits yet. They show after a run.")
+    );
+    assert!(!has(cx, window, "usage-limit-claude-session"));
+    assert!(!has(cx, window, "usage-limit-claude-warning"));
+}
+
+#[gpui_kit::test]
+fn codex_windows_have_their_own_block(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let now = now_ms();
+    let http = FakeHttp::new(
+        String::new(),
+        codex_usage((12., now + 3 * HOUR), (46., now + WEEK / 2)),
+    );
+    let _daemon = logs.start_live(None, FakeLogin::new(None, true), http);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    let session = wait_limit(cx, window, "usage-limit-codex-session");
+    assert!(session.starts_with("12% · "), "{session}");
+    assert_eq!(
+        label_of(cx, window, "usage-limit-codex-session").as_deref(),
+        Some("5h")
+    );
+    let weekly = wait_limit(cx, window, "usage-limit-codex-weekly");
+    assert!(weekly.starts_with("46% · On pace · "), "{weekly}");
+    assert_eq!(
+        label_of(cx, window, "usage-limit-source-codex").as_deref(),
+        Some("Live from Codex · updated just now")
+    );
+}
