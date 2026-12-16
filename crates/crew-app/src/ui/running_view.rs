@@ -398,7 +398,11 @@ impl Workspace {
         view.usage_timer = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(USAGE_EVERY).await;
-                if this.update(cx, |this, cx| this.refresh_usage(cx)).is_err() {
+                let tick = this.update(cx, |this, cx| {
+                    this.refresh_usage(cx);
+                    this.usage_day_check(cx);
+                });
+                if tick.is_err() {
                     break;
                 }
             }

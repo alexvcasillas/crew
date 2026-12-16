@@ -1851,3 +1851,32 @@ fn coming_back_to_the_tab_reads_a_new_sign_in(cx: &mut TestAppContext) {
             .is_some_and(|l| l.starts_with("Live from Claude Code"))
     });
 }
+
+#[gpui_kit::test]
+fn today_rolls_over_at_midnight_with_the_tab_open(cx: &mut TestAppContext) {
+    use super::common::test_motion::CLOCK_SHIFT;
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    click(cx, window, "usage-range-today");
+    let first_hour = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, _| {
+            ws.running
+                .as_ref()
+                .and_then(|v| v.usage_tab.summary.as_ref())
+                .and_then(|s| s.days.first())
+                .map(|d| d.start_ms)
+        })
+    };
+    let today = super::running_view::local_midnight(now_ms());
+    wait_until(cx, "today's hours", |cx| first_hour(cx) == Some(today));
+    let tomorrow = super::running_view::local_midnight(today + 36 * HOUR);
+    CLOCK_SHIFT.set(tomorrow + 60_000 - now_ms());
+    cx.executor().advance_clock(Duration::from_secs(61));
+    wait_until(cx, "tomorrow's hours", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        first_hour(cx) == Some(tomorrow)
+    });
+    CLOCK_SHIFT.set(0);
+}

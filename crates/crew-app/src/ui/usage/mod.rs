@@ -302,6 +302,8 @@ pub(super) struct UsageTab {
     /// The range `summary` is for.
     pub(super) shown: UsageRange,
     pub(super) models_by_day: bool,
+    /// The local day `summary` was asked on, so a new day asks again.
+    pub(super) day: Option<i64>,
     pub(super) motion: std::cell::RefCell<motion::Motion>,
     /// Asked again while a request was in flight.
     again: bool,
@@ -407,6 +409,7 @@ impl Workspace {
                         Ok(summary) => {
                             scan = Some(summary.scan.clone());
                             tab.summary = Some(summary);
+                            tab.day = Some(local_midnight(now));
                             tab.shown = range;
                             tab.first_ms = first.ok().flatten();
                             tab.error = None;
@@ -426,6 +429,19 @@ impl Workspace {
         });
         if let Some(view) = self.running.as_mut() {
             view.usage_tab.task = Some(task);
+        }
+    }
+
+    /// Each minute: a tab left open over midnight moves on to the new day.
+    pub(super) fn usage_day_check(&mut self, cx: &mut Context<Self>) {
+        let stale = self.running.as_ref().is_some_and(|v| {
+            v.section == Section::Usage
+                && v.usage_tab
+                    .day
+                    .is_some_and(|day| day != local_midnight(now_ms()))
+        });
+        if stale {
+            self.load_usage(cx);
         }
     }
 
