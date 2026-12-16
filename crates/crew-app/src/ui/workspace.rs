@@ -229,6 +229,7 @@ impl Workspace {
         // Coming back to the app is when a merge on GitHub matters.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                crate::app::follow_reduce_motion(cx);
                 this.check_prs(cx);
             }
         });

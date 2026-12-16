@@ -220,7 +220,11 @@ fn seg(children: impl IntoIterator<Item = impl IntoElement>) -> Div {
 }
 
 impl Workspace {
-    pub(super) fn set_usage_breakdown(&mut self, breakdown: Breakdown, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn set_usage_breakdown(
+        &mut self,
+        breakdown: Breakdown,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(view) = self.running.as_mut() {
             view.usage_tab.prefs.breakdown = breakdown;
         }
@@ -238,6 +242,7 @@ impl Workspace {
         &self,
         view: &RunningView,
         s: &UsageSummary,
+        m: &mut super::motion::Motion,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &view.usage_tab;
@@ -313,41 +318,50 @@ impl Workspace {
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(ui_px(4.))
                     .p(ui_px(16.))
                     .rounded(ui_px(8.))
                     .border_1()
                     .border_color(color("border-100"))
                     .bg(color("surface-100"))
+                    .overflow_hidden()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .mb(ui_px(8.))
-                            .child(
-                                div()
-                                    .text_size(scale::text(13.))
-                                    .font_weight(weight(FontWeight::SEMIBOLD))
-                                    .child(title),
-                            )
-                            .child(div().flex_1())
-                            .child(header),
-                    )
-                    .when(rows.is_empty(), |d| {
-                        d.child(
+                        m.slide_in(
+                            TABS.iter().position(|t| t.0 == open).unwrap_or(0),
                             div()
-                                .id("usage-breakdown-empty")
-                                .py(ui_px(8.))
-                                .text_size(scale::text(12.))
-                                .text_color(color("text-tertiary"))
-                                .aria_label("Nothing in this range.")
-                                .child("Nothing in this range.")
+                                .id("usage-breakdown-content")
+                                .flex()
+                                .flex_col()
+                                .gap(ui_px(4.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .mb(ui_px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(scale::text(13.))
+                                                .font_weight(weight(FontWeight::SEMIBOLD))
+                                                .child(title),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(header),
+                                )
+                                .when(rows.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("usage-breakdown-empty")
+                                            .py(ui_px(8.))
+                                            .text_size(scale::text(12.))
+                                            .text_color(color("text-tertiary"))
+                                            .aria_label("Nothing in this range.")
+                                            .child("Nothing in this range.")
+                                            .test_support(),
+                                    )
+                                })
+                                .children(rows)
                                 .test_support(),
-                        )
-                    })
-                    .children(rows),
+                        ),
+                    ),
             )
             .test_support()
             .into_any_element()

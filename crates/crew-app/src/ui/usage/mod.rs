@@ -6,6 +6,7 @@ mod cards;
 mod chart;
 mod controls;
 mod limits;
+mod motion;
 mod split;
 
 #[cfg(test)]
@@ -300,6 +301,7 @@ pub(super) struct UsageTab {
     /// The range `summary` is for.
     pub(super) shown: UsageRange,
     pub(super) models_by_day: bool,
+    pub(super) motion: std::cell::RefCell<motion::Motion>,
     /// Asked again while a request was in flight.
     again: bool,
 }
@@ -452,6 +454,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = &view.usage_tab;
+        let mut motion = tab.motion.borrow_mut();
+        let m = &mut *motion;
+        m.begin(cx.reduce_motion());
         let state = self.state();
         let now = now_ms();
         let empty_summary = UsageSummary::default();
@@ -522,8 +527,8 @@ impl Workspace {
                         .test_support(),
                 )
             })
-            .child(cards::render(summary, tab.prefs.unit, limits, now))
-            .child(limits::render_limits(limits, now))
+            .child(cards::render(summary, tab.prefs.unit, limits, now, m))
+            .child(limits::render_limits(limits, now, m))
             .child({
                 let hourly = tab.shown == UsageRange::Today;
                 let slots = if hourly {
@@ -531,7 +536,7 @@ impl Workspace {
                 } else {
                     summary.days.len()
                 };
-                chart::render_chart(&summary.days, tab.prefs.unit, slots, hourly)
+                chart::render_chart(&summary.days, tab.prefs.unit, slots, hourly, m)
             })
             .child(
                 div()
@@ -545,15 +550,17 @@ impl Workspace {
                         &summary.totals,
                         &summary.crew,
                         tab.prefs.unit,
+                        m,
                     ))
-                    .child(split::render_cost_by_type(summary, tab.prefs.unit)),
+                    .child(split::render_cost_by_type(summary, tab.prefs.unit, m)),
             )
             .child(split::render_totals(
                 &summary.totals,
                 controls::range_label(tab.shown),
+                m,
             ))
             .children(split::render_notes(summary))
-            .child(self.render_breakdown(view, summary, cx))
+            .child(self.render_breakdown(view, summary, m, cx))
             .child(
                 div()
                     .mt(scale::row(24.))

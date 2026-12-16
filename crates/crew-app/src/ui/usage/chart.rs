@@ -205,6 +205,7 @@ pub(super) fn render_chart(
     unit: UsageUnit,
     slots: usize,
     hourly: bool,
+    m: &mut super::motion::Motion,
 ) -> AnyElement {
     let count = slots.max(days.len());
     let empty = DayUsage::default();
@@ -259,25 +260,29 @@ pub(super) fn render_chart(
                 })
             })
             .child(
-                div()
-                    .id(SharedString::from(format!("usage-day-{i}-bar")))
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .max_w(ui_px(28.))
-                    .h(ui_px(height))
-                    .rounded_t(ui_px(3.))
-                    .overflow_hidden()
-                    .opacity(0.88)
-                    .hover(|b| b.opacity(1.))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(relative(codex as f32 / (claude + codex).max(1) as f32))
-                            .bg(color(CODEX)),
-                    )
-                    .child(div().w_full().flex_1().bg(color(CLAUDE)))
-                    .test_support(),
+                m.rise(
+                    i,
+                    count,
+                    div()
+                        .id(SharedString::from(format!("usage-day-{i}-bar")))
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .max_w(ui_px(28.))
+                        .rounded_t(ui_px(3.))
+                        .overflow_hidden()
+                        .opacity(0.88)
+                        .hover(|b| b.opacity(1.))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(relative(codex as f32 / (claude + codex).max(1) as f32))
+                                .bg(color(CODEX)),
+                        )
+                        .child(div().w_full().flex_1().bg(color(CLAUDE)))
+                        .test_support(),
+                    ui_px(height).as_f32(),
+                ),
             )
             .test_support()
     });

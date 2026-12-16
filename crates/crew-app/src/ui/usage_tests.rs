@@ -4,7 +4,7 @@ use std::time::Duration;
 use crew_core::event::RunStatus;
 use crew_core::store::StoredRun;
 use crew_proto::{Request, UsageSummary};
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::common::now_ms;
 use super::test_ui::{click, description_of, has, label_of, open_tall, press, wait_until};
@@ -1246,6 +1246,7 @@ fn a_thread_row_opens_the_thread(cx: &mut TestAppContext) {
     crew_settled(cx, window, &w.client);
     breakdown(cx, window, "threads");
     let row = format!("usage-thread-{}", w.thread);
+    super::test_ui::wait_to_settle(cx, window, &row);
     let d = description_of(cx, window, row.clone()).unwrap();
     assert!(d.starts_with("Forge · $"), "{d}");
     click(cx, window, row);
@@ -1372,4 +1373,312 @@ fn a_deleted_agent_is_named_as_such(cx: &mut TestAppContext) {
         label_of(cx, window, row).as_deref(),
         Some("Forge (deleted)")
     );
+}
+
+fn limits_view(used: f32, resets_in: i64) -> crew_proto::UsageLimitsView {
+    use crew_core::usage::{LimitSource, LimitWindow, ProviderLimits, Tool};
+    let now = now_ms();
+    crew_proto::UsageLimitsView {
+        live: true,
+        providers: vec![ProviderLimits {
+            tool: Tool::Claude,
+            plan: Some("Max".into()),
+            windows: vec![LimitWindow {
+                id: "session".into(),
+                label: "Session".into(),
+                used_percent: used,
+                duration_secs: 5 * 3600,
+                resets_at_ms: Some(now + resets_in),
+            }],
+            source: LimitSource::Live,
+            at_ms: Some(now),
+            problem: None,
+        }],
+    }
+}
+
+fn feed_limits(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    limits: crew_proto::UsageLimitsView,
+) {
+    use crate::client::ClientEvent;
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.take_in(
+                vec![ClientEvent::Msg(
+                    crew_proto::ServerMsg::UsageLimitsChanged { limits },
+                )],
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+}
+
+/// Opens breakdown `to` without letting the clock run on.
+fn switch_now(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    to: crate::prefs::Breakdown,
+) {
+    cx.update_window(window, |_, _, cx| {
+        ws.update(cx, |ws, cx| ws.set_usage_breakdown(to, cx));
+    })
+    .unwrap();
+}
+
+fn frame_after(cx: &mut TestAppContext, window: AnyWindowHandle, ms: u64) {
+    use gpui_kit::test::TestWindowExt as _;
+    std::thread::sleep(Duration::from_millis(ms));
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn bounds(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: &str,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    super::test_ui::bounds_of(cx, window, id.to_string())
+        .unwrap_or_else(|| panic!("{id} is not shown"))
+}
+
+/// Bounds of each of `ids` in one frame, so none is drawn later than another.
+fn in_one_frame(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ids: &[String],
+) -> Vec<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        ids.iter()
+            .map(|id| {
+                window
+                    .try_find(id.clone())
+                    .unwrap_or_else(|| panic!("{id} is not shown"))
+                    .bounds()
+            })
+            .collect()
+    })
+    .unwrap()
+}
+
+fn width(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    bounds(cx, window, id).size.width.as_f32()
+}
+
+fn left(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> f32 {
+    bounds(cx, window, id).left().as_f32()
+}
+
+fn reduce_motion(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| cx.set_reduce_motion(on));
+}
+
+/// The tab with limits from crewd shown, ready for limits fed by hand.
+fn limits_tab(cx: &mut TestAppContext, logs: &Logs) -> (AnyWindowHandle, Entity<Workspace>) {
+    terminal_logs(logs);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "crewd's limits", |cx| {
+        has(cx, window, "usage-limit-source-claude")
+    });
+    (window, ws)
+}
+
+const FILL: &str = "usage-limit-claude-session-fill";
+const TRACK: &str = "usage-limit-claude-session-track";
+const TICK: &str = "usage-limit-claude-session-tick";
+
+#[gpui_kit::test]
+fn numbers_roll_when_the_unit_changes(cx: &mut TestAppContext) {
+    use super::common::test_motion::ROLLS;
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, _ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "a total", |cx| {
+        label_of(cx, window, "usage-card-total-value").is_some_and(|v| v != "$0.00")
+    });
+    frame_after(cx, window, 300);
+    ROLLS.with(|r| r.borrow_mut().clear());
+    click(cx, window, "usage-unit-tokens");
+    let roll = ROLLS.with(|r| {
+        r.borrow()
+            .iter()
+            .rev()
+            .find(|(id, _, _)| id == "usage-card-total-value")
+            .cloned()
+    });
+    let (_, from, to) = roll.expect("the total rolled");
+    assert!(from.starts_with('$'), "{from}");
+    assert!(!to.starts_with('$'), "{to}");
+}
+
+#[gpui_kit::test]
+fn bars_grow_from_zero_the_first_time(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let _daemon = logs.start(None);
+    let (window, ws) = limits_tab(cx, &logs);
+    feed_limits(cx, window, &ws, limits_view(40., 3 * HOUR));
+    let [track, first] = in_one_frame(cx, window, &[TRACK.into(), FILL.into()])[..] else {
+        unreachable!()
+    };
+    let (track, first) = (track.size.width.as_f32(), first.size.width.as_f32());
+    assert!(first < track * 0.4 - 1., "{first} of {track}");
+    frame_after(cx, window, 400);
+    let grown = width(cx, window, FILL);
+    assert!((grown - track * 0.4).abs() < 1., "{grown} of {track}");
+    feed_limits(cx, window, &ws, limits_view(80., 3 * HOUR));
+    let easing = width(cx, window, FILL);
+    assert!(
+        easing >= grown - 1. && easing < track * 0.8 - 1.,
+        "{easing} between {grown} and {}",
+        track * 0.8
+    );
+    frame_after(cx, window, 400);
+    assert!((width(cx, window, FILL) - track * 0.8).abs() < 1.);
+}
+
+#[gpui_kit::test]
+fn the_pace_tick_slides_to_its_new_spot(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    let _daemon = logs.start(None);
+    let (window, ws) = limits_tab(cx, &logs);
+    feed_limits(cx, window, &ws, limits_view(40., 3 * HOUR));
+    frame_after(cx, window, 400);
+    let (track, start) = (width(cx, window, TRACK), left(cx, window, TRACK));
+    let old = left(cx, window, TICK) - start;
+    assert!((old - track * 0.4).abs() < 2., "{old} of {track}");
+    feed_limits(cx, window, &ws, limits_view(40., 2 * HOUR));
+    let first = left(cx, window, TICK) - start;
+    assert!((first - old).abs() < track * 0.1, "{first} from {old}");
+    frame_after(cx, window, 400);
+    let new = left(cx, window, TICK) - start;
+    assert!((new - track * 0.6).abs() < 2., "{new} of {track}");
+}
+
+#[gpui_kit::test]
+fn chart_columns_rise_one_after_another(cx: &mut TestAppContext) {
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    wait_until(cx, "a total", |cx| summary_now_has_days(cx, window));
+    frame_after(cx, window, 600);
+    let month = crew_proto::UsageSummary {
+        days: day_starts(now_ms(), 30)
+            .into_iter()
+            .map(|start_ms| crew_core::usage::DayUsage {
+                start_ms,
+                claude: crew_core::usage::Part {
+                    cost_micros: 1_000_000,
+                    tokens: 1_000,
+                },
+                sessions: 1,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    cx.update_window(window, |_, _, cx| {
+        ws.update(cx, |ws, cx| {
+            let tab = &mut ws.running.as_mut().unwrap().usage_tab;
+            tab.summary = Some(month);
+            tab.shown = crate::prefs::UsageRange::Month;
+            cx.notify();
+        });
+    })
+    .unwrap();
+    let ids: Vec<String> = (0..30).map(|i| format!("usage-day-{i}-bar")).collect();
+    let first: Vec<f32> = in_one_frame(cx, window, &ids)
+        .iter()
+        .map(|b| b.size.height.as_f32())
+        .collect();
+    frame_after(cx, window, 30 * 30 + 450);
+    let last: Vec<f32> = (0..30).map(|i| bar_height(cx, window, i)).collect();
+    let full = last[0];
+    assert!(full > 50., "{last:?}");
+    assert!(last.iter().all(|h| (h - full).abs() < 1.), "{last:?}");
+    assert!(first[0] >= first[2] && first[2] >= first[5], "{first:?}");
+    assert!(first[29] < 1., "{first:?}");
+}
+
+fn summary_now_has_days(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    description_of(cx, window, "usage-card-total").is_some_and(|d| !d.starts_with("$0.00"))
+}
+
+#[gpui_kit::test]
+fn a_live_limit_pulses_once_when_new_numbers_arrive(cx: &mut TestAppContext) {
+    use super::common::test_motion::PHASES;
+    const PULSE: &str = "usage-limit-claude-session-pulse";
+    let logs = Logs::new();
+    let _daemon = logs.start(None);
+    let (window, ws) = limits_tab(cx, &logs);
+    feed_limits(cx, window, &ws, limits_view(40., 3 * HOUR));
+    frame_after(cx, window, 700);
+    PHASES.with(|p| p.borrow_mut().remove(PULSE));
+    feed_limits(cx, window, &ws, limits_view(40., 3 * HOUR));
+    frame_after(cx, window, 50);
+    assert!(PHASES.with(|p| p.borrow().get(PULSE).is_none()));
+    feed_limits(cx, window, &ws, limits_view(45., 3 * HOUR));
+    frame_after(cx, window, 50);
+    assert!(PHASES.with(|p| p.borrow().get(PULSE).is_some()));
+}
+
+#[gpui_kit::test]
+fn switching_breakdowns_slides_14_px_in_the_direction_of_the_change(cx: &mut TestAppContext) {
+    const CONTENT: &str = "usage-breakdown-content";
+    let logs = Logs::new();
+    terminal_logs(&logs);
+    let _daemon = logs.start(None);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    breakdown(cx, window, "agents");
+    frame_after(cx, window, 300);
+    let rest = left(cx, window, CONTENT);
+    switch_now(cx, window, &ws, crate::prefs::Breakdown::Threads);
+    let ahead = left(cx, window, CONTENT) - rest;
+    assert!(ahead > 7. && ahead <= 14.01, "{ahead}");
+    frame_after(cx, window, 300);
+    assert!((left(cx, window, CONTENT) - rest).abs() < 0.5);
+    switch_now(cx, window, &ws, crate::prefs::Breakdown::Agents);
+    let back = left(cx, window, CONTENT) - rest;
+    assert!((-14.01..-7.).contains(&back), "{back}");
+    frame_after(cx, window, 300);
+    assert!((left(cx, window, CONTENT) - rest).abs() < 0.5);
+}
+
+#[gpui_kit::test]
+fn reduce_motion_makes_every_change_instant(cx: &mut TestAppContext) {
+    use super::common::test_motion::{PHASES, ROLLS};
+    let logs = Logs::new();
+    let _daemon = logs.start(None);
+    reduce_motion(cx, true);
+    let (window, ws) = limits_tab(cx, &logs);
+    wait_until(cx, "a total", |cx| summary_now_has_days(cx, window));
+    feed_limits(cx, window, &ws, limits_view(40., 3 * HOUR));
+    let (track, start) = (width(cx, window, TRACK), left(cx, window, TRACK));
+    assert!((width(cx, window, FILL) - track * 0.4).abs() < 1.);
+    assert!((left(cx, window, TICK) - start - track * 0.4).abs() < 2.);
+    PHASES.with(|p| p.borrow_mut().clear());
+    feed_limits(cx, window, &ws, limits_view(60., 2 * HOUR));
+    assert!((width(cx, window, FILL) - track * 0.6).abs() < 1.);
+    assert!((left(cx, window, TICK) - start - track * 0.6).abs() < 2.);
+    assert!(PHASES.with(|p| p.borrow().get("usage-limit-claude-session-pulse").is_none()));
+    let heights: Vec<f32> = (0..7).map(|i| bar_height(cx, window, i)).collect();
+    frame_after(cx, window, 500);
+    let later: Vec<f32> = (0..7).map(|i| bar_height(cx, window, i)).collect();
+    assert_eq!(heights, later);
+    assert!(heights.iter().any(|h| *h > 50.), "{heights:?}");
+    ROLLS.with(|r| r.borrow_mut().clear());
+    click(cx, window, "usage-unit-tokens");
+    assert!(ROLLS.with(|r| r.borrow().is_empty()));
+    breakdown(cx, window, "agents");
+    let rest = left(cx, window, "usage-breakdown-content");
+    breakdown(cx, window, "threads");
+    assert_eq!(left(cx, window, "usage-breakdown-content"), rest);
 }

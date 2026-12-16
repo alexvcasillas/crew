@@ -3,6 +3,7 @@ use crew_proto::{UsageLimitsView, UsageSummary};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::motion::Motion;
 use super::{CLOSE_TO_LIMIT, money, share, value_of};
 use crate::prefs::UsageUnit;
 use crate::theme::color;
@@ -179,7 +180,7 @@ pub(super) fn cards(
     [total, crew, savings, limit, per_run]
 }
 
-fn trend(card: &Card) -> AnyElement {
+fn trend(card: &Card, m: &mut Motion) -> AnyElement {
     let id = format!("usage-trend-{}", card.key);
     match &card.trend {
         Trend::Columns(values, token) => {
@@ -196,20 +197,22 @@ fn trend(card: &Card) -> AnyElement {
                     .h(ui_px(5.))
                     .rounded(ui_px(3.))
                     .bg(color("surface-300"))
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded(ui_px(3.))
-                            .w(relative(fill.clamp(0., 1.)))
-                            .bg(color(if *warn { "warning" } else { "accent-blue" })),
-                    ),
+                    .child(m.grow(
+                        "usage-trend-limit-fill",
+                        div().h_full().rounded(ui_px(3.)).bg(color(if *warn {
+                            "warning"
+                        } else {
+                            "accent-blue"
+                        })),
+                        *fill,
+                    )),
             )
             .test_support()
             .into_any_element(),
     }
 }
 
-fn card(c: Card) -> impl IntoElement {
+fn card(c: Card, m: &mut Motion) -> AnyElement {
     let description = c.description();
     let info = c.info.then(|| {
         div()
@@ -249,12 +252,12 @@ fn card(c: Card) -> impl IntoElement {
         )
         .child(
             div()
-                .id(SharedString::from(format!("usage-card-{}-value", c.key)))
+                .flex()
                 .text_size(scale::text(22.))
                 .line_height(scale::line(28.))
                 .font_weight(weight(FontWeight::SEMIBOLD))
                 .when(c.warn, |v| v.text_color(color("warning")))
-                .child(c.value.clone()),
+                .child(m.roll(&format!("usage-card-{}-value", c.key), c.value.clone())),
         )
         .child(
             div()
@@ -269,8 +272,9 @@ fn card(c: Card) -> impl IntoElement {
                 .when(!after.is_empty(), |l| l.child(after)),
         )
         .child(div().flex_1())
-        .child(div().mt(ui_px(6.)).child(trend(&c)))
+        .child(div().mt(ui_px(6.)).child(trend(&c, m)))
         .test_support()
+        .into_any_element()
 }
 
 pub(super) fn render(
@@ -278,11 +282,12 @@ pub(super) fn render(
     unit: UsageUnit,
     limits: Option<&UsageLimitsView>,
     now: i64,
-) -> impl IntoElement {
+    m: &mut Motion,
+) -> Div {
     div()
         .flex()
         .flex_wrap()
         .gap(ui_px(12.))
         .mb(scale::row(16.))
-        .children(cards(s, unit, limits, now).into_iter().map(card))
+        .children(cards(s, unit, limits, now).into_iter().map(|c| card(c, m)))
 }

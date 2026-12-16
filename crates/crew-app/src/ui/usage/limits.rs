@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use super::CLOSE_TO_LIMIT;
 use super::cards::used_now;
+use super::motion::Motion;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 
@@ -151,7 +152,7 @@ impl WindowLook {
     }
 }
 
-fn window_row(tool: Tool, w: &LimitWindow, now: i64) -> impl IntoElement {
+fn window_row(tool: Tool, w: &LimitWindow, live: bool, now: i64, m: &mut Motion) -> AnyElement {
     let l = look(w, now);
     let key = format!("usage-limit-{}-{}", tool.as_str(), w.id);
     let label = window_label(tool, w);
@@ -188,9 +189,13 @@ fn window_row(tool: Tool, w: &LimitWindow, now: i64) -> impl IntoElement {
                 })
                 .child(
                     div()
+                        .flex()
                         .font_weight(weight(FontWeight::SEMIBOLD))
                         .text_color(color(if l.warn { "warning" } else { "text-primary" }))
-                        .child(format!("{}% used", l.used.round() as u32)),
+                        .child(m.roll(
+                            &format!("{key}-percent"),
+                            format!("{}% used", l.used.round() as u32),
+                        )),
                 )
                 .child(div().flex_1())
                 .when(!l.pill.is_empty(), |r| {
@@ -207,25 +212,43 @@ fn window_row(tool: Tool, w: &LimitWindow, now: i64) -> impl IntoElement {
                     )
                 }),
         )
-        .child(
-            div()
+        .child({
+            let fill = m.grow(
+                &format!("{key}-fill"),
+                div()
+                    .id(SharedString::from(format!("{key}-fill")))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .rounded(ui_px(3.))
+                    .bg(color(tone))
+                    .test_support(),
+                used,
+            );
+            let tick = tick.map(|at| {
+                m.slide_tick(
+                    &format!("{key}-tick"),
+                    div()
+                        .id(SharedString::from(format!("{key}-tick")))
+                        .absolute()
+                        .top(ui_px(-3.))
+                        .w(ui_px(2.))
+                        .h(ui_px(BAR_HEIGHT + 6.))
+                        .rounded(ui_px(1.))
+                        .bg(color("text-primary"))
+                        .test_support(),
+                    at,
+                )
+            });
+            let track = div()
+                .id(SharedString::from(format!("{key}-track")))
                 .relative()
                 .w_full()
                 .h(ui_px(BAR_HEIGHT))
                 .rounded(ui_px(3.))
                 .bg(color("surface-300"))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{key}-fill")))
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h_full()
-                        .rounded(ui_px(3.))
-                        .w(relative(used))
-                        .bg(color(tone))
-                        .test_support(),
-                )
+                .child(fill)
                 .when_some(hatch, |bar, (from, to)| {
                     bar.child(
                         div()
@@ -239,21 +262,15 @@ fn window_row(tool: Tool, w: &LimitWindow, now: i64) -> impl IntoElement {
                             .test_support(),
                     )
                 })
-                .when_some(tick, |bar, at| {
-                    bar.child(
-                        div()
-                            .id(SharedString::from(format!("{key}-tick")))
-                            .absolute()
-                            .top(ui_px(-3.))
-                            .left(relative(at))
-                            .w(ui_px(2.))
-                            .h(ui_px(BAR_HEIGHT + 6.))
-                            .rounded(ui_px(1.))
-                            .bg(color("text-primary"))
-                            .test_support(),
-                    )
-                }),
-        )
+                .children(tick)
+                .test_support();
+            m.pulse_once(
+                &format!("{key}-pulse"),
+                track,
+                format!("{}", w.used_percent),
+                live,
+            )
+        })
         .when_some(l.caption.clone(), |row, caption| {
             row.child(
                 div()
@@ -263,10 +280,12 @@ fn window_row(tool: Tool, w: &LimitWindow, now: i64) -> impl IntoElement {
             )
         })
         .test_support()
+        .into_any_element()
 }
 
-fn provider_block(p: &ProviderLimits, now: i64) -> impl IntoElement {
+fn provider_block(p: &ProviderLimits, now: i64, m: &mut Motion) -> Div {
     let tool = p.tool.as_str();
+    let live = p.source == LimitSource::Live && p.problem.is_none();
     let source = source_line(p, now);
     let dot = match (p.source, p.problem) {
         (_, Some(_)) => "warning",
@@ -343,7 +362,11 @@ fn provider_block(p: &ProviderLimits, now: i64) -> impl IntoElement {
                     .flex_wrap()
                     .gap_x(ui_px(32.))
                     .gap_y(ui_px(14.))
-                    .children(windows.into_iter().map(|w| window_row(p.tool, w, now))),
+                    .children(
+                        windows
+                            .into_iter()
+                            .map(|w| window_row(p.tool, w, live, now, m)),
+                    ),
             )
         })
         .when(close, |b| {
@@ -360,7 +383,11 @@ fn provider_block(p: &ProviderLimits, now: i64) -> impl IntoElement {
         })
 }
 
-pub(super) fn render_limits(view: Option<&UsageLimitsView>, now: i64) -> AnyElement {
+pub(super) fn render_limits(
+    view: Option<&UsageLimitsView>,
+    now: i64,
+    m: &mut Motion,
+) -> AnyElement {
     let providers: Vec<ProviderLimits> = [Tool::Claude, Tool::Codex]
         .into_iter()
         .map(|tool| {
@@ -405,7 +432,7 @@ pub(super) fn render_limits(view: Option<&UsageLimitsView>, now: i64) -> AnyElem
                         .border_t_1()
                         .border_color(color("border-100"))
                 })
-                .child(provider_block(p, now))
+                .child(provider_block(p, now, m))
         }))
         .test_support()
         .into_any_element()

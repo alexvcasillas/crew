@@ -4,6 +4,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::chart::{CLAUDE, CODEX, short_tokens};
+use super::motion::Motion;
 use super::{money, share, value_of};
 use crate::prefs::UsageUnit;
 use crate::theme::color;
@@ -110,19 +111,13 @@ fn title(text: impl Into<SharedString>, note: Option<String>) -> impl IntoElemen
         }))
 }
 
-fn bar(fill: f32, token: &'static str) -> impl IntoElement {
+fn bar(id: &str, fill: f32, token: &'static str, m: &mut Motion) -> Div {
     div()
         .w_full()
         .h(ui_px(5.))
         .rounded(ui_px(3.))
         .bg(color("surface-300"))
-        .child(
-            div()
-                .h_full()
-                .rounded(ui_px(3.))
-                .w(relative(fill.clamp(0., 1.)))
-                .bg(color(token)),
-        )
+        .child(m.grow(id, div().h_full().rounded(ui_px(3.)).bg(color(token)), fill))
 }
 
 fn fraction(part: u64, whole: u64) -> f32 {
@@ -138,6 +133,7 @@ pub(super) fn render_tools(
     totals: &Totals,
     crew: &CrewUsage,
     unit: UsageUnit,
+    m: &mut Motion,
 ) -> AnyElement {
     let whole = value_of(totals.cost_micros, totals.tokens.processed(), unit);
     let rows = [Tool::Claude, Tool::Codex].map(|tool| {
@@ -181,18 +177,27 @@ pub(super) fn render_tools(
                             .child(sessions(t.sessions)),
                     )
                     .child(div().flex_1())
-                    .child(div().font_weight(weight(FontWeight::SEMIBOLD)).child(show(
-                        t.cost_micros,
-                        t.tokens,
-                        unit,
-                    ))),
+                    .child(
+                        div()
+                            .flex()
+                            .font_weight(weight(FontWeight::SEMIBOLD))
+                            .child(m.roll(
+                                &format!("usage-tool-{}-value", tool.as_str()),
+                                show(t.cost_micros, t.tokens, unit),
+                            )),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(ui_px(12.))
-                    .child(div().flex_1().child(bar(fraction(value, whole), token)))
+                    .child(div().flex_1().child(bar(
+                        &format!("usage-tool-{}-fill", tool.as_str()),
+                        fraction(value, whole),
+                        token,
+                        m,
+                    )))
                     .child(
                         div()
                             .flex_none()
@@ -257,12 +262,11 @@ pub(super) fn render_tools(
                 .rounded(ui_px(3.))
                 .overflow_hidden()
                 .bg(color(TERMINAL))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(fraction(crew_v, whole)))
-                        .bg(color(CREW)),
-                ),
+                .child(m.grow(
+                    "usage-split-fill",
+                    div().h_full().bg(color(CREW)),
+                    fraction(crew_v, whole),
+                )),
         )
         .test_support();
     card("usage-tools")
@@ -275,7 +279,7 @@ pub(super) fn render_tools(
         .into_any_element()
 }
 
-pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit) -> AnyElement {
+pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit, m: &mut Motion) -> AnyElement {
     let c: &CostByType = &s.cost_by_type;
     let t = &s.totals.tokens;
     let parts: [(&str, &str, &'static str, u64, u64); 4] = [
@@ -317,10 +321,11 @@ pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit) -> AnyEleme
                 .overflow_hidden()
                 .bg(color("surface-300"))
                 .children(parts.iter().filter(|p| value(p.3, p.4) > 0).map(|p| {
-                    div()
-                        .h_full()
-                        .w(relative(fraction(value(p.3, p.4), whole)))
-                        .bg(color(p.2))
+                    m.grow(
+                        &format!("usage-by-type-{}-fill", p.0),
+                        div().h_full().bg(color(p.2)),
+                        fraction(value(p.3, p.4), whole),
+                    )
                 })),
         )
         .children(parts.iter().map(|(key, name, token, cost, tokens)| {
@@ -351,7 +356,7 @@ pub(super) fn render_cost_by_type(s: &UsageSummary, unit: UsageUnit) -> AnyEleme
         .into_any_element()
 }
 
-pub(super) fn render_totals(t: &Totals, range: &str) -> AnyElement {
+pub(super) fn render_totals(t: &Totals, range: &str, m: &mut Motion) -> AnyElement {
     let k = &t.tokens;
     let processed = k.processed();
     let tiles: [(&str, &str, String, Option<String>); 5] = [
@@ -411,9 +416,10 @@ pub(super) fn render_totals(t: &Totals, range: &str) -> AnyElement {
                         )
                         .child(
                             div()
+                                .flex()
                                 .text_size(scale::text(17.))
                                 .font_weight(weight(FontWeight::SEMIBOLD))
-                                .child(value),
+                                .child(m.roll(&format!("usage-total-{key}-value"), value)),
                         )
                         .when_some(note, |d, n| {
                             d.child(

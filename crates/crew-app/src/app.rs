@@ -143,11 +143,30 @@ pub fn init(crew_home: &Path, cx: &mut App) {
     cx.on_action(|_: &ResetZoom, cx| scale::step_zoom(0, cx));
 }
 
+/// `CREW_REDUCE_MOTION=1` or `0`, which wins over the system setting.
+pub fn reduce_motion_override(value: Option<&str>) -> Option<bool> {
+    match value?.trim() {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Follows the system's Reduce Motion, unless `CREW_REDUCE_MOTION` says.
+pub fn follow_reduce_motion(cx: &mut App) {
+    let env = std::env::var("CREW_REDUCE_MOTION").ok();
+    match reduce_motion_override(env.as_deref()) {
+        Some(reduce) => cx.set_reduce_motion(reduce),
+        None => gpui_kit::base::apply_system_reduce_motion(cx),
+    }
+}
+
 pub fn run() {
     let app = application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
         let conn = ConnectionConfig::from_env();
         gpui_kit::init(cx);
+        follow_reduce_motion(cx);
         init(&conn.crew_home, cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let options = WindowOptions {
@@ -178,7 +197,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::bindings;
+    use super::{bindings, reduce_motion_override};
+
+    #[test]
+    fn system_reduce_motion_reads_the_environment_override() {
+        assert_eq!(reduce_motion_override(Some("1")), Some(true));
+        assert_eq!(reduce_motion_override(Some("0")), Some(false));
+        assert_eq!(reduce_motion_override(Some("")), None);
+        assert_eq!(reduce_motion_override(None), None);
+    }
 
     #[test]
     fn keymap_has_the_crew_shortcuts() {
