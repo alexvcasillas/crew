@@ -238,6 +238,12 @@ pub(crate) fn tools() -> Value {
             &[],
         ),
         tool(
+            "ui_scroll",
+            "Scrolls an element of Crew's window, as a trackpad would. A negative dy shows what is further down.",
+            json!({"id": text_prop("The scrolling element's id."), "label": text_prop("Or its label."), "dy": {"type": "number", "description": "Pixels to scroll by."}}),
+            &["dy"],
+        ),
+        tool(
             "ui_press",
             "Presses keys in Crew's window, one after the other: \"cmd-k\", \"escape\", \"enter\", \"cmd-shift-p down down enter\".",
             json!({"keys": text_prop("Keys, separated by spaces.")}),
@@ -578,6 +584,16 @@ async fn window_tool(
         "ui_click" | "ui_hover" => {
             let mut cmd = json!({"do": &name[3..]});
             pointed(name, args, &mut cmd)?;
+            done(window(home, cmd).await?)
+        }
+        "ui_scroll" => {
+            let dy = args
+                .get("dy")
+                .and_then(Value::as_f64)
+                .ok_or("ui_scroll needs dy.")?;
+            let mut cmd = json!({"do": "scroll"});
+            pointed(name, args, &mut cmd)?;
+            cmd["dy"] = json!(dy as i64);
             done(window(home, cmd).await?)
         }
         "ui_press" => match args.get("keys").and_then(Value::as_str) {

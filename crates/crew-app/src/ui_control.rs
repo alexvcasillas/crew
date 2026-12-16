@@ -231,6 +231,16 @@ fn handle(cmd: &Value, cx: &mut App) -> Result<Value, String> {
                 window.pointer_move(centre(&el), None, cx);
                 Value::Null
             }),
+            "scroll" => target(window, &cmd).and_then(|el| {
+                let dy = cmd["dy"].as_f64().ok_or("scroll needs dy.")? as f32;
+                let id = el
+                    .path()
+                    .last()
+                    .cloned()
+                    .ok_or("Only an element with an id scrolls.")?;
+                window.scroll(id, ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
+                Ok(Value::Null)
+            }),
             "press" => match cmd["keys"].as_str() {
                 Some(keys) => {
                     for key in keys.split_whitespace() {
@@ -263,7 +273,7 @@ fn handle(cmd: &Value, cx: &mut App) -> Result<Value, String> {
                     }))
                 }),
             other => Err(format!(
-                "No command {other:?}. There are snapshot, click, hover, press, type and screenshot."
+                "No command {other:?}. There are snapshot, click, hover, scroll, press, type and screenshot."
             )),
         };
         // What the command changed is drawn before the next one looks.
