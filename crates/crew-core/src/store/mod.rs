@@ -4,6 +4,7 @@ mod job;
 mod pr;
 mod review;
 mod usage;
+mod usage_summary;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
