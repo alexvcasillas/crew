@@ -476,6 +476,28 @@ async fn a_crew_run_is_tagged_to_its_log() {
     d.stop().await;
 }
 
+/// The rescan waits a minute; the run's own log is read when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_run_is_read_at_once() {
+    let log = r#"{"type":"assistant","sessionId":"SID","timestamp":"2026-10-20T10:00:00Z","message":{"id":"msg_crew_1","model":"claude-sonnet-5","usage":{"input_tokens":1000,"output_tokens":200}}}"#;
+    let mut s = Setup::new().fake_claude(&[INIT, RESULT], Some(log));
+    s.usage.rescan = Duration::from_secs(60);
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    one_run(&mut c, &s.path("repo")).await;
+    c.wait_for(
+        summary_req(vec![OCT_20], OCT_20 + DAY),
+        |s: &UsageSummary| s.crew.runs == 1 && s.crew.cost_micros > 0,
+    )
+    .await;
+    let started = Instant::now();
+    d.stop().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "stopping waited for the rescan"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_first_names_the_first_quarter_hour_with_data() {
     let s = Setup::new();
@@ -549,6 +571,84 @@ async fn limits_fall_back_to_the_last_run_when_the_token_is_expired() {
     assert_eq!(session.used_percent, 37.0);
     assert!(view.providers[0].at_ms.is_some());
     assert_eq!(http.calls(), 0);
+    d.stop().await;
+}
+
+fn signed_in(creds: &FakeCredentials, token: &str) {
+    *creds.secret.lock().unwrap() = Ok(format!(
+        r#"{{"claudeAiOauth":{{"accessToken":"{token}","expiresAt":{},"subscriptionType":"team"}}}}"#,
+        now_ms() + 3_600_000
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_tab_after_signing_in_again_reads_the_new_login() {
+    let http = Arc::new(FakeHttp::default());
+    let creds = FakeCredentials::claude(now_ms() - 1000);
+    let mut s = Setup::new().live(creds.clone(), http.clone());
+    s.usage.open_recheck = Duration::ZERO;
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::SignInNeeded)
+    })
+    .await;
+    assert_eq!(http.calls(), 0);
+    signed_in(&creds, "fresh");
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].source == LimitSource::Live && v.providers[0].problem.is_none()
+    })
+    .await;
+    assert_eq!(http.calls(), 1);
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_recheck_never_calls_before_the_providers_wait() {
+    let http = Arc::new(FakeHttp::default());
+    *http.reply.lock().unwrap() = (401, None);
+    let creds = FakeCredentials::claude(now_ms() + 3_600_000);
+    let mut s = Setup::new().live(creds.clone(), http.clone());
+    s.usage.open_recheck = Duration::ZERO;
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::SignInNeeded)
+    })
+    .await;
+    assert_eq!(http.calls(), 1);
+    *http.reply.lock().unwrap() = (200, None);
+    signed_in(&creds, "fresh");
+    let view = c
+        .wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+            v.providers[0].problem.is_none()
+        })
+        .await;
+    assert_ne!(view.providers[0].source, LimitSource::Live);
+    assert!(creds.reads() >= 2, "the Keychain was read again");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.limits().await;
+    assert_eq!(http.calls(), 1, "called inside the 30 s wait");
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_the_tab_rechecks_the_keychain_at_most_every_five_minutes() {
+    let http = Arc::new(FakeHttp::default());
+    let creds = FakeCredentials::claude(now_ms() - 1000);
+    let s = Setup::new().live(creds.clone(), http.clone());
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    c.wait_for(Request::UsageLimits, |v: &UsageLimitsView| {
+        v.providers[0].problem == Some(LimitProblem::SignInNeeded)
+    })
+    .await;
+    let reads = creds.reads();
+    for _ in 0..5 {
+        c.limits().await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(creds.reads(), reads);
     d.stop().await;
 }
 
@@ -774,8 +874,8 @@ fn usage_options_from_env_follow_the_folder_rules() {
 }
 
 #[test]
-fn the_protocol_version_is_21() {
-    assert_eq!(PROTO_VERSION, 21);
+fn the_protocol_version_is_22() {
+    assert_eq!(PROTO_VERSION, 22);
 }
 
 /// A `security` that never answers, as when macOS waits on a Keychain
@@ -816,6 +916,53 @@ fn a_hanging_keychain_never_holds_up_requests_or_shutdown() {
         "took {:?}",
         started.elapsed()
     );
+}
+
+/// A Keychain prompt left open when crewd quits must not stay on screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_ends_a_keychain_read_still_waiting() {
+    let mut s = Setup::new();
+    let stub = s.path("security");
+    let pid_file = s.path("security.pid");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.usage.credentials = Some(Arc::new(SecurityCli::with_binary(
+        stub,
+        Duration::from_secs(60),
+    )));
+    s.usage.http = Some(Arc::new(FakeHttp::default()));
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let started = Instant::now();
+    let pid: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(started.elapsed() < WAIT, "security never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let alive = |pid: i32| {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(alive(pid));
+    d.stop().await;
+    let stopped = Instant::now();
+    while alive(pid) && stopped.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!alive(pid), "security {pid} outlived crewd");
 }
 
 #[tokio::test(flavor = "multi_thread")]

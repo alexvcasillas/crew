@@ -13,8 +13,8 @@ use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::ScanProgress;
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RunUsage,
-    RuntimeUsage, Side, ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
+    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
+    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -28,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 21;
+pub const PROTO_VERSION: u32 = 22;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -369,10 +369,6 @@ pub enum Request {
     UsageSince {
         since_ms: i64,
     },
-    /// Runs that ended at or after `since_ms`. Answered with `Vec<RunUsage>`.
-    UsageRuns {
-        since_ms: i64,
-    },
     /// The newest plan limits each runtime reported. Answered with `Vec<RuntimeLimits>`.
     PlanLimits,
     /// Usage from the CLIs' logs on this Mac over the local days whose
@@ -382,7 +378,8 @@ pub enum Request {
         day_starts_ms: Vec<i64>,
         until_ms: i64,
     },
-    /// The start of the first 15 minutes with any usage. Answered with
+    /// The start of the first 15 minutes with any usage, or the end of the
+    /// first finished Crew run if that is older. Answered with
     /// `Option<i64>`.
     UsageFirst,
     /// Answered with `UsageLimitsView`. Refreshes live limits when they are stale.

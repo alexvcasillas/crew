@@ -159,18 +159,6 @@ pub struct RuntimeUsage {
     pub spend: Spend,
 }
 
-/// One finished run's spend, for rolling up by agent, thread and day.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RunUsage {
-    pub run: RunId,
-    pub thread: ThreadId,
-    pub agent: AgentId,
-    pub runtime: Runtime,
-    pub ended_at: i64,
-    pub took_ms: i64,
-    pub spend: Spend,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("sqlite error: {0}")]
@@ -1665,31 +1653,6 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![before, limit.clamp(1, 200)], read_run)?;
         rows.map(|r| r?).collect()
-    }
-
-    /// Runs that started an agent and ended at or after `since_ms`, oldest first.
-    pub fn usage_runs(&self, since_ms: i64) -> Result<Vec<RunUsage>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "{RUN_COLUMNS} WHERE ended_at >= ?1 AND session_id <> '' ORDER BY ended_at"
-        ))?;
-        let runs: Vec<StoredRun> =
-            stmt.query_map(params![since_ms], read_run)?
-                .collect::<std::result::Result<std::result::Result<Vec<_>, _>, _>>()??;
-        Ok(runs
-            .into_iter()
-            .map(|run| {
-                let ended_at = run.ended_at.unwrap_or(run.started_at);
-                RunUsage {
-                    run: run.id,
-                    thread: run.thread,
-                    agent: run.agent,
-                    runtime: run.runtime,
-                    ended_at,
-                    took_ms: (ended_at - run.started_at).max(0),
-                    spend: run.spend,
-                }
-            })
-            .collect())
     }
 
     /// Runs per runtime ended at or after `since_ms` by full duration, plus live runs by their time so far at

@@ -34,6 +34,12 @@ pub struct DayUsage {
     pub codex: Part,
     pub crew: Part,
     pub sessions: u32,
+    /// What cached input saved, and the cached input tokens.
+    #[serde(default)]
+    pub savings: Part,
+    /// Crew runs with any usage that day.
+    #[serde(default)]
+    pub crew_runs: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]

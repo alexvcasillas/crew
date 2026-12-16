@@ -474,6 +474,7 @@ async fn the_window_tools_are_listed_and_need_the_window() {
         "ui_snapshot",
         "ui_click",
         "ui_hover",
+        "ui_scroll",
         "ui_press",
         "ui_type",
         "ui_screenshot",
@@ -516,6 +517,8 @@ async fn the_window_tools_pass_on_what_they_are_told() {
     mcp.call("ui_click", json!({"id": "title-settings"})).await;
     mcp.call("ui_click", json!({"label": "Settings"})).await;
     mcp.call("ui_hover", json!({"id": "title-settings"})).await;
+    mcp.call("ui_scroll", json!({"id": "running-main", "dy": -600}))
+        .await;
     mcp.call("ui_press", json!({"keys": "cmd-k"})).await;
     mcp.call("ui_type", json!({"text": "zoom"})).await;
     assert_eq!(
@@ -524,6 +527,7 @@ async fn the_window_tools_pass_on_what_they_are_told() {
             json!({"do": "click", "id": "title-settings"}),
             json!({"do": "click", "label": "Settings"}),
             json!({"do": "hover", "id": "title-settings"}),
+            json!({"do": "scroll", "id": "running-main", "dy": -600}),
             json!({"do": "press", "keys": "cmd-k"}),
             json!({"do": "type", "text": "zoom"}),
         ]

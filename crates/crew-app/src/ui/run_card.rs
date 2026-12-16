@@ -465,7 +465,7 @@ impl Workspace {
                         row.child(counts_line(run, n, added, removed, counts))
                     })
                     .when_some(
-                        stored.and_then(|r| super::usage_view::spend_short(&r.spend)),
+                        stored.and_then(|r| super::usage::spend_short(&r.spend)),
                         |row, spent| {
                             row.child(
                                 div()

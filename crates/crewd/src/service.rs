@@ -923,12 +923,6 @@ impl Service {
                     .run_history(before, limit)
                     .map_err(|e| e.to_string())?,
             ),
-            Request::UsageRuns { since_ms } => json(
-                self.db()
-                    .store
-                    .usage_runs(since_ms)
-                    .map_err(|e| e.to_string())?,
-            ),
             Request::PlanLimits => json(self.0.plan_limits.lock().unwrap().clone()),
             Request::UsageSince { since_ms } => json(
                 self.db()
@@ -3005,6 +2999,7 @@ impl Service {
                 return;
             }
         };
+        let ended = !matches!(status, RunStatus::Queued | RunStatus::Working);
         self.publish(
             db,
             thread,
@@ -3015,6 +3010,9 @@ impl Service {
                 details: Box::new(details),
             },
         );
+        if ended {
+            self.rescan_usage();
+        }
     }
 
     /// `run` is the run it is about, if any.

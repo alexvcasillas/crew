@@ -263,6 +263,8 @@ fn crew_adds_up_everywhere() {
     );
     assert_eq!(s.threads.iter().map(|t| t.cost_micros).sum::<u64>(), crew);
     assert_eq!(s.days.iter().map(|d| d.crew.cost_micros).sum::<u64>(), crew);
+    let runs: Vec<u32> = s.days.iter().map(|d| d.crew_runs).collect();
+    assert_eq!(runs, [1, 2]);
     let job_cost = w.cost("gpt-5.6-sol", mixed(4321));
     assert_eq!(s.jobs.len(), 1);
     assert_eq!(s.jobs[0].job, job);
@@ -512,4 +514,27 @@ fn a_split_bucket_never_rounds_crew_past_the_total() {
         s.agents.iter().map(|a| a.cost_micros).sum::<u64>(),
         s.totals.cost_micros
     );
+}
+
+#[test]
+fn all_starts_at_the_oldest_crew_run_when_its_logs_are_gone() {
+    let mut w = World::new();
+    recorded(&w);
+    assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0 + 2 * HOUR_MS));
+    w.put(
+        Tool::Codex,
+        "terminal",
+        "gpt-5.6-sol",
+        T0 + 3 * DAY_MS,
+        input(1_000),
+    );
+    assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0 + 2 * HOUR_MS));
+}
+
+#[test]
+fn a_log_older_than_every_run_still_comes_first() {
+    let mut w = World::new();
+    w.put(Tool::Codex, "terminal", "gpt-5.6-sol", T0, input(1_000));
+    w.run(w.ada, "s", T0 + DAY_MS, Some(T0 + DAY_MS + HOUR_MS));
+    assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0));
 }

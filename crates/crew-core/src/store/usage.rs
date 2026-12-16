@@ -201,11 +201,21 @@ impl Store {
         .collect()
     }
 
+    /// The first logged usage or the first finished Crew run, whichever is
+    /// older: a run whose logs are gone still counts from Crew's record.
     pub fn usage_first_ms(&self) -> Result<Option<i64>> {
         let slot: Option<i64> =
             self.conn
                 .query_row("SELECT MIN(slot) FROM usage_buckets", [], |r| r.get(0))?;
-        Ok(slot.map(|s| s * SLOT_MS))
+        let run: Option<i64> = self.conn.query_row(
+            "SELECT MIN(ended_at) FROM runs WHERE ended_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(match (slot.map(|s| s * SLOT_MS), run) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        })
     }
 }
 

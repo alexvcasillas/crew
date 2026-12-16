@@ -7,8 +7,8 @@ use crew_core::event::{PlanWindow, RunStatus, Spend};
 use crew_core::ids::{ChannelId, ProjectId, ThreadId};
 use crew_core::store::StoredRun;
 use crew_proto::{
-    ClientMsg, PROTO_VERSION, Request, RunUsage, RuntimeLimits, RuntimeUsage, ServerMsg,
-    read_frame, write_frame,
+    ClientMsg, PROTO_VERSION, Request, RuntimeLimits, RuntimeUsage, ServerMsg, read_frame,
+    write_frame,
 };
 use crewd::{ServeOptions, serve};
 use tempfile::TempDir;
@@ -287,30 +287,4 @@ async fn a_runs_plan_limits_are_kept_and_sent() {
         m,
         ServerMsg::PlanLimitsChanged { limits } if limits.windows.len() == 2
     )));
-}
-
-#[tokio::test]
-async fn usage_runs_list_each_run_with_its_agent_and_thread() {
-    let d = Daemon::start().await;
-    let mut c = d.client().await;
-    let thread = setup(&d, &mut c).await;
-    post(&mut c, thread, "@Forge hello", 1).await;
-    post(&mut c, thread, "@Forge again", 2).await;
-
-    let runs: Vec<RunUsage> = c.ok(Request::UsageRuns { since_ms: 0 }).await;
-    assert_eq!(runs.len(), 2);
-    let agent = c.runs(thread).await[0].agent;
-    for r in &runs {
-        assert_eq!(r.thread, thread);
-        assert_eq!(r.agent, agent);
-        assert_eq!(r.runtime, Runtime::ClaudeCode);
-        assert_eq!(r.spend.cost_micros, Some(250_000));
-        assert!(r.ended_at > 0);
-    }
-    let later: Vec<RunUsage> = c
-        .ok(Request::UsageRuns {
-            since_ms: runs[1].ended_at + 1,
-        })
-        .await;
-    assert!(later.is_empty());
 }

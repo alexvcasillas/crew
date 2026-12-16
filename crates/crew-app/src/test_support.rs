@@ -280,6 +280,20 @@ pub fn failing_overview_proxy(
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) {
+    failing_proxy(front, back, |req| {
+        matches!(req, crew_proto::Request::ChannelOverview { .. })
+    })
+}
+
+/// While `failing` is set, requests `which` picks are answered with an error here. Counts those requests.
+pub fn failing_proxy(
+    front: &Path,
+    back: PathBuf,
+    which: fn(&crew_proto::Request) -> bool,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let failing = Arc::new(AtomicBool::new(false));
@@ -302,7 +316,7 @@ pub fn failing_overview_proxy(
                 tokio::spawn(async move {
                     while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut client_rd).await {
                         let ClientMsg::Request { id, req } = &msg;
-                        if matches!(req, crew_proto::Request::ChannelOverview { .. }) {
+                        if which(req) {
                             count.fetch_add(1, Ordering::SeqCst);
                             if fail.load(Ordering::SeqCst) {
                                 let refused = ServerMsg::Response {

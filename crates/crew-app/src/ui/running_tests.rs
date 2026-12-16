@@ -811,7 +811,7 @@ fn costly_claude(dir: &Path) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn usage_shows_what_runs_cost_and_how_much_of_the_plan_is_used(cx: &mut TestAppContext) {
+fn plan_chip_and_reply_cost_still_show(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();
     let _daemon = Daemon::start_with(home.path().to_path_buf(), costly_claude(tmp.path()));
@@ -850,34 +850,5 @@ fn usage_shows_what_runs_cost_and_how_much_of_the_plan_is_used(cx: &mut TestAppC
     assert_eq!(
         label_of(cx, window, "plan-limits-claude-warning").as_deref(),
         Some("Close to the limit: new runs may wait")
-    );
-
-    click(cx, window, "running-tab-usage");
-    wait_label(cx, window, format!("usage-agent-{forge}"), "Forge");
-    assert_eq!(
-        description_of(cx, window, format!("usage-agent-{forge}")).as_deref(),
-        Some("1 run · 1.5k tokens · $0.25")
-    );
-    assert_eq!(
-        label_of(cx, window, format!("usage-thread-{}", w.thread)).as_deref(),
-        Some("fix the login")
-    );
-    assert_eq!(
-        description_of(cx, window, format!("usage-thread-{}", w.thread)).as_deref(),
-        Some("Forge · $0.25")
-    );
-    assert_eq!(
-        label_of(cx, window, "usage-range-week").as_deref(),
-        Some("7 days (selected)")
-    );
-    assert_eq!(
-        label_of(cx, window, "usage-total").as_deref(),
-        Some("$0.25 · 1 run")
-    );
-    click(cx, window, "usage-range-today");
-    wait_label(cx, window, "usage-range-today".into(), "Today (selected)");
-    assert_eq!(
-        label_of(cx, window, "usage-total").as_deref(),
-        Some("$0.25 · 1 run")
     );
 }

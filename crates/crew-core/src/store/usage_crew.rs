@@ -174,6 +174,7 @@ struct Acc {
     projects: HashMap<ProjectId, (Bucket, HashMap<ChannelId, Bucket>)>,
     threads: HashMap<ThreadId, ThreadAcc>,
     jobs: HashMap<JobId, (u64, HashSet<usize>, Vec<u64>)>,
+    day_runs: HashSet<(usize, usize)>,
 }
 
 struct Share<'a> {
@@ -194,6 +195,9 @@ impl Acc {
         x: Share,
     ) {
         self.runs.insert(x.run);
+        if self.day_runs.insert((x.day, x.run)) {
+            s.days[x.day].crew_runs += 1;
+        }
         let a = self.agents.entry(run.agent).or_default();
         a.0.add(x.cost, x.tokens);
         a.1.insert(x.run);

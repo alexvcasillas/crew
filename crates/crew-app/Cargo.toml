@@ -29,6 +29,7 @@ gpui-pre = { workspace = true }
 nix = { workspace = true, features = ["socket"] }
 
 [dev-dependencies]
+chrono-tz = "0.10"
 crewd = { path = "../crewd" }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }

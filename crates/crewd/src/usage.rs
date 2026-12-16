@@ -41,6 +41,8 @@ pub struct UsageOptions {
     /// How long to wait between passes over the logs.
     pub rescan: Duration,
     pub index: IndexOptions,
+    /// How often opening the tab may read a sign-in again.
+    pub open_recheck: Duration,
 }
 
 impl Default for UsageOptions {
@@ -59,6 +61,7 @@ impl UsageOptions {
             scan: true,
             rescan: Duration::from_secs(30),
             index: IndexOptions::default(),
+            open_recheck: Duration::from_secs(RefreshPolicy::MIN_SECS),
         }
     }
 
@@ -107,6 +110,17 @@ struct Polled {
     not_before_ms: Option<i64>,
     /// Whether the last try asked the provider.
     last_called: bool,
+    /// The provider is never asked before this, even when a sign-in is read again.
+    call_not_before_ms: Option<i64>,
+}
+
+/// Opening the tab reads a sign-in again when the last try never reached
+/// the provider or needed a new sign-in, at most once per `every`.
+fn open_recheck(p: &Polled, now: i64, every: Duration) -> bool {
+    (!p.last_called || p.problem == Some(LimitProblem::SignInNeeded))
+        && p.not_before_ms.is_some_and(|t| t > now)
+        && p.last_attempt_ms
+            .is_none_or(|at| now - at >= every.as_millis() as i64)
 }
 
 #[derive(Default)]
@@ -117,6 +131,8 @@ pub(crate) struct UsageState {
     wake: [Notify; 2],
     shown: Mutex<Option<UsageLimitsView>>,
     poller: OnceLock<Arc<LimitsPoller>>,
+    open_recheck: OnceLock<Duration>,
+    rescan: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -181,14 +197,20 @@ pub(crate) struct UsageTasks {
     wake: Option<std::sync::mpsc::Sender<()>>,
     indexer: Option<JoinHandle<()>>,
     pollers: Vec<JoinHandle<()>>,
+    credentials: Option<Arc<dyn Credentials>>,
 }
 
 impl UsageTasks {
     pub(crate) async fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.wake.take();
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(());
+        }
         for p in &self.pollers {
             p.abort();
+        }
+        if let Some(c) = self.credentials.take() {
+            c.stop();
         }
         if let Some(indexer) = self.indexer.take() {
             let _ = indexer.await;
@@ -212,6 +234,7 @@ impl Service {
             wake: None,
             indexer: None,
             pollers: Vec::new(),
+            credentials: opts.credentials.clone(),
         };
         let roots = UsageRoots {
             claude: opts.claude_roots,
@@ -219,6 +242,7 @@ impl Service {
         };
         if opts.scan && (!roots.claude.is_empty() || roots.codex_home.is_some()) {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
+            *lock(&self.usage().rescan) = Some(tx.clone());
             tasks.wake = Some(tx);
             let svc = self.clone();
             let (index, rescan) = (opts.index, opts.rescan);
@@ -230,8 +254,11 @@ impl Service {
                         return;
                     }
                     match rx.recv_timeout(rescan) {
-                        Err(RecvTimeoutError::Timeout) => {}
-                        _ => return,
+                        Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                    if stop.load(Ordering::SeqCst) {
+                        return;
                     }
                 }
             }));
@@ -240,6 +267,7 @@ impl Service {
             let codex_home = opts.codex_home.clone().unwrap_or_default();
             let poller = Arc::new(LimitsPoller::new(credentials, http, codex_home));
             let _ = self.usage().poller.set(poller.clone());
+            let _ = self.usage().open_recheck.set(opts.open_recheck);
             // Without a Codex home there is no auth.json to read.
             let tools = if opts.codex_home.is_some() {
                 &TOOLS[..]
@@ -280,6 +308,13 @@ impl Service {
         }
     }
 
+    /// Reads the logs again now, as when a run has just written its own.
+    pub(crate) fn rescan_usage(&self) {
+        if let Some(wake) = lock(&self.usage().rescan).as_ref() {
+            let _ = wake.send(());
+        }
+    }
+
     fn publish_usage(&self, scan: Vec<ScanProgress>) {
         let mut db = self.db();
         self.publish_global(&mut db, ServerMsg::UsageChanged { scan });
@@ -295,15 +330,31 @@ impl Service {
                 let now = now_ms();
                 let not_before = lock(&self.usage().polled)[i].not_before_ms;
                 if not_before.is_none_or(|t| now >= t) {
-                    lock(&self.usage().polled)[i].last_attempt_ms = Some(now);
+                    let call_not_before = {
+                        let mut all = lock(&self.usage().polled);
+                        all[i].last_attempt_ms = Some(now);
+                        all[i].call_not_before_ms
+                    };
+                    let may_call = call_not_before.is_none_or(|t| now >= t);
                     // Its own thread, not the blocking pool: a Keychain
                     // prompt or curl that hangs must not hold up shutdown.
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let p = poller.clone();
                     std::thread::spawn(move || {
-                        let _ = tx.send(p.fetch(tool, now));
+                        let _ = tx.send(p.fetch_within(tool, now, may_call));
                     });
                     let fetched = rx.await.ok();
+                    if fetched.as_ref().is_some_and(|f| f.waited) {
+                        {
+                            let mut all = lock(&self.usage().polled);
+                            all[i].not_before_ms = call_not_before;
+                            if all[i].problem == Some(LimitProblem::SignInNeeded) {
+                                all[i].problem = None;
+                            }
+                        }
+                        self.publish_usage_limits_if_changed();
+                        continue;
+                    }
                     let problem = fetched
                         .as_ref()
                         .map_or(Some(LimitProblem::Unreachable), |f| f.limits.problem);
@@ -315,6 +366,9 @@ impl Service {
                         let polled = &mut all[i];
                         polled.not_before_ms = Some(now + delay as i64 * 1000);
                         polled.last_called = fetched.as_ref().is_some_and(|f| f.called);
+                        if polled.last_called {
+                            polled.call_not_before_ms = polled.not_before_ms;
+                        }
                         match fetched {
                             Some(f) if f.limits.source == LimitSource::Live => {
                                 polled.live = Some(f.limits);
@@ -394,10 +448,24 @@ impl Service {
             Request::UsageLimits => {
                 let view = self.usage_limits_view();
                 if view.live && self.usage().poller.get().is_some() {
-                    let polled = lock(&self.usage().polled).clone();
+                    let every = *self
+                        .usage()
+                        .open_recheck
+                        .get_or_init(|| Duration::from_secs(RefreshPolicy::MIN_SECS));
                     let now = now_ms();
-                    for (i, p) in polled.iter().enumerate() {
-                        if RefreshPolicy::refresh_on_open(p.last_fetch_ms, p.last_attempt_ms, now) {
+                    let mut all = lock(&self.usage().polled);
+                    for (i, p) in all.iter_mut().enumerate() {
+                        let recheck = open_recheck(p, now, every);
+                        if recheck {
+                            p.not_before_ms = None;
+                        }
+                        if recheck
+                            || RefreshPolicy::refresh_on_open(
+                                p.last_fetch_ms,
+                                p.last_attempt_ms,
+                                now,
+                            )
+                        {
                             self.usage().wake[i].notify_one();
                         }
                     }
@@ -482,6 +550,35 @@ mod tests {
         let got = merge(Tool::Claude, true, &fresh, Some(&run_limits()), now);
         assert_eq!(got.source, LimitSource::Live);
         assert_eq!(got.problem, Some(LimitProblem::Unreachable));
+    }
+
+    #[test]
+    fn opening_the_tab_rechecks_a_sign_in_at_most_every_five_minutes() {
+        let every = Duration::from_secs(300);
+        let now = 1_000_000_000;
+        let waiting = Polled {
+            problem: Some(LimitProblem::SignInNeeded),
+            last_called: true,
+            last_attempt_ms: Some(now - 301_000),
+            not_before_ms: Some(now + 900_000),
+            ..Polled::default()
+        };
+        assert!(open_recheck(&waiting, now, every));
+        let recent = Polled {
+            last_attempt_ms: Some(now - 60_000),
+            ..waiting.clone()
+        };
+        assert!(!open_recheck(&recent, now, every));
+        let rate_limited = Polled {
+            problem: Some(LimitProblem::RateLimited),
+            ..waiting.clone()
+        };
+        assert!(!open_recheck(&rate_limited, now, every));
+        let due = Polled {
+            not_before_ms: Some(now - 1),
+            ..waiting
+        };
+        assert!(!open_recheck(&due, now, every), "the poller runs anyway");
     }
 
     #[test]

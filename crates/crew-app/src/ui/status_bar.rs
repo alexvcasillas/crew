@@ -140,7 +140,7 @@ impl Workspace {
             .children(self.test_build_status(cx).filter(|_| connected))
             .child(div().flex_1())
             .when_some(
-                super::usage_view::plan_chip(&super::usage_view::live_limits(
+                super::usage::plan_chip(&super::usage::live_limits(
                     state.plan_limits(),
                     super::common::now_ms(),
                 ))

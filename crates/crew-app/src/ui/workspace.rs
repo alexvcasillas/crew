@@ -229,6 +229,7 @@ impl Workspace {
         // Coming back to the app is when a merge on GitHub matters.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                crate::app::follow_reduce_motion(cx);
                 this.check_prs(cx);
             }
         });
@@ -284,7 +285,12 @@ impl Workspace {
         // Window-wide shortcuts such as Stop all need a focused element
         // inside the workspace, even before anything is clicked.
         let focus = cx.focus_handle();
-        let running = hooks.running.then(|| RunningView::new(cx.focus_handle()));
+        let running = hooks.running.then(|| {
+            RunningView::new(
+                cx.focus_handle(),
+                crate::prefs::UsagePrefs::load(&conn.crew_home),
+            )
+        });
         let settings = hooks
             .settings
             .map(|page| SettingsView::new(page, cx.focus_handle()));
@@ -568,7 +574,12 @@ impl Workspace {
         let mut stale = Vec::new();
         let mut job_runs_ended = Vec::new();
         let mut prs_changed = false;
+        let mut usage_changed = false;
         for event in events {
+            usage_changed |= matches!(
+                event,
+                ClientEvent::Msg(crew_proto::ServerMsg::UsageChanged { .. })
+            );
             prs_changed |= matches!(
                 event,
                 ClientEvent::Msg(
@@ -619,12 +630,16 @@ impl Workspace {
             self.load_plan_limits(cx);
             self.load_usage_limits(cx);
             self.load_test_builds(cx);
+            usage_changed = true;
             self.watch_runtimes(cx);
             self.prs_checked = None;
             self.check_prs(cx);
         }
         if prs_changed {
             self.settle_cleaned(cx);
+        }
+        if usage_changed {
+            self.load_usage(cx);
         }
         if matches!(
             self.state.connection(),
@@ -1419,7 +1434,7 @@ impl Workspace {
         .detach();
     }
 
-    fn load_usage_limits(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_usage_limits(&mut self, cx: &mut Context<Self>) {
         let answer = self.client.request(Request::UsageLimits);
         cx.spawn(async move |this, cx| {
             let Ok(view) = answer.await.and_then(|v| {
