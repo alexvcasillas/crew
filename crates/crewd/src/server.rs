@@ -56,6 +56,7 @@ pub struct ServeOptions {
     /// How long one `gh` call may take. `None` is 20 seconds.
     pub gh_timeout: Option<Duration>,
     pub usage: crate::UsageOptions,
+    pub library: crate::LibraryOptions,
 }
 
 /// Claude Code's home: `CREW_CLAUDE_HOME`, else `CLAUDE_CONFIG_DIR` (where
@@ -89,6 +90,7 @@ impl Default for ServeOptions {
             gh_bin: None,
             gh_timeout: None,
             usage: crate::UsageOptions::off(),
+            library: crate::LibraryOptions::default(),
         }
     }
 }
@@ -184,7 +186,7 @@ pub async fn serve_until(
             no_title_runs: opts.no_title_runs,
         },
         abs_home.join(WORKTREES_DIR),
-        usable_crew_mcp(opts.crew_mcp_bin).map(|bin| (bin, abs_home)),
+        usable_crew_mcp(opts.crew_mcp_bin).map(|bin| (bin, abs_home.clone())),
         opts.minute,
         opts.notice_buffer,
     );
@@ -204,6 +206,11 @@ pub async fn serve_until(
     if let Some(home) = &opts.claude_home {
         service.set_claude_home(home.clone());
     }
+    service.set_library(crate::library::Library::new(
+        opts.library,
+        &abs_home,
+        opts.claude_home.as_deref(),
+    ));
     let terminal = opts
         .claude_home
         .map(|claude_home| service.watch_terminal(claude_home, terminal_stopped));

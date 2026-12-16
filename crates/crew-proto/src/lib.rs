@@ -28,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 20;
+pub const PROTO_VERSION: u32 = 21;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -380,6 +380,13 @@ pub enum Request {
     UsageFirst,
     /// Answered with `UsageLimitsView`. Refreshes live limits when they are stale.
     UsageLimits,
+    /// Answered with [`LibraryIndexInfo`]: the library at one commit of `main`, from the cache when
+    /// it is under an hour old and `refresh` is false, or when GitHub can't be reached. Fails with
+    /// [`LIBRARY_UNREACHABLE`] with neither.
+    LibraryIndex {
+        #[serde(default)]
+        refresh: bool,
+    },
     /// Answered with null; every client gets a [`ServerMsg::UsageLimitsChanged`].
     SetLiveLimits {
         on: bool,
@@ -1619,6 +1626,20 @@ pub struct JobHistory {
     pub job_notes: Vec<StoredMessage>,
 }
 
+pub use crew_library::{IndexEntry, IndexFile, Kind as LibraryKind};
+
+pub const LIBRARY_UNREACHABLE: &str = "Can't reach the library.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryIndexInfo {
+    pub commit: String,
+    pub fetched_at_ms: i64,
+    /// Fetching failed and this is the saved copy.
+    pub from_cache: bool,
+    /// Without the items that need a newer Crew.
+    pub items: Vec<IndexEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -2310,6 +2331,34 @@ mod tests {
         assert_eq!(
             skill_key(&Runtime::ClaudeCode, &SkillSource::Project, "lint", project),
             format!("claude_code:project:{project}:lint")
+        );
+    }
+
+    #[test]
+    fn library_requests_round_trip_as_json() {
+        let reqs = [
+            Request::LibraryIndex { refresh: true },
+            Request::LibraryIndex { refresh: false },
+        ];
+        for req in reqs {
+            let json = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        }
+        let info = LibraryIndexInfo {
+            commit: "a".repeat(40),
+            fetched_at_ms: 1,
+            from_cache: true,
+            items: Vec::new(),
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert_eq!(
+            serde_json::from_str::<LibraryIndexInfo>(&json).unwrap(),
+            info
+        );
+        let bare = serde_json::json!({"type": "library_index"});
+        assert_eq!(
+            serde_json::from_value::<Request>(bare).unwrap(),
+            Request::LibraryIndex { refresh: false }
         );
     }
 

@@ -148,6 +148,7 @@ struct Inner {
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
     clock: crate::jobs::Clock,
+    library: OnceLock<crate::library::Library>,
 }
 
 #[derive(Clone)]
@@ -256,12 +257,21 @@ impl Service {
             test_builds: crate::test_builds::TestBuilds::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
+            library: OnceLock::new(),
         }))
     }
 
     /// Without it, only a project's skills are found.
     pub fn set_claude_home(&self, home: PathBuf) {
         let _ = self.0.claude_home.set(home);
+    }
+
+    pub(crate) fn set_library(&self, library: crate::library::Library) {
+        let _ = self.0.library.set(library);
+    }
+
+    pub(crate) fn library(&self) -> Option<&crate::library::Library> {
+        self.0.library.get()
     }
 
     pub fn notices(&self) -> broadcast::Receiver<Notice> {
@@ -555,6 +565,7 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::ReviewTool { run, tool, args } => self.review_tool(run, &tool, args).await,
+            req @ Request::LibraryIndex { .. } => self.library_request(req).await,
             req @ (Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits
@@ -793,6 +804,7 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
+            Request::LibraryIndex { .. } => unreachable!("handled in `handle`"),
             Request::UsageSummary { .. }
             | Request::UsageFirst
             | Request::UsageLimits

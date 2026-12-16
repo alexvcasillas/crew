@@ -1353,6 +1353,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crew-core",
+ "crew-library",
  "serde",
  "serde_json",
  "tokio",
@@ -1365,6 +1366,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crew-core",
+ "crew-library",
  "crew-proto",
  "libc",
  "nix",
