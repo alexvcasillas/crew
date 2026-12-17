@@ -94,8 +94,9 @@ fn four_runtime_cards_render(cx: &mut TestAppContext) {
         )
     );
     assert_eq!(
-        label_of(cx, window, "runtime-agy-pill").as_deref(),
-        Some("Can't check: open Gemini to update")
+        label_of(cx, window, "runtime-agy-pill"),
+        None,
+        "Gemini has a feed to check, and no check has run yet"
     );
 }
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -15,7 +15,9 @@ use crew_proto::{RuntimeInfo, ServerMsg, UpdateState, UpgradeAnswer};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::runtimes::{CliSpec, bin_of, find_bin, probe_one, run_cmd, spec};
+use crate::runtimes::{
+    CliSpec, FeedVersion, UpdateCheck, bin_of, find_bin, probe_one, run_cmd, spec, version_of,
+};
 use crate::service::{Db, Reply, Service, State, json, log};
 
 pub const EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -31,15 +33,93 @@ enum Phase {
     Running,
 }
 
-/// Runs the CLI's check-only command. A CLI without one is never run.
-pub async fn check(spec: &CliSpec, bin: &Path) -> UpdateState {
-    let Some(args) = spec.update_check else {
+/// Where feed checks read from. Off unless crewd's `main` says otherwise,
+/// so tests never reach the network.
+#[derive(Debug, Clone, Default)]
+pub enum Latest {
+    #[default]
+    Off,
+    Web,
+    /// For tests: `<folder>/<cli>` stands in for each CLI's feed.
+    Folder(PathBuf),
+}
+
+/// Asks without installing: the CLI's own check command, or the public
+/// feed its updater reads, against `installed` or else its `--version`.
+pub async fn check(
+    spec: &CliSpec,
+    bin: &Path,
+    installed: Option<&str>,
+    latest: &Latest,
+) -> UpdateState {
+    let (url, read) = match spec.update_check {
+        None => return UpdateState::CouldntCheck,
+        Some(UpdateCheck::Command(args)) => {
+            return match run_cmd(bin, args).await {
+                Some((true, out)) => parse_check(&out),
+                _ => UpdateState::CouldntCheck,
+            };
+        }
+        Some(UpdateCheck::Feed { url, read }) => match latest {
+            Latest::Off => return UpdateState::CouldntCheck,
+            Latest::Web => (url.to_string(), read),
+            Latest::Folder(dir) => (format!("file://{}", dir.join(spec.bin).display()), read),
+        },
+    };
+    let installed = match installed {
+        Some(v) => Some(v.to_string()),
+        None => version_of(spec, bin).await,
+    };
+    let Some(installed) = installed else {
         return UpdateState::CouldntCheck;
     };
-    match run_cmd(bin, args).await {
-        Some((true, out)) => parse_check(&out),
+    // A plain GET: no cookies, no identifiers, nothing but the address.
+    let args = [
+        "-fsS",
+        "--max-time",
+        "5",
+        "--max-filesize",
+        "2000000",
+        "--proto",
+        "=https,file",
+        &url,
+    ];
+    let newest = match run_cmd(Path::new("/usr/bin/curl"), &args).await {
+        Some((true, body)) => feed_version(&body, read),
+        _ => None,
+    };
+    match (newest, dotted(&installed)) {
+        (Some(newest), Some(have)) if dotted(&newest).is_some_and(|n| n > have) => {
+            UpdateState::Available { to: Some(newest) }
+        }
+        (Some(_), Some(_)) => UpdateState::UpToDate,
         _ => UpdateState::CouldntCheck,
     }
+}
+
+fn feed_version(body: &str, read: FeedVersion) -> Option<String> {
+    let v = match read {
+        FeedVersion::Text => body.trim().to_string(),
+        FeedVersion::Json(path) => {
+            let json: serde_json::Value = serde_json::from_str(body).ok()?;
+            path.iter()
+                .try_fold(&json, |v, key| v.get(key))?
+                .as_str()?
+                .to_string()
+        }
+    };
+    dotted(&v).map(|_| v)
+}
+
+/// `2.1.348` as numbers, so 1.10 sorts after 1.9. A `v` before it and
+/// anything after the numbers, as in `1.0.0-beta`, are left out.
+fn dotted(v: &str) -> Option<Vec<u64>> {
+    let v = v.trim().trim_start_matches('v');
+    let end = v
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(v.len());
+    let parts: Option<Vec<u64>> = v[..end].split('.').map(|p| p.parse().ok()).collect();
+    parts.filter(|p| !p.is_empty())
 }
 
 /// `A new version of Grok Build is available: 1.0.104 -> 1.0.112 [stable]`,

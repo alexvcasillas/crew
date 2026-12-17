@@ -36,6 +36,8 @@ pub struct ServeOptions {
     /// Check the CLIs for updates at launch and every six hours. Off for
     /// tests, so they never run a real CLI's check.
     pub update_checks: bool,
+    /// Where checks read each CLI's newest version. Off for tests.
+    pub latest: crate::cli_updates::Latest,
     /// Runs go without it if it is `None` or missing.
     pub crew_mcp_bin: Option<PathBuf>,
     /// How long one minute of an agent's `max_run_minutes` lasts. Tests
@@ -91,6 +93,7 @@ impl Default for ServeOptions {
             grok_bin: None,
             agy_bin: None,
             update_checks: false,
+            latest: Default::default(),
             crew_mcp_bin: default_crew_mcp_bin(),
             minute: Duration::from_secs(60),
             notice_buffer: 4096,
@@ -198,6 +201,7 @@ pub async fn serve_until(
             agy: opts.agy_bin,
             runtimes_wait: opts.runtimes_wait,
             no_title_runs: opts.no_title_runs,
+            latest: opts.latest,
         },
         abs_home.join(WORKTREES_DIR),
         usable_crew_mcp(opts.crew_mcp_bin).map(|bin| (bin, abs_home.clone())),

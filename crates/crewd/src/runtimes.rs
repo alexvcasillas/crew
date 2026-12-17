@@ -64,6 +64,27 @@ pub struct McpCmds {
     pub list: &'static [&'static str],
 }
 
+/// Where a CLI's newest version can be read without installing anything.
+#[derive(Debug, Clone, Copy)]
+pub enum UpdateCheck {
+    /// A command of the CLI's own that only checks.
+    Command(&'static [&'static str]),
+    /// The public address the CLI's own updater reads, compared with
+    /// its `--version`.
+    Feed {
+        url: &'static str,
+        read: FeedVersion,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FeedVersion {
+    /// The body is the version.
+    Text,
+    /// The version is the string at this path in a JSON body.
+    Json(&'static [&'static str]),
+}
+
 #[derive(Debug, Clone)]
 pub struct CliSpec {
     pub runtime: Runtime,
@@ -72,8 +93,8 @@ pub struct CliSpec {
     pub version: &'static [&'static str],
     pub signed_in: SignInProbe,
     pub models: ModelsProbe,
-    /// A command that only checks. `None` if the CLI has none.
-    pub update_check: Option<&'static [&'static str]>,
+    /// How to learn the newest version without installing it.
+    pub update_check: Option<UpdateCheck>,
     pub upgrade: &'static [&'static str],
     pub mcp: McpCmds,
     pub install_url: &'static str,
@@ -87,7 +108,10 @@ const SPECS: [CliSpec; 4] = [
         version: &["--version"],
         signed_in: SignInProbe::ClaudeAuthStatus,
         models: ModelsProbe::Fixed,
-        update_check: None,
+        update_check: Some(UpdateCheck::Feed {
+            url: "https://downloads.claude.ai/claude-code-releases/latest",
+            read: FeedVersion::Text,
+        }),
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add", "-s", "user"],
@@ -106,7 +130,10 @@ const SPECS: [CliSpec; 4] = [
         version: &["--version"],
         signed_in: SignInProbe::CodexLoginStatus,
         models: ModelsProbe::CodexAppServer,
-        update_check: None,
+        update_check: Some(UpdateCheck::Feed {
+            url: "https://registry.npmjs.org/@openai%2fcodex/latest",
+            read: FeedVersion::Json(&["version"]),
+        }),
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
@@ -125,7 +152,7 @@ const SPECS: [CliSpec; 4] = [
         version: &["--version"],
         signed_in: SignInProbe::FromModels,
         models: ModelsProbe::Bulleted(&["models"]),
-        update_check: Some(&["update", "--check", "--json"]),
+        update_check: Some(UpdateCheck::Command(&["update", "--check", "--json"])),
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
@@ -144,7 +171,10 @@ const SPECS: [CliSpec; 4] = [
         version: &["--version"],
         signed_in: SignInProbe::ExitCode(&["login", "--status"]),
         models: ModelsProbe::Tabbed(&["models"]),
-        update_check: None,
+        update_check: Some(UpdateCheck::Feed {
+            url: "https://antigravity.google/api/releases.json",
+            read: FeedVersion::Json(&["latest", "cli", "version"]),
+        }),
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
@@ -380,6 +410,14 @@ pub(crate) async fn run_cmd_all(
     run_in(bin, args, true, cwd)
         .await
         .map(|r| (r.ok, format!("{}{}", r.stdout, r.stderr)))
+}
+
+/// The CLI's `--version`, and nothing else.
+pub(crate) async fn version_of(spec: &CliSpec, bin: &Path) -> Option<String> {
+    match run_cmd(bin, spec.version).await {
+        Some((true, out)) => parse_version(&out),
+        _ => None,
+    }
 }
 
 pub(crate) async fn probe_one(r: &Runtime, bins: &CliBins) -> RuntimeInfo {

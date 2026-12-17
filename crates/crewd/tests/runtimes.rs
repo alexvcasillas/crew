@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crew_core::agent::Runtime;
 use crew_proto::UpdateState;
-use crewd::cli_updates::{check, every, merge};
+use crewd::cli_updates::{Latest, check, every, merge};
 use crewd::runtimes::{detect, spec};
 use crewd::service::CliBins;
 
@@ -100,7 +100,7 @@ async fn missing_cli_is_not_installed_fast() {
 async fn grok_update_available_parses() {
     let tmp = tempfile::tempdir().unwrap();
     let grok = fake(tmp.path(), "grok");
-    let state = check(spec(&Runtime::Grok), &grok).await;
+    let state = check(spec(&Runtime::Grok), &grok, None, &Latest::Off).await;
     assert_eq!(
         state,
         UpdateState::Available {
@@ -114,7 +114,7 @@ async fn offline_update_is_couldnt_check() {
     let tmp = tempfile::tempdir().unwrap();
     let grok = fake(tmp.path(), "grok");
     state(&grok, "offline", "");
-    let state = check(spec(&Runtime::Grok), &grok).await;
+    let state = check(spec(&Runtime::Grok), &grok, None, &Latest::Off).await;
     assert_eq!(state, UpdateState::CouldntCheck);
     // A known upgrade isn't forgotten over a failed check.
     let known = UpdateState::Available {
@@ -127,11 +127,102 @@ async fn offline_update_is_couldnt_check() {
     );
 }
 
+/// A folder standing in for the web: each file is what a CLI's source serves.
+fn feeds(dir: &Path, files: &[(&str, &str)]) -> Latest {
+    let feeds = dir.join("feeds");
+    std::fs::create_dir_all(&feeds).unwrap();
+    for (name, body) in files {
+        std::fs::write(feeds.join(name), body).unwrap();
+    }
+    Latest::Folder(feeds)
+}
+
+fn available(v: &str) -> UpdateState {
+    UpdateState::Available { to: Some(v.into()) }
+}
+
 #[tokio::test]
-async fn a_cli_without_a_check_is_never_run_to_check() {
+async fn claude_reads_its_release_channel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let latest = feeds(tmp.path(), &[("claude", "2.1.351\n")]);
+    let claude = Path::new("/nonexistent/claude");
+    let c = spec(&Runtime::ClaudeCode);
+    assert_eq!(
+        check(c, claude, Some("2.1.348"), &latest).await,
+        available("2.1.351")
+    );
+    assert_eq!(
+        check(c, claude, Some("2.1.351"), &latest).await,
+        UpdateState::UpToDate
+    );
+}
+
+#[tokio::test]
+async fn codex_reads_the_npm_registry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let latest = feeds(
+        tmp.path(),
+        &[("codex", r#"{"name":"@openai/codex","version":"0.178.0"}"#)],
+    );
+    let codex = Path::new("/nonexistent/codex");
+    let c = spec(&Runtime::Codex);
+    assert_eq!(
+        check(c, codex, Some("0.175.0"), &latest).await,
+        available("0.178.0")
+    );
+    assert_eq!(
+        check(c, codex, Some("0.180.0"), &latest).await,
+        UpdateState::UpToDate,
+        "newer than the registry"
+    );
+}
+
+#[tokio::test]
+async fn gemini_reads_the_releases_feed_and_only_asks_agy_its_version() {
     let tmp = tempfile::tempdir().unwrap();
     let agy = fake(tmp.path(), "agy");
-    let state = check(spec(&Runtime::Gemini), &agy).await;
+    let c = spec(&Runtime::Gemini);
+    let feed = |v: &str| {
+        format!(r#"{{"latest":{{"cli":{{"version":"{v}"}},"ide":{{"version":"9.9.9"}}}}}}"#)
+    };
+    let behind = feeds(tmp.path(), &[("agy", &feed("1.5.30"))]);
+    assert_eq!(check(c, &agy, None, &behind).await, UpdateState::UpToDate);
+    let ahead = feeds(tmp.path(), &[("agy", &feed("1.5.40"))]);
+    assert_eq!(check(c, &agy, None, &ahead).await, available("1.5.40"));
+    let calls = std::fs::read_to_string(tmp.path().join("agy/state/calls")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        ["--version", "--version"]
+    );
+}
+
+#[tokio::test]
+async fn versions_compare_by_number_and_a_bad_feed_couldnt_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = spec(&Runtime::ClaudeCode);
+    let claude = Path::new("/nonexistent/claude");
+    let ten = feeds(tmp.path(), &[("claude", "1.10.0")]);
+    assert_eq!(
+        check(c, claude, Some("1.9.9"), &ten).await,
+        available("1.10.0")
+    );
+    let page = feeds(tmp.path(), &[("claude", "<html>Not available</html>")]);
+    assert_eq!(
+        check(c, claude, Some("1.9.9"), &page).await,
+        UpdateState::CouldntCheck
+    );
+    let missing = Latest::Folder(tmp.path().join("nowhere"));
+    assert_eq!(
+        check(c, claude, Some("1.9.9"), &missing).await,
+        UpdateState::CouldntCheck
+    );
+}
+
+#[tokio::test]
+async fn with_the_web_off_nothing_is_fetched_or_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agy = fake(tmp.path(), "agy");
+    let state = check(spec(&Runtime::Gemini), &agy, None, &Latest::Off).await;
     assert_eq!(state, UpdateState::CouldntCheck);
     assert!(!tmp.path().join("agy/state/calls").exists());
 }

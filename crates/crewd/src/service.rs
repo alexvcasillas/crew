@@ -181,6 +181,7 @@ pub struct CliBins {
     pub runtimes_wait: Option<Duration>,
     /// For tests only: never generate thread titles.
     pub no_title_runs: bool,
+    pub latest: crate::cli_updates::Latest,
 }
 
 /// What Crew's MCP server is told while controlling Crew is off.
@@ -1354,8 +1355,11 @@ impl Service {
             let (Some(bin), Some(_)) = (info.path.clone(), spec.update_check) else {
                 continue;
             };
+            let (version, latest) = (info.version.clone(), self.0.bins.latest.clone());
             checks.spawn(async move {
-                let state = crate::cli_updates::check(spec, Path::new(&bin)).await;
+                let state =
+                    crate::cli_updates::check(spec, Path::new(&bin), version.as_deref(), &latest)
+                        .await;
                 (spec.runtime.clone(), state)
             });
         }

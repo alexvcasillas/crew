@@ -18,6 +18,7 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
     };
     let mut opts = ServeOptions {
         update_checks: true,
+        latest: crewd::cli_updates::Latest::Web,
         ..ServeOptions::default()
     };
     if let Some(v) = non_empty(std::env::var_os("CREW_MAX_RUNS")) {
