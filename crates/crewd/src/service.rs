@@ -167,11 +167,13 @@ pub(crate) fn log(msg: impl std::fmt::Display) {
     eprintln!("crewd: {msg}");
 }
 
-/// `None` means the default: `CREW_CLAUDE_BIN` or `claude`, and `codex`.
+/// `None` means the default: the CLI's `CREW_<NAME>_BIN`, else its name on `PATH`.
 #[derive(Debug, Clone, Default)]
 pub struct CliBins {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    pub grok: Option<PathBuf>,
+    pub agy: Option<PathBuf>,
     pub runtimes_wait: Option<Duration>,
     /// For tests only: never generate thread titles.
     pub no_title_runs: bool,

@@ -167,6 +167,10 @@ mod tests {
             signed_in: Some(true),
             path: Some("/usr/local/bin/claude".into()),
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
         };
         assert_eq!(runtime_state(&info), ("Signed in", "success"));
         info.signed_in = None;

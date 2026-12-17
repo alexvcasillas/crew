@@ -353,6 +353,10 @@ mod tests {
             signed_in,
             path: None,
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
         };
         let words = runtime_words(&[
             info(Runtime::ClaudeCode, true, Some(true)),

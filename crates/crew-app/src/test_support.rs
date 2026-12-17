@@ -66,6 +66,14 @@ impl Daemon {
                         .codex_bin
                         .clone()
                         .or_else(|| Some(PathBuf::from("/nonexistent/codex"))),
+                    grok_bin: opts
+                        .grok_bin
+                        .clone()
+                        .or_else(|| Some(PathBuf::from("/nonexistent/grok"))),
+                    agy_bin: opts
+                        .agy_bin
+                        .clone()
+                        .or_else(|| Some(PathBuf::from("/nonexistent/agy"))),
                     crew_mcp_bin: None,
                     // Never the real gh.
                     gh_bin: opts

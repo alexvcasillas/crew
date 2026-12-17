@@ -57,6 +57,8 @@ fn start_crewd_with(home: &Path, claude_bin: PathBuf, codex_bin: Option<PathBuf>
                 claude_bin: Some(claude_bin),
                 // Never the real codex.
                 codex_bin: Some(codex_bin.unwrap_or_else(|| PathBuf::from("/nonexistent/codex"))),
+                grok_bin: Some(PathBuf::from("/nonexistent/grok")),
+                agy_bin: Some(PathBuf::from("/nonexistent/agy")),
                 crew_mcp_bin: None,
                 ..Default::default()
             };

@@ -1881,6 +1881,10 @@ mod tests {
             signed_in: None,
             path: None,
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
         };
         assert_eq!(
             claude_check(std::slice::from_ref(&missing)),
@@ -1940,6 +1944,10 @@ mod tests {
             signed_in,
             path: None,
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
         };
         assert!(!runtime_usable(&Runtime::Codex, &[]));
         assert!(runtime_usable(&Runtime::Codex, &[codex(true, Some(true))]));

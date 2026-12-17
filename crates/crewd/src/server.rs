@@ -31,6 +31,8 @@ pub struct ServeOptions {
     pub max_runs: usize,
     pub claude_bin: Option<PathBuf>,
     pub codex_bin: Option<PathBuf>,
+    pub grok_bin: Option<PathBuf>,
+    pub agy_bin: Option<PathBuf>,
     /// Runs go without it if it is `None` or missing.
     pub crew_mcp_bin: Option<PathBuf>,
     /// How long one minute of an agent's `max_run_minutes` lasts. Tests
@@ -83,6 +85,8 @@ impl Default for ServeOptions {
             max_runs: 2,
             claude_bin: None,
             codex_bin: None,
+            grok_bin: None,
+            agy_bin: None,
             crew_mcp_bin: default_crew_mcp_bin(),
             minute: Duration::from_secs(60),
             notice_buffer: 4096,
@@ -186,6 +190,8 @@ pub async fn serve_until(
         CliBins {
             claude: opts.claude_bin,
             codex: opts.codex_bin,
+            grok: opts.grok_bin,
+            agy: opts.agy_bin,
             runtimes_wait: opts.runtimes_wait,
             no_title_runs: opts.no_title_runs,
         },

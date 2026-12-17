@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 24;
+pub const PROTO_VERSION: u32 = 25;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -1637,6 +1637,57 @@ pub struct RuntimeInfo {
     /// asked of the CLI for Codex. Empty if unknown.
     #[serde(default)]
     pub models: Vec<ModelInfo>,
+    /// `None` until the first check.
+    #[serde(default)]
+    pub update: Option<UpdateState>,
+    /// When it was last checked for updates, in Unix ms.
+    #[serde(default)]
+    pub checked_at: Option<i64>,
+    #[serde(default)]
+    pub crew_mcp: CrewMcp,
+    #[serde(default)]
+    pub install_url: String,
+}
+
+impl RuntimeInfo {
+    /// Not found, with nothing known yet.
+    pub fn missing(runtime: Runtime) -> Self {
+        RuntimeInfo {
+            runtime,
+            installed: false,
+            version: None,
+            signed_in: None,
+            path: None,
+            models: Vec::new(),
+            update: None,
+            checked_at: None,
+            crew_mcp: CrewMcp::Unknown,
+            install_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UpdateState {
+    UpToDate,
+    Available {
+        to: Option<String>,
+    },
+    /// Offline, or the CLI has no way to check without installing.
+    CouldntCheck,
+}
+
+/// Whether the CLI's own config has Crew's MCP server, from `<cli> mcp list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrewMcp {
+    #[default]
+    Unknown,
+    NotConnected,
+    Connected,
+    /// A `crew` entry whose command is missing or isn't this app's.
+    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

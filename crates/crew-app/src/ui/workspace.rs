@@ -2058,6 +2058,10 @@ mod tests {
             signed_in,
             path: Some("/usr/local/bin/x".into()),
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
         }
     }
 
