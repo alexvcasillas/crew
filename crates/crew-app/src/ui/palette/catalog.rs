@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use crew_core::agent::PermissionMode;
 use crew_core::ids::{AgentId, ProjectId};
 use crew_core::policy::HandoffPolicy;
@@ -457,15 +455,8 @@ static SETTINGS: &[SettingEntry] = &[
     ),
 ];
 
-/// Without `ui-control` (release builds) nothing listens, so AI control isn't offered.
-pub fn settings_entries() -> &'static [&'static SettingEntry] {
-    static SHOWN: LazyLock<Vec<&'static SettingEntry>> = LazyLock::new(|| {
-        SETTINGS
-            .iter()
-            .filter(|e| cfg!(feature = "ui-control") || e.field != "field-general-ai-control")
-            .collect()
-    });
-    &SHOWN
+pub fn settings_entries() -> &'static [SettingEntry] {
+    SETTINGS
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

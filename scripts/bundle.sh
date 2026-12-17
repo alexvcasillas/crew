@@ -57,17 +57,10 @@ cargo_flags=(--manifest-path "$ROOT/Cargo.toml")
 for bin in "${BINS[@]}"; do
   cargo_flags+=(--bin "$bin")
 done
-# Debug builds have ui-control (a default feature): the window can be seen
-# and driven through Crew's MCP server once "AI control" is on in Settings.
-# Release builds leave it out.
-[[ "$PROFILE" == release ]] && cargo_flags+=(--release --no-default-features)
+[[ "$PROFILE" == release ]] && cargo_flags+=(--release)
+# crew-app's default ui-control feature lets Crew's MCP server see and drive
+# the window once "AI control" is turned on in Settings.
 cargo build --locked "${cargo_flags[@]}"
-
-# Strings only the control code has; a release app must have none of them.
-if [[ "$PROFILE" == release ]] && grep -aqE 'app-ui\.sock|CREW_UI_SOCK' "$OUT/crew-app"; then
-  echo "error: the release crew-app has window-control code in it" >&2
-  exit 1
-fi
 
 APP="$TARGET/bundle/Crew.app"
 rm -rf "$APP"

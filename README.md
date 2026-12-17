@@ -16,10 +16,6 @@ open /Applications/Crew.app
 The app starts its background service, crewd, with launchd. It runs the
 `claude` and `codex` on your login shell's `PATH`.
 
-A release build can't be driven through Crew's MCP server: AI control
-(Settings › General) is only in debug builds, such as `scripts/bundle.sh`
-without `--release`.
-
 ## Checking a change by eye
 
 Tests don't show everything: a timer can spill out of its line and every test still passes. After a change you can see, start a throwaway Crew and look:

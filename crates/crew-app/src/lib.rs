@@ -12,11 +12,6 @@ pub mod prefs;
 pub mod recents;
 pub mod seen;
 
-#[cfg(all(feature = "ui-control", not(debug_assertions)))]
-compile_error!(
-    "ui-control is for debug builds only: build release with --no-default-features (scripts/bundle.sh --release does)"
-);
-
 #[cfg(test)]
 mod test_support;
 

@@ -23,6 +23,7 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - run: scripts/check-one-build.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo run -q -p crew-library --bin library-check -- --check
       - run: scripts/test-scripts.sh
