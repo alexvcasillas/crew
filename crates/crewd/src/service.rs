@@ -95,8 +95,7 @@ pub(crate) struct State {
     watchers: JoinSet<()>,
     /// Nothing starts after that.
     shutting_down: bool,
-    /// Permission asks a run waits on, with the run's thread.
-    pub(crate) waiting: HashMap<ApprovalId, (ThreadId, oneshot::Sender<PermissionAnswer>)>,
+    pub(crate) waiting: HashMap<ApprovalId, oneshot::Sender<PermissionAnswer>>,
     /// Agents each live run handed off to with the tool.
     pub(crate) handed: HashMap<RunId, Vec<AgentId>>,
     timers: HashMap<RunId, AbortHandle>,
@@ -2091,10 +2090,8 @@ impl Service {
                     scheduler,
                     writers,
                     changing,
-                    waiting,
                     ..
                 } = &mut *state;
-                scheduler.set_parked(waiting.values().map(|(thread, _)| *thread).collect());
                 let db = self.db();
                 scheduler.next_ready_where(|job| self.may_write(&db, writers, changing, job))
             };

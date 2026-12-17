@@ -1124,9 +1124,9 @@ impl State {
             .collect()
     }
 
-    /// Working runs that count toward the limit on agents at once. As in crewd, a run waiting on
-    /// a permission ask doesn't.
-    pub fn holding_slots(&self) -> usize {
+    /// The slots runs hold under the limit on agents at once: every working run, and how many of
+    /// them wait on you to answer a permission ask.
+    pub fn slots_held(&self) -> (usize, usize) {
         let asking: HashSet<RunId> = self
             .approvals
             .values()
@@ -1136,10 +1136,9 @@ impl State {
             })
             .map(|a| a.run)
             .collect();
-        self.working_runs()
-            .iter()
-            .filter(|r| !asking.contains(&r.id))
-            .count()
+        let working = self.working_runs();
+        let waiting = working.iter().filter(|r| asking.contains(&r.id)).count();
+        (working.len(), waiting)
     }
 
     /// Working runs that wait on you to answer an ask. A call the safety
@@ -1724,7 +1723,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_run_waiting_on_an_ask_holds_no_slot() {
+    fn slots_count_working_runs_and_those_waiting_on_an_ask() {
         let (mut state, _, _, t) = one_thread();
         let asking = run(t.id, RunStatus::Working, 1);
         for r in [
@@ -1734,7 +1733,7 @@ pub(crate) mod tests {
         ] {
             state.apply(status(r));
         }
-        assert_eq!(state.holding_slots(), 2);
+        assert_eq!(state.slots_held(), (2, 0));
         state.apply(ServerMsg::Approval {
             thread: t.id,
             approval: StoredApproval {
@@ -1742,7 +1741,7 @@ pub(crate) mod tests {
                 ..approval(t.id, 4)
             },
         });
-        assert_eq!(state.holding_slots(), 1);
+        assert_eq!(state.slots_held(), (2, 1));
     }
 
     #[test]

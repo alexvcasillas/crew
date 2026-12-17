@@ -11,14 +11,12 @@ pub struct Job {
 }
 
 /// Limits parallel runs: a global cap, one active run per thread, and
-/// first in, first out order. A parked thread, whose run waits on you, keeps
-/// its thread but not its slot.
+/// first in, first out order.
 pub struct Scheduler {
     cap: usize,
     paused: bool,
     queue: Vec<Job>,
     active: HashSet<ThreadId>,
-    parked: HashSet<ThreadId>,
 }
 
 impl Scheduler {
@@ -28,17 +26,7 @@ impl Scheduler {
             paused: false,
             queue: Vec::new(),
             active: HashSet::new(),
-            parked: HashSet::new(),
         }
-    }
-
-    pub fn set_parked(&mut self, parked: HashSet<ThreadId>) {
-        self.parked = parked;
-    }
-
-    /// Active threads that hold a slot.
-    pub fn working(&self) -> usize {
-        self.active.difference(&self.parked).count()
     }
 
     pub fn enqueue(&mut self, job: Job) {
@@ -73,7 +61,7 @@ impl Scheduler {
 
     /// Skipped jobs keep their place in the queue.
     pub fn next_ready_where(&mut self, mut may_start: impl FnMut(&Job) -> bool) -> Option<Job> {
-        if self.paused || self.working() >= self.cap {
+        if self.paused || self.active.len() >= self.cap {
             return None;
         }
         let pos = self
@@ -311,24 +299,5 @@ mod tests {
         assert!(s.next_ready().is_none());
         s.finished(ts[2]);
         assert_eq!(s.next_ready().unwrap().prompt, "x");
-    }
-
-    #[test]
-    fn a_run_waiting_on_you_frees_its_slot_but_keeps_its_thread() {
-        let mut s = Scheduler::new(1);
-        let (t1, t2) = (ThreadId::new(), ThreadId::new());
-        s.enqueue(job(t1, "asks"));
-        assert!(s.next_ready().is_some());
-        s.enqueue(job(t1, "same thread"));
-        s.enqueue(job(t2, "other"));
-        assert!(s.next_ready().is_none());
-
-        s.set_parked(HashSet::from([t1]));
-        assert_eq!(s.next_ready().unwrap().prompt, "other");
-        assert!(s.next_ready().is_none());
-        assert_eq!(s.working(), 1);
-
-        s.set_parked(HashSet::new());
-        assert_eq!(s.working(), 2);
     }
 }
