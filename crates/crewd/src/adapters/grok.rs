@@ -4,7 +4,7 @@ use std::path::Path;
 use crew_core::agent::{AgentTools, PermissionMode, Runtime};
 use crew_core::claude::{ClaudeInvocation, McpWiring, StreamParser};
 use crew_core::event::Event;
-use crew_core::grok::exact_bash_flags;
+use crew_core::grok::{SOURCE_DENIES, exact_bash_flags};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -98,6 +98,9 @@ impl RuntimeAdapter for GrokAdapter {
         .join("\n\n");
         if !rules.is_empty() {
             args.extend(["--rules".into(), rules]);
+        }
+        for rule in SOURCE_DENIES {
+            args.extend(["--deny".into(), rule.into()]);
         }
         if let Some(root) = req.read_only_root {
             args.extend(["--deny".into(), format!("Edit({}/**)", root.display())]);

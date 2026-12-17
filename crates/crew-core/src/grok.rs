@@ -13,6 +13,20 @@ pub const CANT_APPROVE_CHAIN: &str = "Grok can't approve this exact command. Ask
 pub const NEVER_RM: &str =
     "Grok won't run rm, even when it's allowed. Ask the agent for another way.";
 
+pub const NO_SOURCE: &str =
+    "Grok runs in Crew without source or `.`. Ask the agent for another way.";
+
+/// On every Grok run: Grok runs `source` with no rule and no approval, so a run could write a
+/// script and run anything through it.
+pub const SOURCE_DENIES: [&str; 6] = [
+    "Bash(source *)",
+    "Bash(. *)",
+    "Bash(builtin source *)",
+    "Bash(builtin . *)",
+    "Bash(command source *)",
+    "Bash(command . *)",
+];
+
 /// Why a stopped call can't be retried on `runtime`, or `None`.
 pub fn cant_retry(
     runtime: &Runtime,
@@ -47,6 +61,13 @@ pub fn exact_command(command: &str) -> Result<String, &'static str> {
     let words = peel(parts.remove(0)).ok_or(CANT_APPROVE)?;
     if !parts.is_empty() {
         return Err(CANT_APPROVE_CHAIN);
+    }
+    let sourcing = |w: &str| w == "source" || w == ".";
+    if sourcing(&words[0])
+        || (matches!(words[0].as_str(), "builtin" | "command")
+            && words.get(1).is_some_and(|w| sourcing(w)))
+    {
+        return Err(NO_SOURCE);
     }
     if words[0].rsplit('/').next() == Some("rm") {
         return Err(NEVER_RM);
@@ -139,12 +160,12 @@ const KEYWORDS: [&str; 18] = [
     "function", "select", "time", "!", "[[", "coproc",
 ];
 
-/// Strips leading `NAME=value` words and the wrappers Grok peels: `timeout`, `nice`, `ionice`,
+/// Strips the wrappers Grok peels: `timeout`, `nice`, `ionice`,
 /// `chrt`, `stdbuf`, `env`. `None` for a form it can't peel or a control-flow keyword.
 fn peel(mut words: Vec<String>) -> Option<Vec<String>> {
     loop {
         let skip = match words.first()?.as_str() {
-            w if is_assignment(w) => 1,
+            w if is_assignment(w) => return None,
             "env" => env_args(&words[1..])? + 1,
             "nice" => {
                 opts(&words[1..], &["-n", "--adjustment"], |o| {
@@ -231,16 +252,16 @@ fn opts(words: &[String], with_value: &[&str], flag: impl Fn(&str) -> bool) -> O
     Some(n)
 }
 
-/// Grok sees through `env` only with assignments, not options.
+/// Grok sees through a bare `env`. With options it doesn't, and with an assignment it refuses
+/// the command even with an exact rule.
 fn env_args(words: &[String]) -> Option<usize> {
     if words.first()?.starts_with('-') {
         return None;
     }
-    let mut n = 0;
-    while words.get(n).is_some_and(|w| is_assignment(w)) {
-        n += 1;
+    if words.first().is_some_and(|w| is_assignment(w)) {
+        return None;
     }
-    Some(n)
+    Some(0)
 }
 
 #[cfg(test)]
@@ -268,11 +289,8 @@ mod tests {
     #[test]
     fn assignments_and_wrappers_are_peeled() {
         let cases = [
-            (
-                "RUST_LOG=debug timeout 30 nice -n 10 cargo test",
-                "cargo test",
-            ),
-            ("env A=1 npm test", "npm test"),
+            ("timeout 30 nice -n 10 cargo test", "cargo test"),
+            ("env npm test", "npm test"),
             ("stdbuf -oL ionice -c 3 make", "make"),
             ("timeout -s KILL 5s ls", "ls"),
             ("chrt -f 10 make", "make"),
@@ -294,6 +312,41 @@ mod tests {
         ] {
             assert_eq!(exact_command(c), Err(CANT_APPROVE_CHAIN), "{c:?}");
         }
+    }
+
+    #[test]
+    fn an_assignment_in_front_is_not_offered() {
+        for c in ["A=1 make", "env A=1 npm test", "nice -n 10 env A=1 make"] {
+            assert_eq!(exact_command(c), Err(CANT_APPROVE), "{c:?}");
+        }
+        assert_eq!(exact("env make").as_deref(), Some("make"));
+    }
+
+    #[test]
+    fn sourcing_is_never_offered() {
+        for c in [
+            "source setup.sh",
+            ". setup.sh",
+            "builtin source a",
+            "command . a",
+        ] {
+            assert_eq!(exact_command(c), Err(NO_SOURCE), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn every_run_denies_sourcing() {
+        assert_eq!(
+            SOURCE_DENIES,
+            [
+                "Bash(source *)",
+                "Bash(. *)",
+                "Bash(builtin source *)",
+                "Bash(builtin . *)",
+                "Bash(command source *)",
+                "Bash(command . *)",
+            ]
+        );
     }
 
     #[test]

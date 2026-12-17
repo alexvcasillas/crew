@@ -4,7 +4,8 @@ Each file holds one rule pattern a line (the text inside `Bash(...)`). The comma
 shell on `&&`, `||`, `;` and `|`, spaced or not, but not inside quotes. Quotes are removed and
 words joined by single spaces, so an empty `''` leaves two. A pattern matches by prefix or as a
 glob over the whole text. A deny on any part or the whole command refuses it; otherwise every
-part needs an allow. Exits 0 when the command may run.
+part needs an allow, except `source`, which Grok runs with no rule. Exits 0 when the command
+may run.
 """
 import fnmatch
 import sys
@@ -53,8 +54,15 @@ def read(path):
         return []
 
 
+def runs_unasked(segment):
+    words = segment.split(" ")
+    if words[0] in ("builtin", "command"):
+        words = words[1:]
+    return bool(words) and words[0] == "source"
+
+
 command, allows, denies = sys.argv[1], read(sys.argv[2]), read(sys.argv[3])
 segments = parts(command)
 if matches(command, denies) or any(matches(s, denies) for s in segments):
     sys.exit(1)
-sys.exit(0 if all(matches(s, allows) for s in segments) else 1)
+sys.exit(0 if all(matches(s, allows) or runs_unasked(s) for s in segments) else 1)

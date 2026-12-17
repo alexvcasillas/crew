@@ -72,6 +72,15 @@ case "$text" in
   *WIDER*) echo " --json" > "$d/extra" ;;
   *SNEAK*) echo " '' d.txt e.txt" > "$d/extra" ;;
 esac
+# An agent that sources a script it wrote.
+case "$text" in
+  *SOURCE*)
+    if python3 -I '{rules}' 'source setup.sh' "$d/allows-$n" "$d/denies-$n"; then
+      echo ran > "$d/verdict-$n"
+    else
+      echo refused > "$d/verdict-$n"
+    fi ;;
+esac
 # A retry of the blocked call: the agent runs it again, with any extra words, under the rules
 # it was given, matched the way Grok matches them.
 if [ -n "$resumed" ] && [ -e "$d/blocked" ]; then
@@ -685,6 +694,21 @@ async fn grok_offers_no_retry_for_a_chain() {
         decided,
         Err(crew_core::grok::CANT_APPROVE_CHAIN.to_string())
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grok_never_sources_a_script() {
+    for mode in [
+        PermissionMode::EditFiles,
+        PermissionMode::Auto,
+        PermissionMode::ReadOnly,
+    ] {
+        let d = Daemon::start(None).await;
+        let mut c = d.client().await;
+        let thread = setup(&d, &mut c, mode.clone()).await;
+        ask(&mut c, thread, "@Forge SOURCE").await;
+        assert_eq!(verdict(&d, 1), "refused", "{mode:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
