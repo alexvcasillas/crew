@@ -106,6 +106,18 @@ pub fn curl_args(url: &str) -> Vec<String> {
     .to_vec()
 }
 
+/// No upgrade to offer once the installed version reached the one found.
+fn caught_up(state: &UpdateState, installed: Option<&str>) -> UpdateState {
+    match (state, installed.and_then(dotted)) {
+        (UpdateState::Available { to: Some(to) }, Some(have))
+            if dotted(to).is_some_and(|to| have >= to) =>
+        {
+            UpdateState::UpToDate
+        }
+        _ => state.clone(),
+    }
+}
+
 fn feed_version(body: &str, read: FeedVersion) -> Option<String> {
     let v = match read {
         FeedVersion::Text => body.trim().to_string(),
@@ -240,7 +252,7 @@ impl Updates {
         for info in infos {
             match found.get(&key(&info.runtime)) {
                 Some((state, at)) => {
-                    info.update = Some(state.clone());
+                    info.update = Some(caught_up(state, info.version.as_deref()));
                     info.checked_at = *at;
                 }
                 None if info.checks_updates => info.checked_at = seeded,
@@ -336,6 +348,7 @@ impl Service {
         if ok {
             let now = chrono::Utc::now().timestamp_millis();
             self.updates().record(&runtime, UpdateState::UpToDate, now);
+            self.save_updates();
         }
         let mut infos = self.known_runtimes();
         match infos.iter_mut().find(|i| i.runtime == runtime) {

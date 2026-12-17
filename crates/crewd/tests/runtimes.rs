@@ -312,6 +312,25 @@ async fn a_restart_waits_out_the_rest_of_six_hours() {
 }
 
 #[test]
+fn an_installed_version_that_caught_up_isnt_offered_again() {
+    use crew_proto::RuntimeInfo;
+    let updates = Updates::default();
+    updates.record(&Runtime::Grok, available("1.0.112"), 42);
+    let on = |version: &str| {
+        let mut infos = vec![RuntimeInfo {
+            checks_updates: true,
+            version: Some(version.into()),
+            ..RuntimeInfo::missing(Runtime::Grok)
+        }];
+        updates.apply(&mut infos);
+        infos.remove(0).update
+    };
+    assert_eq!(on("1.0.104"), Some(available("1.0.112")));
+    assert_eq!(on("1.0.112"), Some(UpdateState::UpToDate));
+    assert_eq!(on("1.0.200"), Some(UpdateState::UpToDate));
+}
+
+#[test]
 fn what_a_check_found_outlives_a_restart() {
     use crew_proto::RuntimeInfo;
     let before = Updates::default();
@@ -709,6 +728,29 @@ esac
         })
         .await
         .expect("the updater's child was left running");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_is_still_up_to_date_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Daemon::start(upgradable_claude(dir.path())).await;
+        let mut c = d.client().await;
+        c.call(Request::SubscribeAll).await.unwrap();
+        let _: UpgradeAnswer = c.ok(upgrade_req()).await;
+        c.until(|m| matches!(m, ServerMsg::UpgradeDone { ok: true, .. }))
+            .await;
+        // What a restarted crewd starts from.
+        let store = crew_core::store::Store::open(&d.home.join("crew.db")).unwrap();
+        let saved = store.cli_updates_found().unwrap().unwrap_or_default();
+        let after = crewd::cli_updates::Updates::default();
+        after.restore(&saved);
+        let mut infos = vec![RuntimeInfo {
+            checks_updates: true,
+            version: Some("2.0.0".into()),
+            ..RuntimeInfo::missing(Runtime::ClaudeCode)
+        }];
+        after.apply(&mut infos);
+        assert_eq!(infos[0].update, Some(crew_proto::UpdateState::UpToDate));
     }
 
     #[tokio::test]

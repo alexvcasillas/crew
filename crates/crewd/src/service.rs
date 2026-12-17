@@ -1320,6 +1320,19 @@ impl Service {
         json(infos)
     }
 
+    /// Keeps what the checks and upgrades found for the next start.
+    pub(crate) fn save_updates(&self) {
+        let db = self.db();
+        if let Some(at) = self.0.updates.last_checked()
+            && let Err(e) = db.store.set_cli_updates_checked_at(at)
+        {
+            log(e);
+        }
+        if let Err(e) = db.store.set_cli_updates_found(&self.0.updates.saved()) {
+            log(e);
+        }
+    }
+
     pub(crate) fn updates(&self) -> &crate::cli_updates::Updates {
         &self.0.updates
     }
@@ -1369,15 +1382,8 @@ impl Service {
                 self.0.updates.record(&runtime, state, now);
             }
         }
+        self.save_updates();
         let mut db = self.db();
-        if let Some(at) = self.0.updates.last_checked()
-            && let Err(e) = db.store.set_cli_updates_checked_at(at)
-        {
-            log(e);
-        }
-        if let Err(e) = db.store.set_cli_updates_found(&self.0.updates.saved()) {
-            log(e);
-        }
         // Still nothing probed: the probe applies these when it lands.
         let known = self.known_runtimes();
         if known.is_empty() {
