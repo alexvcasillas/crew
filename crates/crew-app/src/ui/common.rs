@@ -91,11 +91,12 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
     let (id, label, svg, token) = match runtime {
         Runtime::ClaudeCode => ("provider-claude", "Claude mark", CLAUDE_SVG, "brand-claude"),
         Runtime::Codex => ("provider-openai", "OpenAI mark", OPENAI_SVG, "text-primary"),
-        Runtime::Grok => return letter_mark("provider-grok", "Grok mark", "X", "brand-grok", size),
-        Runtime::Gemini => {
-            return letter_mark("provider-gemini", "Gemini mark", "G", "brand-gemini", size);
-        }
+        Runtime::Grok => ("provider-grok", "Grok mark", &[][..], "brand-grok"),
+        Runtime::Gemini => ("provider-gemini", "Gemini mark", &[][..], "brand-gemini"),
     };
+    if let Some(letters) = mark_letters(runtime) {
+        return letter_mark(id, label, letters, token, size);
+    }
     div()
         .id(id)
         .flex()
@@ -115,6 +116,15 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
 }
 
 /// Until the vendors' own marks are in.
+/// No vendor icon is bundled for these, so they get the boards' letters.
+fn mark_letters(runtime: &Runtime) -> Option<&'static str> {
+    match runtime {
+        Runtime::Grok => Some("G"),
+        Runtime::Gemini => Some("Ge"),
+        Runtime::ClaudeCode | Runtime::Codex => None,
+    }
+}
+
 fn letter_mark(
     id: &'static str,
     label: &'static str,
@@ -130,7 +140,7 @@ fn letter_mark(
         .justify_center()
         .size(ui_px(size))
         .aria_label(label)
-        .text_size(ui_px(size * 0.8))
+        .text_size(ui_px(size * if letter.len() > 1 { 0.6 } else { 0.8 }))
         .line_height(ui_px(size))
         .font_weight(weight(FontWeight::BOLD))
         .text_color(color(token))
@@ -767,6 +777,18 @@ mod tests {
     };
     use crate::ui::settings::agents::blank_spec;
     use crew_core::agent::{AgentSpec, Runtime};
+
+    #[test]
+    fn grok_and_gemini_marks_dont_clash_with_codex() {
+        assert_eq!(super::mark_letters(&Runtime::Grok), Some("G"));
+        assert_eq!(super::mark_letters(&Runtime::Gemini), Some("Ge"));
+        assert_eq!(
+            super::mark_letters(&Runtime::ClaudeCode),
+            None,
+            "its own icon"
+        );
+        assert_eq!(super::mark_letters(&Runtime::Codex), None, "its own icon");
+    }
 
     #[test]
     fn pr_label_names_number_and_base() {
