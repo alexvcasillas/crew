@@ -1808,10 +1808,7 @@ impl Service {
             // A skill goes to an agent that uses its CLI. Nothing is saved
             // otherwise.
             if let Some(skill) = &skill {
-                let runtime = match skill.runtime {
-                    Runtime::ClaudeCode => "Claude Code",
-                    Runtime::Codex => "Codex",
-                };
+                let runtime = skill.runtime.label();
                 if called.is_empty() {
                     return Err(format!(
                         "Mention an agent that uses {runtime} to run /{}.",
@@ -2706,23 +2703,25 @@ impl Service {
                 })
                 .collect(),
         };
-        let inv = adapter.prepare(RunRequest {
-            agent: &spec,
-            prompt: fresh,
-            cwd,
-            resume,
-            new_session,
-            skill,
-            mcp: wiring,
-            context: &context,
-            extra_allowed,
-            read_only_root: read_only_root.as_deref(),
-            project_root: Some(&project.root),
-            bins: &self.0.bins,
-            tools: &db.store.agent_tools(job.agent)?,
-            scratch,
-            homes: &self.cli_homes(),
-        });
+        let inv = adapter
+            .prepare(RunRequest {
+                agent: &spec,
+                prompt: fresh,
+                cwd,
+                resume,
+                new_session,
+                skill,
+                mcp: wiring,
+                context: &context,
+                extra_allowed,
+                read_only_root: read_only_root.as_deref(),
+                project_root: Some(&project.root),
+                bins: &self.0.bins,
+                tools: &db.store.agent_tools(job.agent)?,
+                scratch,
+                homes: &self.cli_homes(),
+            })
+            .map_err(|e| StoreError::Invalid(e.to_string()))?;
         Ok((spec.name, inv))
     }
 

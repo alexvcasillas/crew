@@ -69,6 +69,8 @@ pub fn runtime_name(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::ClaudeCode => "Claude",
         Runtime::Codex => "Codex",
+        Runtime::Grok => "Grok",
+        Runtime::Gemini => "Gemini",
     }
 }
 

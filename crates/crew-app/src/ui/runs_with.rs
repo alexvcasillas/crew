@@ -105,6 +105,10 @@ pub fn model_name(runtime: &Runtime, id: &str, models: &[ModelInfo]) -> String {
             let label = models.iter().find(|m| m.id == id).map(|m| m.label.as_str());
             codex_short(id, label)
         }
+        Runtime::Grok | Runtime::Gemini => models
+            .iter()
+            .find(|m| m.id == id)
+            .map_or_else(|| id.to_string(), |m| m.label.clone()),
     }
 }
 
@@ -112,6 +116,8 @@ pub fn runtime_word(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::ClaudeCode => "claude",
         Runtime::Codex => "codex",
+        Runtime::Grok => "grok",
+        Runtime::Gemini => "agy",
     }
 }
 

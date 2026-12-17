@@ -82,7 +82,7 @@ pub fn found(bins: &CliBins) -> Vec<RuntimeInfo> {
             let path = find(&bin);
             let models = match runtime {
                 Runtime::ClaudeCode => claude_models(),
-                Runtime::Codex => vec![],
+                Runtime::Codex | Runtime::Grok | Runtime::Gemini => vec![],
             };
             RuntimeInfo {
                 runtime,

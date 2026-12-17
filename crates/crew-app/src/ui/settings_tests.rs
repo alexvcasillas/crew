@@ -276,7 +276,10 @@ fn coming_soon_runtimes_are_disabled(cx: &mut TestAppContext) {
     );
     assert!(shows(cx, window, "Claude Code Not installed (selected)"));
     assert!(shows(cx, window, INSTALL_CLAUDE));
-    for (key, name) in COMING_RUNTIMES {
+    for (key, name) in [("grok", "Grok"), ("agy", "Gemini")]
+        .into_iter()
+        .chain(COMING_RUNTIMES)
+    {
         let id = format!("runtime-{key}");
         assert!(has(cx, window, id.clone()), "{name}");
         assert!(shows(cx, window, &format!("{name} Coming soon")));

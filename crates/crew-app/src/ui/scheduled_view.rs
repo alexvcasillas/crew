@@ -286,10 +286,7 @@ impl Workspace {
         let (agent, runtime) = state.agent(job.agent).map_or_else(
             || (String::new(), ""),
             |a| {
-                let runtime = match a.spec.runtime {
-                    crew_core::agent::Runtime::ClaudeCode => "claude",
-                    crew_core::agent::Runtime::Codex => "codex",
-                };
+                let runtime = super::runs_with::runtime_word(&a.spec.runtime);
                 (a.spec.name.clone(), runtime)
             },
         );

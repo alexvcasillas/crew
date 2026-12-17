@@ -335,6 +335,7 @@ pub fn list(
             .into_iter()
             .map(|name| info(name, McpSource::User))
             .collect(),
+        crew_core::agent::Runtime::Grok | crew_core::agent::Runtime::Gemini => Vec::new(),
     }
 }
 

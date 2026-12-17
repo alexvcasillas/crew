@@ -3347,3 +3347,11 @@ fn tools_round_trip() {
     store.set_agent_tools(a, &tools).unwrap();
     assert_eq!(store.agent_tools(a).unwrap(), tools);
 }
+
+#[test]
+fn grok_and_gemini_runtime_round_trip() {
+    for (rt, key) in [(Runtime::Grok, "\"grok\""), (Runtime::Gemini, "\"gemini\"")] {
+        assert_eq!(serde_json::to_string(&rt).unwrap(), key);
+        assert_eq!(serde_json::from_str::<Runtime>(key).unwrap(), rt);
+    }
+}

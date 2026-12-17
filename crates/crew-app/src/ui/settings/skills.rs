@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::ui::runs_with::runtime_word;
 use crew_core::agent::Runtime;
 use crew_core::ids::ProjectId;
 use crew_proto::{Request, SkillInfo, SkillSource, skill_key};
@@ -190,7 +191,7 @@ pub fn groups(
 fn other_name(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::ClaudeCode => "Codex",
-        Runtime::Codex => "Claude",
+        Runtime::Codex | Runtime::Grok | Runtime::Gemini => "Claude",
     }
 }
 
@@ -620,10 +621,7 @@ impl Workspace {
 }
 
 fn group_header(group: &RuntimeGroup) -> impl IntoElement {
-    let name = match group.runtime {
-        Runtime::ClaudeCode => "Claude Code",
-        Runtime::Codex => "Codex",
-    };
+    let name = group.runtime.label();
     let found = format!("{} found", group.found);
     div()
         .id(SharedString::from(format!("skills-group-{name}")))
@@ -650,10 +648,7 @@ fn group_header(group: &RuntimeGroup) -> impl IntoElement {
 }
 
 fn section_header(runtime: &Runtime, title: &str) -> impl IntoElement {
-    let runtime = match runtime {
-        Runtime::ClaudeCode => "claude",
-        Runtime::Codex => "codex",
-    };
+    let runtime = runtime_word(runtime);
     div()
         .id(SharedString::from(format!(
             "skills-section-{runtime}-{title}"

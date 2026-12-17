@@ -77,6 +77,8 @@ pub fn runtime_chip(spec: &AgentSpec) -> String {
     match spec.runtime {
         Runtime::ClaudeCode => format!("claude · {}", short_model(&spec.model)),
         Runtime::Codex => format!("codex · {}", codex_short(&spec.model, None)),
+        Runtime::Grok => format!("grok · {}", spec.model),
+        Runtime::Gemini => format!("agy · {}", spec.model),
     }
 }
 
@@ -85,10 +87,14 @@ const CLAUDE_SVG: &[u8] = include_bytes!("../../assets/icons/claude.svg");
 /// The OpenAI mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
 const OPENAI_SVG: &[u8] = include_bytes!("../../assets/icons/openai.svg");
 
-pub fn provider_icon(runtime: &Runtime, size: f32) -> impl IntoElement + use<> {
+pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
     let (id, label, svg, token) = match runtime {
         Runtime::ClaudeCode => ("provider-claude", "Claude mark", CLAUDE_SVG, "brand-claude"),
         Runtime::Codex => ("provider-openai", "OpenAI mark", OPENAI_SVG, "text-primary"),
+        Runtime::Grok => return letter_mark("provider-grok", "Grok mark", "X", "brand-grok", size),
+        Runtime::Gemini => {
+            return letter_mark("provider-gemini", "Gemini mark", "G", "brand-gemini", size);
+        }
     };
     div()
         .id(id)
@@ -105,6 +111,32 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> impl IntoElement + use<> {
                 .text_color(color(token)),
         )
         .test_support()
+        .into_any_element()
+}
+
+/// Until the vendors' own marks are in.
+fn letter_mark(
+    id: &'static str,
+    label: &'static str,
+    letter: &'static str,
+    token: &str,
+    size: f32,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(ui_px(size))
+        .aria_label(label)
+        .text_size(ui_px(size * 0.8))
+        .line_height(ui_px(size))
+        .font_weight(weight(FontWeight::BOLD))
+        .text_color(color(token))
+        .child(letter)
+        .test_support()
+        .into_any_element()
 }
 
 pub fn runtime_badge(spec: &AgentSpec) -> Div {

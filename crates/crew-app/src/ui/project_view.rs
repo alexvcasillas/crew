@@ -278,6 +278,7 @@ pub(super) fn model_short(spec: &AgentSpec) -> String {
     match spec.runtime {
         Runtime::ClaudeCode => short_model(&spec.model).to_string(),
         Runtime::Codex => codex_short(&spec.model, None),
+        Runtime::Grok | Runtime::Gemini => spec.model.clone(),
     }
 }
 

@@ -185,7 +185,9 @@ impl Rules<'_> {
             "syntax-variable" => self.get("warning"),
             "syntax-comment" => self.get("text-tertiary"),
             "syntax-punctuation" => self.get("text-secondary"),
-            "brand-claude" | "brand-cyan" => todays(!self.dark)[name],
+            "brand-claude" | "brand-grok" | "brand-gemini" | "brand-cyan" => {
+                todays(!self.dark)[name]
+            }
             _ => panic!("no rule for color token `{name}`"),
         }
     }

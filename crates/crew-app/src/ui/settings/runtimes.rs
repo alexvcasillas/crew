@@ -1,3 +1,4 @@
+use crate::ui::runs_with::runtime_word;
 use crew_core::agent::Runtime;
 use crew_proto::{Request, RuntimeInfo};
 use gpui_kit::component::button::Button;
@@ -12,10 +13,7 @@ use crate::ui::common::provider_icon;
 use crate::ui::workspace::Workspace;
 
 pub fn runtime_name(runtime: &Runtime) -> &'static str {
-    match runtime {
-        Runtime::ClaudeCode => "Claude Code",
-        Runtime::Codex => "Codex",
-    }
+    runtime.label()
 }
 
 pub fn runtime_state(info: &RuntimeInfo) -> (&'static str, &'static str) {
@@ -67,10 +65,7 @@ impl Workspace {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join(" · ");
-                let key = match info.runtime {
-                    Runtime::ClaudeCode => "claude",
-                    Runtime::Codex => "codex",
-                };
+                let key = runtime_word(&info.runtime);
                 let id = format!("field-runtimes-{key}");
                 div()
                     .relative()

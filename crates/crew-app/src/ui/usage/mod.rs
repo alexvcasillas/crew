@@ -100,21 +100,20 @@ fn runtime_key(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::ClaudeCode => "claude",
         Runtime::Codex => "codex",
+        Runtime::Grok => "grok",
+        Runtime::Gemini => "gemini",
     }
 }
 
 fn runtime_name(runtime: &Runtime) -> &'static str {
-    match runtime {
-        Runtime::ClaudeCode => "Claude Code",
-        Runtime::Codex => "Codex",
-    }
+    runtime.label()
 }
 
 fn window_name(runtime: &Runtime, minutes: u32) -> String {
     match (minutes, runtime) {
         (300, _) => "5-hour".into(),
         (10080, Runtime::ClaudeCode) => "7-day".into(),
-        (10080, Runtime::Codex) => "weekly".into(),
+        (10080, _) => "weekly".into(),
         (m, _) if m % 60 == 0 => format!("{}-hour", m / 60),
         (m, _) => format!("{m}-minute"),
     }
@@ -169,7 +168,7 @@ pub(super) fn plan_chip(limits: &[RuntimeLimits]) -> Option<(String, bool)> {
     let (rt, w) = pick(Runtime::ClaudeCode).or_else(|| pick(Runtime::Codex))?;
     let who = match rt {
         Runtime::ClaudeCode => "Claude",
-        Runtime::Codex => "Codex",
+        _ => rt.label(),
     };
     let hours = if w.minutes % 60 == 0 && w.minutes < 1440 {
         format!("{}h", w.minutes / 60)

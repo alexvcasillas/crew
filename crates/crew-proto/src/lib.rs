@@ -1715,6 +1715,8 @@ pub fn skill_key(
     let runtime = match runtime {
         Runtime::ClaudeCode => "claude_code",
         Runtime::Codex => "codex",
+        Runtime::Grok => "grok",
+        Runtime::Gemini => "gemini",
     };
     match source {
         SkillSource::Project => format!("{runtime}:project:{project}:{name}"),

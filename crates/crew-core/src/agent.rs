@@ -13,6 +13,32 @@ fn default_max_run_minutes() -> u32 {
 pub enum Runtime {
     ClaudeCode,
     Codex,
+    Grok,
+    Gemini,
+}
+
+impl Runtime {
+    pub const ALL: [Runtime; 4] = [
+        Runtime::ClaudeCode,
+        Runtime::Codex,
+        Runtime::Grok,
+        Runtime::Gemini,
+    ];
+
+    /// The name people know it by.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Runtime::ClaudeCode => "Claude Code",
+            Runtime::Codex => "Codex",
+            Runtime::Grok => "Grok",
+            Runtime::Gemini => "Gemini",
+        }
+    }
+
+    /// Whether Crew can run agents with it yet.
+    pub fn runs(&self) -> bool {
+        matches!(self, Runtime::ClaudeCode | Runtime::Codex)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
