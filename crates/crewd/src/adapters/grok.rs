@@ -82,11 +82,10 @@ impl RuntimeAdapter for GrokAdapter {
             "streaming-messages-json".into(),
             "--cwd".into(),
             req.cwd.to_string_lossy().into_owned(),
-            "-m".into(),
-            spec.model.clone(),
             "--permission-mode".into(),
             permission_mode(&spec.permission_mode).into(),
         ];
+        args.extend(model_args(&spec.model));
         args.extend(session);
         let rules = [
             req.context.render_codex(spec, req.mcp.is_some()),
@@ -333,6 +332,8 @@ impl LineParser for GrokStream {
                 v["subtype"] = json!("success");
                 v["is_error"] = json!(false);
             }
+            // Signed out, Grok still starts with an init line, for a session it never made.
+            "system" if v.get("session_id") == Some(&json!("")) => return Vec::new(),
             "system" | "result" => {}
             other => {
                 self.skip(other);
@@ -357,6 +358,13 @@ impl GrokStream {
         if self.unknown.insert(kind.to_string()) {
             log(format!("skipped a Grok line Crew doesn't know: {kind}"));
         }
+    }
+}
+
+fn model_args(model: &str) -> Vec<String> {
+    match model.trim() {
+        "" => Vec::new(),
+        m => vec!["-m".into(), m.into()],
     }
 }
 
@@ -513,6 +521,23 @@ mod tests {
             "pong"
         );
         assert_eq!(result(json!({"type":"SearchTool","content":"{}"})), "{}");
+    }
+
+    #[test]
+    fn a_signed_out_init_starts_no_session() {
+        let got =
+            events(&[r#"{"type":"system","subtype":"init","session_id":"","model":"grok-4.7"}"#]);
+        assert!(
+            !got.iter()
+                .any(|e| matches!(e, Event::SessionStarted { .. }))
+        );
+    }
+
+    #[test]
+    fn a_blank_model_is_left_to_grok() {
+        assert!(model_args("").is_empty());
+        assert!(model_args("  ").is_empty());
+        assert_eq!(model_args("grok-4.7"), ["-m", "grok-4.7"]);
     }
 
     #[test]

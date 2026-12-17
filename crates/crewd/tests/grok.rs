@@ -52,6 +52,7 @@ fi
 text=$(cat "$prompt" 2>/dev/null)
 case "$text" in
   *SIGNEDOUT*)
+    echo '{{"type":"system","subtype":"init","session_id":"","model":"grok-4.7"}}'
     echo "Error: Not signed in. To authenticate without a browser, run:" >&2
     echo "  grok login --device-code" >&2
     exit 1 ;;
@@ -494,6 +495,11 @@ async fn grok_failed_run_shows_why() {
         "{:?}",
         texts(&seen, true)
     );
+    // Grok never made that session, so the next message starts a new one.
+    ask(&mut c, thread, "@Forge hi").await;
+    let calls = calls(d.dir());
+    assert!(flag(&calls[1], "-s").is_some(), "{:?}", calls[1]);
+    assert!(flag(&calls[1], "-r").is_none(), "{:?}", calls[1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
