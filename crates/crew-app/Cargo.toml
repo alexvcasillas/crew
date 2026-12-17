@@ -6,15 +6,6 @@ license.workspace = true
 description = "Crew: a macOS app where coding agents work as chat members"
 publish = false
 
-[features]
-# On in every build, release too, so `cargo test` and `cargo build` share
-# one build of every dependency. AI control stays off until turned on in
-# Settings.
-default = ["ui-control"]
-# Lets Crew's MCP server see and drive the window: the element ids the
-# window tests use, kept in every frame, and a socket to ask through.
-ui-control = ["gpui-kit/test-support"]
-
 [dependencies]
 crew-core = { path = "../crew-core" }
 crew-library = { path = "../crew-library" }
@@ -27,11 +18,11 @@ tokio = { workspace = true, features = ["net", "rt", "time", "sync"] }
 uuid = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Unused: turns on the features assert_cmd (crew's tests) turns on, so
-# `regex` and the gpui above it build once for tests and the app.
-bstr = "1.14"
 chrono = { workspace = true }
-gpui-kit = { workspace = true }
+# `test-support` lets Crew's MCP server see and drive the window once AI
+# control is on: the element ids the window tests use, kept in every frame.
+# The tests need it too, so every build shares one gpui-kit.
+gpui-kit = { workspace = true, features = ["test-support"] }
 gpui-pre = { workspace = true }
 nix = { workspace = true, features = ["socket"] }
 
@@ -41,7 +32,3 @@ crewd = { path = "../crewd" }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
-
-# `test-support` for the window tests (`#[gpui_kit::test]`, element queries).
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-kit = { workspace = true, features = ["test-support"] }

@@ -18,7 +18,6 @@ tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "rt", "m
 nix = { version = "0.32.0", features = ["signal", "process", "user", "fs"] }
 anyhow = "1.0.105"
 clap = { version = "4.6.9", features = ["derive"] }
-assert_cmd = "2.2.2"
 futures = "0.3.34"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 notify = "9.0.0"
