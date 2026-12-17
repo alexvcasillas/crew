@@ -3355,3 +3355,20 @@ fn grok_and_gemini_runtime_round_trip() {
         assert_eq!(serde_json::from_str::<Runtime>(key).unwrap(), rt);
     }
 }
+
+#[test]
+fn a_queued_run_has_its_agents_runtime() {
+    let (store, _, c) = job_setup();
+    let gemini = AgentSpec {
+        runtime: Runtime::Gemini,
+        ..spec("Nova")
+    };
+    let a = store.create_agent(&gemini).unwrap();
+    let id = store.create_job(&new_job(a, c, "Nightly")).unwrap();
+    let job = store.job(id).unwrap();
+    let plain = store.create_run(job.thread, a).unwrap();
+    let scheduled = store.create_job_run(job.thread, a, id, 0).unwrap();
+    for run in [plain, scheduled] {
+        assert_eq!(store.run(run).unwrap().runtime, Runtime::Gemini);
+    }
+}

@@ -2,7 +2,7 @@ use crew_core::agent::{PermissionMode, Runtime};
 use crew_core::claude::retry_rule;
 use crew_core::event::{humanize_reason, tool_label};
 use crew_core::ids::{AgentId, ApprovalId, ThreadId};
-use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval};
+use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval, stopper_name};
 use crew_proto::Request;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -28,16 +28,15 @@ pub(super) struct BriefEditor {
 
 /// Under a card's buttons: what "Allow and retry" lets through. A call no rule matches exactly is
 /// retried with no rule, so the safety check sees it again.
-pub fn retry_note(runtime: &Runtime, tool: &str, input: &serde_json::Value) -> &'static str {
+pub fn retry_note(runtime: &Runtime, tool: &str, input: &serde_json::Value) -> String {
     // Grok's Bash calls reach here only when they can be matched exactly.
     let exact = (*runtime == Runtime::Grok && tool == "Bash") || retry_rule(tool, input).is_some();
+    let who = stopper_name(runtime);
     match (tool == "Bash", exact) {
-        (true, true) => "Allows only this exact command, for this one retry.",
-        (false, true) => "Allows only this exact call, for this one retry.",
-        (true, false) => {
-            "Retries this exact command once. Claude's safety check may stop it again."
-        }
-        (false, false) => "Retries this exact call once. Claude's safety check may stop it again.",
+        (true, true) => "Allows only this exact command, for this one retry.".into(),
+        (false, true) => "Allows only this exact call, for this one retry.".into(),
+        (true, false) => format!("Retries this exact command once. {who} may stop it again."),
+        (false, false) => format!("Retries this exact call once. {who} may stop it again."),
     }
 }
 
@@ -438,7 +437,7 @@ impl Workspace {
                 card.child(
                     note(
                         "retry-note",
-                        retry_note(&runtime, tool, input).to_string(),
+                        retry_note(&runtime, tool, input),
                         "text-tertiary",
                     )
                     .mt(scale::row(-4.))
@@ -1033,6 +1032,14 @@ mod tests {
                 &json!({"command": "git log --format=%h,%s"})
             ),
             "Allows only this exact command, for this one retry."
+        );
+        assert_eq!(
+            retry_note(
+                &Runtime::Grok,
+                "Write",
+                &json!({"file_path": "src/**/a.rs"})
+            ),
+            "Retries this exact call once. Grok may stop it again."
         );
     }
 }

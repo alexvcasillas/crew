@@ -1,14 +1,14 @@
 //! Same lock order as the rest of the service: `state` before `db`.
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::claude::{retry_prompt, retry_rule};
+use crew_core::claude::{retry_prompt, retry_prompt_by, retry_rule};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
 use crew_core::policy::{self, Decision, PolicyInputs};
 use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredApproval, StoredThread,
-    another_way_text, blocked_text_for, handoff_ask_text, paused_text, permission_text,
+    another_way_text, blocked_text_for, handoff_ask_text, paused_text, permission_text, stopper,
 };
 use crew_proto::{PermissionAnswer, ServerMsg};
 use tokio::sync::oneshot;
@@ -214,15 +214,20 @@ impl Service {
         input: &serde_json::Value,
         rules: Vec<String>,
     ) -> Result<RunId, StoreError> {
-        let agent = db.store.run(approval.run)?.agent;
+        let stopped = db.store.run(approval.run)?;
+        let agent = stopped.agent;
         let thread = approval.thread;
         let run = db.store.create_retry_run(thread, agent, approval.run)?;
+        let prompt = match stopper(&stopped.runtime) {
+            Some(cli) => retry_prompt_by(cli, tool, input),
+            None => retry_prompt(tool, input),
+        };
         self.publish_status(db, thread, run, RunStatus::Queued);
         state.scheduler.enqueue(Job {
             run,
             thread,
             agent,
-            prompt: retry_prompt(tool, input),
+            prompt,
         });
         state.retry_rules.insert(run, rules);
         Ok(run)
@@ -510,7 +515,7 @@ impl Service {
                 ..
             } = &current.kind
             else {
-                return Err("Only a call Claude's safety check stopped can be asked about.".into());
+                return Err("Only a stopped call can be asked about.".into());
             };
             let stopped = db.store.run(current.run).map_err(store_err)?;
             let agent = db.store.agent(stopped.agent).map_err(store_err)?;

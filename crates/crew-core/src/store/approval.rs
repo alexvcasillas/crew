@@ -169,7 +169,13 @@ pub fn blocked_text_for(
     }
 }
 
-fn stopper(runtime: &Runtime) -> Option<&'static str> {
+/// Who stops a call that needs approval: the CLI itself, or for Claude Code and Codex, Claude's safety check.
+pub fn stopper_name(runtime: &Runtime) -> &'static str {
+    stopper(runtime).unwrap_or("Claude's safety check")
+}
+
+/// The CLI when it stops its own calls, else `None`.
+pub fn stopper(runtime: &Runtime) -> Option<&'static str> {
     match runtime {
         Runtime::Grok => Some("Grok"),
         Runtime::Gemini => Some("Gemini"),
@@ -207,7 +213,7 @@ pub fn another_way_text(
     } else {
         format!(" ({reason})")
     };
-    let who = stopper(runtime).unwrap_or("Claude's safety check");
+    let who = stopper_name(runtime);
     format!("@{agent} {who} stopped `{shown}`{why}. Find another way to do this.")
 }
 
