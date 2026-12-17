@@ -4,7 +4,7 @@
 # window driven through `crew-mcp --control`. The real ~/.crew, ~/.claude,
 # ~/.codex and Keychain are never touched.
 #
-#   cargo build -p crewd -p crew-mcp && cargo build -p crew-app --features ui-control
+#   cargo build -p crewd -p crew-mcp -p crew-app
 #   scripts/e2e-usage.sh [work folder]
 #
 # Prints each step and PASS, or the step that failed. Screenshots go in

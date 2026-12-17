@@ -21,7 +21,7 @@ The app starts its background service, crewd, with launchd. It runs the
 Tests don't show everything: a timer can spill out of its line and every test still passes. After a change you can see, start a throwaway Crew and look:
 
 ```sh
-cargo build -p crewd -p crew-mcp && cargo build -p crew-app --features ui-control
+cargo build -p crewd -p crew-mcp -p crew-app
 scripts/try-ui.sh
 ```
 

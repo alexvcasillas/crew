@@ -2,7 +2,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use assert_cmd::Command;
 use crewd::{ServeOptions, serve_until};
 
 fn manifest_dir() -> PathBuf {
@@ -81,8 +80,121 @@ fn start_crewd_with(home: &Path, claude_bin: PathBuf, codex_bin: Option<PathBuf>
     panic!("crewd did not start");
 }
 
+/// The `crew` binary, run with a time limit; past it, it's killed and counts as failed.
+struct Command {
+    cmd: std::process::Command,
+    limit: Duration,
+}
+
+impl Command {
+    fn arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.cmd.arg(arg);
+        self
+    }
+
+    fn args<S: AsRef<std::ffi::OsStr>>(&mut self, args: impl IntoIterator<Item = S>) -> &mut Self {
+        self.cmd.args(args);
+        self
+    }
+
+    fn env(&mut self, key: &str, value: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.cmd.env(key, value);
+        self
+    }
+
+    fn current_dir(&mut self, dir: &Path) -> &mut Self {
+        self.cmd.current_dir(dir);
+        self
+    }
+
+    fn timeout(&mut self, limit: Duration) -> &mut Self {
+        self.limit = limit;
+        self
+    }
+
+    fn assert(&mut self) -> Assert {
+        use std::io::Read;
+        use std::process::Stdio;
+        let mut child = self
+            .cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let read = |mut pipe: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        };
+        let stdout = read(Box::new(child.stdout.take().unwrap()));
+        let stderr = read(Box::new(child.stderr.take().unwrap()));
+        let deadline = std::time::Instant::now() + self.limit;
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                break child.wait().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        Assert(std::process::Output {
+            status,
+            stdout: stdout.join().unwrap(),
+            stderr: stderr.join().unwrap(),
+        })
+    }
+}
+
+struct Assert(std::process::Output);
+
+impl Assert {
+    fn success(self) -> Self {
+        assert!(self.0.status.success(), "crew failed: {self:?}");
+        self
+    }
+
+    fn failure(self) -> Self {
+        assert!(!self.0.status.success(), "crew succeeded: {self:?}");
+        self
+    }
+
+    fn code(self, code: i32) -> Self {
+        assert_eq!(self.0.status.code(), Some(code), "{self:?}");
+        self
+    }
+
+    fn stderr(self, want: &str) -> Self {
+        assert_eq!(String::from_utf8_lossy(&self.0.stderr), want);
+        self
+    }
+
+    fn get_output(&self) -> &std::process::Output {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Assert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\nstdout: {}\nstderr: {}",
+            self.0.status,
+            String::from_utf8_lossy(&self.0.stdout),
+            String::from_utf8_lossy(&self.0.stderr)
+        )
+    }
+}
+
 fn crew(home: &Path, cwd: &Path) -> Command {
-    let mut cmd = Command::cargo_bin("crew").unwrap();
+    let mut cmd = Command {
+        cmd: std::process::Command::new(env!("CARGO_BIN_EXE_crew")),
+        limit: Duration::from_secs(20),
+    };
     cmd.env("CREW_HOME", home)
         .current_dir(cwd)
         .timeout(Duration::from_secs(20));
@@ -460,7 +572,7 @@ fn approve_runs_the_handoff_and_watch_shows_the_decision() {
         }
     }
     let mut child = Kill(
-        std::process::Command::new(assert_cmd::cargo::cargo_bin("crew"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_crew"))
             .env("CREW_HOME", &s.home)
             .args(["watch", &s.thread, "--until-idle"])
             .stdout(Stdio::piped())

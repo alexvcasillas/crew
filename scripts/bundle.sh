@@ -58,9 +58,6 @@ for bin in "${BINS[@]}"; do
   cargo_flags+=(--bin "$bin")
 done
 [[ "$PROFILE" == release ]] && cargo_flags+=(--release)
-# The window can be seen and driven through Crew's MCP server once "AI
-# control" is turned on in Settings; that needs the app built with it.
-cargo_flags+=(--features crew-app/ui-control)
 cargo build --locked "${cargo_flags[@]}"
 
 APP="$TARGET/bundle/Crew.app"

@@ -3,7 +3,7 @@
 # project with one finished thread, and the app with window control on.
 # The real ~/.crew is never touched. Ctrl-C stops it.
 #
-#   cargo build -p crewd -p crew-mcp && cargo build -p crew-app --features ui-control
+#   cargo build -p crewd -p crew-mcp -p crew-app
 #   scripts/try-ui.sh [work folder]
 #
 # Then drive it, from another shell or an agent:

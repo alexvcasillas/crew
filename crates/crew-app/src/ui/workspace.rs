@@ -107,7 +107,6 @@ pub struct Workspace {
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
     pub(super) ai_approval_refused: bool,
-    #[cfg(any(feature = "ui-control", test))]
     ui_control: Option<crate::ui_control::UiControl>,
     pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
     next_request: u64,
@@ -336,7 +335,6 @@ impl Workspace {
             cleaning: HashSet::new(),
             ai_approval_refused: false,
             pr_acting: HashSet::new(),
-            #[cfg(any(feature = "ui-control", test))]
             ui_control: None,
             next_request: 0,
             service_task: None,
@@ -767,7 +765,6 @@ impl Workspace {
 
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
         self.save_seen(cx);
-        #[cfg(any(feature = "ui-control", test))]
         self.sync_ui_control(cx);
         let project = self
             .nav
@@ -1498,7 +1495,6 @@ impl Workspace {
         .detach();
     }
 
-    #[cfg(any(feature = "ui-control", test))]
     fn sync_ui_control(&mut self, cx: &mut Context<Self>) {
         let on = self.state.control();
         if on == self.ui_control.is_some() {
