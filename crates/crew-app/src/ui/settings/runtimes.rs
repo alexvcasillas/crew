@@ -239,6 +239,7 @@ impl Workspace {
             .id(SharedString::from(format!("runtime-card-{key}")))
             .flex()
             .flex_col()
+            .h_full()
             .gap(ui_px(10.))
             .p(ui_px(16.))
             .min_w_0()
