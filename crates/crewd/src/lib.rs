@@ -3,6 +3,7 @@ mod approvals;
 mod background;
 mod build_folders;
 mod checkpoints;
+pub mod cli_connect;
 pub mod cli_updates;
 mod codex_asks;
 pub mod codex_runner;

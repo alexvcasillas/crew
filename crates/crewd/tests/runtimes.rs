@@ -484,3 +484,130 @@ esac
         assert_eq!(runtimes[0].version.as_deref(), Some("2.0.0"));
     }
 }
+
+mod connect {
+    use std::path::Path;
+
+    use crew_core::agent::Runtime;
+    use crew_proto::{ConnectScopes, CrewMcp};
+    use crewd::cli_connect::{connect, connect_command, crew_mcp_state, disconnect};
+
+    use super::{fake, state};
+
+    const CREW_MCP: &str = "/Applications/Crew.app/Contents/MacOS/crew-mcp";
+
+    fn tail(r: &Runtime) -> Vec<String> {
+        connect_command(r, Path::new(CREW_MCP), &ConnectScopes::default())
+    }
+
+    fn words(s: &str) -> Vec<String> {
+        s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn connect_command_for_each_cli() {
+        let end = format!("-- {CREW_MCP} --control --tools read,work");
+        assert_eq!(
+            tail(&Runtime::ClaudeCode),
+            words(&format!("claude mcp add -s user crew {end}"))
+        );
+        assert_eq!(
+            tail(&Runtime::Codex),
+            words(&format!("codex mcp add crew {end}"))
+        );
+        assert_eq!(
+            tail(&Runtime::Grok),
+            words(&format!("grok mcp add crew {end}"))
+        );
+        assert_eq!(
+            tail(&Runtime::Gemini),
+            words(&format!("agy mcp add crew {end}"))
+        );
+        let all = ConnectScopes {
+            read: true,
+            work: true,
+            window: true,
+        };
+        let argv = connect_command(&Runtime::Grok, Path::new(CREW_MCP), &all);
+        assert_eq!(argv.last().unwrap(), "read,work,window");
+    }
+
+    #[test]
+    fn window_scope_off_by_default() {
+        let scopes = ConnectScopes::default();
+        assert!(scopes.read && scopes.work && !scopes.window);
+    }
+
+    #[tokio::test]
+    async fn stale_entry_is_replaced_not_duplicated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = fake(tmp.path(), "grok");
+        let ours = tmp.path().join("crew-mcp");
+        std::fs::write(&ours, "").unwrap();
+        state(
+            &grok,
+            "mcp.json",
+            r#"[{"name":"crew","command":"/old/Crew.app/Contents/MacOS/crew-mcp","args":["--control"],"enabled":true,"scope":"user"}]"#,
+        );
+        assert_eq!(
+            crew_mcp_state(&Runtime::Grok, &grok, Some(&ours)).await,
+            CrewMcp::Stale
+        );
+        connect(
+            &Runtime::Grok,
+            &grok,
+            &ours,
+            None,
+            &ConnectScopes::default(),
+        )
+        .await
+        .unwrap();
+        let calls = std::fs::read_to_string(tmp.path().join("grok/state/calls")).unwrap();
+        let mcp: Vec<&str> = calls.lines().filter(|l| l.starts_with("mcp ")).collect();
+        assert_eq!(
+            mcp,
+            [
+                "mcp list --json".to_string(),
+                "mcp list --json".to_string(),
+                "mcp remove crew".to_string(),
+                format!(
+                    "mcp add crew -- {} --control --tools read,work",
+                    ours.display()
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn connected_and_not_connected_read_from_mcp_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agy = fake(tmp.path(), "agy");
+        let ours = tmp.path().join("crew-mcp");
+        std::fs::write(&ours, "").unwrap();
+        assert_eq!(
+            crew_mcp_state(&Runtime::Gemini, &agy, Some(&ours)).await,
+            CrewMcp::NotConnected
+        );
+        state(
+            &agy,
+            "mcp_list",
+            &format!(
+                "NAME  TYPE   STATUS   COMMAND/URL\ncrew  stdio  enabled  {} --control --tools read,work\n",
+                ours.display()
+            ),
+        );
+        assert_eq!(
+            crew_mcp_state(&Runtime::Gemini, &agy, Some(&ours)).await,
+            CrewMcp::Connected
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnect_removes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agy = fake(tmp.path(), "agy");
+        disconnect(&Runtime::Gemini, &agy).await.unwrap();
+        let calls = std::fs::read_to_string(tmp.path().join("agy/state/calls")).unwrap();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["mcp remove crew"]);
+    }
+}

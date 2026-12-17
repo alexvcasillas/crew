@@ -52,6 +52,10 @@ pub enum ModelsProbe {
 pub struct McpCmds {
     /// Up to the name.
     pub add: &'static [&'static str],
+    /// Its flag for an environment variable of the server.
+    pub env_flag: &'static str,
+    /// Claude's `-e` takes several values, so it goes after the name.
+    pub env_after_name: bool,
     /// Whether the server's command goes after `--`.
     pub dash_dash: bool,
     /// Up to the name.
@@ -87,6 +91,8 @@ const SPECS: [CliSpec; 4] = [
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add", "-s", "user"],
+            env_flag: "-e",
+            env_after_name: true,
             dash_dash: true,
             remove: &["mcp", "remove", "-s", "user"],
             list: &["mcp", "get", "crew"],
@@ -104,6 +110,8 @@ const SPECS: [CliSpec; 4] = [
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
+            env_flag: "--env",
+            env_after_name: false,
             dash_dash: true,
             remove: &["mcp", "remove"],
             list: &["mcp", "list", "--json"],
@@ -121,6 +129,8 @@ const SPECS: [CliSpec; 4] = [
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
+            env_flag: "-e",
+            env_after_name: false,
             dash_dash: true,
             remove: &["mcp", "remove"],
             list: &["mcp", "list", "--json"],
@@ -138,6 +148,8 @@ const SPECS: [CliSpec; 4] = [
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
+            env_flag: "-e",
+            env_after_name: false,
             dash_dash: true,
             remove: &["mcp", "remove"],
             list: &["mcp", "list"],
@@ -311,7 +323,15 @@ struct Ran {
 /// Runs `bin args` with a time limit. With `keep_success` false, the
 /// output of a command that succeeds is dropped unread.
 async fn run(bin: &Path, args: &[&str], keep_success: bool) -> Option<Ran> {
-    let child = Command::new(bin)
+    run_in(bin, args, keep_success, None).await
+}
+
+async fn run_in(bin: &Path, args: &[&str], keep_success: bool, cwd: Option<&Path>) -> Option<Ran> {
+    let mut cmd = Command::new(bin);
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    let child = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -337,6 +357,17 @@ async fn run(bin: &Path, args: &[&str], keep_success: bool) -> Option<Ran> {
 /// Exit status and stdout of `bin args`, within the time limit.
 pub(crate) async fn run_cmd(bin: &Path, args: &[&str]) -> Option<(bool, String)> {
     run(bin, args, true).await.map(|r| (r.ok, r.stdout))
+}
+
+/// Like [`run_cmd`] with stderr after stdout, run in `cwd` if given.
+pub(crate) async fn run_cmd_all(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+) -> Option<(bool, String)> {
+    run_in(bin, args, true, cwd)
+        .await
+        .map(|r| (r.ok, format!("{}{}", r.stdout, r.stderr)))
 }
 
 pub(crate) async fn probe_one(r: &Runtime, bins: &CliBins) -> RuntimeInfo {

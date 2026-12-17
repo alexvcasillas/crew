@@ -22,7 +22,8 @@ use crew_core::store::{
 };
 use crew_core::{build_folders, worktree};
 use crew_proto::{
-    Limits, PermissionAnswer, Request, ServerMsg, SkillInfo, SkillRef, SkillSource, skill_key,
+    ConnectScopes, Limits, PermissionAnswer, Request, ServerMsg, SkillInfo, SkillRef, SkillSource,
+    skill_key,
 };
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -679,6 +680,10 @@ impl Service {
             }
             Request::Runtimes => self.runtimes().await,
             Request::CheckUpdates => json(self.check_updates().await),
+            Request::ConnectCli { runtime, scopes } => {
+                self.connect_cli(runtime, Some(scopes)).await
+            }
+            Request::DisconnectCli { runtime } => self.connect_cli(runtime, None).await,
             Request::Skills {
                 project,
                 force_reload,
@@ -727,6 +732,15 @@ impl Service {
     fn handle_now(&self, req: Request) -> Reply {
         match req {
             Request::UpgradeCli { runtime } => self.upgrade_cli(runtime),
+            Request::ConnectCommand { runtime, scopes } => {
+                let (bin, home) = self.connect_target()?;
+                json(crate::cli_connect::connect_argv(
+                    &runtime,
+                    &bin,
+                    home.as_deref(),
+                    &scopes,
+                ))
+            }
             Request::Hello { .. }
             | Request::Subscribe { .. }
             | Request::SubscribeAll
@@ -1071,7 +1085,11 @@ impl Service {
             | Request::TestJob { .. }
             | Request::Skills { .. }
             | Request::Runtimes
-            | Request::CheckUpdates => Err("This request is slow and is handled elsewhere.".into()),
+            | Request::CheckUpdates
+            | Request::ConnectCli { .. }
+            | Request::DisconnectCli { .. } => {
+                Err("This request is slow and is handled elsewhere.".into())
+            }
             Request::RenameProject { project, name } => {
                 let name = name.trim();
                 if name.is_empty() {
@@ -1188,7 +1206,9 @@ impl Service {
         let (tx, rx) = oneshot::channel();
         let service = self.clone();
         tokio::spawn(async move {
-            let full = service.remember_runtimes(crate::runtimes::detect(&service.0.bins).await);
+            let mut full = crate::runtimes::detect(&service.0.bins).await;
+            service.fill_crew_mcp(&mut full).await;
+            let full = service.remember_runtimes(full);
             if let Err(full) = tx.send(full) {
                 let mut db = service.db();
                 service.publish_global(&mut db, ServerMsg::RuntimesChanged { runtimes: full });
@@ -1203,6 +1223,68 @@ impl Service {
                 json(found)
             }
         }
+    }
+
+    /// The crew-mcp Connect adds, and Crew's home when it isn't `~/.crew`.
+    fn connect_target(&self) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let Some((bin, home)) = self.0.crew_mcp.clone() else {
+            return Err("Crew's MCP server isn't installed beside crewd.".into());
+        };
+        let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".crew"));
+        let home = (default.as_deref() != Some(home.as_path())).then_some(home);
+        Ok((bin, home))
+    }
+
+    /// Asks each installed CLI's `mcp list` at once.
+    pub(crate) async fn fill_crew_mcp(&self, infos: &mut [crew_proto::RuntimeInfo]) {
+        let ours = self.0.crew_mcp.as_ref().map(|(bin, _)| bin.clone());
+        let mut asks = JoinSet::new();
+        for (i, info) in infos.iter().enumerate() {
+            let Some(path) = info.path.clone().filter(|_| info.installed) else {
+                continue;
+            };
+            let (runtime, ours) = (info.runtime.clone(), ours.clone());
+            asks.spawn(async move {
+                let state =
+                    crate::cli_connect::crew_mcp_state(&runtime, Path::new(&path), ours.as_deref())
+                        .await;
+                (i, state)
+            });
+        }
+        while let Some(Ok((i, state))) = asks.join_next().await {
+            infos[i].crew_mcp = state;
+        }
+    }
+
+    /// Connects with `scopes`, or disconnects without, then tells clients.
+    async fn connect_cli(&self, runtime: Runtime, scopes: Option<ConnectScopes>) -> Reply {
+        let bin = crate::runtimes::find_bin(&crate::runtimes::bin_of(&runtime, &self.0.bins))
+            .ok_or_else(|| format!("{} isn't installed.", runtime.label()))?;
+        match scopes {
+            Some(scopes) => {
+                let (crew_mcp, home) = self.connect_target()?;
+                crate::cli_connect::connect(&runtime, &bin, &crew_mcp, home.as_deref(), &scopes)
+                    .await?
+            }
+            None => crate::cli_connect::disconnect(&runtime, &bin).await?,
+        }
+        let mut infos = self.known_runtimes();
+        if infos.is_empty() {
+            infos = crate::runtimes::found(&self.0.bins);
+        }
+        if let Some(info) = infos.iter_mut().find(|i| i.runtime == runtime) {
+            let ours = self.0.crew_mcp.as_ref().map(|(b, _)| b.as_path());
+            info.crew_mcp = crate::cli_connect::crew_mcp_state(&runtime, &bin, ours).await;
+        }
+        let infos = self.remember_runtimes(infos);
+        let mut db = self.db();
+        self.publish_global(
+            &mut db,
+            ServerMsg::RuntimesChanged {
+                runtimes: infos.clone(),
+            },
+        );
+        json(infos)
     }
 
     pub(crate) fn updates(&self) -> &crate::cli_updates::Updates {

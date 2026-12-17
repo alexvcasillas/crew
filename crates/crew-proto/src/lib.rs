@@ -668,6 +668,22 @@ pub enum Request {
     UpgradeCli {
         runtime: Runtime,
     },
+    /// The exact command Connect runs, for the dialog to show. Answered
+    /// with `Vec<String>`.
+    ConnectCommand {
+        runtime: Runtime,
+        scopes: ConnectScopes,
+    },
+    /// Adds Crew's MCP server to the CLI's own config with its `mcp add`,
+    /// replacing an old `crew` entry. Answered with `Vec<RuntimeInfo>`.
+    ConnectCli {
+        runtime: Runtime,
+        scopes: ConnectScopes,
+    },
+    /// Removes it with the CLI's `mcp remove`. Answered like `ConnectCli`.
+    DisconnectCli {
+        runtime: Runtime,
+    },
     /// The project's open pull requests as GitHub lists them, and the test
     /// command saved for it. Answered with [`PrsToTry`].
     PrsToTry {
@@ -1688,6 +1704,25 @@ pub enum UpdateState {
     },
     /// Offline, or the CLI has no way to check without installing.
     CouldntCheck,
+}
+
+/// Which of Crew's control tools a connected CLI gets. Window control is
+/// off unless asked for, and still needs AI control on in Crew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectScopes {
+    pub read: bool,
+    pub work: bool,
+    pub window: bool,
+}
+
+impl Default for ConnectScopes {
+    fn default() -> Self {
+        ConnectScopes {
+            read: true,
+            work: true,
+            window: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

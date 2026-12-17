@@ -688,6 +688,8 @@ async fn requests_and_notices(
                     | Request::Skills { .. }
                     | Request::Runtimes
                     | Request::CheckUpdates
+                    | Request::ConnectCli { .. }
+                    | Request::DisconnectCli { .. }
                     // These wait for `gh` and for git over the network.
                     | Request::CheckPrs
                     | Request::OpenPr { .. }

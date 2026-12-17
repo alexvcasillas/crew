@@ -39,6 +39,27 @@ const REVIEW_TOOLS: [&str; 9] = [
 
 const DEFAULT_TOOLS: [&str; 2] = ["handoff", "approve"];
 
+/// Control tools that only read. `ui_*` ones are `window`; the rest are `work`.
+const READ_TOOLS: [&str; 7] = [
+    "overview",
+    "threads",
+    "read_thread",
+    "changes",
+    "pr",
+    "pr_threads",
+    "search",
+];
+
+fn control_group(tool: &str) -> &'static str {
+    if tool.starts_with("ui_") {
+        "window"
+    } else if READ_TOOLS.contains(&tool) {
+        "read"
+    } else {
+        "work"
+    }
+}
+
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const PARSE_ERROR: i64 = -32700;
@@ -54,8 +75,9 @@ struct Args {
     #[arg(long)]
     control: bool,
     /// Serve only these tools, comma separated. `handoff` and `approve`
-    /// by default.
-    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft"])]
+    /// by default. With `--control`, the groups `read`, `work` and
+    /// `window`, all of them by default.
+    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft", "read", "work", "window"])]
     tools: Vec<String>,
 }
 
@@ -71,6 +93,10 @@ struct Ctx {
 
 impl Ctx {
     fn serves(&self, tool: &str) -> bool {
+        if self.control.is_some() {
+            let group = control_group(tool);
+            return self.tools.is_empty() || self.tools.iter().any(|t| t == group);
+        }
         if tool == "attach_image" {
             return true;
         }
@@ -238,10 +264,23 @@ fn text(id: Value, text: &str, is_error: bool) -> Value {
 }
 
 fn tools(ctx: &Ctx) -> Value {
-    if ctx.control.is_some() {
-        return control::tools();
-    }
-    let all = json!([
+    let all = if ctx.control.is_some() {
+        control::tools()
+    } else {
+        run_tools()
+    };
+    let served = all
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|t| t["name"].as_str().is_some_and(|name| ctx.serves(name)))
+        .cloned()
+        .collect();
+    Value::Array(served)
+}
+
+fn run_tools() -> Value {
+    json!([
         {
             "name": "handoff",
             "description": "Hand work to another agent in this thread. Name the agent and give it a short brief of what to do.",
@@ -376,15 +415,7 @@ fn tools(ctx: &Ctx) -> Value {
                 "required": ["path", "caption"],
             },
         },
-    ]);
-    let served = all
-        .as_array()
-        .expect("a list")
-        .iter()
-        .filter(|t| t["name"].as_str().is_some_and(|name| ctx.serves(name)))
-        .cloned()
-        .collect();
-    Value::Array(served)
+    ])
 }
 
 async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
@@ -393,6 +424,9 @@ async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return error(id, INVALID_PARAMS, "tools/call needs a name.");
         };
+        if !ctx.serves(name) {
+            return error(id, INVALID_PARAMS, &format!("No tool {name}."));
+        }
         let said = control::call(&ctx.home, salt, name, args).await;
         let mut content = vec![json!({"type": "text", "text": said.text})];
         if let Some(picture) = said.picture {
@@ -544,5 +578,42 @@ pub(crate) async fn exchange(
             ServerMsg::Response { id: got, result } if got == id => return Some(result),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control(tools: &[&str]) -> Ctx {
+        Ctx {
+            home: PathBuf::new(),
+            run: RunId(Uuid::nil()),
+            control: Some(1),
+            tools: tools.iter().map(|t| t.to_string()).collect(),
+        }
+    }
+
+    fn names(ctx: &Ctx) -> Vec<String> {
+        tools(ctx)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn control_tools_filter_by_group() {
+        let all = names(&control(&[]));
+        assert!(all.contains(&"ui_click".into()) && all.contains(&"post".into()));
+        let some = names(&control(&["read", "work"]));
+        assert!(some.contains(&"overview".into()) && some.contains(&"post".into()));
+        assert!(!some.iter().any(|t| t.starts_with("ui_")));
+        let read = names(&control(&["read"]));
+        assert!(read.contains(&"read_thread".into()));
+        assert!(!read.contains(&"post".into()) && !read.contains(&"request".into()));
+        assert!(control(&["window"]).serves("ui_snapshot"));
+        assert!(!control(&["window"]).serves("search"));
     }
 }
