@@ -208,6 +208,12 @@ const REVIEW_FORMAT: &str =
 
 const FOREGROUND: &str = "Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.";
 
+const TESTS: &str = "Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.";
+
+/// Each worktree starts with a clone of the project's build folder (#42), so builds stay there.
+/// Crew sets `TMPDIR` to the thread's scratch folder for every run.
+const SCRATCH: &str = "Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.";
+
 /// The pull request a review thread's agent reviews.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reviewing {
@@ -297,6 +303,10 @@ impl CrewContext {
         if claude {
             lines.push(FOREGROUND.into());
         }
+        if agent.permission_mode != PermissionMode::ReadOnly && self.review.is_none() {
+            lines.push(TESTS.into());
+        }
+        lines.push(SCRATCH.into());
         match &self.review {
             Some(r) => {
                 lines.push(format!(
@@ -941,6 +951,7 @@ mod tests {
                 "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
                  You are read-only: review and report, don't change files.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
+                 Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`.\n\
                  Other agents here:\n\
                  - Forge (Builds features, edits files)\n\
@@ -978,6 +989,8 @@ mod tests {
                 "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
                  You can edit files in this thread's worktree.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
+                 Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
                  When you review changes, list each finding on its own line as `path:line: comment`."
             ]
         );
@@ -990,6 +1003,8 @@ mod tests {
             context().render_codex(&a, true),
             "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
              You can edit files in this thread's worktree.\n\
+             Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
              When you review changes, list each finding on its own line as `path:line: comment`.\n\
              Other agents here:\n\
              - Forge (Builds features, edits files)\n\
@@ -1117,6 +1132,8 @@ mod tests {
             "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
              You can edit files in this thread's worktree. Commands run without asking unless a safety check stops them.\n\
              Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
+             Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
              When you review changes, list each finding on its own line as `path:line: comment`."
         );
     }

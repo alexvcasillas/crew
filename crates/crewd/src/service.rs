@@ -19,8 +19,8 @@ use crew_core::project_kind::{NEEDS_REPO, ProjectKind, WorkMode, detect_kind};
 use crew_core::scheduler::{Job, Scheduler};
 use crew_core::slug::slugify;
 use crew_core::store::{
-    ApprovalStatus, Author, RunFilter, Store, StoreError, StoredApproval, StoredProject, StoredRun,
-    ThreadWorktree, TitleMode, TitleModel, TitleSettings,
+    AgentPriority, ApprovalStatus, Author, RunFilter, Store, StoreError, StoredApproval,
+    StoredProject, StoredRun, ThreadWorktree, TitleMode, TitleModel, TitleSettings,
 };
 use crew_core::worktree;
 use crew_proto::{
@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::codex_runner::{CodexInvocation, Hooks, Resume, spawn_codex_run};
 use crate::overview::{ChangeCache, LiveEdit};
-use crate::runner::{RunHandle, RunOutcome, spawn_run, spawn_setup};
+use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_setup};
 use crate::search::FileIndex;
 use crate::terminal::{Cmd, TerminalState};
 
@@ -310,6 +310,11 @@ impl Service {
 
     pub(crate) fn clock(&self) -> &crate::jobs::Clock {
         &self.0.clock
+    }
+
+    /// For new runs, setup commands and test builds.
+    pub(crate) fn agent_priority(&self) -> AgentPriority {
+        self.db().store.agent_priority().unwrap_or_default()
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Db> {
@@ -780,6 +785,9 @@ impl Service {
                 }
                 drop(db);
                 if archived {
+                    self.sweep_scratch();
+                }
+                if archived {
                     self.forget_thread_snapshots(thread);
                     // A review's checkout goes with it.
                     let svc = self.clone();
@@ -845,6 +853,14 @@ impl Service {
                     .set_title_settings(&titles)
                     .map_err(|e| e.to_string())?;
                 self.publish_global(&mut db, ServerMsg::TitleSettingsChanged { titles });
+                Ok(serde_json::Value::Null)
+            }
+            Request::SetAgentPriority { priority } => {
+                let mut db = self.db();
+                db.store
+                    .set_agent_priority(priority)
+                    .map_err(|e| e.to_string())?;
+                self.publish_global(&mut db, ServerMsg::AgentPriorityChanged { priority });
                 Ok(serde_json::Value::Null)
             }
             Request::CheckPrs => unreachable!("handled in `handle`"),
@@ -1002,6 +1018,7 @@ impl Service {
             }
             Request::RemoveProject { project } => {
                 self.remove_project(project)?;
+                self.sweep_scratch();
                 let svc = self.clone();
                 tokio::spawn(async move { svc.end_project_test_build(project).await });
                 Ok(serde_json::Value::Null)
@@ -1513,6 +1530,7 @@ impl Service {
             let mut cleared = db.store.set_thread_worktree(thread, None);
             if cleared.is_ok() {
                 self.thread_changed_or_log(&mut db, thread);
+                self.remove_scratch(&db, thread);
             }
             if cleared.is_ok() && result == Ok(true) {
                 let body =
@@ -1654,6 +1672,7 @@ impl Service {
             terminal_sessions: self.terminal().sessions(),
             limits: db.store.limits()?,
             titles: db.store.title_settings()?,
+            agent_priority: db.store.agent_priority()?,
             jobs,
             pulls: Box::new(crew_proto::PrSnapshot {
                 prs: db.store.thread_prs()?,
@@ -2177,6 +2196,7 @@ impl Service {
         let mut db = self.db();
         match self.prepare(&mut db, &job, pending, announce, &extra) {
             Ok((name, mut inv)) => {
+                let priority = db.store.agent_priority().unwrap_or_default();
                 drop(db);
                 // So the user's hooks can tell a Crew run apart.
                 let env = match &mut inv {
@@ -2184,10 +2204,17 @@ impl Service {
                     Invocation::Codex(inv) => &mut inv.env,
                 };
                 env.push(("CREW_RUN_ID".to_string(), job.run.to_string()));
+                match self.make_scratch(job.thread) {
+                    Ok(dir) => env.push(("TMPDIR".to_string(), format!("{}/", dir.display()))),
+                    Err(e) => log(format!(
+                        "couldn't make the scratch folder of thread {}: {e}",
+                        job.thread
+                    )),
+                }
                 let (handle, rx, join) = match inv {
-                    Invocation::Claude(inv) => spawn_run(inv),
+                    Invocation::Claude(inv) => spawn_run_at(inv, priority),
                     Invocation::Codex(inv) => {
-                        spawn_codex_run(*inv, self.codex_hooks(job.thread, job.run))
+                        spawn_codex_run(*inv, self.codex_hooks(job.thread, job.run), priority)
                     }
                 };
                 state.live.insert(job.run, (job.thread, handle));
@@ -2450,7 +2477,14 @@ impl Service {
                 input: serde_json::json!({ "command": command }),
             },
         );
-        let (mut lines, join) = spawn_setup(command, cwd, stop_rx);
+        let scratch = self.make_scratch(job.thread).ok();
+        let (mut lines, join) = spawn_setup(
+            command,
+            cwd,
+            stop_rx,
+            self.agent_priority(),
+            scratch.as_deref(),
+        );
         while let Some(output) = lines.recv().await {
             self.record_event(job.thread, job.run, result(output, false));
         }
@@ -2883,6 +2917,15 @@ impl Service {
         self.job_run_ended(&mut db, run);
         if done && !state.shutting_down {
             self.reply_handoffs(&mut state, &mut db, run, agent, &reply, &handed)?;
+        }
+        let archived = db
+            .store
+            .thread(thread)
+            .is_ok_and(|t| t.archived_at.is_some());
+        drop(db);
+        drop(state);
+        if archived {
+            self.sweep_scratch();
         }
         Ok(())
     }

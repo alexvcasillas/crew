@@ -15,6 +15,7 @@ use super::first_launch::STARTER_GAP;
 use super::palette::DEBOUNCE as PALETTE_DEBOUNCE;
 use super::palette::catalog::Item;
 use super::settings::agents::{AUTOSAVE_PAUSE, COMING_RUNTIMES, CREDENTIALS, INSTALL_CLAUDE};
+use super::settings::general::PRIORITY_HINTS;
 use super::settings::{JUMP_HIGHLIGHT, Page};
 use super::test_ui::{
     bounds_of, click, click_quickly, description_of, has, label_of, notifications, open_sized_tall,
@@ -1388,6 +1389,31 @@ fn the_disk_page_frees_build_folders_and_deletes_leftovers(cx: &mut TestAppConte
     assert!(spike.is_dir(), "only the one asked for");
 }
 
+#[gpui_kit::test]
+fn the_disk_page_lists_and_deletes_a_scratch_folder(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let scratch = home.path().join("tmp/0123456789ab");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("shot.png"), vec![1u8; 4096]).unwrap();
+
+    let (window, _ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, "Your crew is getting ready");
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-disk");
+    wait_until(cx, "the scratch folder listed", |cx| {
+        has(cx, window, "disk-row-tmp/0123456789ab")
+    });
+    click(cx, window, "disk-delete-tmp/0123456789ab");
+    wait_until(cx, "the dialog", |cx| {
+        has(cx, window, "delete-folder-dialog")
+    });
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "the scratch folder gone", |cx| {
+        !scratch.exists() && !has(cx, window, "disk-row-tmp/0123456789ab")
+    });
+}
+
 fn live_limits_saved(home: &Path) -> Option<bool> {
     crew_core::store::Store::open(&home.join(crewd::server::DB_NAME))
         .ok()?
@@ -1430,6 +1456,39 @@ fn live_plan_limits_switch_is_on_and_turns_off(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(live_limits_saved(home.path()), Some(true));
+}
+
+#[gpui_kit::test]
+fn agent_priority_starts_lower_and_saves_the_choice(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let (window, ws) = open_tall(cx, home.path());
+    click(cx, window, "title-settings");
+    click(cx, window, "settings-nav-general");
+    assert_eq!(
+        label_of(cx, window, "general-priority-lower").as_deref(),
+        Some("Lower (selected)")
+    );
+    assert!(shows(cx, window, PRIORITY_HINTS[0]));
+
+    click(cx, window, "general-priority-background");
+    assert_eq!(
+        label_of(cx, window, "general-priority-background").as_deref(),
+        Some("Background (selected)")
+    );
+    assert!(shows(cx, window, PRIORITY_HINTS[2]));
+    wait_until(cx, "crewd to save it", |cx| {
+        let _ = cx;
+        crew_core::store::Store::open(&home.path().join(crewd::server::DB_NAME))
+            .ok()
+            .and_then(|s| s.agent_priority().ok())
+            == Some(crew_core::store::AgentPriority::Background)
+    });
+    wait_until(cx, "crewd to tell the app", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state().agent_priority() == crew_core::store::AgentPriority::Background
+        })
+    });
 }
 
 const WIDE: f32 = 2400.;

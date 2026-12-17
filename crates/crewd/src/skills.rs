@@ -10,12 +10,11 @@ use crew_core::agent::Runtime;
 use crew_core::codex::CodexConn;
 use crew_core::codex::proto::{InitializeParams, method};
 use crew_proto::{SkillInfo, SkillSource};
-use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use serde::Deserialize;
 use tokio::process::Command;
 
-use crate::runner::signal_group;
+use crate::runner::Group;
 use crate::service::log;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -314,7 +313,7 @@ pub async fn scan_codex(bin: &Path, root: &Path, force_reload: bool) -> Option<V
             return None;
         }
     };
-    let pgid = conn.pid().map(|p| Pid::from_raw(p as i32));
+    let mut group = Group(conn.pid().map(|p| Pid::from_raw(p as i32)));
     let params = serde_json::json!({
         "cwds": [root.to_string_lossy()],
         "forceReload": force_reload,
@@ -326,7 +325,7 @@ pub async fn scan_codex(bin: &Path, root: &Path, force_reload: bool) -> Option<V
             .await
     };
     let listed = tokio::time::timeout(TIMEOUT, list).await;
-    signal_group(pgid, Signal::SIGKILL);
+    group.kill();
     match listed {
         Ok(Ok(answer)) => Some(codex_found(answer)),
         Ok(Err(e)) => {

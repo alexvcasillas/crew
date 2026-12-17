@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crew_core::claude::{ClaudeInvocation, StreamParser};
 use crew_core::event::Event;
+use crew_core::store::AgentPriority;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, BufReader};
@@ -89,8 +90,10 @@ pub fn spawn_setup(
     command: &str,
     cwd: &Path,
     stop_rx: watch::Receiver<bool>,
+    priority: AgentPriority,
+    tmpdir: Option<&Path>,
 ) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>) {
-    let (rx, join, _) = spawn_command("setup command", command, cwd, stop_rx);
+    let (rx, join, _) = spawn_command("setup command", command, cwd, stop_rx, priority, tmpdir);
     (rx, join)
 }
 
@@ -103,6 +106,8 @@ pub fn spawn_command(
     command: &str,
     cwd: &Path,
     mut stop_rx: watch::Receiver<bool>,
+    priority: AgentPriority,
+    tmpdir: Option<&Path>,
 ) -> (mpsc::Receiver<String>, JoinHandle<RunOutcome>, Option<i32>) {
     let what = what.to_string();
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
@@ -115,8 +120,8 @@ pub fn spawn_command(
         Ok(pipe) => pipe,
         Err(e) => return (rx, failed(&e), None),
     };
-    let spawned = Command::new("sh")
-        .arg("-lc")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-lc")
         .arg(command)
         .current_dir(cwd)
         // A run's id means nothing to what this starts, even when crewd runs inside one.
@@ -124,14 +129,19 @@ pub fn spawn_command(
         .stdin(Stdio::null())
         .stdout(write.0)
         .stderr(write.1)
-        .process_group(0)
-        .spawn();
+        .process_group(0);
+    if let Some(dir) = tmpdir {
+        cmd.env("TMPDIR", format!("{}/", dir.display()));
+    }
+    set_priority(&mut cmd, priority);
+    let spawned = cmd.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(e) => return (rx, failed(&e), None),
     };
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
     let group = pgid.map(Pid::as_raw);
+    let mut guard = Group(pgid);
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
     let reader = tokio::spawn(read_lines(read, tx, tail.clone()));
 
@@ -143,11 +153,11 @@ pub fn spawn_command(
         };
         let Some(status) = exited else {
             escalate(&mut child, pgid).await;
-            signal_group(pgid, Signal::SIGKILL);
+            guard.kill();
             join_until(reader, tokio::time::Instant::now() + READERS_GRACE).await;
             return RunOutcome::Stopped;
         };
-        signal_group(pgid, Signal::SIGKILL);
+        guard.kill();
         join_until(reader, tokio::time::Instant::now() + READERS_GRACE).await;
         let tail = std::mem::take(&mut *tail.lock().unwrap_or_else(PoisonError::into_inner));
         match status {
@@ -201,6 +211,14 @@ async fn read_lines(
 pub fn spawn_run(
     inv: ClaudeInvocation,
 ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
+    spawn_run_at(inv, AgentPriority::Normal)
+}
+
+/// Like [`spawn_run`]; the process and everything it starts run at `priority`.
+pub fn spawn_run_at(
+    inv: ClaudeInvocation,
+    priority: AgentPriority,
+) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (stop_tx, stop_rx) = watch::channel(false);
 
@@ -213,15 +231,16 @@ pub fn spawn_run(
         return (handle, rx, tokio::spawn(async { RunOutcome::Failed(msg) }));
     }
 
-    let spawned = Command::new(&inv.bin)
-        .args(&inv.args)
+    let mut cmd = Command::new(&inv.bin);
+    cmd.args(&inv.args)
         .envs(inv.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&inv.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn();
+        .process_group(0);
+    set_priority(&mut cmd, priority);
+    let spawned = cmd.spawn();
 
     let mut child = match spawned {
         Ok(child) => child,
@@ -252,7 +271,8 @@ pub fn spawn_run(
         turn_ended,
         tail,
     };
-    let join = tokio::spawn(supervise(child, pid, stop_rx, readers));
+    let group = Group(pid.map(|p| Pid::from_raw(p as i32)));
+    let join = tokio::spawn(supervise(child, pid, stop_rx, readers, group));
 
     let slot = PidSlot::default();
     if let Some(pid) = pid {
@@ -338,6 +358,7 @@ async fn supervise(
     pid: Option<u32>,
     mut stop_rx: watch::Receiver<bool>,
     readers: Readers,
+    mut group: Group,
 ) -> RunOutcome {
     let pgid = pid.map(|p| Pid::from_raw(p as i32));
 
@@ -362,7 +383,7 @@ async fn supervise(
         Exit::Exited(status) => status,
         Exit::Stop => {
             escalate(&mut child, pgid).await;
-            signal_group(pgid, Signal::SIGKILL);
+            group.kill();
             // Ends the readers, which closes the event channel.
             finish_readers(readers).await;
             return RunOutcome::Stopped;
@@ -371,7 +392,7 @@ async fn supervise(
             // Something it started keeps it alive. End the whole group,
             // and let the turn decide how the run went.
             escalate(&mut child, pgid).await;
-            signal_group(pgid, Signal::SIGKILL);
+            group.kill();
             let (turn_ok, tail) = finish_readers(readers).await;
             return if turn_ok {
                 RunOutcome::Done
@@ -384,7 +405,7 @@ async fn supervise(
     };
 
     // Clear anything the process left behind in its group.
-    signal_group(pgid, Signal::SIGKILL);
+    group.kill();
 
     let (turn_ok, tail) = finish_readers(readers).await;
     match status {
@@ -428,6 +449,49 @@ pub(crate) async fn escalate(child: &mut Child, pgid: Option<Pid>) {
     signal_group(pgid, Signal::SIGKILL);
     let _ = child.wait().await;
 }
+
+/// SIGKILLs the process group once: when told to, or when dropped first. A task cancelled
+/// with its runtime then still leaves nothing running.
+pub(crate) struct Group(pub(crate) Option<Pid>);
+
+impl Group {
+    pub(crate) fn kill(&mut self) {
+        signal_group(self.0.take(), Signal::SIGKILL);
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Set before `exec`, so the process and all it starts inherit it.
+pub(crate) fn set_priority(cmd: &mut Command, priority: AgentPriority) {
+    if priority == AgentPriority::Normal {
+        return;
+    }
+    // SAFETY: only async-signal-safe syscalls run between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            match priority {
+                AgentPriority::Lower => {
+                    let own = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let lowered = (own + LOWER_BY).min(libc::PRIO_MAX);
+                    libc::setpriority(libc::PRIO_PROCESS, 0, lowered);
+                }
+                AgentPriority::Background => {
+                    libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
+                }
+                AgentPriority::Normal => {}
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Added to crewd's own nice value, as `nice -n 10` does.
+const LOWER_BY: libc::c_int = 10;
 
 pub(crate) fn signal_group(pgid: Option<Pid>, signal: Signal) {
     if let Some(pgid) = pgid {

@@ -25,4 +25,5 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo run -q -p crew-library --bin library-check -- --check
-      - run: cargo test --workspace
+      - run: scripts/test-scripts.sh
+      - run: scripts/test.sh --workspace

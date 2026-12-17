@@ -8,9 +8,9 @@ use crew_core::policy::HandoffPolicy;
 use crew_core::project_kind::{ProjectKind, WorkMode};
 use crew_core::schedule::Repeat;
 use crew_core::store::{
-    ApprovalKind, ApprovalStatus, Author, JobPatch, LibraryItem, Limits, Missed, NewJob, OnAsk,
-    RepoWorktree, RunFilter, Store, StoreError, StoredTeam, Tell, ThreadWorktree, TitleMode,
-    TitleModel, TitleSettings, TitleSource,
+    AgentPriority, ApprovalKind, ApprovalStatus, Author, JobPatch, LibraryItem, Limits, Missed,
+    NewJob, OnAsk, RepoWorktree, RunFilter, Store, StoreError, StoredTeam, Tell, ThreadWorktree,
+    TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{FileStat, ScanProgress, UsageChunk};
 use crew_core::usage::{TokenCounts, Tool, UsageEvent};
@@ -2110,6 +2110,22 @@ fn title_settings_default_to_generated_on_haiku_and_round_trip() {
     assert_eq!(store.title_settings().unwrap(), set);
     store.set_setting("title_model", "bogus").unwrap();
     assert_eq!(store.title_settings().unwrap().model, TitleModel::Haiku);
+}
+
+#[test]
+fn agent_priority_defaults_to_lower_and_round_trips() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.agent_priority().unwrap(), AgentPriority::Lower);
+    for p in [
+        AgentPriority::Normal,
+        AgentPriority::Background,
+        AgentPriority::Lower,
+    ] {
+        store.set_agent_priority(p).unwrap();
+        assert_eq!(store.agent_priority().unwrap(), p);
+    }
+    store.set_setting("agent_priority", "bogus").unwrap();
+    assert_eq!(store.agent_priority().unwrap(), AgentPriority::Lower);
 }
 
 const SCHEMA_V14: &str = include_str!("../src/store/schema_v14.sql");

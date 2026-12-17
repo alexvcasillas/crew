@@ -4,11 +4,17 @@ use std::time::Duration;
 
 use crew_proto::{ClientMsg, PROTO_VERSION, ServerMsg, read_frame, write_frame};
 
-/// Short path, so its socket stays under the Unix path limit.
+/// Short path, so its socket stays under the Unix path limit: in `TMPDIR` when that is short, else `/tmp`.
 pub fn short_home() -> tempfile::TempDir {
+    let tmp = std::env::temp_dir();
+    let tmp = if tmp.as_os_str().len() <= 32 {
+        tmp
+    } else {
+        PathBuf::from("/tmp")
+    };
     tempfile::Builder::new()
         .prefix("crew")
-        .tempdir_in("/tmp")
+        .tempdir_in(tmp)
         .unwrap()
 }
 

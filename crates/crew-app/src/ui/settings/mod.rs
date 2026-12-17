@@ -538,6 +538,7 @@ impl Workspace {
                     .child(self.render_review_fields(cx))
                     .child(self.render_control_fields(cx))
                     .child(self.render_live_limits_fields(cx))
+                    .child(self.render_agent_priority_fields(cx))
                     .child(general::board_row(field(
                         &jump,
                         "field-general-home",

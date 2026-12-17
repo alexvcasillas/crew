@@ -1,7 +1,7 @@
 //! Settings › General: how new threads get their titles and commits and PRs their messages, where crewd
 //! keeps its data and the editor Open in editor uses.
 
-use crew_proto::{PrSettings, Request, TitleMode, TitleModel, TitleSettings};
+use crew_proto::{AgentPriority, PrSettings, Request, TitleMode, TitleModel, TitleSettings};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +25,19 @@ pub const MODELS: [(TitleModel, &str); 3] = [
 
 pub const TITLES_NOTE: &str = "Generated also suggests commit messages, and PR titles and descriptions. \
      With First line of the message, you write those.";
+
+const PRIORITIES: [(AgentPriority, &str, &str); 3] = [
+    (AgentPriority::Lower, "lower", "Lower"),
+    (AgentPriority::Normal, "normal", "Normal"),
+    (AgentPriority::Background, "background", "Background"),
+];
+
+/// What each of [`PRIORITIES`] does, in the same order.
+pub const PRIORITY_HINTS: [&str; 3] = [
+    "Full speed when the Mac is free, and it yields when you're working.",
+    "The same priority as your own apps.",
+    "The macOS background tier: quiet fans and throttled disk, but slower builds.",
+];
 
 pub const CODEX_FALLBACK: &str = "When Claude isn't signed in, Crew uses Codex's cheapest model.";
 
@@ -143,6 +156,76 @@ impl Workspace {
             Err((error, None))
         });
         cx.notify();
+    }
+
+    /// For new runs. It shows at once; crewd's refusal puts it back.
+    pub(crate) fn set_agent_priority(
+        &mut self,
+        priority: AgentPriority,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state().agent_priority() == priority {
+            return;
+        }
+        self.state_mut().expect_agent_priority(priority);
+        let answer = self.client.request(Request::SetAgentPriority { priority });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let Err(error) = answer.await else {
+                return Ok(());
+            };
+            this.update(cx, |this, cx| {
+                this.state_mut().drop_agent_priority();
+                cx.notify();
+            })
+            .ok();
+            Err((error, None))
+        });
+        cx.notify();
+    }
+
+    pub(super) fn render_agent_priority_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let jump = self.jump(cx);
+        let now = self.state().agent_priority();
+        let choices: Vec<AnyElement> = PRIORITIES
+            .into_iter()
+            .map(|(priority, key, label)| {
+                segment(format!("general-priority-{key}"), label, now == priority)
+                    .flex_none()
+                    .min_w(ui_px(36.))
+                    .text_size(scale::text(12.))
+                    .font_weight(weight(FontWeight::MEDIUM))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_agent_priority(priority, window, cx);
+                    }))
+                    .test_support()
+                    .into_any_element()
+            })
+            .collect();
+        let at = PRIORITIES.iter().position(|(p, ..)| *p == now).unwrap_or(0);
+        let hint = PRIORITY_HINTS[at];
+        board_row(field(
+            &jump,
+            "field-general-agent-priority",
+            "Agent priority",
+            Some("For agent runs and all they start: builds, tests and servers. Applies to new runs."),
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui_px(10.))
+                .child(div().flex().child(segmented(choices)))
+                .child(
+                    div()
+                        .id("general-priority-hint")
+                        .text_size(scale::text(12.))
+                        .line_height(scale::line(18.))
+                        .text_color(color("text-tertiary"))
+                        .aria_label(hint)
+                        .child(hint)
+                        .test_support(),
+                ),
+        ))
+        .into_any_element()
     }
 
     /// Saves what happens once a pull request merges. It shows at once;

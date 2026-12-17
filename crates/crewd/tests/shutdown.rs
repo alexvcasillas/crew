@@ -15,6 +15,38 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(8);
 
+/// Ends crewd with SIGTERM when dropped, so it stops its runs first, and with SIGKILL if it hangs.
+struct Crewd(tokio::process::Child);
+
+impl Drop for Crewd {
+    fn drop(&mut self) {
+        let Some(pid) = self.0.id() else { return };
+        let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if matches!(self.0.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.0.start_kill();
+    }
+}
+
+/// Kills the process group whose leader wrote its pid to the file, if it is still there.
+struct AgentGroup(PathBuf);
+
+impl Drop for AgentGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = std::fs::read_to_string(&self.0)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+        {
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+    }
+}
+
 /// Writes a fake claude that saves its pid to `pid_file`, then sleeps.
 fn sleeping_script(dir: &Path, pid_file: &Path) -> PathBuf {
     let path = dir.join("claude-sleeps.sh");
@@ -203,25 +235,30 @@ async fn sigterm_stops_agents_and_marks_runs_interrupted() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     let pid_file = tmp.path().join("agent.pid");
-    let mut crewd = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
-        // Never the real logs, Keychain or network.
-        .env("CREW_USAGE_SCAN", "off")
-        .env("CREW_LIVE_LIMITS", "off")
-        .env("CREW_HOME", &home)
-        .env("CREW_CLAUDE_BIN", sleeping_script(tmp.path(), &pid_file))
-        // Never the real claude home.
-        .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let _agent = AgentGroup(pid_file.clone());
+    let mut crewd = Crewd(
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
+            // Never the real logs, Keychain or network.
+            .env("CREW_USAGE_SCAN", "off")
+            .env("CREW_LIVE_LIMITS", "off")
+            .env("CREW_HOME", &home)
+            .env("CREW_CLAUDE_BIN", sleeping_script(tmp.path(), &pid_file))
+            // Never the real claude home.
+            .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
+            // So a leftover shows up in scripts/test.sh's check.
+            .current_dir(tmp.path())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap(),
+    );
 
     let mut c = Client::connect(&home.join("crewd.sock")).await;
     let thread = start_long_run(&mut c, tmp.path()).await;
     let pgid = agent_pid(&pid_file).await;
 
-    let crewd_pid = Pid::from_raw(crewd.id().unwrap() as i32);
+    let crewd_pid = Pid::from_raw(crewd.0.id().unwrap() as i32);
     kill(crewd_pid, Signal::SIGTERM).unwrap();
-    let status = timeout(Duration::from_secs(12), crewd.wait())
+    let status = timeout(Duration::from_secs(12), crewd.0.wait())
         .await
         .expect("crewd should exit after SIGTERM")
         .unwrap();
@@ -294,15 +331,18 @@ async fn shutdown_hook_stops_agents_and_marks_runs_interrupted() {
 async fn a_second_crewd_exits_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
-    let _first = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
-        // Never the real logs, Keychain or network.
-        .env("CREW_USAGE_SCAN", "off")
-        .env("CREW_LIVE_LIMITS", "off")
-        .env("CREW_HOME", &home)
-        .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let _first = Crewd(
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
+            // Never the real logs, Keychain or network.
+            .env("CREW_USAGE_SCAN", "off")
+            .env("CREW_LIVE_LIMITS", "off")
+            .env("CREW_HOME", &home)
+            .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
+            .current_dir(tmp.path())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap(),
+    );
     let _c = Client::connect(&home.join("crewd.sock")).await;
 
     let second = timeout(

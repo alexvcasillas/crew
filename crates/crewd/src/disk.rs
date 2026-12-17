@@ -43,8 +43,32 @@ impl Service {
                 })
                 .collect()
         };
+        let scratch = self.scratch_folders();
         let entries = blocking(move || {
             let mut entries = measure(&root, owners);
+            let filled = |path: &PathBuf| fs::read_dir(path).is_ok_and(|mut d| d.next().is_some());
+            entries.extend(scratch.into_iter().filter(|f| filled(&f.path)).map(
+                |crate::scratch::ScratchFolder { path, owner, live }| {
+                    let (thread, project, title) = match owner {
+                        Some((thread, project, title)) => (Some(thread), project, title),
+                        None => (None, String::new(), name_of(&path)),
+                    };
+                    DiskEntry {
+                        bytes: size_of(&path),
+                        build_bytes: 0,
+                        path,
+                        kind: DiskKind::Scratch,
+                        project,
+                        thread,
+                        title,
+                        state: match (live, thread) {
+                            (true, _) => DiskState::Working,
+                            (false, Some(_)) => DiskState::Active,
+                            (false, None) => DiskState::Leftover,
+                        },
+                    }
+                },
+            ));
             entries.extend(builds.into_iter().filter(|(f, ..)| f.is_dir()).map(
                 |(path, project, title, live)| DiskEntry {
                     bytes: size_of(&path),
@@ -82,6 +106,17 @@ impl Service {
                     Ok(serde_json::Value::Null)
                 }
             };
+        }
+        if let Some(name) = self.scratch_at(&path) {
+            let busy = self.busy_threads();
+            if busy
+                .into_iter()
+                .any(|t| crate::scratch::scratch_name(t) == name)
+            {
+                return Err("Stop the run first.".into());
+            }
+            blocking(move || fs::remove_dir_all(&path).map_err(|e| e.to_string())).await?;
+            return Ok(serde_json::Value::Null);
         }
         if !is_folder_under(&root, &path) {
             return Err(format!(

@@ -253,6 +253,7 @@ async fn subscribe_all_sees_status_across_threads_without_events() {
         terminal_sessions,
         limits: _,
         titles: _,
+        agent_priority: _,
         jobs: _,
         job_history: _,
         pulls: _,

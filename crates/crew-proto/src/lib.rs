@@ -13,8 +13,8 @@ use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
 pub use crew_core::store::ScanProgress;
 pub use crew_core::store::{
-    Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft, RuntimeUsage, Side,
-    ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
+    AgentPriority, Cleanup, Limits, PrState, ReviewDraft, ReviewVerdict, ReviewVerdictDraft,
+    RuntimeUsage, Side, ThreadPr, ThreadReview, TitleMode, TitleModel, TitleSettings, TitleSource,
 };
 use crew_core::store::{
     JobPatch, NewJob, StoredAgent, StoredApproval, StoredChannel, StoredJob, StoredMessage,
@@ -28,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 22;
+pub const PROTO_VERSION: u32 = 23;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -172,6 +172,11 @@ pub enum Request {
     /// client gets a [`ServerMsg::TitleSettingsChanged`].
     SetTitleSettings {
         titles: TitleSettings,
+    },
+    /// Saves the priority new runs, setup commands and test builds start at. Answered with null;
+    /// every client gets a [`ServerMsg::AgentPriorityChanged`].
+    SetAgentPriority {
+        priority: AgentPriority,
     },
     /// Checks every thread's pull request now, however lately it was
     /// checked. Answered with null once the round is done.
@@ -1561,6 +1566,8 @@ pub enum DiskKind {
     Leftover,
     /// Where PRs were tried together.
     TestBuild,
+    /// A thread's scratch folder: its runs' `TMPDIR`.
+    Scratch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1860,6 +1867,8 @@ pub enum ServerMsg {
         #[serde(default)]
         titles: TitleSettings,
         #[serde(default)]
+        agent_priority: AgentPriority,
+        #[serde(default)]
         jobs: Vec<StoredJob>,
         /// Pull requests, as the `prs`, `pr_settings` and `gh` fields.
         /// Boxed to keep messages small.
@@ -1897,6 +1906,9 @@ pub enum ServerMsg {
     },
     TitleSettingsChanged {
         titles: TitleSettings,
+    },
+    AgentPriorityChanged {
+        priority: AgentPriority,
     },
     /// A thread's pull request was found or changed, or what it left on
     /// disk was cleaned up.
@@ -2904,6 +2916,7 @@ mod tests {
             terminal_sessions: vec![],
             limits: Limits::default(),
             titles: TitleSettings::default(),
+            agent_priority: AgentPriority::default(),
             jobs: vec![job.clone()],
             pulls: Box::default(),
             job_history: Box::new(JobHistory {

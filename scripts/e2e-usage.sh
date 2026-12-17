@@ -27,7 +27,8 @@ for b in crewd crew-mcp crew-app; do
   [ -x "$BIN/$b" ] || { echo "Build $b first (see the top of this script)."; exit 2; }
 done
 
-python3 -I - "$ROOT" "$E" "$BIN" <<'PY'
+status=0
+python3 -I - "$ROOT" "$E" "$BIN" <<'PY' || status=$?
 import json, os, shutil, signal, socket, struct, subprocess, sys, time
 
 root, work, bin_dir = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -188,7 +189,7 @@ class Crewd:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(os.path.join(crew_home, "crewd.sock"))
         self.n = 0
-        self.ask({"type": "hello", "version": 22})
+        self.ask({"type": "hello", "version": 23})
     def ask(self, req):
         self.n += 1
         body = json.dumps({"type": "request", "id": self.n, "req": req}).encode()
@@ -486,3 +487,5 @@ try:
 finally:
     stop_all()
 PY
+"$ROOT/scripts/leftovers.sh" "$E/" || status=1
+exit $status

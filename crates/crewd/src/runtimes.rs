@@ -11,11 +11,10 @@ use crew_core::claude::claude_bin_from;
 use crew_core::codex::CodexConn;
 use crew_core::codex::proto::{InitializeParams, ModelListResponse, method};
 use crew_proto::{ModelInfo, RuntimeInfo};
-use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use tokio::process::Command;
 
-use crate::runner::signal_group;
+use crate::runner::Group;
 use crate::service::{CliBins, log};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -126,7 +125,7 @@ pub(crate) async fn codex_models(bin: &Path) -> Vec<ModelInfo> {
             return vec![];
         }
     };
-    let pgid = conn.pid().map(|p| Pid::from_raw(p as i32));
+    let mut group = Group(conn.pid().map(|p| Pid::from_raw(p as i32)));
     let list = async {
         conn.initialize(&InitializeParams::crew(env!("CARGO_PKG_VERSION")))
             .await?;
@@ -134,7 +133,7 @@ pub(crate) async fn codex_models(bin: &Path) -> Vec<ModelInfo> {
             .await
     };
     let listed = tokio::time::timeout(TIMEOUT, list).await;
-    signal_group(pgid, Signal::SIGKILL);
+    group.kill();
     match listed {
         Ok(Ok(list)) => list
             .data

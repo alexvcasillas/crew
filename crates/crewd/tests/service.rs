@@ -1012,6 +1012,7 @@ async fn runs_hear_their_crew_context_in_one_system_prompt() {
         "You are Scout, Reviews code, working in Crew with other agents in project demo.\n\
          You are read-only: review and report, don't change files.\n\
          Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
+         Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder; for a variant, change, build here, then revert. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
          When you review changes, list each finding on its own line as `path:line: comment`.\n\
          Other agents here:\n\
          - Forge (Builds things, edits files)\n\

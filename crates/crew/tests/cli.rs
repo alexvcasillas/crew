@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use assert_cmd::Command;
-use crewd::{ServeOptions, serve};
+use crewd::{ServeOptions, serve_until};
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -26,13 +26,30 @@ fn replay_script(dir: &Path) -> PathBuf {
     path
 }
 
-fn start_crewd(home: &Path, claude_bin: PathBuf) {
-    start_crewd_with(home, claude_bin, None);
+/// Stops crewd, and with it every run, when dropped.
+#[must_use]
+struct Crewd {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
-fn start_crewd_with(home: &Path, claude_bin: PathBuf, codex_bin: Option<PathBuf>) {
+impl Drop for Crewd {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn start_crewd(home: &Path, claude_bin: PathBuf) -> Crewd {
+    start_crewd_with(home, claude_bin, None)
+}
+
+fn start_crewd_with(home: &Path, claude_bin: PathBuf, codex_bin: Option<PathBuf>) -> Crewd {
     let serve_home = home.to_path_buf();
-    std::thread::spawn(move || {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let opts = ServeOptions {
@@ -44,12 +61,20 @@ fn start_crewd_with(home: &Path, claude_bin: PathBuf, codex_bin: Option<PathBuf>
                 crew_mcp_bin: None,
                 ..Default::default()
             };
-            serve(&serve_home, opts).await.unwrap();
+            serve_until(&serve_home, opts, async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
         });
     });
+    let crewd = Crewd {
+        stop: Some(stop),
+        thread: Some(thread),
+    };
     for _ in 0..500 {
         if std::os::unix::net::UnixStream::connect(home.join("crewd.sock")).is_ok() {
-            return;
+            return crewd;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -76,7 +101,7 @@ fn say_then_watch_prints_events_and_reply() {
     std::fs::create_dir(&home).unwrap();
     let project = tmp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    start_crewd(&home, replay_script(tmp.path()));
+    let _crewd = start_crewd(&home, replay_script(tmp.path()));
 
     let thread = stdout_of(crew(&home, &project).arg("init-demo"))
         .trim()
@@ -122,7 +147,7 @@ fn status_and_stop_all_with_a_sleeping_agent() {
     let home = tmp.path().join("crew");
     std::fs::create_dir(&home).unwrap();
     let sleeps = manifest_dir().join("../crewd/tests/fake/claude_sleeps.sh");
-    start_crewd(&home, sleeps);
+    let _crewd = start_crewd(&home, sleeps);
 
     let thread = stdout_of(crew(&home, tmp.path()).arg("init-demo"))
         .trim()
@@ -181,7 +206,7 @@ fn stop_accepts_the_short_run_id_from_status() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     std::fs::create_dir(&home).unwrap();
-    start_crewd(
+    let _crewd = start_crewd(
         &home,
         manifest_dir().join("../crewd/tests/fake/claude_sleeps.sh"),
     );
@@ -199,7 +224,7 @@ fn stop_thread_accepts_a_short_thread_id() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     std::fs::create_dir(&home).unwrap();
-    start_crewd(
+    let _crewd = start_crewd(
         &home,
         manifest_dir().join("../crewd/tests/fake/claude_sleeps.sh"),
     );
@@ -215,7 +240,7 @@ fn unknown_and_too_short_ids_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     std::fs::create_dir(&home).unwrap();
-    start_crewd(
+    let _crewd = start_crewd(
         &home,
         manifest_dir().join("../crewd/tests/fake/claude_sleeps.sh"),
     );
@@ -234,7 +259,7 @@ fn status_lists_queued_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     std::fs::create_dir(&home).unwrap();
-    start_crewd(
+    let _crewd = start_crewd(
         &home,
         manifest_dir().join("../crewd/tests/fake/claude_sleeps.sh"),
     );
@@ -299,6 +324,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 struct Setup {
+    _crewd: Crewd,
     _tmp: tempfile::TempDir,
     home: PathBuf,
     project: PathBuf,
@@ -318,7 +344,7 @@ fn setup() -> Setup {
     std::fs::write(project.join("a.txt"), "a\n").unwrap();
     git(&project, &["add", "a.txt"]);
     git(&project, &["commit", "-q", "-m", "init"]);
-    start_crewd(&home, handoff_script(tmp.path()));
+    let crewd = start_crewd(&home, handoff_script(tmp.path()));
 
     let thread = stdout_of(crew(&home, &project).arg("init-demo"))
         .trim()
@@ -330,6 +356,7 @@ fn setup() -> Setup {
         "agent", "add", "Sentinel", "--model", "haiku", "--role", "Reviews",
     ]));
     Setup {
+        _crewd: crewd,
         _tmp: tmp,
         home,
         project,
@@ -696,7 +723,7 @@ fn agent_add_makes_codex_agents_on_the_default_model() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    start_crewd_with(
+    let _crewd = start_crewd_with(
         &home,
         replay_script(tmp.path()),
         Some(fake_codex(tmp.path())),
@@ -758,7 +785,7 @@ fn agent_add_waits_for_a_slow_codex_model_list() {
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     // Well past crewd's one second quick answer.
-    start_crewd_with(
+    let _crewd = start_crewd_with(
         &home,
         replay_script(tmp.path()),
         Some(fake_codex_after(tmp.path(), 2.5)),
@@ -804,7 +831,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"Done.","
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    start_crewd(&home, script);
+    let _crewd = start_crewd(&home, script);
     let thread = stdout_of(crew(&home, &platform).arg("init-demo"))
         .trim()
         .to_string();

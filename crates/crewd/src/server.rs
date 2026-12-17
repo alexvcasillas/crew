@@ -198,6 +198,7 @@ pub async fn serve_until(
     let refresher = service.clone();
     tokio::task::spawn_blocking(move || refresher.refresh_kinds());
     service.clean_snapshots();
+    service.sweep_scratch();
     let sweeper = service.sweep_blocked();
     let jobs = service.run_jobs();
     let pruner = service.prune_quiet();
