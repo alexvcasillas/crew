@@ -99,7 +99,14 @@ for agent in "${AGENTS[@]}"; do
       ;;
     grok)
       bare=(grok -p "$PROMPT" --output-format streaming-messages-json -m "$MODEL")
-      crew=(env "${CREW_ENV[@]}" "${CREW_CMD[@]}")
+      # Without -s, so each run starts a new session.
+      crew=(env "${CREW_ENV[@]}")
+      skip=0
+      for a in "${CREW_CMD[@]}"; do
+        [ $skip = 1 ] && { skip=0; continue; }
+        [ "$a" = -s ] && { skip=1; continue; }
+        crew+=("$a")
+      done
       ;;
     *) echo "context-check: $agent has runtime '$RUNTIME'" >&2; status=1; continue ;;
   esac
