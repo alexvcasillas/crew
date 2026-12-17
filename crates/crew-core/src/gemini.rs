@@ -11,6 +11,8 @@ use crate::event::{Event, PlanWindow, Spend, ToolKind};
 /// What a refused call is called on its blocked call.
 pub const NEEDS_APPROVAL: &str = "Needs approval";
 
+pub const CANT_APPROVE_CALL: &str =
+    "Gemini can't approve exactly this call. Ask the agent for another way, or switch it to Auto.";
 pub const CANT_APPROVE: &str =
     "Gemini can't approve one exact command. Ask the agent for another way, or switch it to Auto.";
 
@@ -24,10 +26,16 @@ const REFUSED: &str = "permission check failed";
 
 /// Why a stopped call can't be retried on Gemini, or `None`. agy's allow rules match a command
 /// by its first words, so one can't allow a command without the longer ones too.
-pub fn cant_retry(tool: &str) -> Option<&'static str> {
+pub fn cant_retry(tool: &str, input: &serde_json::Value) -> Option<&'static str> {
     match tool {
         "Bash" => Some(CANT_APPROVE),
-        _ => crate::claude::cant_retry(tool),
+        _ => crate::claude::cant_retry(tool).or_else(|| {
+            // agy has no safety check that might let it through, so a call no rule matches
+            // exactly is refused again.
+            crate::claude::retry_rule(tool, input)
+                .is_none()
+                .then_some(CANT_APPROVE_CALL)
+        }),
     }
 }
 
@@ -473,7 +481,10 @@ mod tests {
 
     #[test]
     fn only_shell_commands_cant_be_retried() {
-        assert_eq!(cant_retry("Bash"), Some(CANT_APPROVE));
-        assert_eq!(cant_retry("Edit"), None);
+        assert_eq!(
+            cant_retry("Bash", &json!({"command": "ls"})),
+            Some(CANT_APPROVE)
+        );
+        assert_eq!(cant_retry("Edit", &json!({"file_path": "a.rs"})), None);
     }
 }
