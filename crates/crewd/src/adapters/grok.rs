@@ -465,4 +465,110 @@ mod tests {
         assert_eq!(permission_mode(&PermissionMode::EditFiles), "acceptEdits");
         assert_eq!(permission_mode(&PermissionMode::Auto), "auto");
     }
+
+    fn prepare(tmp: &Path, kept: &[&str], wired: bool) -> (Vec<String>, Vec<(String, String)>) {
+        let home = tmp.join(".claude");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            tmp.join(".claude.json"),
+            json!({"mcpServers": {"linear": {"command": "l", "env": {"TOKEN": "s3cret"}}, "other": {"command": "o"}}})
+                .to_string(),
+        )
+        .unwrap();
+        let cwd = tmp.join("work");
+        let scratch = tmp.join("scratch");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        let agent = crew_core::agent::AgentSpec {
+            name: "Forge".into(),
+            role: String::new(),
+            runtime: Runtime::Grok,
+            model: "grok-4.7-build-fast".into(),
+            instructions: String::new(),
+            permission_mode: PermissionMode::EditFiles,
+            allowed_tools: Vec::new(),
+            handoff_policy: None,
+            handoff_budget: None,
+            max_run_minutes: 0,
+        };
+        let context = crew_core::claude::CrewContext {
+            project: "demo".into(),
+            team: Vec::new(),
+            in_place: false,
+            review: None,
+        };
+        let tools = AgentTools {
+            mcp_servers: kept.iter().map(|s| s.to_string()).collect(),
+            user_plugins: false,
+            migrated: true,
+        };
+        let mcp = wired.then(|| McpWiring {
+            crew_mcp_bin: "/bin/crew-mcp".into(),
+            run: crew_core::ids::RunId::new(),
+            crew_home: "/h".into(),
+            report: false,
+            review: false,
+            approve_drafts: false,
+        });
+        let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
+            agent: &agent,
+            prompt: "hi".into(),
+            cwd,
+            resume: None,
+            new_session: Uuid::nil(),
+            skill: None,
+            mcp,
+            context: &context,
+            extra_allowed: &[],
+            read_only_root: None,
+            project_root: None,
+            bins: &crate::service::CliBins::default(),
+            tools: &tools,
+            scratch: Some(&scratch),
+            homes: &CliHomes {
+                claude: Some(home),
+                codex: None,
+            },
+        }) else {
+            panic!("not a Grok run")
+        };
+        (inv.args, inv.env)
+    }
+
+    fn servers(args: &[String]) -> Vec<String> {
+        let Some(at) = args.iter().position(|a| a == "--agent") else {
+            return Vec::new();
+        };
+        let text = std::fs::read_to_string(&args[at + 1]).unwrap();
+        let front: Value = serde_json::from_str(text.trim().trim_matches('-').trim()).unwrap();
+        front["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn grok_lean_env_is_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, env) = prepare(tmp.path(), &[], true);
+        for (k, v) in LEAN_ENV {
+            assert!(env.contains(&(k.to_string(), v.to_string())), "{k}");
+        }
+        assert!(!env.iter().any(|(k, _)| k == "GROK_CLAUDE_SKILLS_ENABLED"));
+        assert!(!env.iter().any(|(k, _)| k == "GROK_CLAUDE_RULES_ENABLED"));
+    }
+
+    #[test]
+    fn grok_lean_keeps_only_the_agents_servers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (args, _) = prepare(tmp.path(), &[], true);
+        assert_eq!(servers(&args), ["crew_run"]);
+        let (args, _) = prepare(tmp.path(), &["linear"], true);
+        assert_eq!(servers(&args), ["crew_run", "linear"]);
+        assert!(!args.iter().any(|a| a.contains("s3cret")));
+        let (args, _) = prepare(tmp.path(), &[], false);
+        assert!(servers(&args).is_empty(), "no file without servers");
+    }
 }
