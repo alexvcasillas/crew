@@ -17,6 +17,7 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
         },
     };
     let mut opts = ServeOptions::default();
+    opts.update_checks = true;
     if let Some(v) = non_empty(std::env::var_os("CREW_MAX_RUNS")) {
         opts.max_runs = v
             .to_str()

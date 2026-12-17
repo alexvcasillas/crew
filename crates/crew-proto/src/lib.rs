@@ -660,6 +660,9 @@ pub enum Request {
     /// over a second, the answer says only which CLIs were found, and
     /// `ServerMsg::RuntimesChanged` follows with the rest.
     Runtimes,
+    /// Checks every installed CLI for updates now. Answered with
+    /// `Vec<RuntimeInfo>`, which `RuntimesChanged` also carries.
+    CheckUpdates,
     /// The project's open pull requests as GitHub lists them, and the test
     /// command saved for it. Answered with [`PrsToTry`].
     PrsToTry {
@@ -1647,6 +1650,9 @@ pub struct RuntimeInfo {
     pub crew_mcp: CrewMcp,
     #[serde(default)]
     pub install_url: String,
+    /// Whether the CLI can check for updates without installing one.
+    #[serde(default)]
+    pub checks_updates: bool,
 }
 
 impl RuntimeInfo {
@@ -1663,6 +1669,7 @@ impl RuntimeInfo {
             checked_at: None,
             crew_mcp: CrewMcp::Unknown,
             install_url: String::new(),
+            checks_updates: false,
         }
     }
 }

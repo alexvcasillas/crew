@@ -2062,6 +2062,7 @@ mod tests {
             checked_at: None,
             crew_mcp: Default::default(),
             install_url: String::new(),
+            checks_updates: false,
         }
     }
 

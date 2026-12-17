@@ -117,7 +117,7 @@ const SPECS: [CliSpec; 4] = [
         version: &["--version"],
         signed_in: SignInProbe::FromModels,
         models: ModelsProbe::Bulleted(&["models"]),
-        update_check: Some(&["update", "--check"]),
+        update_check: Some(&["update", "--check", "--json"]),
         upgrade: &["update"],
         mcp: McpCmds {
             add: &["mcp", "add"],
@@ -226,6 +226,7 @@ pub fn found(bins: &CliBins) -> Vec<RuntimeInfo> {
             info.installed = path.is_some();
             info.path = path.map(|p| p.to_string_lossy().into_owned());
             info.install_url = spec.install_url.into();
+            info.checks_updates = spec.update_check.is_some();
             if let ModelsProbe::Fixed = spec.models {
                 info.models = claude_models();
             }
@@ -333,9 +334,15 @@ async fn run(bin: &Path, args: &[&str], keep_success: bool) -> Option<Ran> {
     })
 }
 
+/// Exit status and stdout of `bin args`, within the time limit.
+pub(crate) async fn run_cmd(bin: &Path, args: &[&str]) -> Option<(bool, String)> {
+    run(bin, args, true).await.map(|r| (r.ok, r.stdout))
+}
+
 async fn probe(spec: &CliSpec, bin: &Path) -> RuntimeInfo {
     let mut info = RuntimeInfo::missing(spec.runtime.clone());
     info.install_url = spec.install_url.into();
+    info.checks_updates = spec.update_check.is_some();
     // Claude Code's are known without asking it.
     if let ModelsProbe::Fixed = spec.models {
         info.models = claude_models();

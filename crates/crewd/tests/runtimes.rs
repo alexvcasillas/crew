@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crew_core::agent::Runtime;
-use crewd::runtimes::detect;
+use crew_proto::UpdateState;
+use crewd::cli_updates::{check, every, merge};
+use crewd::runtimes::{detect, spec};
 use crewd::service::CliBins;
 
 /// Copies the fake `name` into a folder of its own, so its state is the test's alone.
@@ -92,4 +94,66 @@ async fn missing_cli_is_not_installed_fast() {
     assert_eq!(found.len(), 4);
     assert!(found.iter().all(|r| !r.installed));
     assert_eq!(found[2].install_url, "https://x.ai/cli");
+}
+
+#[tokio::test]
+async fn grok_update_available_parses() {
+    let tmp = tempfile::tempdir().unwrap();
+    let grok = fake(tmp.path(), "grok");
+    let state = check(spec(&Runtime::Grok), &grok).await;
+    assert_eq!(
+        state,
+        UpdateState::Available {
+            to: Some("1.0.112".into())
+        }
+    );
+}
+
+#[tokio::test]
+async fn offline_update_is_couldnt_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let grok = fake(tmp.path(), "grok");
+    state(&grok, "offline", "");
+    let state = check(spec(&Runtime::Grok), &grok).await;
+    assert_eq!(state, UpdateState::CouldntCheck);
+    // A known upgrade isn't forgotten over a failed check.
+    let known = UpdateState::Available {
+        to: Some("1.0.112".into()),
+    };
+    assert_eq!(merge(Some(&known), state.clone()), known);
+    assert_eq!(
+        merge(Some(&UpdateState::UpToDate), state),
+        UpdateState::CouldntCheck
+    );
+}
+
+#[tokio::test]
+async fn a_cli_without_a_check_is_never_run_to_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agy = fake(tmp.path(), "agy");
+    let state = check(spec(&Runtime::Gemini), &agy).await;
+    assert_eq!(state, UpdateState::CouldntCheck);
+    assert!(!tmp.path().join("agy/state/calls").exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn update_checks_run_every_six_hours() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let c = count.clone();
+    let task = tokio::spawn(every(Duration::from_secs(6 * 3600), move || {
+        let c = c.clone();
+        async move {
+            c.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let hour = Duration::from_secs(3600);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(count.load(Ordering::SeqCst), 1, "at launch");
+    tokio::time::sleep(3 * hour).await;
+    assert_eq!(count.load(Ordering::SeqCst), 1, "not at 3 h");
+    tokio::time::sleep(3 * hour).await;
+    assert_eq!(count.load(Ordering::SeqCst), 2, "at 6 h");
+    task.abort();
 }

@@ -357,6 +357,7 @@ mod tests {
             checked_at: None,
             crew_mcp: Default::default(),
             install_url: String::new(),
+            checks_updates: false,
         };
         let words = runtime_words(&[
             info(Runtime::ClaudeCode, true, Some(true)),

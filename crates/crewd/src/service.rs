@@ -150,6 +150,9 @@ struct Inner {
     titles: Mutex<JoinSet<()>>,
     clock: crate::jobs::Clock,
     library: OnceLock<crate::library::Library>,
+    updates: crate::cli_updates::Updates,
+    /// The last full answer to `Runtimes`, so a check needn't probe again.
+    runtimes: Mutex<Vec<crew_proto::RuntimeInfo>>,
 }
 
 #[derive(Clone)]
@@ -262,6 +265,8 @@ impl Service {
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
             library: OnceLock::new(),
+            updates: crate::cli_updates::Updates::default(),
+            runtimes: Mutex::new(Vec::new()),
         }))
     }
 
@@ -673,6 +678,7 @@ impl Service {
                 self.thread_summaries(project, channels).await
             }
             Request::Runtimes => self.runtimes().await,
+            Request::CheckUpdates => json(self.check_updates().await),
             Request::Skills {
                 project,
                 force_reload,
@@ -1063,7 +1069,8 @@ impl Service {
             | Request::RunJobNow { .. }
             | Request::TestJob { .. }
             | Request::Skills { .. }
-            | Request::Runtimes => Err("This request is slow and is handled elsewhere.".into()),
+            | Request::Runtimes
+            | Request::CheckUpdates => Err("This request is slow and is handled elsewhere.".into()),
             Request::RenameProject { project, name } => {
                 let name = name.trim();
                 if name.is_empty() {
@@ -1180,7 +1187,7 @@ impl Service {
         let (tx, rx) = oneshot::channel();
         let service = self.clone();
         tokio::spawn(async move {
-            let full = crate::runtimes::detect(&service.0.bins).await;
+            let full = service.remember_runtimes(crate::runtimes::detect(&service.0.bins).await);
             if let Err(full) = tx.send(full) {
                 let mut db = service.db();
                 service.publish_global(&mut db, ServerMsg::RuntimesChanged { runtimes: full });
@@ -1189,8 +1196,83 @@ impl Service {
         let wait = self.0.bins.runtimes_wait.unwrap_or(QUICK_ANSWER);
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(full)) => json(full),
-            _ => json(crate::runtimes::found(&self.0.bins)),
+            _ => {
+                let mut found = crate::runtimes::found(&self.0.bins);
+                self.0.updates.apply(&mut found);
+                json(found)
+            }
         }
+    }
+
+    fn remember_runtimes(
+        &self,
+        mut infos: Vec<crew_proto::RuntimeInfo>,
+    ) -> Vec<crew_proto::RuntimeInfo> {
+        self.0.updates.apply(&mut infos);
+        *self.0.runtimes.lock().unwrap() = infos.clone();
+        infos
+    }
+
+    /// Checks each installed CLI that can check without installing, all at
+    /// once, then tells clients.
+    pub(crate) async fn check_updates(&self) -> Vec<crew_proto::RuntimeInfo> {
+        let known = self.0.runtimes.lock().unwrap().clone();
+        let infos = if known.is_empty() {
+            crate::runtimes::detect(&self.0.bins).await
+        } else {
+            known
+        };
+        let mut checks = JoinSet::new();
+        for info in infos.iter().filter(|i| i.installed) {
+            let spec = crate::runtimes::spec(&info.runtime);
+            let (Some(bin), Some(_)) = (info.path.clone(), spec.update_check) else {
+                continue;
+            };
+            checks.spawn(async move {
+                let state = crate::cli_updates::check(spec, Path::new(&bin)).await;
+                (spec.runtime.clone(), state)
+            });
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        while let Some(done) = checks.join_next().await {
+            if let Ok((runtime, state)) = done {
+                self.0.updates.record(&runtime, state, now);
+            }
+        }
+        let infos = self.remember_runtimes(infos);
+        let mut db = self.db();
+        if let Some(at) = self.0.updates.last_checked()
+            && let Err(e) = db.store.set_cli_updates_checked_at(at)
+        {
+            log(e);
+        }
+        self.publish_global(
+            &mut db,
+            ServerMsg::RuntimesChanged {
+                runtimes: infos.clone(),
+            },
+        );
+        infos
+    }
+
+    /// At launch and every six hours, skipped while on battery below 20%.
+    pub(crate) fn watch_updates(&self) -> tokio::task::JoinHandle<()> {
+        if let Ok(Some(at)) = self.db().store.cli_updates_checked_at() {
+            self.0.updates.seed(at);
+        }
+        let svc = self.clone();
+        tokio::spawn(crate::cli_updates::every(
+            crate::cli_updates::EVERY,
+            move || {
+                let svc = svc.clone();
+                async move {
+                    if crate::power::low_battery() {
+                        return;
+                    }
+                    svc.check_updates().await;
+                }
+            },
+        ))
     }
 
     /// Found once and kept until `force_reload`. Codex ones are left out if it isn't installed or signed in; a listing
