@@ -8,8 +8,7 @@ use crew_core::policy::{self, Decision, PolicyInputs};
 use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredApproval, StoredThread,
-    another_way_text, blocked_text, grok_blocked_text, handoff_ask_text, paused_text,
-    permission_text, stopped_text,
+    another_way_text, blocked_text_for, handoff_ask_text, paused_text, permission_text,
 };
 use crew_proto::{PermissionAnswer, ServerMsg};
 use tokio::sync::oneshot;
@@ -188,11 +187,7 @@ impl Service {
             if answered {
                 return Ok(());
             }
-            let body = match spec.runtime {
-                Runtime::Grok => grok_blocked_text(&spec.name, tool, &input),
-                Runtime::Gemini => stopped_text("Gemini", &spec.name, tool, &input),
-                _ => blocked_text(&spec.name, tool, &input),
-            };
+            let body = blocked_text_for(&spec.runtime, &spec.name, tool, &input);
             let kind = ApprovalKind::Blocked {
                 tool: tool.to_string(),
                 input,
@@ -517,15 +512,15 @@ impl Service {
             else {
                 return Err("Only a call Claude's safety check stopped can be asked about.".into());
             };
-            let agent = db.store.run(current.run).map_err(store_err)?.agent;
-            let agent = db.store.agent(agent).map_err(store_err)?;
+            let stopped = db.store.run(current.run).map_err(store_err)?;
+            let agent = db.store.agent(stopped.agent).map_err(store_err)?;
             if agent.deleted_at.is_some() {
                 return Err(format!(
                     "{} was deleted. Dismiss this instead.",
                     agent.spec.name
                 ));
             }
-            let text = another_way_text(&agent.spec.name, tool, input, reason);
+            let text = another_way_text(&stopped.runtime, &agent.spec.name, tool, input, reason);
             let decided = db
                 .store
                 .ask_another_way(id)

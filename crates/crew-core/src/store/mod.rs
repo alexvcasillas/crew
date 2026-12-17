@@ -26,7 +26,7 @@ use crate::project_kind::{ProjectKind, WorkMode};
 
 pub use approval::{
     ApprovalKind, ApprovalStatus, OUTSIDE_SANDBOX, StoredApproval, another_way_text, blocked_text,
-    grok_blocked_text, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
+    blocked_text_for, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
     stopped_text,
 };
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};

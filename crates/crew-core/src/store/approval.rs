@@ -2,6 +2,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Result, Store, StoreError, enum_text, now_ms, parse_enum, uuid_col};
+use crate::agent::Runtime;
 use crate::event::{humanize_reason, tool_label};
 use crate::ids::{AgentId, ApprovalId, RunId, ThreadId};
 
@@ -154,9 +155,26 @@ pub fn blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> Strin
     }
 }
 
-/// Grok refuses a call that needs approval in a run, as nobody can answer it there.
-pub fn grok_blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> String {
-    stopped_text("Grok", agent, tool, input)
+/// Grok and Gemini refuse a call that needs approval in a run themselves; Claude's safety check
+/// stops the others.
+pub fn blocked_text_for(
+    runtime: &Runtime,
+    agent: &str,
+    tool: &str,
+    input: &serde_json::Value,
+) -> String {
+    match stopper(runtime) {
+        Some(cli) => stopped_text(cli, agent, tool, input),
+        None => blocked_text(agent, tool, input),
+    }
+}
+
+fn stopper(runtime: &Runtime) -> Option<&'static str> {
+    match runtime {
+        Runtime::Grok => Some("Grok"),
+        Runtime::Gemini => Some("Gemini"),
+        Runtime::ClaudeCode | Runtime::Codex => None,
+    }
 }
 
 /// A CLI that refuses a call needing approval in a run, as nobody can answer it there.
@@ -171,6 +189,7 @@ pub fn stopped_text(cli: &str, agent: &str, tool: &str, input: &serde_json::Valu
 
 /// Posted as the user, so the mention starts a run of the agent.
 pub fn another_way_text(
+    runtime: &Runtime,
     agent: &str,
     tool: &str,
     input: &serde_json::Value,
@@ -188,7 +207,8 @@ pub fn another_way_text(
     } else {
         format!(" ({reason})")
     };
-    format!("@{agent} Claude's safety check stopped `{shown}`{why}. Find another way to do this.")
+    let who = stopper(runtime).unwrap_or("Claude's safety check");
+    format!("@{agent} {who} stopped `{shown}`{why}. Find another way to do this.")
 }
 
 pub fn handoff_ask_text(from: &str, to: &str) -> String {
@@ -431,9 +451,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cli_that_stops_its_own_calls_is_named() {
+        let ls = json!({"command": "ls -la"});
+        let cases = [
+            (
+                Runtime::ClaudeCode,
+                "Claude's safety check stopped Forge: ls -la",
+            ),
+            (
+                Runtime::Codex,
+                "Claude's safety check stopped Forge: ls -la",
+            ),
+            (Runtime::Grok, "Grok stopped Forge to ask first: ls -la"),
+            (Runtime::Gemini, "Gemini stopped Forge to ask first: ls -la"),
+        ];
+        for (runtime, text) in cases {
+            assert_eq!(blocked_text_for(&runtime, "Forge", "Bash", &ls), text);
+        }
+        assert_eq!(
+            another_way_text(&Runtime::Grok, "Forge", "Bash", &ls, ""),
+            "@Forge Grok stopped `ls -la`. Find another way to do this."
+        );
+    }
+
+    #[test]
     fn asking_for_another_way_names_the_call_and_the_reason() {
         assert_eq!(
             another_way_text(
+                &Runtime::ClaudeCode,
                 "Forge",
                 "Bash",
                 &json!({"command": "git push --force origin main"}),
@@ -442,11 +487,17 @@ mod tests {
             "@Forge Claude's safety check stopped `git push --force origin main` (Destructive or unwanted actions). Find another way to do this."
         );
         assert_eq!(
-            another_way_text("Forge", "Monitor", &json!({}), ""),
+            another_way_text(&Runtime::ClaudeCode, "Forge", "Monitor", &json!({}), ""),
             "@Forge Claude's safety check stopped `Monitor`. Find another way to do this."
         );
         assert_eq!(
-            another_way_text("Forge", "Bash", &json!({"command": "a\nb"}), "x"),
+            another_way_text(
+                &Runtime::ClaudeCode,
+                "Forge",
+                "Bash",
+                &json!({"command": "a\nb"}),
+                "x"
+            ),
             "@Forge Claude's safety check stopped `a...` (X). Find another way to do this."
         );
     }

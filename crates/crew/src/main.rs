@@ -15,7 +15,7 @@ use crew_core::ids::{AgentId, ApprovalId, ChannelId, ProjectId, RunId, ThreadId}
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, StoredAgent, StoredApproval, StoredChannel,
-    StoredProject, StoredRun, StoredThread, blocked_text, handoff_ask_text, paused_text,
+    StoredProject, StoredRun, StoredThread, blocked_text_for, handoff_ask_text, paused_text,
     permission_text,
 };
 use crew_core::worktree::Diff;
@@ -488,7 +488,7 @@ fn status_line(status: &RunStatus) -> Option<String> {
 
 struct Names {
     agents: HashMap<AgentId, String>,
-    runs: HashMap<RunId, AgentId>,
+    runs: HashMap<RunId, (AgentId, Runtime)>,
 }
 
 impl Names {
@@ -496,7 +496,10 @@ impl Names {
         let runs: Vec<StoredRun> = c.ask(Request::ListRuns { status: None }).await?;
         Ok(Names {
             agents: agent_names(c, true).await?,
-            runs: runs.into_iter().map(|r| (r.id, r.agent)).collect(),
+            runs: runs
+                .into_iter()
+                .map(|r| (r.id, (r.agent, r.runtime)))
+                .collect(),
         })
     }
 
@@ -507,7 +510,7 @@ impl Names {
         Ok(self
             .runs
             .get(&run)
-            .and_then(|a| self.agents.get(a))
+            .and_then(|(a, _)| self.agents.get(a))
             .cloned()
             .unwrap_or_else(|| "?".into()))
     }
@@ -557,7 +560,8 @@ async fn approval_text(
         }
         ApprovalKind::Blocked { tool, input, .. } => {
             let name = names.of_run(ctl, approval.run).await?;
-            blocked_text(&name, tool, input)
+            let runtime = names.runs.get(&approval.run).map(|(_, r)| r);
+            blocked_text_for(runtime.unwrap_or(&Runtime::ClaudeCode), &name, tool, input)
         }
         ApprovalKind::Handoff {
             from, to, paused, ..

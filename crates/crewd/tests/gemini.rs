@@ -615,6 +615,15 @@ async fn gemini_refused_call_is_a_blocked_call() {
         .await;
     assert_eq!(decided, Err(crew_core::gemini::CANT_APPROVE.to_string()));
     assert_eq!(calls(d.dir()).len(), 1, "no retry");
+
+    c.call(Request::AskAnotherWay {
+        approval: approval.id,
+    })
+    .await
+    .unwrap();
+    let text = "@Forge Gemini stopped `ls -la` (Needs approval). Find another way to do this.";
+    c.until(|m| matches!(m, ServerMsg::Message { message, .. } if message.body == text))
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
