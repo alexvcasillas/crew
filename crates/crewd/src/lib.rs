@@ -9,6 +9,7 @@ mod disk;
 mod folders;
 mod jobs;
 mod library;
+mod mcp_sources;
 mod overview;
 mod peer;
 mod power;

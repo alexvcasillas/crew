@@ -5,7 +5,7 @@ mod codex;
 
 use std::path::{Path, PathBuf};
 
-use crew_core::agent::{AgentSpec, Runtime};
+use crew_core::agent::{AgentSpec, AgentTools, Runtime};
 use crew_core::claude::{ClaudeInvocation, CrewContext, McpWiring};
 use crew_core::event::Event;
 use crew_core::store::AgentPriority;
@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run};
+use crate::mcp_sources::CliHomes;
 use crate::runner::{RunHandle, RunOutcome, spawn_run_at};
 use crate::service::CliBins;
 
@@ -50,6 +51,10 @@ pub struct RunRequest<'a> {
     pub extra_allowed: &'a [String],
     pub read_only_root: Option<&'a Path>,
     pub bins: &'a CliBins,
+    pub tools: &'a AgentTools,
+    /// The thread's scratch folder, where a lean run's server file goes.
+    pub scratch: Option<&'a Path>,
+    pub homes: &'a CliHomes,
 }
 
 pub trait RuntimeAdapter: Send + Sync {

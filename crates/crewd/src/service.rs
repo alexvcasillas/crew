@@ -262,6 +262,13 @@ impl Service {
     }
 
     /// Without it, only a project's skills are found.
+    pub(crate) fn cli_homes(&self) -> crate::mcp_sources::CliHomes {
+        crate::mcp_sources::CliHomes {
+            claude: self.0.claude_home.get().cloned(),
+            codex: None,
+        }
+    }
+
     pub fn set_claude_home(&self, home: PathBuf) {
         let _ = self.0.claude_home.set(home);
     }
@@ -2199,19 +2206,25 @@ impl Service {
         announce: bool,
     ) -> Option<impl Future<Output = ()> + Send + 'static> {
         let extra = state.retry_rules.remove(&job.run).unwrap_or_default();
+        let scratch = match self.make_scratch(job.thread) {
+            Ok(dir) => Some(dir),
+            Err(e) => {
+                log(format!(
+                    "couldn't make the scratch folder of thread {}: {e}",
+                    job.thread
+                ));
+                None
+            }
+        };
         let mut db = self.db();
-        match self.prepare(&mut db, &job, pending, announce, &extra) {
+        match self.prepare(&mut db, &job, pending, announce, &extra, scratch.as_deref()) {
             Ok((name, mut inv)) => {
                 let priority = db.store.agent_priority().unwrap_or_default();
                 drop(db);
                 // So the user's hooks can tell a Crew run apart.
                 inv.push_env("CREW_RUN_ID", job.run.to_string());
-                match self.make_scratch(job.thread) {
-                    Ok(dir) => inv.push_env("TMPDIR", format!("{}/", dir.display())),
-                    Err(e) => log(format!(
-                        "couldn't make the scratch folder of thread {}: {e}",
-                        job.thread
-                    )),
+                if let Some(dir) = &scratch {
+                    inv.push_env("TMPDIR", format!("{}/", dir.display()));
                 }
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
                 state.live.insert(job.run, (job.thread, handle));
@@ -2511,6 +2524,7 @@ impl Service {
         pending: Option<Pending>,
         announce: bool,
         extra_allowed: &[String],
+        scratch: Option<&Path>,
     ) -> Result<(String, Invocation), StoreError> {
         db.store.ensure_thread_open(job.thread)?;
         let agents = db.store.agents_with_deleted()?;
@@ -2651,6 +2665,9 @@ impl Service {
             extra_allowed,
             read_only_root: read_only_root.as_deref(),
             bins: &self.0.bins,
+            tools: &db.store.agent_tools(job.agent)?,
+            scratch,
+            homes: &self.cli_homes(),
         });
         Ok((spec.name, inv))
     }
