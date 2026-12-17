@@ -8,7 +8,8 @@ use crew_core::policy::{self, Decision, PolicyInputs};
 use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredApproval, StoredThread,
-    another_way_text, blocked_text, handoff_ask_text, paused_text, permission_text,
+    another_way_text, blocked_text, grok_blocked_text, handoff_ask_text, paused_text,
+    permission_text,
 };
 use crew_proto::{PermissionAnswer, ServerMsg};
 use tokio::sync::oneshot;
@@ -157,8 +158,8 @@ impl Service {
         }
     }
 
-    /// Only if the run's agent is a Claude agent in `Auto` mode. Nothing waits on it: the run already
-    /// went on. A call you answered yourself is left out.
+    /// Only if the run's agent is a Claude agent in `Auto` mode, or a Grok agent that edits. Nothing
+    /// waits on it: the run already went on or ended. A call you answered yourself is left out.
     pub(crate) fn note_blocked(
         &self,
         run: RunId,
@@ -171,7 +172,12 @@ impl Service {
             let stored = db.store.run(run)?;
             let agents = db.store.agents_with_deleted()?;
             let spec = spec_of(&agents, stored.agent)?;
-            if spec.permission_mode != PermissionMode::Auto || spec.runtime != Runtime::ClaudeCode {
+            let blocks = match spec.runtime {
+                Runtime::ClaudeCode => spec.permission_mode == PermissionMode::Auto,
+                Runtime::Grok => spec.permission_mode.edits(),
+                _ => false,
+            };
+            if !blocks {
                 return Ok(());
             }
             let answered = db.store.approvals(stored.thread)?.iter().any(|a| {
@@ -182,7 +188,10 @@ impl Service {
             if answered {
                 return Ok(());
             }
-            let body = blocked_text(&spec.name, tool, &input);
+            let body = match spec.runtime {
+                Runtime::Grok => grok_blocked_text(&spec.name, tool, &input),
+                _ => blocked_text(&spec.name, tool, &input),
+            };
             let kind = ApprovalKind::Blocked {
                 tool: tool.to_string(),
                 input,

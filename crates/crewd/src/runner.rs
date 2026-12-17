@@ -21,6 +21,30 @@ use tokio::task::JoinHandle;
 
 pub const MISSING_CLAUDE: &str = "Couldn't start `claude`. Is Claude Code installed?";
 
+/// Reads a CLI's stdout lines into Crew's events.
+pub trait LineParser: Send {
+    fn parse(&mut self, line: &str) -> Vec<Event>;
+}
+
+impl LineParser for StreamParser {
+    fn parse(&mut self, line: &str) -> Vec<Event> {
+        StreamParser::parse(self, line)
+    }
+}
+
+/// A CLI that prints Claude Code's stream-json: how to name it and read it.
+pub struct StreamCli {
+    pub name: &'static str,
+    pub missing: &'static str,
+    pub parser: fn() -> Box<dyn LineParser>,
+}
+
+pub const CLAUDE: StreamCli = StreamCli {
+    name: "claude",
+    missing: MISSING_CLAUDE,
+    parser: || Box::new(StreamParser::new()),
+};
+
 /// Time between SIGINT and SIGTERM when stopping.
 const TERM_AFTER: Duration = Duration::from_secs(3);
 /// Time between SIGTERM and SIGKILL when stopping.
@@ -220,6 +244,15 @@ pub fn spawn_run_at(
     inv: ClaudeInvocation,
     priority: AgentPriority,
 ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
+    spawn_stream_run(inv, priority, &CLAUDE)
+}
+
+/// Like [`spawn_run_at`], for any CLI that prints Claude Code's stream-json.
+pub fn spawn_stream_run(
+    inv: ClaudeInvocation,
+    priority: AgentPriority,
+    cli: &'static StreamCli,
+) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (stop_tx, stop_rx) = watch::channel(false);
 
@@ -248,9 +281,9 @@ pub fn spawn_run_at(
         Ok(child) => child,
         Err(e) => {
             let msg = if e.kind() == ErrorKind::NotFound {
-                MISSING_CLAUDE.to_string()
+                cli.missing.to_string()
             } else {
-                format!("Couldn't start `claude`: {e}")
+                format!("Couldn't start `{}`: {e}", cli.name)
             };
             let handle = RunHandle {
                 pid: PidSlot::default(),
@@ -267,14 +300,20 @@ pub fn spawn_run_at(
     let turn_ended = Arc::new(Notify::new());
     let tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL)));
     let readers = Readers {
-        stdout: tokio::spawn(read_events(stdout, tx, turn_ok.clone(), turn_ended.clone())),
+        stdout: tokio::spawn(read_events(
+            stdout,
+            tx,
+            (cli.parser)(),
+            turn_ok.clone(),
+            turn_ended.clone(),
+        )),
         stderr: tokio::spawn(read_tail(stderr, tail.clone())),
         turn_ok,
         turn_ended,
         tail,
     };
     let group = Group(pid.map(|p| Pid::from_raw(p as i32)));
-    let join = tokio::spawn(supervise(child, pid, stop_rx, readers, group));
+    let join = tokio::spawn(supervise(child, pid, stop_rx, readers, group, cli.name));
 
     let slot = PidSlot::default();
     if let Some(pid) = pid {
@@ -298,11 +337,11 @@ struct Readers {
 async fn read_events(
     stdout: impl AsyncRead + Unpin,
     tx: mpsc::Sender<Event>,
+    mut parser: Box<dyn LineParser>,
     turn_ok: Arc<AtomicBool>,
     turn_ended: Arc<Notify>,
 ) {
     let mut reader = BufReader::new(stdout);
-    let mut parser = StreamParser::new();
     let mut receiver_alive = true;
     while let Some(line) = next_line(&mut reader).await {
         for event in parser.parse(&line) {
@@ -361,6 +400,7 @@ async fn supervise(
     mut stop_rx: watch::Receiver<bool>,
     readers: Readers,
     mut group: Group,
+    name: &str,
 ) -> RunOutcome {
     let pgid = pid.map(|p| Pid::from_raw(p as i32));
 
@@ -399,7 +439,7 @@ async fn supervise(
             return if turn_ok {
                 RunOutcome::Done
             } else if tail.is_empty() {
-                RunOutcome::Failed("`claude` ended the turn without finishing it.".to_string())
+                RunOutcome::Failed(format!("`{name}` ended the turn without finishing it."))
             } else {
                 RunOutcome::Failed(Vec::from(tail).join("\n"))
             };
@@ -413,10 +453,10 @@ async fn supervise(
     match status {
         Ok(s) if s.success() && turn_ok => RunOutcome::Done,
         Ok(s) if s.success() => {
-            RunOutcome::Failed("`claude` exited before finishing the turn.".to_string())
+            RunOutcome::Failed(format!("`{name}` exited before finishing the turn."))
         }
-        Ok(s) => RunOutcome::Failed(failure_message(s, tail)),
-        Err(e) => RunOutcome::Failed(format!("Lost track of `claude`: {e}")),
+        Ok(s) => RunOutcome::Failed(failure_message(s, tail, name)),
+        Err(e) => RunOutcome::Failed(format!("Lost track of `{name}`: {e}")),
     }
 }
 
@@ -543,13 +583,13 @@ pub(crate) fn signal_group(pgid: Option<Pid>, signal: Signal) {
     }
 }
 
-fn failure_message(status: ExitStatus, tail: VecDeque<String>) -> String {
+fn failure_message(status: ExitStatus, tail: VecDeque<String>, name: &str) -> String {
     if !tail.is_empty() {
         return Vec::from(tail).join("\n");
     }
     match (status.code(), status.signal()) {
-        (Some(code), _) => format!("`claude` exited with code {code}."),
-        (None, Some(sig)) => format!("`claude` was ended by signal {sig}."),
-        (None, None) => format!("`claude` exited: {status}."),
+        (Some(code), _) => format!("`{name}` exited with code {code}."),
+        (None, Some(sig)) => format!("`{name}` was ended by signal {sig}."),
+        (None, None) => format!("`{name}` exited: {status}."),
     }
 }

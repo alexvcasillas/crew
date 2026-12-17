@@ -1,4 +1,4 @@
-use crew_core::agent::PermissionMode;
+use crew_core::agent::{PermissionMode, Runtime};
 use crew_core::claude::{cant_retry, retry_rule};
 use crew_core::event::{humanize_reason, tool_label};
 use crew_core::ids::{AgentId, ApprovalId, ThreadId};
@@ -351,11 +351,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = approval.id;
-        let agent = self
-            .state()
-            .run(approval.run)
+        let run = self.state().run(approval.run).cloned();
+        let agent = run
+            .as_ref()
             .map_or_else(|| "An agent".to_string(), |r| self.name_of(r.agent));
-        let wants = format!("Claude's safety check stopped {agent}");
+        let wants = match run.map(|r| r.runtime) {
+            Some(Runtime::Grok) => format!("Grok stopped {agent} to ask first"),
+            _ => format!("Claude's safety check stopped {agent}"),
+        };
         let text = input_text(input);
         let shown = if text.lines().count() > INPUT_LINES {
             let mut cut = text

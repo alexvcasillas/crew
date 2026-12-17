@@ -2,6 +2,7 @@
 
 mod claude;
 mod codex;
+pub(crate) mod grok;
 
 use std::path::{Path, PathBuf};
 
@@ -16,11 +17,12 @@ use uuid::Uuid;
 
 use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run_with};
 use crate::mcp_sources::CliHomes;
-use crate::runner::{RunHandle, RunOutcome, spawn_run_at};
+use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_stream_run};
 use crate::service::CliBins;
 
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
+pub use grok::GrokAdapter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lean {
@@ -118,12 +120,11 @@ impl RuntimeAdapter for UnsupportedAdapter {
 }
 
 pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
-    static GROK: UnsupportedAdapter = UnsupportedAdapter(Runtime::Grok);
     static GEMINI: UnsupportedAdapter = UnsupportedAdapter(Runtime::Gemini);
     match r {
         Runtime::ClaudeCode => &ClaudeAdapter,
         Runtime::Codex => &CodexAdapter,
-        Runtime::Grok => &GROK,
+        Runtime::Grok => &GrokAdapter,
         Runtime::Gemini => &GEMINI,
     }
 }
@@ -132,12 +133,14 @@ pub enum Invocation {
     Claude(ClaudeInvocation),
     /// With the lean `-c` overrides, which go after its own.
     Codex(Box<CodexInvocation>, Vec<String>),
+    /// With the files it was given in its scratch folder.
+    Grok(ClaudeInvocation, Vec<PathBuf>),
 }
 
 impl Invocation {
     pub fn push_env(&mut self, k: &str, v: String) {
         let env = match self {
-            Invocation::Claude(inv) => &mut inv.env,
+            Invocation::Claude(inv) | Invocation::Grok(inv, _) => &mut inv.env,
             Invocation::Codex(inv, _) => &mut inv.env,
         };
         env.push((k.to_string(), v));
@@ -145,8 +148,16 @@ impl Invocation {
 
     /// The files it was given that live in `dir`, its scratch folder.
     pub fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
-        let Invocation::Claude(inv) = self else {
-            return Vec::new();
+        let inv = match self {
+            Invocation::Claude(inv) => inv,
+            Invocation::Grok(_, files) => {
+                return files
+                    .iter()
+                    .filter(|f| f.starts_with(dir))
+                    .cloned()
+                    .collect();
+            }
+            Invocation::Codex(..) => return Vec::new(),
         };
         inv.args
             .windows(2)
@@ -164,6 +175,19 @@ impl Invocation {
         match self {
             Invocation::Claude(inv) => spawn_run_at(inv, priority),
             Invocation::Codex(inv, lean) => spawn_codex_run_with(*inv, lean, hooks, priority),
+            Invocation::Grok(inv, _) => {
+                let (handle, rx, join) = spawn_stream_run(inv, priority, &grok::GROK);
+                let join = tokio::spawn(async move {
+                    match join.await {
+                        Ok(RunOutcome::Failed(why)) if why.contains("Not signed in") => {
+                            RunOutcome::Failed(grok::GROK_SIGNED_OUT.to_string())
+                        }
+                        Ok(outcome) => outcome,
+                        Err(e) => RunOutcome::Failed(format!("The run task ended: {e}")),
+                    }
+                });
+                (handle, rx, join)
+            }
         }
     }
 }
@@ -186,8 +210,8 @@ mod tests {
         let agent = AgentSpec {
             name: "Nova".into(),
             role: "Engineer".into(),
-            runtime: Runtime::Grok,
-            model: "grok-4.7".into(),
+            runtime: Runtime::Gemini,
+            model: "gemini".into(),
             instructions: String::new(),
             permission_mode: crew_core::agent::PermissionMode::EditFiles,
             allowed_tools: Vec::new(),
@@ -223,13 +247,13 @@ mod tests {
             scratch: None,
             homes: &homes,
         };
-        let err = adapter_for(&Runtime::Grok).prepare(req).err().unwrap();
-        assert_eq!(err, PrepareError::NotYetSupported(Runtime::Grok));
+        let err = adapter_for(&Runtime::Gemini).prepare(req).err().unwrap();
+        assert_eq!(err, PrepareError::NotYetSupported(Runtime::Gemini));
         assert_eq!(
             err.to_string(),
-            "Grok agents arrive in a later Crew update."
+            "Gemini agents arrive in a later Crew update."
         );
-        assert_eq!(adapter_for(&Runtime::Gemini).runtime(), Runtime::Gemini);
+        assert_eq!(adapter_for(&Runtime::Grok).runtime(), Runtime::Grok);
     }
 
     #[test]
