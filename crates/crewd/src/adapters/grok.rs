@@ -367,7 +367,7 @@ fn content_mut(v: &mut Value) -> impl Iterator<Item = &mut Value> {
         .flatten()
 }
 
-/// The text of a tool result. Grok wraps some in `[{"type":"content","content":{"text":..}}]`.
+/// The text of a tool result. Grok sends most as a JSON object or a list of text parts.
 fn result_text(block: &Value) -> String {
     let content = match block.get("content") {
         Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!(s)),
@@ -391,6 +391,16 @@ fn result_text(block: &Value) -> String {
                 texts.join("\n")
             }
         }
+        Value::Object(_) => [
+            "/output_for_prompt",
+            "/content",
+            "/Content/content",
+            "/output/OkayOutput",
+            "/output",
+        ]
+        .iter()
+        .find_map(|p| content.pointer(p).and_then(Value::as_str))
+        .map_or_else(|| content.to_string(), str::to_string),
         _ => match block.get("content") {
             Some(Value::String(s)) => s.clone(),
             _ => content.to_string(),
@@ -476,6 +486,33 @@ mod tests {
             })
             .collect();
         assert_eq!(outputs, [NEEDS_APPROVAL, "No such file"]);
+    }
+
+    #[test]
+    fn tool_results_read_as_text() {
+        let result = |content: Value| {
+            let line = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":false,"content":content.to_string()}]}});
+            events(&[&line.to_string()])
+                .into_iter()
+                .find_map(|e| match e {
+                    Event::ToolResult { output, .. } => Some(output),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            result(json!({"type":"Bash","output":[104,105],"output_for_prompt":"exit: 0\nhi"})),
+            "exit: 0\nhi"
+        );
+        assert_eq!(
+            result(json!({"type":"ListDir","Content":{"content":"- /w/\n  - a.txt"}})),
+            "- /w/\n  - a.txt"
+        );
+        assert_eq!(
+            result(json!({"type":"MCP","output":{"OkayOutput":"pong"}})),
+            "pong"
+        );
+        assert_eq!(result(json!({"type":"SearchTool","content":"{}"})), "{}");
     }
 
     #[test]
