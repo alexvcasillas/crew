@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agent::{AgentSpec, Runtime};
+use crate::agent::{AgentSpec, AgentTools, Runtime};
 use crate::event::{Event, RunStatus, Spend};
 use crate::ids::{AgentId, ApprovalId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId};
 use crate::policy::HandoffPolicy;
@@ -528,6 +528,19 @@ impl Store {
                 r.get(0)
             })
             .optional()?)
+    }
+
+    /// Kept in settings, so the agent's spec stays as it was.
+    pub fn agent_tools(&self, a: AgentId) -> Result<AgentTools> {
+        Ok(self
+            .setting(&format!("agent_tools:{a}"))?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_agent_tools(&self, a: AgentId, tools: &AgentTools) -> Result<()> {
+        let value = serde_json::to_string(tools).expect("agent tools serialize");
+        self.set_setting(&format!("agent_tools:{a}"), &value)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {

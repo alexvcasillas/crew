@@ -85,6 +85,21 @@ pub struct AgentSpec {
     pub max_run_minutes: u32,
 }
 
+/// What a lean run of the agent loads besides Crew's own MCP server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct AgentTools {
+    /// Names as they appear in tool names (`mcp__<server>__<tool>`),
+    /// such as `claude_ai_Linear`.
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    /// The user's own plugins and hooks.
+    #[serde(default)]
+    pub user_plugins: bool,
+    /// False until the lean migration has filled `mcp_servers`.
+    #[serde(default)]
+    pub migrated: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
