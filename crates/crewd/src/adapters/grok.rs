@@ -304,10 +304,15 @@ impl LineParser for GrokStream {
             }
             "user" => {
                 for block in content_mut(&mut v) {
-                    if block.get("type").and_then(Value::as_str) == Some("tool_result")
-                        && block.get("is_error").and_then(Value::as_bool) == Some(true)
-                        && result_text(block).contains(REFUSED)
+                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                        continue;
+                    }
+                    let text = result_text(block);
+                    block["content"] = json!(text);
+                    if block.get("is_error").and_then(Value::as_bool) == Some(true)
+                        && text.contains(REFUSED)
                     {
+                        block["content"] = json!(NEEDS_APPROVAL);
                         let id = block
                             .get("tool_use_id")
                             .and_then(Value::as_str)
@@ -362,11 +367,34 @@ fn content_mut(v: &mut Value) -> impl Iterator<Item = &mut Value> {
         .flatten()
 }
 
+/// The text of a tool result. Grok wraps some in `[{"type":"content","content":{"text":..}}]`.
 fn result_text(block: &Value) -> String {
-    match block.get("content") {
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-        None => String::new(),
+    let content = match block.get("content") {
+        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!(s)),
+        Some(other) => other.clone(),
+        None => return String::new(),
+    };
+    match &content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => {
+            let texts: Vec<&str> = items
+                .iter()
+                .filter_map(|i| {
+                    i.pointer("/content/text")
+                        .or_else(|| i.get("text"))
+                        .and_then(Value::as_str)
+                })
+                .collect();
+            if texts.is_empty() {
+                content.to_string()
+            } else {
+                texts.join("\n")
+            }
+        }
+        _ => match block.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            _ => content.to_string(),
+        },
     }
 }
 
@@ -431,6 +459,23 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["Bash", "mcp__crew_run__report"]);
+    }
+
+    #[test]
+    fn a_refused_call_reads_as_needs_approval() {
+        let got = events(&[
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"run_terminal_command","input":{"command":"cp a b"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"User cancelled the execution for tool `run_terminal_command`\"}}]"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"No such file\"}}]"}]}}"#,
+        ]);
+        let outputs: Vec<&str> = got
+            .iter()
+            .filter_map(|e| match e {
+                Event::ToolResult { output, .. } => Some(output.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs, [NEEDS_APPROVAL, "No such file"]);
     }
 
     #[test]

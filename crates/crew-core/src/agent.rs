@@ -35,9 +35,19 @@ impl Runtime {
         }
     }
 
+    /// The command it runs as.
+    pub fn cli(&self) -> &'static str {
+        match self {
+            Runtime::ClaudeCode => "claude",
+            Runtime::Codex => "codex",
+            Runtime::Grok => "grok",
+            Runtime::Gemini => "gemini",
+        }
+    }
+
     /// Whether Crew can run agents with it yet.
     pub fn runs(&self) -> bool {
-        matches!(self, Runtime::ClaudeCode | Runtime::Codex)
+        matches!(self, Runtime::ClaudeCode | Runtime::Codex | Runtime::Grok)
     }
 }
 
