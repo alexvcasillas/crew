@@ -718,9 +718,9 @@ impl Workspace {
             .thread(thread)
             .and_then(|t| t.worktree.as_ref())
             .map(|wt| wt.branch.clone());
-        let context = self
-            .shown_run(thread)
-            .and_then(|run| context_label(self.state().events(thread), run.id));
+        let shown = self.shown_run(thread);
+        let cli = shown.map_or("claude", |run| run.runtime.cli());
+        let context = shown.and_then(|run| context_label(self.state().events(thread), run.id));
         div()
             .flex()
             .flex_col()
@@ -768,7 +768,7 @@ impl Workspace {
                             .text_color(color("text-tertiary")),
                     )
                     .child("Runs your")
-                    .child(div().font_family(code_family()).child("claude"))
+                    .child(div().font_family(code_family()).child(cli))
                     .child("CLI")
                     .when_some(branch, |footer, branch| {
                         footer.child("· branch").child(

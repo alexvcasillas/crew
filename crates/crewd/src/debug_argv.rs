@@ -28,7 +28,8 @@ pub struct ArgvOptions {
 }
 
 /// Bash that sets `RUNTIME`, `MODEL`, `CWD`, `MCP_FILE`, `ENV_NAMES` and the array `CREW_CMD`.
-/// A Codex run also sets `DEV_INSTRUCTIONS`, since Codex takes it over its app-server.
+/// A Codex run also sets `DEV_INSTRUCTIONS`, since Codex takes it over its app-server. A Grok run
+/// also sets the array `CREW_ENV` with its `GROK_*` switches, which are never secret.
 pub fn argv(opts: &ArgvOptions) -> Result<String> {
     let store = Store::open(&opts.db).context("open the database copy")?;
     let agents = store.agents()?;
@@ -100,6 +101,16 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
     ];
     let (runtime, bin, args, env, extra) = match inv {
         Invocation::Claude(c) => ("claude_code", c.bin, c.args, c.env, None),
+        Invocation::Grok(c, _) => {
+            let switches: Vec<String> = c
+                .env
+                .iter()
+                .filter(|(k, _)| k.starts_with("GROK_"))
+                .map(|(k, v)| quote(&format!("{k}={v}")))
+                .collect();
+            out.push(format!("CREW_ENV=({})", switches.join(" ")));
+            ("grok", c.bin, c.args, c.env, None)
+        }
         Invocation::Codex(c, lean) => {
             let mut args = c.args();
             args.extend(lean);

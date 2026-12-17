@@ -31,6 +31,10 @@ pub const CREDENTIALS: &str = "Your sign-ins stay with each CLI. Crew never read
 pub const INSTALL_CLAUDE: &str = "Install Claude Code and run `claude auth login`.";
 pub const CODEX_LOGIN: &str = "Run `codex login` in a terminal.";
 pub const INSTALL_CODEX: &str = "Install Codex to run agents with it.";
+pub const GROK_LOGIN: &str = "Run `grok login` in a terminal.";
+pub const INSTALL_GROK: &str = "Install Grok to run agents with it.";
+pub const GROK_MID_RUN: &str =
+    "Grok can't take new messages mid-run. They wait for the run to end.";
 const COMING_SOON: &str = "Coming soon.";
 const MODEL_SEGMENTS: usize = 4;
 pub const COMING_RUNTIMES: [(&str, &str); 2] = [("cursor", "Cursor"), ("acp", "Other ACP")];
@@ -163,7 +167,7 @@ pub fn lean_help(name: &str) -> String {
 pub const AUTO_NEEDS: &str = "Auto needs Opus 4.6, Sonnet 4.6, Haiku 5.5 or newer.";
 
 pub fn auto_allowed(runtime: &Runtime, model: &str) -> bool {
-    *runtime == Runtime::Codex || auto_supported(model)
+    matches!(runtime, Runtime::Codex | Runtime::Grok) || auto_supported(model)
 }
 
 pub fn blank_spec() -> AgentSpec {
@@ -274,6 +278,15 @@ pub fn split_tools(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Grok's default model, else the first listed; empty if none, which leaves it to Grok.
+pub fn default_grok_model(models: &[ModelInfo]) -> String {
+    models
+        .iter()
+        .find(|m| m.id == "grok-4.7")
+        .or_else(|| models.first())
+        .map_or_else(String::new, |m| m.id.clone())
+}
+
 /// The first Luna model, else the first listed; empty if none, which leaves it to Codex.
 pub fn default_codex_model(models: &[ModelInfo]) -> String {
     crew_proto::default_codex_model(models).map_or_else(String::new, |m| m.id.clone())
@@ -290,11 +303,11 @@ pub fn models_of<'a>(runtimes: &'a [RuntimeInfo], runtime: &Runtime) -> &'a [Mod
 pub fn runtime_usable(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> bool {
     match runtime {
         Runtime::ClaudeCode => claude_check(runtimes) != ClaudeCheck::NotInstalled,
-        Runtime::Codex => runtimes
+        Runtime::Codex | Runtime::Grok => runtimes
             .iter()
-            .find(|r| r.runtime == Runtime::Codex)
+            .find(|r| r.runtime == *runtime)
             .is_some_and(|r| r.installed && r.signed_in != Some(false)),
-        Runtime::Grok | Runtime::Gemini => false,
+        Runtime::Gemini => false,
     }
 }
 
@@ -342,18 +355,19 @@ impl Fields {
     fn of(spec: &AgentSpec, runtimes: &[RuntimeInfo]) -> Self {
         let known = match spec.runtime {
             Runtime::ClaudeCode => MODELS.iter().any(|(m, _)| *m == spec.model),
-            Runtime::Codex => {
-                let models = models_of(runtimes, &Runtime::Codex);
+            Runtime::Codex | Runtime::Grok => {
+                let models = models_of(runtimes, &spec.runtime);
                 // Not listed yet: kept as the pick, not as another model.
                 models.is_empty() || models.iter().any(|m| m.id == spec.model)
             }
-            Runtime::Grok | Runtime::Gemini => true,
+            Runtime::Gemini => true,
         };
         let model = match (&spec.runtime, known) {
             (_, true) => spec.model.clone(),
             (Runtime::ClaudeCode, false) => "sonnet".into(),
             (Runtime::Codex, false) => default_codex_model(models_of(runtimes, &Runtime::Codex)),
-            (Runtime::Grok | Runtime::Gemini, false) => spec.model.clone(),
+            (Runtime::Grok, false) => default_grok_model(models_of(runtimes, &Runtime::Grok)),
+            (Runtime::Gemini, false) => spec.model.clone(),
         };
         Self {
             name: spec.name.clone(),
@@ -689,8 +703,9 @@ impl Workspace {
         let model = match runtime {
             Runtime::ClaudeCode => "sonnet".to_string(),
             Runtime::Codex => default_codex_model(models_of(&self.runtimes, &Runtime::Codex)),
+            Runtime::Grok => default_grok_model(models_of(&self.runtimes, &Runtime::Grok)),
             // Not pickable yet.
-            Runtime::Grok | Runtime::Gemini => return,
+            Runtime::Gemini => return,
         };
         let Some(form) = self.agent_form_mut().filter(|f| f.runtime != runtime) else {
             return;
@@ -1547,10 +1562,13 @@ impl Workspace {
         };
         let picked = match (&form.runtime, form.model.is_empty()) {
             (Runtime::Codex, true) => default_codex_model(&models),
+            (Runtime::Grok, true) => default_grok_model(&models),
             _ => form.model.clone(),
         };
         if models.is_empty() {
-            return help("Codex lists its models once you're signed in.").into_any_element();
+            let cli = form.runtime.label();
+            return help(format!("{cli} lists its models once you're signed in."))
+                .into_any_element();
         }
         if models.len() <= MODEL_SEGMENTS {
             let segments = models
@@ -1602,8 +1620,8 @@ impl Workspace {
     fn render_runtime_cards(&self, picked: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
         let claude = self.render_runtime_card(Runtime::ClaudeCode, picked, cx);
         let codex = self.render_runtime_card(Runtime::Codex, picked, cx);
-        let known =
-            [Runtime::Grok, Runtime::Gemini].map(|r| (runtime_word(&r), r.label(), Some(r)));
+        let grok = self.render_runtime_card(Runtime::Grok, picked, cx);
+        let known = [Runtime::Gemini].map(|r| (runtime_word(&r), r.label(), Some(r)));
         let later = COMING_RUNTIMES.map(|(key, name)| (key, name, None));
         let coming = known.into_iter().chain(later).map(|(key, name, runtime)| {
             runtime_card(SharedString::from(format!("runtime-{key}")), false, false)
@@ -1627,6 +1645,16 @@ impl Workspace {
             .gap(ui_px(6.))
             .child(claude)
             .child(codex)
+            .child(grok)
+            .when(*picked == Runtime::Grok, |col| {
+                col.child(
+                    div()
+                        .id("agent-grok-mid-run")
+                        .aria_label(GROK_MID_RUN)
+                        .child(help(GROK_MID_RUN))
+                        .test_support(),
+                )
+            })
             .children(coming)
     }
 
@@ -1639,7 +1667,8 @@ impl Workspace {
         let (key, bin, name, install, login) = match runtime {
             Runtime::ClaudeCode => ("claude", "claude", "Claude Code", INSTALL_CLAUDE, None),
             Runtime::Codex => ("codex", "codex", "Codex", INSTALL_CODEX, Some(CODEX_LOGIN)),
-            Runtime::Grok | Runtime::Gemini => unreachable!("shown as coming soon"),
+            Runtime::Grok => ("grok", "grok", "Grok", INSTALL_GROK, Some(GROK_LOGIN)),
+            Runtime::Gemini => unreachable!("shown as coming soon"),
         };
         let info = self.runtimes.iter().find(|r| r.runtime == runtime);
         let (detail, status, token) = match (self.runtimes.is_empty(), info) {
@@ -1667,8 +1696,8 @@ impl Workspace {
         // Claude Code stays pickable while crewd checks, as before.
         let enabled = match runtime {
             Runtime::ClaudeCode => true,
-            Runtime::Codex => info.is_some_and(|i| i.installed),
-            Runtime::Grok | Runtime::Gemini => false,
+            Runtime::Codex | Runtime::Grok => info.is_some_and(|i| i.installed),
+            Runtime::Gemini => false,
         };
         let selected = *picked == runtime;
         let icon = provider_icon(&runtime, 16.);

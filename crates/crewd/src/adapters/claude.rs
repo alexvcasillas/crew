@@ -146,7 +146,7 @@ pub(crate) fn is_crew(name: &str) -> bool {
 }
 
 /// Mode 0600 from the start: the file can hold a server's secrets.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()

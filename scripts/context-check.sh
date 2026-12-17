@@ -82,7 +82,7 @@ for agent in "${AGENTS[@]}"; do
   [ -n "$PROJECT" ] && args+=(--project "$PROJECT")
   # A Crew home of its own, so crew-mcp can't reach the running Crew.
   vars=$(CREW_HOME=$W "$CREWD" "${args[@]}") || { status=1; continue; }
-  RUNTIME= MODEL= CWD= DEV_INSTRUCTIONS= CREW_CMD=()
+  RUNTIME= MODEL= CWD= DEV_INSTRUCTIONS= CREW_CMD=() CREW_ENV=()
   eval "$vars"
   case $RUNTIME in
     claude_code)
@@ -96,6 +96,17 @@ for agent in "${AGENTS[@]}"; do
       bare=(codex exec --json --skip-git-repo-check -m "$MODEL" "$PROMPT")
       dev=$(printf '%s' "$DEV_INSTRUCTIONS" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
       crew=("${CREW_CMD[0]}" exec --json --skip-git-repo-check -m "$MODEL" -c "developer_instructions=$dev" "${CREW_CMD[@]:2}" "$PROMPT")
+      ;;
+    grok)
+      bare=(grok -p "$PROMPT" --output-format streaming-messages-json -m "$MODEL")
+      # Without -s, so each run starts a new session.
+      crew=(env "${CREW_ENV[@]}")
+      skip=0
+      for a in "${CREW_CMD[@]}"; do
+        [ $skip = 1 ] && { skip=0; continue; }
+        [ "$a" = -s ] && { skip=1; continue; }
+        crew+=("$a")
+      done
       ;;
     *) echo "context-check: $agent has runtime '$RUNTIME'" >&2; status=1; continue ;;
   esac

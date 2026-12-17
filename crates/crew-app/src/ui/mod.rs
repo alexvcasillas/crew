@@ -68,6 +68,8 @@ mod first_launch_tests;
 #[cfg(test)]
 mod folder_tests;
 #[cfg(test)]
+mod grok_tests;
+#[cfg(test)]
 mod images_tests;
 #[cfg(test)]
 mod inspector_tests;

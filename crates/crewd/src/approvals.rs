@@ -1,14 +1,15 @@
 //! Same lock order as the rest of the service: `state` before `db`.
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::claude::{cant_retry, retry_prompt, retry_rule};
+use crew_core::claude::{retry_prompt, retry_rule};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
 use crew_core::policy::{self, Decision, PolicyInputs};
 use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredApproval, StoredThread,
-    another_way_text, blocked_text, handoff_ask_text, paused_text, permission_text,
+    another_way_text, blocked_text, grok_blocked_text, handoff_ask_text, paused_text,
+    permission_text,
 };
 use crew_proto::{PermissionAnswer, ServerMsg};
 use tokio::sync::oneshot;
@@ -157,8 +158,8 @@ impl Service {
         }
     }
 
-    /// Only if the run's agent is a Claude agent in `Auto` mode. Nothing waits on it: the run already
-    /// went on. A call you answered yourself is left out.
+    /// Only if the run's agent is a Claude agent in `Auto` mode, or a Grok agent that edits. Nothing
+    /// waits on it: the run already went on or ended. A call you answered yourself is left out.
     pub(crate) fn note_blocked(
         &self,
         run: RunId,
@@ -171,7 +172,12 @@ impl Service {
             let stored = db.store.run(run)?;
             let agents = db.store.agents_with_deleted()?;
             let spec = spec_of(&agents, stored.agent)?;
-            if spec.permission_mode != PermissionMode::Auto || spec.runtime != Runtime::ClaudeCode {
+            let blocks = match spec.runtime {
+                Runtime::ClaudeCode => spec.permission_mode == PermissionMode::Auto,
+                Runtime::Grok => spec.permission_mode.edits(),
+                _ => false,
+            };
+            if !blocks {
                 return Ok(());
             }
             let answered = db.store.approvals(stored.thread)?.iter().any(|a| {
@@ -182,7 +188,10 @@ impl Service {
             if answered {
                 return Ok(());
             }
-            let body = blocked_text(&spec.name, tool, &input);
+            let body = match spec.runtime {
+                Runtime::Grok => grok_blocked_text(&spec.name, tool, &input),
+                _ => blocked_text(&spec.name, tool, &input),
+            };
             let kind = ApprovalKind::Blocked {
                 tool: tool.to_string(),
                 input,
@@ -380,10 +389,18 @@ impl Service {
             // none: the prompt names it and says the user approved it.
             let rules = match &current.kind {
                 ApprovalKind::Blocked { tool, input, .. } if approve => {
-                    if let Some(why) = cant_retry(tool) {
+                    let runtime = db.store.run(current.run).map_err(store_err)?.runtime;
+                    if let Some(why) = crew_core::grok::cant_retry(&runtime, tool, input) {
                         return Err(why.into());
                     }
-                    Some(retry_rule(tool, input).into_iter().collect())
+                    // Grok's adapter splits the command into its own exact rules.
+                    let command = input.get("command").and_then(serde_json::Value::as_str);
+                    match command {
+                        Some(c) if runtime == Runtime::Grok && tool == "Bash" => {
+                            Some(vec![format!("Bash({c})")])
+                        }
+                        _ => Some(retry_rule(tool, input).into_iter().collect()),
+                    }
                 }
                 _ => None,
             };

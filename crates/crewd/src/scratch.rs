@@ -71,7 +71,7 @@ impl Service {
         }
     }
 
-    /// Kept servers' files that a crash left, open threads included. Only at startup, before any run.
+    /// Run files a crash left (kept servers, Grok's prompt and agent files), open threads included. Only at startup, before any run.
     pub(crate) fn sweep_server_files(&self) {
         let Ok(read) = std::fs::read_dir(self.scratch_root()) else {
             return;
@@ -86,7 +86,10 @@ impl Service {
             for file in files.flatten() {
                 let name = file.file_name();
                 let name = name.to_string_lossy();
-                if name.starts_with("mcp-") && name.ends_with(".json") {
+                let run_file = (name.starts_with("mcp-") && name.ends_with(".json"))
+                    || (name.starts_with("grok-prompt-") && name.ends_with(".txt"))
+                    || (name.starts_with("grok-agent-") && name.ends_with(".md"));
+                if run_file {
                     let _ = std::fs::remove_file(file.path());
                 }
             }
