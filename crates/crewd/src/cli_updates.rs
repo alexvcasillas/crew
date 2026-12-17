@@ -21,6 +21,8 @@ use crate::service::{Db, Reply, Service, State, json, log};
 pub const EVERY: Duration = Duration::from_secs(6 * 3600);
 /// An updater that hasn't ended by then is stopped.
 const UPGRADE_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// How long output may still arrive after the updater exits.
+const DRAIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -272,6 +274,7 @@ impl Service {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .kill_on_drop(true)
             .spawn();
         let mut child = match child {
@@ -283,23 +286,39 @@ impl Service {
         };
         let mut out = child.stdout.take().map(|o| BufReader::new(o).lines());
         let mut err = child.stderr.take().map(|e| BufReader::new(e).lines());
+        // Children it leaves behind can hold the pipes open, so its exit
+        // ends the upgrade, and the whole group goes with it.
+        let group = child.id().map(|p| nix::unistd::Pid::from_raw(p as i32));
         let read = async {
-            while out.is_some() || err.is_some() {
+            let mut ok = None;
+            loop {
                 let line = tokio::select! {
+                    s = child.wait(), if ok.is_none() => {
+                        ok = Some(s.is_ok_and(|s| s.success()));
+                        None
+                    }
                     l = async { out.as_mut().unwrap().next_line().await }, if out.is_some() => {
                         l.ok().flatten().or_else(|| { out = None; None })
                     }
                     l = async { err.as_mut().unwrap().next_line().await }, if err.is_some() => {
                         l.ok().flatten().or_else(|| { err = None; None })
                     }
+                    _ = tokio::time::sleep(DRAIN), if ok.is_some() => break,
                 };
                 if let Some(line) = line.filter(|l| !l.trim().is_empty()) {
                     say(line);
                 }
+                if ok.is_some() && out.is_none() && err.is_none() {
+                    break;
+                }
             }
-            child.wait().await.is_ok_and(|s| s.success())
+            ok.unwrap_or(false)
         };
-        match tokio::time::timeout(UPGRADE_LIMIT, read).await {
+        let done = tokio::time::timeout(UPGRADE_LIMIT, read).await;
+        if let Some(group) = group {
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        }
+        match done {
             Ok(ok) => ok,
             Err(_) => {
                 say(format!(

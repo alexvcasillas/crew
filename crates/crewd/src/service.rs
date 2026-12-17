@@ -1340,14 +1340,16 @@ impl Service {
     /// Checks each installed CLI that can check without installing, all at
     /// once, then tells clients.
     pub(crate) async fn check_updates(&self) -> Vec<crew_proto::RuntimeInfo> {
-        let known = self.0.runtimes.lock().unwrap().clone();
-        let infos = if known.is_empty() {
-            crate::runtimes::detect(&self.0.bins).await
+        // Before the first probe, the paths are enough: a full probe here
+        // would run every CLI at launch just for one check.
+        let known = self.known_runtimes();
+        let targets = if known.is_empty() {
+            crate::runtimes::found(&self.0.bins)
         } else {
             known
         };
         let mut checks = JoinSet::new();
-        for info in infos.iter().filter(|i| i.installed) {
+        for info in targets.iter().filter(|i| i.installed) {
             let spec = crate::runtimes::spec(&info.runtime);
             let (Some(bin), Some(_)) = (info.path.clone(), spec.update_check) else {
                 continue;
@@ -1363,13 +1365,20 @@ impl Service {
                 self.0.updates.record(&runtime, state, now);
             }
         }
-        let infos = self.remember_runtimes(infos);
         let mut db = self.db();
         if let Some(at) = self.0.updates.last_checked()
             && let Err(e) = db.store.set_cli_updates_checked_at(at)
         {
             log(e);
         }
+        // Still nothing probed: the probe applies these when it lands.
+        let known = self.known_runtimes();
+        if known.is_empty() {
+            let mut targets = targets;
+            self.0.updates.apply(&mut targets);
+            return targets;
+        }
+        let infos = self.remember_runtimes(known);
         self.publish_global(
             &mut db,
             ServerMsg::RuntimesChanged {

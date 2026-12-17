@@ -199,6 +199,7 @@ case "$1" in
     echo "Updating Claude Code"
     sleep "$(cat "$S/upgrade_sleep" 2>/dev/null || echo 0)"
     echo "2.0.0 (Claude Code)" > "$S/version"
+    if [ -f "$S/linger" ]; then sleep 600 & echo $! > "$S/linger_pid"; fi
     echo "Updated to 2.0.0" >&2;;
   *)
     echo run >> "$S/runs"
@@ -320,6 +321,29 @@ esac
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_check_before_any_probe_runs_only_the_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = super::fake(tmp.path(), "grok");
+        let d = Daemon::start_bins(PathBuf::from("/nonexistent/claude"), grok).await;
+        let mut c = d.client().await;
+        let calls =
+            || std::fs::read_to_string(tmp.path().join("grok/state/calls")).unwrap_or_default();
+        let _: Vec<RuntimeInfo> = c.ok(Request::CheckUpdates).await;
+        assert_eq!(
+            calls().lines().collect::<Vec<_>>(),
+            ["update --check --json"]
+        );
+        let later: Vec<RuntimeInfo> = c.ok(Request::Runtimes).await;
+        let grok = later.iter().find(|i| i.runtime == Runtime::Grok).unwrap();
+        assert!(
+            matches!(grok.update, Some(crew_proto::UpdateState::Available { .. })),
+            "{:?}",
+            grok.update
+        );
+        assert!(grok.version.is_some(), "the probe still fills the rest");
     }
 
     #[tokio::test]
@@ -484,6 +508,39 @@ esac
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn an_updater_that_leaves_a_child_behind_still_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = upgradable_claude(dir.path());
+        std::fs::write(dir.path().join("state/linger"), "").unwrap();
+        let d = Daemon::start(claude).await;
+        let mut c = d.client().await;
+        c.call(Request::SubscribeAll).await.unwrap();
+        let _: UpgradeAnswer = c.ok(upgrade_req()).await;
+        let seen = c
+            .until(|m| matches!(m, ServerMsg::UpgradeDone { .. }))
+            .await;
+        assert!(matches!(
+            seen.last(),
+            Some(ServerMsg::UpgradeDone { ok: true, .. })
+        ));
+        let pid = std::fs::read_to_string(dir.path().join("state/linger_pid")).unwrap();
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", pid.trim()])
+                .status()
+                .unwrap()
+                .success()
+        };
+        timeout(WAIT, async {
+            while alive() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the updater's child was left running");
+    }
+
+    #[tokio::test]
     async fn upgrade_reprobes_version() {
         let dir = tempfile::tempdir().unwrap();
         let d = Daemon::start(upgradable_claude(dir.path())).await;

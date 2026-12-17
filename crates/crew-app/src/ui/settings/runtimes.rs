@@ -13,6 +13,7 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{now_ms, provider_icon, rolling_text};
 use crate::ui::runs_with::runtime_word;
 use crate::ui::workspace::Workspace;
+use crate::ui::workspace::merge_runtimes;
 
 pub fn runtime_name(runtime: &Runtime) -> &'static str {
     runtime.label()
@@ -66,7 +67,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 this.updates_checking = false;
                 match runtimes {
-                    Ok(runtimes) => this.runtimes = runtimes,
+                    Ok(runtimes) => this.runtimes = merge_runtimes(&this.runtimes, runtimes),
                     Err(e) => eprintln!("crew: couldn't check the CLIs for updates: {e}"),
                 }
                 cx.notify();

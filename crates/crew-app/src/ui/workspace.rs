@@ -2037,7 +2037,10 @@ fn render_nothing_selected() -> impl IntoElement {
 
 /// Keeps a known version and sign-in where the answer has neither for an installed CLI.
 /// A slow check answers with only what it found, and its RuntimesChanged may land first.
-fn merge_runtimes(known: &[RuntimeInfo], answer: Vec<RuntimeInfo>) -> Vec<RuntimeInfo> {
+pub(in crate::ui) fn merge_runtimes(
+    known: &[RuntimeInfo],
+    answer: Vec<RuntimeInfo>,
+) -> Vec<RuntimeInfo> {
     answer
         .into_iter()
         .map(|new| {
@@ -2048,7 +2051,11 @@ fn merge_runtimes(known: &[RuntimeInfo], answer: Vec<RuntimeInfo>) -> Vec<Runtim
                     && (k.version.is_some() || k.signed_in.is_some())
             });
             match fuller {
-                Some(k) if bare => k.clone(),
+                Some(k) if bare => RuntimeInfo {
+                    update: new.update.or_else(|| k.update.clone()),
+                    checked_at: new.checked_at.or(k.checked_at),
+                    ..k.clone()
+                },
                 _ => new,
             }
         })
@@ -2102,6 +2109,23 @@ mod tests {
             ..info(Runtime::ClaudeCode, None, None)
         };
         assert_eq!(merge_runtimes(&known, vec![gone.clone()]), vec![gone]);
+    }
+
+    #[test]
+    fn a_bare_answer_still_brings_its_update() {
+        let known = vec![info(Runtime::Grok, Some("1.0.104"), Some(true))];
+        let available = crew_proto::UpdateState::Available {
+            to: Some("1.0.112".into()),
+        };
+        let bare = vec![RuntimeInfo {
+            update: Some(available.clone()),
+            checked_at: Some(5),
+            ..info(Runtime::Grok, None, None)
+        }];
+        let merged = merge_runtimes(&known, bare);
+        assert_eq!(merged[0].version.as_deref(), Some("1.0.104"));
+        assert_eq!(merged[0].update, Some(available));
+        assert_eq!(merged[0].checked_at, Some(5));
     }
 
     #[test]
