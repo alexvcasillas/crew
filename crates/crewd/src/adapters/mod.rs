@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run_with};
 use crate::mcp_sources::CliHomes;
-use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_stream_run};
+use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_stream_run, spawn_stream_run_with};
 use crate::service::CliBins;
 
 pub use claude::ClaudeAdapter;
@@ -106,14 +106,14 @@ pub enum Invocation {
     Codex(Box<CodexInvocation>, Vec<String>),
     /// With the files it was given in its scratch folder.
     Grok(ClaudeInvocation, Vec<PathBuf>),
-    /// With its folder in its scratch folder.
-    Gemini(ClaudeInvocation, Vec<PathBuf>),
+    /// With its folder in its scratch folder, and the prompt for its stdin.
+    Gemini(ClaudeInvocation, Vec<PathBuf>, String),
 }
 
 impl Invocation {
     pub fn push_env(&mut self, k: &str, v: String) {
         let env = match self {
-            Invocation::Claude(inv) | Invocation::Grok(inv, _) | Invocation::Gemini(inv, _) => {
+            Invocation::Claude(inv) | Invocation::Grok(inv, _) | Invocation::Gemini(inv, _, _) => {
                 &mut inv.env
             }
             Invocation::Codex(inv, _) => &mut inv.env,
@@ -125,7 +125,7 @@ impl Invocation {
     pub fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
         let inv = match self {
             Invocation::Claude(inv) => inv,
-            Invocation::Grok(_, files) | Invocation::Gemini(_, files) => {
+            Invocation::Grok(_, files) | Invocation::Gemini(_, files, _) => {
                 return files
                     .iter()
                     .filter(|f| f.starts_with(dir))
@@ -163,8 +163,9 @@ impl Invocation {
                 });
                 (handle, rx, join)
             }
-            Invocation::Gemini(inv, _) => {
-                let (handle, rx, join) = spawn_stream_run(inv, priority, &gemini::GEMINI);
+            Invocation::Gemini(inv, _, input) => {
+                let (handle, rx, join) =
+                    spawn_stream_run_with(inv, priority, &gemini::GEMINI, Some(input));
                 let join = tokio::spawn(async move {
                     match join.await {
                         Ok(RunOutcome::Failed(why)) if gemini::signed_out(&why) => {

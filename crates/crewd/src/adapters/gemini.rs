@@ -92,9 +92,16 @@ impl RuntimeAdapter for GeminiAdapter {
             Some(skill) => format!("/{} {prompt}", skill.name),
             None => prompt,
         };
+        // On stdin, as `ps` would show every thread's text in argv, and a long thread could pass
+        // its size limit.
+        let message = json!({
+            "event": "user",
+            "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
+        });
+        let input = format!("{message}\n");
         let mut args: Vec<String> = vec![
-            "-p".into(),
-            prompt,
+            "--input-format".into(),
+            "stream-json".into(),
             "--output-format".into(),
             "stream-json".into(),
             "--mode".into(),
@@ -109,12 +116,21 @@ impl RuntimeAdapter for GeminiAdapter {
             args.extend(["--conversation".into(), id]);
         }
 
+        let skill = req
+            .skill
+            .as_ref()
+            .and_then(|s| Some((s.name.as_str(), Path::new(&s.path).parent()?)));
+        let route = if skill.is_some() {
+            Route::Plugin
+        } else {
+            Route::Agent
+        };
         let mut allow: Vec<String> = Vec::new();
         if req.mcp.is_some() {
             allow.push("mcp(crew_run/*)".to_string());
         }
         for rule in spec.allowed_tools.iter().chain(req.extra_allowed) {
-            match agy_rule(rule, &req.cwd) {
+            match agy_rule_for(rule, &req.cwd, route) {
                 Some(rule) => allow.push(rule),
                 None => log(format!("Gemini has no rule like {rule}, so it's left out")),
             }
@@ -143,10 +159,6 @@ impl RuntimeAdapter for GeminiAdapter {
         .into_iter()
         .map(|(name, def)| agy_server(name, def))
         .collect();
-        let skill = req
-            .skill
-            .as_ref()
-            .and_then(|s| Some((s.name.as_str(), Path::new(&s.path).parent()?)));
 
         let mut files = Vec::new();
         match req.scratch {
@@ -191,6 +203,7 @@ impl RuntimeAdapter for GeminiAdapter {
                 env: Vec::new(),
             },
             files,
+            input,
         ))
     }
 }
@@ -203,9 +216,34 @@ pub fn mode(mode: &PermissionMode) -> &'static str {
     }
 }
 
+/// Where the run's servers are, which decides the names agy gives them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Route {
+    /// The lean agent's own list: each server keeps its name.
+    Agent,
+    /// Crew's plugin, whose servers agy calls `crew_<name>`.
+    Plugin,
+}
+
+#[cfg(test)]
+fn agy_rule(rule: &str, cwd: &Path) -> Option<String> {
+    agy_rule_for(rule, cwd, Route::Agent)
+}
+
 /// A Claude allow rule in agy's words, or `None` when agy can't say it. agy's `command(...)`
 /// matches by first words, so only Claude's `Bash(<prefix>:*)` maps to it.
-fn agy_rule(rule: &str, cwd: &Path) -> Option<String> {
+fn agy_rule_for(rule: &str, cwd: &Path, route: Route) -> Option<String> {
+    if let Some(rest) = rule.strip_prefix("mcp__") {
+        let (server, tool) = rest.split_once("__").unwrap_or((rest, "*"));
+        if server.is_empty() || tool.is_empty() {
+            return None;
+        }
+        let server = match route {
+            Route::Plugin if server != "crew_run" => format!("{PLUGIN}_{server}"),
+            _ => server.to_string(),
+        };
+        return Some(format!("mcp({server}/{tool})"));
+    }
     let (tool, rest) = rule.split_once('(')?;
     let arg = rest.strip_suffix(')')?;
     let path = || -> Option<String> {
@@ -391,6 +429,28 @@ mod tests {
             Some("read_url(example.com)")
         );
         assert_eq!(agy_rule("Grep", cwd), None);
+    }
+
+    #[test]
+    fn kept_mcp_tools_in_agys_words() {
+        let cwd = Path::new("/w");
+        let lean = |rule| agy_rule_for(rule, cwd, Route::Agent);
+        let plugin = |rule| agy_rule_for(rule, cwd, Route::Plugin);
+        assert_eq!(
+            lean("mcp__linear__list_issues").as_deref(),
+            Some("mcp(linear/list_issues)")
+        );
+        assert_eq!(lean("mcp__linear").as_deref(), Some("mcp(linear/*)"));
+        assert_eq!(lean("mcp__linear__*").as_deref(), Some("mcp(linear/*)"));
+        assert_eq!(
+            plugin("mcp__linear__list_issues").as_deref(),
+            Some("mcp(crew_linear/list_issues)")
+        );
+        assert_eq!(
+            plugin("mcp__crew_run__report").as_deref(),
+            Some("mcp(crew_run/report)")
+        );
+        assert_eq!(lean("mcp__").as_deref(), None);
     }
 
     #[test]

@@ -42,16 +42,21 @@ n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/count"
 for a in "$@"; do printf '%s\036' "$a" >> "$d/args.log"; done
 printf '\037' >> "$d/args.log"
 env > "$d/env-$n"
-prompt=''; conv=''; settings=''; add=''
+prompt=''; conv=''; settings=''; add=''; stream=''
 while [ $# -gt 0 ]; do
   case "$1" in
     -p) prompt=$2; shift ;;
+    --input-format) stream=$2; shift ;;
     --conversation) conv=$2; shift ;;
     --settings) settings=$2; shift ;;
     --add-dir) add=$2; shift ;;
   esac
   shift
 done
+if [ "$stream" = stream-json ]; then
+  cat > "$d/stdin-$n"
+  prompt=$(cat "$d/stdin-$n")
+fi
 if [ -n "$settings" ]; then
   cp "$settings" "$d/settings-$n.json"
   stat -f '%Lp' "$settings" > "$d/settings-$n.mode"
@@ -97,6 +102,20 @@ fn calls(dir: &Path) -> Vec<Vec<String>> {
         .into_iter()
         .map(|call| call.split_terminator('\u{1e}').map(String::from).collect())
         .collect()
+}
+
+/// The prompt agy read from stdin on call `n`: one stream-json user message.
+fn prompt_of(dir: &Path, n: usize) -> String {
+    let text = std::fs::read_to_string(dir.join(format!("stdin-{n}"))).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "one message, one turn");
+    let message: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(message["event"], "user");
+    assert_eq!(message["message"]["role"], "user");
+    message["message"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 fn flags<'a>(call: &'a [String], flag: &str) -> Vec<&'a str> {
@@ -469,9 +488,23 @@ async fn gemini_records_conversation_id() {
         first.iter().any(|a| a == "--no-server"),
         "never joins a shared agy server the user runs"
     );
-    assert!(flag(first, "-p").unwrap().contains("hello there"));
+    assert_eq!(flag(first, "--input-format"), Some("stream-json"));
+    assert!(flag(first, "-p").is_none(), "the prompt isn't in argv");
+    assert!(!first.iter().any(|a| a.contains("hello there")));
+    assert!(prompt_of(d.dir(), 1).contains("hello there"));
     assert_eq!(flag(&calls[1], "--conversation"), Some(CONVERSATION));
-    assert!(flag(&calls[1], "-p").unwrap().contains("and again"));
+    assert!(prompt_of(d.dir(), 2).contains("and again"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_takes_a_prompt_longer_than_argv_can() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let long = "x".repeat(1_200_000);
+    let (_, seen) = ask(&mut c, thread, &format!("@Forge {long}")).await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert!(prompt_of(d.dir(), 1).contains(&long));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -717,7 +750,7 @@ async fn gemini_lean_settings() {
             .join("add-2/.agents/plugins/crew/rules/AGENTS.md")
             .exists()
     );
-    assert!(flag(second, "-p").unwrap().starts_with("/tidy "));
+    assert!(prompt_of(d.dir(), 2).starts_with("/tidy "));
     let copied = d.dir().join("add-2/.agents/skills/tidy");
     assert_eq!(
         std::fs::read_to_string(copied.join("scripts/run.sh")).unwrap(),

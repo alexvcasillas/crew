@@ -111,7 +111,10 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
             out.push(format!("CREW_ENV=({})", switches.join(" ")));
             ("grok", c.bin, c.args, c.env, None)
         }
-        Invocation::Gemini(c, _) => ("gemini", c.bin, c.args, c.env, None),
+        Invocation::Gemini(c, _, input) => {
+            out.push(format!("CREW_STDIN={}", quote(&input)));
+            ("gemini", c.bin, c.args, c.env, None)
+        }
         Invocation::Codex(c, lean) => {
             let mut args = c.args();
             args.extend(lean);

@@ -13,7 +13,7 @@ use crew_core::event::Event;
 use crew_core::store::AgentPriority;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe;
 use tokio::process::{Child, Command};
 use tokio::sync::{Notify, mpsc, watch};
@@ -253,6 +253,16 @@ pub fn spawn_stream_run(
     priority: AgentPriority,
     cli: &'static StreamCli,
 ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
+    spawn_stream_run_with(inv, priority, cli, None)
+}
+
+/// Like [`spawn_stream_run`], writing `input` to the CLI's stdin and then closing it.
+pub fn spawn_stream_run_with(
+    inv: ClaudeInvocation,
+    priority: AgentPriority,
+    cli: &'static StreamCli,
+    input: Option<String>,
+) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (stop_tx, stop_rx) = watch::channel(false);
 
@@ -269,7 +279,11 @@ pub fn spawn_stream_run(
     cmd.args(&inv.args)
         .envs(inv.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&inv.cwd)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -293,6 +307,13 @@ pub fn spawn_stream_run(
         }
     };
 
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A pipe holds less than a long prompt, so it's written while the CLI reads. If the CLI
+        // exits first, its own exit says why.
+        tokio::spawn(async move {
+            let _ = stdin.write_all(text.as_bytes()).await;
+        });
+    }
     let pid = child.id();
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
