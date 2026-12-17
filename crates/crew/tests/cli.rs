@@ -774,8 +774,16 @@ fn agent_add_makes_a_gemini_agent() {
     let s = setup();
     let add = |extra: &[&str]| {
         let mut cmd = s.crew();
-        cmd.args(["agent", "add", "Nova", "--runtime", "gemini", "--role", "Builds"])
-            .args(extra);
+        cmd.args([
+            "agent",
+            "add",
+            "Nova",
+            "--runtime",
+            "gemini",
+            "--role",
+            "Builds",
+        ])
+        .args(extra);
         cmd
     };
     let out = add(&[]).assert().failure().get_output().stderr.clone();
