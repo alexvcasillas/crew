@@ -143,6 +143,8 @@ struct Inner {
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
     plan_limits: Mutex<Vec<crew_proto::RuntimeLimits>>,
+    /// When `agy usage` last ran, in Unix ms.
+    gemini_limits_at: Mutex<i64>,
     usage: crate::usage::UsageState,
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
@@ -261,6 +263,7 @@ impl Service {
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
             plan_limits: Mutex::new(Vec::new()),
+            gemini_limits_at: Mutex::new(0),
             usage: Default::default(),
             prs: crate::prs::Prs::default(),
             test_builds: crate::test_builds::TestBuilds::default(),
@@ -2524,15 +2527,21 @@ impl Service {
                     .map(|dir| inv.files_in(dir))
                     .unwrap_or_default();
                 let files = RemoveOnDrop(files);
+                let gemini = matches!(inv, crate::adapters::Invocation::Gemini(..));
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
                 state.live.insert(job.run, (job.thread, handle));
                 self.start_timer(state, &job);
                 let watch = self
                     .clone()
                     .watch(job.thread, job.run, job.agent, name, rx, join);
+                let service = self.clone();
                 Some(async move {
                     watch.await;
                     drop(files);
+                    // agy's stream has no plan limits, so they're asked for after a run.
+                    if gemini {
+                        service.check_gemini_limits(job.run).await;
+                    }
                 })
             }
             Err(e) => {
@@ -3372,6 +3381,36 @@ impl Service {
 
     pub(crate) fn publish(&self, db: &mut Db, thread: ThreadId, msg: ServerMsg) {
         self.send_notice(db, Some(thread), msg);
+    }
+
+    /// Runs `agy usage` at most every 10 minutes. It starts no conversation and spends no quota.
+    async fn check_gemini_limits(&self, run: RunId) {
+        const EVERY_MS: i64 = 10 * 60 * 1000;
+        {
+            let mut at = self.0.gemini_limits_at.lock().unwrap();
+            if now_ms() - *at < EVERY_MS {
+                return;
+            }
+            *at = now_ms();
+        }
+        let bin = crate::runtimes::bin_of(&Runtime::Gemini, &self.0.bins);
+        let out = tokio::process::Command::new(bin)
+            .arg("usage")
+            .env("CREW_RUN_ID", run.to_string())
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = match tokio::time::timeout(Duration::from_secs(30), out).await {
+            Ok(Ok(out)) if out.status.success() => out,
+            Ok(Ok(out)) => return log(format!("`agy usage` failed: {}", out.status)),
+            Ok(Err(e)) => return log(format!("couldn't run `agy usage`: {e}")),
+            Err(_) => return log("`agy usage` took over 30 s".to_string()),
+        };
+        let windows = crew_core::gemini::plan_windows(&String::from_utf8_lossy(&out.stdout));
+        if !windows.is_empty() {
+            self.note_plan_limits(run, windows);
+        }
     }
 
     /// Kept in memory only: the next run of that runtime reports them again.

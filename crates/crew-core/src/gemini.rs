@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use crate::claude::parse::truncate;
-use crate::event::{Event, Spend, ToolKind};
+use crate::event::{Event, PlanWindow, Spend, ToolKind};
 
 /// What a refused call is called on its blocked call.
 pub const NEEDS_APPROVAL: &str = "Needs approval";
@@ -29,6 +29,42 @@ pub fn cant_retry(tool: &str) -> Option<&'static str> {
         "Bash" => Some(CANT_APPROVE),
         _ => crate::claude::cant_retry(tool),
     }
+}
+
+/// The plan's windows from `agy usage`: one tab-separated row per model group, as
+/// `<group>\t<Weekly|5-Hour> Limit Remaining\t<n>%\t<reset time>`. The most used group counts.
+pub fn plan_windows(text: &str) -> Vec<PlanWindow> {
+    let mut windows: Vec<PlanWindow> = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let [_, name, left, resets, ..] = cols.as_slice() else {
+            continue;
+        };
+        let name = name.to_ascii_lowercase();
+        let minutes = if name.starts_with("weekly") {
+            10080
+        } else if name.starts_with("5-hour") || name.starts_with("5 hour") {
+            300
+        } else {
+            continue;
+        };
+        let Some(left) = left.strip_suffix('%').and_then(|n| n.parse::<u8>().ok()) else {
+            continue;
+        };
+        let window = PlanWindow {
+            minutes,
+            used_percent: 100u8.saturating_sub(left),
+            resets_at_ms: chrono::DateTime::parse_from_rfc3339(resets)
+                .ok()
+                .map(|t| t.timestamp_millis()),
+        };
+        match windows.iter_mut().find(|w| w.minutes == minutes) {
+            Some(w) if w.used_percent < window.used_percent => *w = window,
+            Some(_) => {}
+            None => windows.push(window),
+        }
+    }
+    windows
 }
 
 #[derive(Default)]
@@ -409,6 +445,30 @@ mod tests {
         ]);
         assert!(got.iter().all(|e| matches!(e, Event::Raw { .. })));
         assert_eq!(got.len(), 2);
+    }
+
+    #[test]
+    fn plan_windows_read_agy_usage() {
+        let text = "Gemini Models\tWeekly Limit Remaining\t98%\t2026-12-24T08:42:55Z\n\
+                    Other Models\tWeekly Limit Remaining\t40%\t2026-12-24T08:42:55Z\n\
+                    Gemini Models\t5-Hour Limit Remaining\t100%\t2026-12-17T23:00:00Z\n\
+                    not a row\n";
+        assert_eq!(
+            plan_windows(text),
+            [
+                PlanWindow {
+                    minutes: 10080,
+                    used_percent: 60,
+                    resets_at_ms: Some(1_798_101_775_000),
+                },
+                PlanWindow {
+                    minutes: 300,
+                    used_percent: 0,
+                    resets_at_ms: Some(1_797_548_400_000),
+                },
+            ]
+        );
+        assert!(plan_windows("").is_empty());
     }
 
     #[test]

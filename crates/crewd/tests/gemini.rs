@@ -28,12 +28,16 @@ fn fixtures() -> PathBuf {
 /// given in place of the recorded one: `resume.jsonl` for a prompt with TOOL in it,
 /// `blocked.jsonl` for BLOCK, `mcp.jsonl` for MCP, else `hi.jsonl`. With SIGNEDOUT it fails as a
 /// signed-out agy does, with UNKNOWN it adds a line Crew doesn't know, and with WAIT it prints the
-/// first line and waits to be stopped.
+/// first line and waits to be stopped. `agy usage` prints `usage.txt` and logs its run to
+/// `usage.log`.
 fn fake_agy(dir: &Path) -> PathBuf {
     let path = dir.join("agy-fake.sh");
     let script = format!(
         r#"#!/bin/sh
 d='{dir}'
+case "$1" in
+  usage) echo "$CREW_RUN_ID" >> "$d/usage.log"; cat '{fixtures}/usage.txt'; exit 0 ;;
+esac
 n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/count"
 for a in "$@"; do printf '%s\036' "$a" >> "$d/args.log"; done
 printf '\037' >> "$d/args.log"
@@ -707,4 +711,57 @@ async fn gemini_lean_settings() {
         "echo tidy\n"
     );
     assert!(copied.join("SKILL.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_run_spend_counts_in_usage() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let usage: Vec<crew_proto::RuntimeUsage> = c.ok(Request::UsageSince { since_ms: 0 }).await;
+    let gemini: Vec<_> = usage
+        .iter()
+        .filter(|u| u.runtime == Runtime::Gemini)
+        .collect();
+    assert_eq!(gemini.len(), 1, "{usage:?}");
+    assert_eq!(gemini[0].runs, 1);
+    assert_eq!(gemini[0].spend.input_tokens, 9909);
+    assert_eq!(gemini[0].spend.output_tokens, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_usage_limit_parses() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let limits = timeout(WAIT, async {
+        loop {
+            let all: Vec<crew_proto::RuntimeLimits> = c.ok(Request::PlanLimits).await;
+            if let Some(l) = all.into_iter().find(|l| l.runtime == Runtime::Gemini) {
+                return l;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Gemini's limits");
+    assert_eq!(
+        limits.windows,
+        [crew_core::event::PlanWindow {
+            minutes: 10080,
+            used_percent: 2,
+            resets_at_ms: Some(1_798_101_775_000),
+        }]
+    );
+    let asked = std::fs::read_to_string(d.dir().join("usage.log")).unwrap();
+    assert_eq!(asked.lines().count(), 1, "once, as the run ended");
+    // Another run soon after doesn't ask again.
+    ask(&mut c, thread, "@Forge hi").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let asked = std::fs::read_to_string(d.dir().join("usage.log")).unwrap();
+    assert_eq!(asked.lines().count(), 1);
 }
