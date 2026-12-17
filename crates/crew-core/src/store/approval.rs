@@ -156,11 +156,16 @@ pub fn blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> Strin
 
 /// Grok refuses a call that needs approval in a run, as nobody can answer it there.
 pub fn grok_blocked_text(agent: &str, tool: &str, input: &serde_json::Value) -> String {
+    stopped_text("Grok", agent, tool, input)
+}
+
+/// A CLI that refuses a call needing approval in a run, as nobody can answer it there.
+pub fn stopped_text(cli: &str, agent: &str, tool: &str, input: &serde_json::Value) -> String {
     let shown = short_ask(tool, input);
     if shown.is_empty() {
-        format!("Grok stopped {agent} to ask first: {}.", tool_label(tool))
+        format!("{cli} stopped {agent} to ask first: {}.", tool_label(tool))
     } else {
-        format!("Grok stopped {agent} to ask first: {shown}")
+        format!("{cli} stopped {agent} to ask first: {shown}")
     }
 }
 

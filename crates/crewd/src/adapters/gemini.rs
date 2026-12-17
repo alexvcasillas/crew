@@ -166,9 +166,7 @@ fn agy_rule(rule: &str, cwd: &Path) -> Option<String> {
     match tool {
         "Bash" => Some(format!("command({})", arg.strip_suffix(":*")?)),
         "Read" => Some(format!("read_file({})", path()?)),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
-            Some(format!("write_file({})", path()?))
-        }
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => Some(format!("write_file({})", path()?)),
         "WebFetch" => Some(format!("read_url({})", arg.strip_prefix("domain:")?)),
         _ => None,
     }
@@ -209,7 +207,10 @@ fn write_run_dir(
     if !servers.is_empty() {
         let map: serde_json::Map<String, Value> = servers.iter().cloned().collect();
         let config = json!({ "mcpServers": map });
-        write_private(&plugin.join("mcp_config.json"), config.to_string().as_bytes())?;
+        write_private(
+            &plugin.join("mcp_config.json"),
+            config.to_string().as_bytes(),
+        )?;
     }
     Ok(())
 }

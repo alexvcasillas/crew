@@ -505,3 +505,116 @@ async fn gemini_settings_file_is_removed() {
     assert_eq!(status_of(&seen), RunStatus::Stopped);
     assert!(d.scratch_files("agy-").is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_gets_crew_mcp_privately() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (run, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let call = &calls(d.dir())[0];
+    assert!(flag(call, "--add-dir").unwrap().contains("/agy-"));
+    assert!(!call.iter().any(|a| a.contains("/bin/echo")), "{call:?}");
+    let plugin = d.dir().join("add-1/.agents/plugins/crew");
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("mcp_config.json")).unwrap())
+            .unwrap();
+    let server = &config["mcpServers"]["run"];
+    assert_eq!(server["command"], "/bin/echo");
+    assert_eq!(server["args"][1], run.to_string());
+    assert!(server["env"]["CREW_HOME"].is_string());
+    assert!(server.get("type").is_none());
+    let rules = std::fs::read_to_string(plugin.join("rules/AGENTS.md")).unwrap();
+    assert!(rules.contains("You are Forge, Builds things"), "{rules}");
+    let modes = std::fs::read_to_string(d.dir().join("add-1.modes")).unwrap();
+    assert!(modes.lines().count() >= 4, "{modes}");
+    assert!(modes.lines().all(|l| l.starts_with("600 ")), "{modes}");
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.dir().join("settings-1.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        serde_json::json!(["mcp(crew_run/*)"])
+    );
+    assert!(d.scratch_files("agy-").is_empty(), "gone after the run");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_modes_map() {
+    for (mode, want) in [
+        (PermissionMode::ReadOnly, "plan"),
+        (PermissionMode::EditFiles, "accept-edits"),
+        (PermissionMode::Auto, "auto"),
+    ] {
+        let d = Daemon::start(None).await;
+        let mut c = d.client().await;
+        let thread = setup(&d, &mut c, mode.clone()).await;
+        let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+        assert_eq!(status_of(&seen), RunStatus::Done);
+        assert_eq!(flag(&calls(d.dir())[0], "--mode"), Some(want), "{mode:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_refused_call_is_a_blocked_call() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    c.post(thread, "@Forge BLOCK list the files").await;
+    let mut seen = c
+        .until(|m| {
+            matches!(m, ServerMsg::Approval { approval, .. }
+                if matches!(approval.kind, ApprovalKind::Blocked { .. }))
+        })
+        .await;
+    let Some(ServerMsg::Approval { approval, .. }) = seen.last() else {
+        unreachable!()
+    };
+    let approval: StoredApproval = approval.clone();
+    let ApprovalKind::Blocked { tool, input, .. } = &approval.kind else {
+        unreachable!()
+    };
+    assert_eq!(tool, "Bash");
+    assert_eq!(input["command"], "ls -la");
+    seen.extend(c.until_ended(approval.run).await);
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert!(
+        texts(&seen, true).contains(&"Gemini stopped Forge to ask first: ls -la".to_string()),
+        "{:?}",
+        texts(&seen, true)
+    );
+    let decided = c
+        .call(Request::Decide {
+            approval: approval.id,
+            approve: true,
+            brief: None,
+        })
+        .await;
+    assert_eq!(decided, Err(crew_core::gemini::CANT_APPROVE.to_string()));
+    assert_eq!(calls(d.dir()).len(), 1, "no retry");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_handoff_and_report_work() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (run, seen) = ask(&mut c, thread, "@Forge MCP").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert!(events_of(&seen, run).iter().any(|e| matches!(e,
+        Event::ToolCall { name, .. } if name == "mcp__crew_run__ping")));
+
+    c.post(thread, "@Forge WAIT").await;
+    let run = c.until_working().await;
+    let answer = c
+        .call(Request::Handoff {
+            run,
+            agent: "Scout".into(),
+            brief: "Look at the diff.".into(),
+        })
+        .await;
+    assert!(answer.is_ok(), "{answer:?}");
+    c.call(Request::StopRun { run }).await.unwrap();
+    c.until_ended(run).await;
+}

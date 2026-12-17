@@ -360,6 +360,7 @@ impl Workspace {
         let runtime = run.map_or(Runtime::ClaudeCode, |r| r.runtime);
         let wants = match runtime {
             Runtime::Grok => format!("Grok stopped {agent} to ask first"),
+            Runtime::Gemini => format!("Gemini stopped {agent} to ask first"),
             _ => format!("Claude's safety check stopped {agent}"),
         };
         let text = input_text(input);

@@ -357,7 +357,10 @@ impl Workspace {
         let id = run.id;
         let queued = matches!(run.status, crew_core::event::RunStatus::Queued);
         let ms = now_ms() - run.started_at;
-        let runtime = self.state().agent(run.agent).map(|a| a.spec.runtime.clone());
+        let runtime = self
+            .state()
+            .agent(run.agent)
+            .map(|a| a.spec.runtime.clone());
         let (word, token, time) = if queued {
             ("Queued", "text-tertiary", String::new())
         } else {

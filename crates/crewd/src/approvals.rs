@@ -9,7 +9,7 @@ use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredApproval, StoredThread,
     another_way_text, blocked_text, grok_blocked_text, handoff_ask_text, paused_text,
-    permission_text,
+    permission_text, stopped_text,
 };
 use crew_proto::{PermissionAnswer, ServerMsg};
 use tokio::sync::oneshot;
@@ -158,7 +158,7 @@ impl Service {
         }
     }
 
-    /// Only if the run's agent is a Claude agent in `Auto` mode, or a Grok agent that edits. Nothing
+    /// Only if the run's agent is a Claude agent in `Auto` mode, or a Grok or Gemini agent that edits. Nothing
     /// waits on it: the run already went on or ended. A call you answered yourself is left out.
     pub(crate) fn note_blocked(
         &self,
@@ -174,8 +174,8 @@ impl Service {
             let spec = spec_of(&agents, stored.agent)?;
             let blocks = match spec.runtime {
                 Runtime::ClaudeCode => spec.permission_mode == PermissionMode::Auto,
-                Runtime::Grok => spec.permission_mode.edits(),
-                _ => false,
+                Runtime::Grok | Runtime::Gemini => spec.permission_mode.edits(),
+                Runtime::Codex => false,
             };
             if !blocks {
                 return Ok(());
@@ -190,6 +190,7 @@ impl Service {
             }
             let body = match spec.runtime {
                 Runtime::Grok => grok_blocked_text(&spec.name, tool, &input),
+                Runtime::Gemini => stopped_text("Gemini", &spec.name, tool, &input),
                 _ => blocked_text(&spec.name, tool, &input),
             };
             let kind = ApprovalKind::Blocked {
