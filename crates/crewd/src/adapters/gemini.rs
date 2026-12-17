@@ -99,6 +99,8 @@ impl RuntimeAdapter for GeminiAdapter {
             "stream-json".into(),
             "--mode".into(),
             mode(&spec.permission_mode).into(),
+            // A shared server the user set up would run Crew's turn in its own process.
+            "--no-server".into(),
         ];
         if !spec.model.trim().is_empty() {
             args.extend(["--model".into(), spec.model.trim().into()]);

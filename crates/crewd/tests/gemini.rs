@@ -465,6 +465,10 @@ async fn gemini_records_conversation_id() {
     assert!(flag(first, "--conversation").is_none());
     assert_eq!(flag(first, "--model"), Some("gemini-4-hydrogen-low"));
     assert_eq!(flag(first, "--output-format"), Some("stream-json"));
+    assert!(
+        first.iter().any(|a| a == "--no-server"),
+        "never joins a shared agy server the user runs"
+    );
     assert!(flag(first, "-p").unwrap().contains("hello there"));
     assert_eq!(flag(&calls[1], "--conversation"), Some(CONVERSATION));
     assert!(flag(&calls[1], "-p").unwrap().contains("and again"));
