@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run};
+use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run_with};
 use crate::mcp_sources::CliHomes;
 use crate::runner::{RunHandle, RunOutcome, spawn_run_at};
 use crate::service::CliBins;
@@ -77,14 +77,15 @@ pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
 
 pub enum Invocation {
     Claude(ClaudeInvocation),
-    Codex(Box<CodexInvocation>),
+    /// With the lean `-c` overrides, which go after its own.
+    Codex(Box<CodexInvocation>, Vec<String>),
 }
 
 impl Invocation {
     pub fn push_env(&mut self, k: &str, v: String) {
         let env = match self {
             Invocation::Claude(inv) => &mut inv.env,
-            Invocation::Codex(inv) => &mut inv.env,
+            Invocation::Codex(inv, _) => &mut inv.env,
         };
         env.push((k.to_string(), v));
     }
@@ -97,7 +98,7 @@ impl Invocation {
     ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
         match self {
             Invocation::Claude(inv) => spawn_run_at(inv, priority),
-            Invocation::Codex(inv) => spawn_codex_run(*inv, hooks, priority),
+            Invocation::Codex(inv, lean) => spawn_codex_run_with(*inv, lean, hooks, priority),
         }
     }
 }

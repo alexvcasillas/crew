@@ -31,6 +31,9 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
         std::env::var_os("CLAUDE_CONFIG_DIR"),
         std::env::var_os("HOME"),
     );
+    opts.codex_home = non_empty(std::env::var_os("CODEX_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| non_empty(std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".codex")));
     opts.usage = crewd::UsageOptions::from_env(&|k| std::env::var_os(k));
     opts.library.source = library_source();
     Ok((home, opts))

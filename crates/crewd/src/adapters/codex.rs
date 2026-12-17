@@ -1,8 +1,10 @@
-use crew_core::agent::Runtime;
+use crew_core::agent::{AgentTools, Runtime};
 use uuid::Uuid;
 
 use super::{Caps, Invocation, Lean, RunRequest, RuntimeAdapter};
+use crate::codex_asks::CREW_SERVER;
 use crate::codex_runner::{CodexInvocation, Resume};
+use crate::mcp_sources::{codex_notifies, codex_servers};
 
 pub struct CodexAdapter;
 
@@ -16,7 +18,7 @@ impl RuntimeAdapter for CodexAdapter {
             steer_mid_turn: true,
             effort: true,
             plan_limits: true,
-            lean: Lean::None("Lean Codex runs aren't built yet"),
+            lean: Lean::Partial("Codex still loads your own hooks and plugins"),
         }
     }
 
@@ -50,18 +52,132 @@ impl RuntimeAdapter for CodexAdapter {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        Invocation::Codex(Box::new(CodexInvocation {
-            bin: crate::runtimes::codex_bin(req.bins),
-            agent: spec.name.clone(),
-            cwd: req.cwd,
-            model: spec.model.clone(),
-            permission_mode: spec.permission_mode.clone(),
-            developer_instructions,
-            prompt: req.prompt,
-            skill: req.skill.map(|s| (s.name, s.path)),
-            resume: req.resume.map(|(thread, prompt)| Resume { thread, prompt }),
-            mcp: req.mcp,
-            env: Vec::new(),
-        }))
+        let lean = lean_args(
+            &codex_servers(req.homes),
+            codex_notifies(req.homes),
+            req.tools,
+        );
+        Invocation::Codex(
+            Box::new(CodexInvocation {
+                bin: crate::runtimes::codex_bin(req.bins),
+                agent: spec.name.clone(),
+                cwd: req.cwd,
+                model: spec.model.clone(),
+                permission_mode: spec.permission_mode.clone(),
+                developer_instructions,
+                prompt: req.prompt,
+                skill: req.skill.map(|s| (s.name, s.path)),
+                resume: req.resume.map(|(thread, prompt)| Resume { thread, prompt }),
+                mcp: req.mcp,
+                env: Vec::new(),
+            }),
+            lean,
+        )
+    }
+}
+
+/// Turns off each of the user's servers the agent doesn't keep and, unless it keeps the user's
+/// plugins and hooks, the notify hook.
+fn lean_args(user_servers: &[String], notifies: bool, tools: &AgentTools) -> Vec<String> {
+    let mut args = Vec::new();
+    for name in user_servers {
+        if name == CREW_SERVER || tools.mcp_servers.contains(name) {
+            continue;
+        }
+        let key = if name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            name.clone()
+        } else {
+            serde_json::to_string(name).expect("a string serializes")
+        };
+        args.extend(["-c".to_string(), format!("mcp_servers.{key}.enabled=false")]);
+    }
+    if notifies && !tools.user_plugins {
+        args.extend(["-c".to_string(), "notify=[]".to_string()]);
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use crew_core::agent::{AgentSpec, AgentTools, PermissionMode};
+    use crew_core::claude::CrewContext;
+
+    use super::*;
+    use crate::mcp_sources::CliHomes;
+    use crate::service::CliBins;
+
+    fn lean_args(kept: &[&str], user_plugins: bool) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            "notify = [\"say\"]\n[mcp_servers.a]\ncommand = \"a\"\n[mcp_servers.b]\ncommand = \"b\"\n",
+        )
+        .unwrap();
+        let spec = AgentSpec {
+            name: "Astra".into(),
+            role: "Engineer".into(),
+            runtime: Runtime::Codex,
+            model: "gpt-5".into(),
+            instructions: String::new(),
+            permission_mode: PermissionMode::EditFiles,
+            allowed_tools: Vec::new(),
+            handoff_policy: None,
+            handoff_budget: None,
+            max_run_minutes: 0,
+        };
+        let context = CrewContext {
+            project: "demo".into(),
+            team: Vec::new(),
+            in_place: false,
+            review: None,
+        };
+        let tools = AgentTools {
+            mcp_servers: kept.iter().map(|s| s.to_string()).collect(),
+            user_plugins,
+            migrated: true,
+        };
+        let Invocation::Codex(_, lean) = CodexAdapter.prepare(RunRequest {
+            agent: &spec,
+            prompt: "hi".into(),
+            cwd: tmp.path().into(),
+            resume: None,
+            new_session: Uuid::nil(),
+            skill: None,
+            mcp: None,
+            context: &context,
+            extra_allowed: &[],
+            read_only_root: None,
+            bins: &CliBins::default(),
+            tools: &tools,
+            scratch: None,
+            homes: &CliHomes {
+                claude: None,
+                codex: Some(tmp.path().into()),
+            },
+        }) else {
+            panic!("not a Codex run")
+        };
+        lean
+    }
+
+    #[test]
+    fn lean_codex_disables_unkept_servers() {
+        assert_eq!(
+            lean_args(&["b"], false),
+            ["-c", "mcp_servers.a.enabled=false", "-c", "notify=[]"]
+        );
+        assert_eq!(
+            lean_args(&[], true),
+            [
+                "-c",
+                "mcp_servers.a.enabled=false",
+                "-c",
+                "mcp_servers.b.enabled=false"
+            ]
+        );
+        assert!(matches!(CodexAdapter.caps().lean, Lean::Partial(_)));
     }
 }

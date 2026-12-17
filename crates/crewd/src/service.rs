@@ -138,6 +138,7 @@ struct Inner {
     count_delay_ms: std::sync::atomic::AtomicU64,
     files: Mutex<FileIndex>,
     claude_home: OnceLock<PathBuf>,
+    codex_home: OnceLock<PathBuf>,
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
     plan_limits: Mutex<Vec<crew_proto::RuntimeLimits>>,
@@ -249,6 +250,7 @@ impl Service {
             count_delay_ms: std::sync::atomic::AtomicU64::new(0),
             files: Mutex::new(FileIndex::default()),
             claude_home: OnceLock::new(),
+            codex_home: OnceLock::new(),
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
             plan_limits: Mutex::new(Vec::new()),
@@ -274,8 +276,12 @@ impl Service {
     pub(crate) fn cli_homes(&self) -> crate::mcp_sources::CliHomes {
         crate::mcp_sources::CliHomes {
             claude: self.0.claude_home.get().cloned(),
-            codex: None,
+            codex: self.0.codex_home.get().cloned(),
         }
+    }
+
+    pub fn set_codex_home(&self, home: PathBuf) {
+        let _ = self.0.codex_home.set(home);
     }
 
     pub fn set_claude_home(&self, home: PathBuf) {

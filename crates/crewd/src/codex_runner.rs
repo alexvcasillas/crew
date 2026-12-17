@@ -229,14 +229,25 @@ pub fn spawn_codex_run(
     hooks: Hooks,
     priority: AgentPriority,
 ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
+    spawn_codex_run_with(inv, Vec::new(), hooks, priority)
+}
+
+/// Like [`spawn_codex_run`], with `extra` after the invocation's own arguments.
+pub fn spawn_codex_run_with(
+    inv: CodexInvocation,
+    extra: Vec<String>,
+    hooks: Hooks,
+    priority: AgentPriority,
+) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
     let (tx, rx) = mpsc::channel(EVENT_BUFFER);
     let (handle, stop_rx, pid) = RunHandle::starting();
-    let join = tokio::spawn(run(inv, hooks, tx, stop_rx, pid, priority));
+    let join = tokio::spawn(run(inv, extra, hooks, tx, stop_rx, pid, priority));
     (handle, rx, join)
 }
 
 async fn run(
     inv: CodexInvocation,
+    extra: Vec<String>,
     hooks: Hooks,
     tx: mpsc::Sender<Event>,
     mut stop_rx: watch::Receiver<bool>,
@@ -262,6 +273,7 @@ async fn run(
 
     let mut cmd = Command::new(&inv.bin);
     cmd.args(inv.args())
+        .args(&extra)
         .envs(inv.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&inv.cwd)
         .stdin(Stdio::piped())

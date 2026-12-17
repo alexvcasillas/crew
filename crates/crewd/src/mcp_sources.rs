@@ -238,12 +238,24 @@ pub fn resolve(names: &[String], project: &Path, homes: &CliHomes) -> Resolved {
     out
 }
 
+fn codex_config(homes: &CliHomes) -> Option<String> {
+    std::fs::read_to_string(homes.codex.as_ref()?.join("config.toml")).ok()
+}
+
+/// Whether Codex's `config.toml` sets a top-level `notify` hook.
+pub fn codex_notifies(homes: &CliHomes) -> bool {
+    let Some(text) = codex_config(homes) else {
+        return false;
+    };
+    text.lines()
+        .map(str::trim)
+        .take_while(|l| !l.starts_with('['))
+        .any(|l| l.split('=').next().is_some_and(|k| k.trim() == "notify"))
+}
+
 /// The names of the servers in Codex's `config.toml`, from its `[mcp_servers.<name>]` tables.
 pub fn codex_servers(homes: &CliHomes) -> Vec<String> {
-    let Some(home) = &homes.codex else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(home.join("config.toml")) else {
+    let Some(text) = codex_config(homes) else {
         return Vec::new();
     };
     let mut names: Vec<String> = Vec::new();
@@ -347,5 +359,12 @@ mod tests {
             codex: Some(tmp.path().into()),
         };
         assert_eq!(codex_servers(&homes), ["node_repl", "dotted.name"]);
+        assert!(!codex_notifies(&homes));
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            "notify = [\"say\"]\n[tui]\n",
+        )
+        .unwrap();
+        assert!(codex_notifies(&homes));
     }
 }
