@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crew_core::agent::Runtime;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::TestAppContext;
 
 use super::settings::agents::GROK_MID_RUN;
 use super::test_ui::{
