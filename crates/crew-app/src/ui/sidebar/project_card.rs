@@ -84,9 +84,14 @@ pub(crate) fn project_cards(
     }
     // Threads come in no order: keep the icons from moving about.
     for card in cards.values_mut() {
-        card.runtimes.sort_by_key(|r| matches!(r, Runtime::Codex));
+        sort_runtimes(&mut card.runtimes);
     }
     cards
+}
+
+/// In the order the Runtimes page lists them.
+fn sort_runtimes(runtimes: &mut [Runtime]) {
+    runtimes.sort_by_key(|r| Runtime::ALL.iter().position(|a| a == r));
 }
 
 pub(crate) fn short_folder(root: &Path, home: Option<&Path>) -> String {
@@ -183,6 +188,26 @@ mod tests {
         assert_eq!(card.terminals, 1);
         assert_eq!(card.last, Some(70));
         assert_eq!(card.runtimes, vec![Runtime::ClaudeCode, Runtime::Codex]);
+    }
+
+    #[test]
+    fn grok_and_gemini_come_after_codex() {
+        let mut r = vec![
+            Runtime::Gemini,
+            Runtime::Codex,
+            Runtime::Grok,
+            Runtime::ClaudeCode,
+        ];
+        super::sort_runtimes(&mut r);
+        assert_eq!(
+            r,
+            [
+                Runtime::ClaudeCode,
+                Runtime::Codex,
+                Runtime::Grok,
+                Runtime::Gemini
+            ]
+        );
     }
 
     #[test]
