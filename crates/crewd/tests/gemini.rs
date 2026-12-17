@@ -1,0 +1,507 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::event::{Event, RunStatus, Spend};
+use crew_core::ids::{ChannelId, RunId, ThreadId};
+use crew_core::store::{ApprovalKind, Author, StoredApproval, StoredRun};
+use crew_proto::{ClientMsg, PROTO_VERSION, Request, ServerMsg, read_frame, write_frame};
+use crewd::{ServeOptions, serve};
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::net::UnixStream;
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(30);
+const SIGNED_OUT: &str = "Forge failed: Gemini is signed out. Run `agy login`.";
+const CONVERSATION: &str = "42753a8c-ca47-4f7e-981e-e73fc601b6a6";
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gemini")
+}
+
+/// A fake agy. It logs its arguments to `args.log` (each ends with 0x1e, each call with 0x1f), its
+/// environment to `env-<n>`, its settings file to `settings-<n>.json` with its mode in
+/// `settings-<n>.mode`, and the folder it was given with `--add-dir` to `add-<n>/`, with each
+/// file's mode in `add-<n>.modes`. Then it replays a recorded stream, with the conversation it was
+/// given in place of the recorded one: `resume.jsonl` for a prompt with TOOL in it,
+/// `blocked.jsonl` for BLOCK, `mcp.jsonl` for MCP, else `hi.jsonl`. With SIGNEDOUT it fails as a
+/// signed-out agy does, with UNKNOWN it adds a line Crew doesn't know, and with WAIT it prints the
+/// first line and waits to be stopped.
+fn fake_agy(dir: &Path) -> PathBuf {
+    let path = dir.join("agy-fake.sh");
+    let script = format!(
+        r#"#!/bin/sh
+d='{dir}'
+n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/count"
+for a in "$@"; do printf '%s\036' "$a" >> "$d/args.log"; done
+printf '\037' >> "$d/args.log"
+env > "$d/env-$n"
+prompt=''; conv=''; settings=''; add=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p) prompt=$2; shift ;;
+    --conversation) conv=$2; shift ;;
+    --settings) settings=$2; shift ;;
+    --add-dir) add=$2; shift ;;
+  esac
+  shift
+done
+if [ -n "$settings" ]; then
+  cp "$settings" "$d/settings-$n.json"
+  stat -f '%Lp' "$settings" > "$d/settings-$n.mode"
+fi
+if [ -n "$add" ]; then
+  cp -R "$add" "$d/add-$n"
+  (cd "$add" && find . -type f -exec stat -f '%Lp %N' {{}} \;) > "$d/add-$n.modes"
+fi
+case "$prompt" in
+  *SIGNEDOUT*)
+    echo "Error: You are not logged into Antigravity. Run 'agy login'." >&2
+    exit 1 ;;
+esac
+f=hi
+case "$prompt" in
+  *TOOL*) f=resume ;;
+  *BLOCK*) f=blocked ;;
+  *MCP*) f=mcp ;;
+esac
+old=$(head -1 '{fixtures}/'$f.jsonl | sed 's/.*"conversation_id":"\([^"]*\)".*/\1/')
+new=${{conv:-$old}}
+case "$prompt" in
+  *WAIT*)
+    head -1 '{fixtures}/'$f.jsonl | sed "s/$old/$new/g"
+    while :; do sleep 0.05; done ;;
+  *UNKNOWN*) echo '{{"event":"surprise","surprise":{{}}}}' ;;
+esac
+sed "s/$old/$new/g" '{fixtures}/'$f.jsonl
+"#,
+        dir = dir.display(),
+        fixtures = fixtures().display(),
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn calls(dir: &Path) -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(dir.join("args.log")).unwrap_or_default();
+    let mut calls: Vec<&str> = text.split('\u{1f}').collect();
+    calls.pop();
+    calls
+        .into_iter()
+        .map(|call| call.split_terminator('\u{1e}').map(String::from).collect())
+        .collect()
+}
+
+fn flags<'a>(call: &'a [String], flag: &str) -> Vec<&'a str> {
+    call.windows(2)
+        .filter(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
+        .collect()
+}
+
+fn flag<'a>(call: &'a [String], flag: &str) -> Option<&'a str> {
+    flags(call, flag).first().copied()
+}
+
+struct Daemon {
+    tmp: TempDir,
+    home: PathBuf,
+}
+
+impl Daemon {
+    async fn start(crew_mcp: Option<PathBuf>) -> Daemon {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("crew");
+        let agy = fake_agy(tmp.path());
+        let path = home.clone();
+        tokio::spawn(async move {
+            let opts = ServeOptions {
+                no_title_runs: true,
+                max_runs: 4,
+                claude_bin: Some(PathBuf::from("/nonexistent/claude")),
+                codex_bin: Some(PathBuf::from("/nonexistent/codex")),
+                grok_bin: Some(PathBuf::from("/nonexistent/grok")),
+                agy_bin: Some(agy),
+                crew_mcp_bin: crew_mcp,
+                runtimes_wait: Some(WAIT),
+                ..Default::default()
+            };
+            if let Err(e) = serve(&path, opts).await {
+                panic!("serve failed: {e:#}");
+            }
+        });
+        let sock = home.join("crewd.sock");
+        timeout(WAIT, async {
+            while UnixStream::connect(&sock).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crewd did not start");
+        Daemon { tmp, home }
+    }
+
+    fn dir(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    fn scratch_files(&self, prefix: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let Ok(dirs) = std::fs::read_dir(self.home.join("tmp")) else {
+            return found;
+        };
+        for dir in dirs.flatten() {
+            for file in std::fs::read_dir(dir.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if file.file_name().to_string_lossy().starts_with(prefix) {
+                    found.push(file.path());
+                }
+            }
+        }
+        found
+    }
+
+    async fn client(&self) -> Client {
+        let mut c = Client {
+            stream: UnixStream::connect(self.home.join("crewd.sock"))
+                .await
+                .unwrap(),
+            next_id: 1,
+            pending: Vec::new(),
+        };
+        c.call(Request::Hello {
+            version: PROTO_VERSION,
+        })
+        .await
+        .unwrap();
+        c
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    next_id: u64,
+    pending: Vec<ServerMsg>,
+}
+
+impl Client {
+    async fn read(&mut self) -> ServerMsg {
+        timeout(WAIT, read_frame(&mut self.stream))
+            .await
+            .expect("timed out waiting for crewd")
+            .unwrap()
+            .expect("connection closed")
+    }
+
+    async fn call(&mut self, req: Request) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        write_frame(&mut self.stream, &ClientMsg::Request { id, req })
+            .await
+            .unwrap();
+        loop {
+            match self.read().await {
+                ServerMsg::Response { id: got, result } if got == id => return result,
+                other => self.pending.push(other),
+            }
+        }
+    }
+
+    async fn ok<T: serde::de::DeserializeOwned>(&mut self, req: Request) -> T {
+        serde_json::from_value(self.call(req).await.unwrap()).unwrap()
+    }
+
+    async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
+        let mut seen = Vec::new();
+        loop {
+            let msg = if self.pending.is_empty() {
+                self.read().await
+            } else {
+                self.pending.remove(0)
+            };
+            let stop = done(&msg);
+            seen.push(msg);
+            if stop {
+                return seen;
+            }
+        }
+    }
+
+    async fn until_ended(&mut self, run: RunId) -> Vec<ServerMsg> {
+        self.until(|m| {
+            matches!(m, ServerMsg::RunStatus { run: r, status, .. }
+                if *r == run && !matches!(status, RunStatus::Queued | RunStatus::Working))
+        })
+        .await
+    }
+
+    async fn until_working(&mut self) -> RunId {
+        let seen = self
+            .until(|m| {
+                matches!(
+                    m,
+                    ServerMsg::RunStatus {
+                        status: RunStatus::Working,
+                        ..
+                    }
+                )
+            })
+            .await;
+        match seen.last() {
+            Some(ServerMsg::RunStatus { run, .. }) => *run,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn post(&mut self, thread: ThreadId, body: &str) {
+        self.call(Request::PostMessage {
+            thread,
+            body: body.into(),
+            skill: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn runs(&mut self, thread: ThreadId) -> Vec<StoredRun> {
+        let runs: Vec<StoredRun> = self.ok(Request::ListRuns { status: None }).await;
+        runs.into_iter().filter(|r| r.thread == thread).collect()
+    }
+}
+
+fn spec(name: &str, runtime: Runtime, mode: PermissionMode) -> AgentSpec {
+    AgentSpec {
+        name: name.into(),
+        role: "Builds things".into(),
+        runtime,
+        model: "gemini-4-hydrogen-low".into(),
+        instructions: "Be brief.".into(),
+        permission_mode: mode,
+        allowed_tools: vec![],
+        handoff_policy: None,
+        handoff_budget: None,
+        max_run_minutes: 20,
+    }
+}
+
+fn git_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+}
+
+/// Forge on Gemini in `mode`, and Scout on Claude to hand off to. The client subscribes.
+async fn setup(d: &Daemon, c: &mut Client, mode: PermissionMode) -> ThreadId {
+    let root = d.dir().join("repo");
+    git_repo(&root);
+    let project: crew_core::ids::ProjectId = c
+        .ok(Request::CreateProject {
+            name: "demo".into(),
+            root: root.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        })
+        .await;
+    let channel: ChannelId = c
+        .ok(Request::CreateChannel {
+            project,
+            name: "general".into(),
+            agents: Vec::new(),
+        })
+        .await;
+    for spec in [
+        spec("Forge", Runtime::Gemini, mode),
+        spec("Scout", Runtime::ClaudeCode, PermissionMode::ReadOnly),
+    ] {
+        let _: crew_core::ids::AgentId = c.ok(Request::CreateAgent { spec }).await;
+    }
+    let thread = c
+        .ok(Request::CreateThread {
+            channel,
+            title: "work".into(),
+            first_line: false,
+        })
+        .await;
+    c.call(Request::Subscribe { thread }).await.unwrap();
+    thread
+}
+
+fn events_of(seen: &[ServerMsg], run: RunId) -> Vec<Event> {
+    seen.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Event { run: r, event, .. } if *r == run => Some(event.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn status_of(seen: &[ServerMsg]) -> RunStatus {
+    match seen.last() {
+        Some(ServerMsg::RunStatus { status, .. }) => status.clone(),
+        other => panic!("not a status: {other:?}"),
+    }
+}
+
+fn texts(seen: &[ServerMsg], system: bool) -> Vec<String> {
+    seen.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Message { message, .. }
+                if (message.author == Author::System) == system
+                    && message.author != Author::You =>
+            {
+                Some(message.body.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+async fn ask(c: &mut Client, thread: ThreadId, body: &str) -> (RunId, Vec<ServerMsg>) {
+    c.post(thread, body).await;
+    let run = c.until_working().await;
+    (run, c.until_ended(run).await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_run_reads_events() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (run, seen) = ask(&mut c, thread, "@Forge TOOL list the files").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let events = events_of(&seen, run);
+    assert!(events.iter().any(|e| matches!(e,
+        Event::ToolCall { name, target, .. } if name == "Bash" && target.as_deref() == Some("ls -la"))));
+    assert!(events.iter().any(|e| matches!(e,
+        Event::ToolResult { is_error: false, output, .. } if output.contains("a.txt"))));
+    let spend = events.iter().find_map(|e| match e {
+        Event::Spend { spend } => Some(*spend),
+        _ => None,
+    });
+    assert_eq!(
+        spend,
+        Some(Spend {
+            input_tokens: 4861,
+            output_tokens: 222,
+            cache_read_tokens: 15964,
+            ..Spend::default()
+        })
+    );
+    let said = texts(&seen, false);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("The workspace contains:"), "{said:?}");
+    assert_eq!(c.runs(thread).await[0].runtime, Runtime::Gemini);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_records_conversation_id() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hello there").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert_eq!(c.runs(thread).await[0].session_id, CONVERSATION);
+    let (_, seen) = ask(&mut c, thread, "@Forge and again").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+
+    let calls = calls(d.dir());
+    assert_eq!(calls.len(), 2);
+    let first = &calls[0];
+    assert!(flag(first, "--conversation").is_none());
+    assert_eq!(flag(first, "--model"), Some("gemini-4-hydrogen-low"));
+    assert_eq!(flag(first, "--output-format"), Some("stream-json"));
+    assert!(flag(first, "-p").unwrap().contains("hello there"));
+    assert_eq!(flag(&calls[1], "--conversation"), Some(CONVERSATION));
+    assert!(flag(&calls[1], "-p").unwrap().contains("and again"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_unknown_event_is_skipped() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (run, seen) = ask(&mut c, thread, "@Forge UNKNOWN").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert!(
+        !events_of(&seen, run)
+            .iter()
+            .any(|e| matches!(e, Event::Raw { .. }))
+    );
+    assert_eq!(texts(&seen, false), ["hi"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_signed_out_fails_clearly() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge SIGNEDOUT").await;
+    assert_eq!(status_of(&seen), RunStatus::Failed);
+    assert!(
+        texts(&seen, true).contains(&SIGNED_OUT.to_string()),
+        "{:?}",
+        texts(&seen, true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_settings_file_is_removed() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    assert_eq!(
+        std::fs::read_to_string(d.dir().join("settings-1.mode"))
+            .unwrap()
+            .trim(),
+        "600"
+    );
+    assert!(d.scratch_files("agy-").is_empty());
+
+    c.post(thread, "@Forge WAIT").await;
+    let run = c.until_working().await;
+    timeout(WAIT, async {
+        while !d.dir().join("settings-2.json").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(d.scratch_files("agy-").len(), 1);
+    c.call(Request::StopRun { run }).await.unwrap();
+    let seen = c.until_ended(run).await;
+    assert_eq!(status_of(&seen), RunStatus::Stopped);
+    assert!(d.scratch_files("agy-").is_empty());
+}

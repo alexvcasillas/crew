@@ -148,6 +148,8 @@ pub struct RunSummary {
     /// Oldest first.
     pub steps: Vec<Step>,
     pub files: Vec<FileChange>,
+    /// The CLI has said something.
+    pub started: bool,
 }
 
 impl RunSummary {
@@ -293,7 +295,12 @@ pub fn summarize_asked(events: &[LoggedEvent], run: RunId, asks: &[DecidedAsk]) 
             }
         })
         .collect();
-    RunSummary { steps, files }
+    let started = events.iter().any(|e| e.run == run);
+    RunSummary {
+        steps,
+        files,
+        started,
+    }
 }
 
 pub(super) fn verb(kind: &ToolKind, name: &str, ongoing: bool) -> String {
@@ -322,6 +329,14 @@ pub(super) fn relative(path: &str, cwd: &str) -> String {
         .to_string()
 }
 
+/// agy can take a minute to start in a new folder, so a Gemini run says so until it does.
+pub fn working_word(runtime: Option<&crew_core::agent::Runtime>, started: bool) -> &'static str {
+    match runtime {
+        Some(crew_core::agent::Runtime::Gemini) if !started => "Starting Gemini…",
+        _ => "Working",
+    }
+}
+
 pub(super) fn shorten(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     if line.chars().count() > TARGET_MAX || line.len() < text.len() {
@@ -342,10 +357,15 @@ impl Workspace {
         let id = run.id;
         let queued = matches!(run.status, crew_core::event::RunStatus::Queued);
         let ms = now_ms() - run.started_at;
+        let runtime = self.state().agent(run.agent).map(|a| a.spec.runtime.clone());
         let (word, token, time) = if queued {
             ("Queued", "text-tertiary", String::new())
         } else {
-            ("Working", "accent-blue", elapsed(ms))
+            (
+                working_word(runtime.as_ref(), summary.started),
+                "accent-blue",
+                elapsed(ms),
+            )
         };
         let mut header = div()
             .flex()
@@ -867,10 +887,25 @@ pub(super) fn step_row((ix, step): (usize, &Step)) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{STEPS_SHOWN, StepState, TARGET_MAX, shorten, summarize};
+    use super::{STEPS_SHOWN, StepState, TARGET_MAX, shorten, summarize, working_word};
     use crate::model::LoggedEvent;
+    use crew_core::agent::Runtime;
     use crew_core::event::{Event, ToolKind};
     use crew_core::ids::RunId;
+
+    #[test]
+    fn gemini_says_its_starting_until_it_speaks() {
+        let run = RunId::new();
+        let first = LoggedEvent::new(run, 1, Event::Message { text: "hi".into() });
+        assert!(!summarize(&[], run).started);
+        assert!(summarize(&[first], run).started);
+        assert_eq!(
+            working_word(Some(&Runtime::Gemini), false),
+            "Starting Gemini…"
+        );
+        assert_eq!(working_word(Some(&Runtime::Gemini), true), "Working");
+        assert_eq!(working_word(Some(&Runtime::ClaudeCode), false), "Working");
+    }
 
     fn call(run: RunId, seq: u64, id: &str, name: &str, input: serde_json::Value) -> LoggedEvent {
         let target = ["file_path", "command"]

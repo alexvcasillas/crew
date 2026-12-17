@@ -4,6 +4,7 @@ pub mod claude;
 pub mod codex;
 pub mod edits;
 pub mod event;
+pub mod gemini;
 pub mod grok;
 pub mod ids;
 pub mod lean;

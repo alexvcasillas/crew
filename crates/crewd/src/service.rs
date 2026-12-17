@@ -3569,7 +3569,11 @@ struct RemoveOnDrop(Vec<PathBuf>);
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         for file in &self.0 {
-            let _ = std::fs::remove_file(file);
+            let _ = if file.is_dir() {
+                std::fs::remove_dir_all(file)
+            } else {
+                std::fs::remove_file(file)
+            };
         }
     }
 }
