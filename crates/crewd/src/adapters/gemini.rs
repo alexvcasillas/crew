@@ -16,6 +16,35 @@ use crate::service::log;
 pub const MISSING_AGY: &str = "Couldn't start `agy`. Is Antigravity installed?";
 pub const GEMINI_SIGNED_OUT: &str = "Gemini is signed out. Run `agy login`.";
 
+/// The agent a lean run uses, from its folder.
+pub const AGENT: &str = "crew-run";
+
+/// agy's built-in tools a lean run keeps: a coding agent's. Browser, image, schedule, workflow,
+/// marketplace, inbox and messaging tools stay out. MCP tools come with the agent's servers.
+pub const TOOLS: [&str; 21] = [
+    "ask_permission",
+    "command_status",
+    "define_subagent",
+    "find_by_name",
+    "finish",
+    "grep_search",
+    "invoke_subagent",
+    "list_dir",
+    "manage_subagents",
+    "manage_task",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "search_web",
+    "send_command_input",
+    "view_file",
+    "wait",
+    "write_to_file",
+    "ask_custom_permission",
+];
+
 pub const GEMINI: StreamCli = StreamCli {
     name: "agy",
     missing: MISSING_AGY,
@@ -41,7 +70,7 @@ impl RuntimeAdapter for GeminiAdapter {
             // Each of agy's models is one effort level.
             effort: true,
             plan_limits: true,
-            lean: Lean::Partial("agy keeps its built-in tools, and can't turn them off per run"),
+            lean: Lean::Partial("A message that picks a skill runs with your own agy setup"),
         }
     }
 
@@ -80,7 +109,7 @@ impl RuntimeAdapter for GeminiAdapter {
 
         let mut allow: Vec<String> = Vec::new();
         if req.mcp.is_some() {
-            allow.push(format!("mcp({PLUGIN}_{CREW_SERVER}/*)"));
+            allow.push("mcp(crew_run/*)".to_string());
         }
         for rule in spec.allowed_tools.iter().chain(req.extra_allowed) {
             match agy_rule(rule, &req.cwd) {
@@ -102,13 +131,26 @@ impl RuntimeAdapter for GeminiAdapter {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        let servers = crew_server(req.mcp.as_ref());
+        let servers: Vec<(String, Value)> = super::grok::agent_servers(
+            req.mcp.as_ref(),
+            req.tools,
+            &req.cwd,
+            req.project_root.unwrap_or(&req.cwd),
+            req.homes,
+        )
+        .into_iter()
+        .map(|(name, def)| agy_server(name, def))
+        .collect();
+        let skill = req
+            .skill
+            .as_ref()
+            .and_then(|s| Some((s.name.as_str(), Path::new(&s.path).parent()?)));
 
         let mut files = Vec::new();
         match req.scratch {
             Some(scratch) => {
                 let dir = scratch.join(format!("agy-{}", req.new_session));
-                match write_run_dir(&dir, &settings, &rules, &servers) {
+                match write_run_dir(&dir, &settings, &rules, &servers, skill) {
                     Ok(()) => {
                         args.extend([
                             "--settings".into(),
@@ -116,6 +158,14 @@ impl RuntimeAdapter for GeminiAdapter {
                             "--add-dir".into(),
                             dir.to_string_lossy().into_owned(),
                         ]);
+                        // A picked skill runs through agy's own setup, which loads it.
+                        if skill.is_none() {
+                            args.extend([
+                                "--agent".into(),
+                                AGENT.into(),
+                                "--disable-slash-commands".into(),
+                            ]);
+                        }
                         files.push(dir);
                     }
                     Err(e) => {
@@ -172,45 +222,98 @@ fn agy_rule(rule: &str, cwd: &Path) -> Option<String> {
     }
 }
 
-/// Crew's own server, by the name it has in Crew's plugin.
-fn crew_server(mcp: Option<&crew_core::claude::McpWiring>) -> Vec<(String, Value)> {
-    let Some(mcp) = mcp else {
-        return Vec::new();
-    };
-    let config: Value = serde_json::from_str(&mcp.config_json()).unwrap_or(Value::Null);
-    config
-        .pointer("/mcpServers/crew_run")
-        .map(|server| {
-            let mut entry = server.as_object().cloned().unwrap_or_default();
-            entry.remove("type");
-            vec![(CREW_SERVER.to_string(), Value::Object(entry))]
-        })
-        .unwrap_or_default()
+/// A server as agy takes it, which has no `type` for a command.
+fn agy_server(name: String, def: Value) -> (String, Value) {
+    let mut entry = def.as_object().cloned().unwrap_or_default();
+    entry.remove("type");
+    (name, Value::Object(entry))
 }
 
-/// The run's settings, and a plugin agy loads from the folder it's given with `--add-dir`: Crew's
-/// rules for the agent and its MCP servers. Every file is 0600, as a server's env can hold secrets.
+/// The run's settings, and what agy loads from the folder it's given with `--add-dir`. Every file
+/// Crew writes is 0600, as a server's env can hold secrets.
 fn write_run_dir(
     dir: &Path,
     settings: &Value,
     rules: &str,
     servers: &[(String, Value)],
+    skill: Option<(&str, &Path)>,
 ) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    write_private(&dir.join("settings.json"), settings.to_string().as_bytes())?;
+    match skill {
+        None => write_agent(dir, rules, servers),
+        Some((name, from)) => {
+            write_plugin(dir, rules, servers)?;
+            // agy doesn't follow a link to it.
+            copy_dir(from, &dir.join(".agents/skills").join(name))
+        }
+    }
+}
+
+/// A lean run's agent: only Crew's rules, the agent's servers and a coding agent's tools, none of
+/// your skills, rules, plugins or servers.
+fn write_agent(dir: &Path, rules: &str, servers: &[(String, Value)]) -> std::io::Result<()> {
+    let agents = dir.join(".agents/agents");
+    std::fs::create_dir_all(&agents)?;
+    let servers: Vec<Value> = servers
+        .iter()
+        .map(|(name, def)| {
+            let mut entry = def.as_object().cloned().unwrap_or_default();
+            entry.insert("name".into(), json!(name));
+            Value::Object(entry)
+        })
+        .collect();
+    let front = json!({
+        "name": AGENT,
+        "description": "A Crew run",
+        "mainAgent": true,
+        "hidden": true,
+        "inheritCustomizations": false,
+        "tools": TOOLS,
+        "mcpServers": servers,
+    });
+    let text = format!("---\n{front}\n---\n# Crew\n{rules}\n");
+    write_private(&agents.join(format!("{AGENT}.md")), text.as_bytes())
+}
+
+/// A plugin with Crew's rules and the agent's servers, for a run with agy's own setup. agy calls
+/// its servers `<plugin>_<server>`, so Crew's is `run`.
+fn write_plugin(dir: &Path, rules: &str, servers: &[(String, Value)]) -> std::io::Result<()> {
     let plugin = dir.join(".agents/plugins").join(PLUGIN);
     std::fs::create_dir_all(plugin.join("rules"))?;
-    write_private(&dir.join("settings.json"), settings.to_string().as_bytes())?;
     let manifest = json!({"name": PLUGIN, "description": "This Crew run's rules and tools"});
     write_private(&plugin.join("plugin.json"), manifest.to_string().as_bytes())?;
     if !rules.is_empty() {
         write_private(&plugin.join("rules/AGENTS.md"), rules.as_bytes())?;
     }
     if !servers.is_empty() {
-        let map: serde_json::Map<String, Value> = servers.iter().cloned().collect();
+        let map: serde_json::Map<String, Value> = servers
+            .iter()
+            .map(|(name, def)| match name.as_str() {
+                "crew_run" => (CREW_SERVER.to_string(), def.clone()),
+                _ => (name.clone(), def.clone()),
+            })
+            .collect();
         let config = json!({ "mcpServers": map });
         write_private(
             &plugin.join("mcp_config.json"),
             config.to_string().as_bytes(),
         )?;
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
     }
     Ok(())
 }

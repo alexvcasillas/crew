@@ -152,7 +152,7 @@ struct HandoffSetting {
 
 #[derive(Subcommand)]
 enum AgentCommand {
-    /// Add an agent that runs the installed `claude` or `codex`.
+    /// Add an agent that runs the installed `claude`, `codex` or `agy`.
     Add(AgentAdd),
 }
 
@@ -160,6 +160,7 @@ enum AgentCommand {
 enum RuntimeArg {
     Claude,
     Codex,
+    Gemini,
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
@@ -185,8 +186,8 @@ struct AgentAdd {
     /// The CLI that runs the agent.
     #[arg(long, value_enum, default_value = "claude")]
     runtime: RuntimeArg,
-    /// The model. Needed for Claude Code; for Codex, defaults to the one
-    /// Codex lists first, preferring Luna.
+    /// The model. Needed for Claude Code and Gemini; for Codex, defaults to
+    /// the one Codex lists first, preferring Luna.
     #[arg(long)]
     model: Option<String>,
     #[arg(long)]
@@ -921,6 +922,10 @@ async fn run(cli: Cli) -> Result<()> {
                 (RuntimeArg::Claude, Some(model)) => (Runtime::ClaudeCode, model),
                 (RuntimeArg::Claude, None) => {
                     bail!("A Claude Code agent needs --model, such as --model sonnet.")
+                }
+                (RuntimeArg::Gemini, Some(model)) => (Runtime::Gemini, model),
+                (RuntimeArg::Gemini, None) => {
+                    bail!("A Gemini agent needs --model, such as --model gemini-4-hydrogen-low.")
                 }
                 (RuntimeArg::Codex, Some(model)) => (Runtime::Codex, model),
                 (RuntimeArg::Codex, None) => {

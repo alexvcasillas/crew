@@ -167,6 +167,17 @@ impl Daemon {
         found
     }
 
+    /// A run's folder goes as its task ends, just after its status.
+    async fn run_folders_gone(&self) {
+        timeout(WAIT, async {
+            while !self.scratch_files("agy-").is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the run's folder is removed");
+    }
+
     async fn client(&self) -> Client {
         let mut c = Client {
             stream: UnixStream::connect(self.home.join("crewd.sock"))
@@ -274,6 +285,15 @@ impl Client {
         let runs: Vec<StoredRun> = self.ok(Request::ListRuns { status: None }).await;
         runs.into_iter().filter(|r| r.thread == thread).collect()
     }
+}
+
+/// The frontmatter and body of the agent file the `n`th call was given.
+fn agent_file(dir: &Path, n: usize) -> (Value, String) {
+    let text =
+        std::fs::read_to_string(dir.join(format!("add-{n}/.agents/agents/crew-run.md"))).unwrap();
+    let rest = text.strip_prefix("---\n").unwrap();
+    let (front, body) = rest.split_once("\n---\n").unwrap();
+    (serde_json::from_str(front).unwrap(), body.to_string())
 }
 
 fn spec(name: &str, runtime: Runtime, mode: PermissionMode) -> AgentSpec {
@@ -488,7 +508,7 @@ async fn gemini_settings_file_is_removed() {
             .trim(),
         "600"
     );
-    assert!(d.scratch_files("agy-").is_empty());
+    d.run_folders_gone().await;
 
     c.post(thread, "@Forge WAIT").await;
     let run = c.until_working().await;
@@ -503,7 +523,7 @@ async fn gemini_settings_file_is_removed() {
     c.call(Request::StopRun { run }).await.unwrap();
     let seen = c.until_ended(run).await;
     assert_eq!(status_of(&seen), RunStatus::Stopped);
-    assert!(d.scratch_files("agy-").is_empty());
+    d.run_folders_gone().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -515,20 +535,18 @@ async fn gemini_gets_crew_mcp_privately() {
     assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
     let call = &calls(d.dir())[0];
     assert!(flag(call, "--add-dir").unwrap().contains("/agy-"));
+    assert_eq!(flag(call, "--agent"), Some("crew-run"));
     assert!(!call.iter().any(|a| a.contains("/bin/echo")), "{call:?}");
-    let plugin = d.dir().join("add-1/.agents/plugins/crew");
-    let config: Value =
-        serde_json::from_str(&std::fs::read_to_string(plugin.join("mcp_config.json")).unwrap())
-            .unwrap();
-    let server = &config["mcpServers"]["run"];
+    let (front, body) = agent_file(d.dir(), 1);
+    let server = &front["mcpServers"][0];
+    assert_eq!(server["name"], "crew_run");
     assert_eq!(server["command"], "/bin/echo");
     assert_eq!(server["args"][1], run.to_string());
     assert!(server["env"]["CREW_HOME"].is_string());
     assert!(server.get("type").is_none());
-    let rules = std::fs::read_to_string(plugin.join("rules/AGENTS.md")).unwrap();
-    assert!(rules.contains("You are Forge, Builds things"), "{rules}");
+    assert!(body.contains("You are Forge, Builds things"), "{body}");
     let modes = std::fs::read_to_string(d.dir().join("add-1.modes")).unwrap();
-    assert!(modes.lines().count() >= 4, "{modes}");
+    assert!(modes.lines().count() >= 2, "{modes}");
     assert!(modes.lines().all(|l| l.starts_with("600 ")), "{modes}");
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(d.dir().join("settings-1.json")).unwrap())
@@ -537,7 +555,7 @@ async fn gemini_gets_crew_mcp_privately() {
         settings["permissions"]["allow"],
         serde_json::json!(["mcp(crew_run/*)"])
     );
-    assert!(d.scratch_files("agy-").is_empty(), "gone after the run");
+    d.run_folders_gone().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -617,4 +635,76 @@ async fn gemini_handoff_and_report_work() {
     assert!(answer.is_ok(), "{answer:?}");
     c.call(Request::StopRun { run }).await.unwrap();
     c.until_ended(run).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_lean_settings() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let first = &calls(d.dir())[0];
+    assert!(first.iter().any(|a| a == "--disable-slash-commands"));
+    assert_eq!(flag(first, "--agent"), Some("crew-run"));
+    let (front, _) = agent_file(d.dir(), 1);
+    assert_eq!(front["mainAgent"], true);
+    assert_eq!(front["inheritCustomizations"], false);
+    let tools: Vec<&str> = front["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(tools.contains(&"run_command") && tools.contains(&"view_file"));
+    for gone in [
+        "generate_image",
+        "browser_subagent",
+        "open_browser_url",
+        "schedule",
+    ] {
+        assert!(!tools.contains(&gone), "{gone}");
+    }
+
+    // A picked skill comes in the run's folder, for agy's own setup, which loads it.
+
+    let skill = d.dir().join("skills/tidy");
+    std::fs::create_dir_all(skill.join("scripts")).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy\ndescription: t\n---\nTidy up.\n",
+    )
+    .unwrap();
+    std::fs::write(skill.join("scripts/run.sh"), "echo tidy\n").unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: "@Forge the readme".into(),
+        skill: Some(crew_proto::SkillRef {
+            runtime: Runtime::Gemini,
+            name: "tidy".into(),
+            path: skill.join("SKILL.md").to_string_lossy().into_owned(),
+            agent: None,
+        }),
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let run = c.until_working().await;
+    let seen = c.until_ended(run).await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let second = &calls(d.dir())[1];
+    assert!(!second.iter().any(|a| a == "--disable-slash-commands"));
+    assert!(flag(second, "--agent").is_none());
+    assert!(
+        d.dir()
+            .join("add-2/.agents/plugins/crew/rules/AGENTS.md")
+            .exists()
+    );
+    assert!(flag(second, "-p").unwrap().starts_with("/tidy "));
+    let copied = d.dir().join("add-2/.agents/skills/tidy");
+    assert_eq!(
+        std::fs::read_to_string(copied.join("scripts/run.sh")).unwrap(),
+        "echo tidy\n"
+    );
+    assert!(copied.join("SKILL.md").exists());
 }

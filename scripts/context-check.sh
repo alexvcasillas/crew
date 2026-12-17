@@ -56,6 +56,9 @@ for line in sys.stdin:
         total = sum(u.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     elif e.get("type") == "turn.completed":
         total = e.get("usage", {}).get("input_tokens", 0)
+    elif e.get("event") == "result":
+        u = e.get("result", {}).get("usage", {})
+        total = sum(u.get(k, 0) or 0 for k in ("input_tokens", "cache_read_tokens"))
 print(total if total is not None else "")
 '
 }
@@ -107,6 +110,10 @@ for agent in "${AGENTS[@]}"; do
         [ "$a" = -s ] && { skip=1; continue; }
         crew+=("$a")
       done
+      ;;
+    gemini)
+      bare=(agy -p "$PROMPT" --output-format stream-json --model "$MODEL")
+      crew=("${CREW_CMD[@]}")
       ;;
     *) echo "context-check: $agent has runtime '$RUNTIME'" >&2; status=1; continue ;;
   esac

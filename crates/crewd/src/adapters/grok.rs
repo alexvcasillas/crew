@@ -209,7 +209,7 @@ fn grok_rule(rule: &str, cwd: &Path) -> String {
 
 /// Crew's server plus the agent's kept ones Grok can't load itself: its Claude servers are off
 /// in a lean run. Plugin servers come with the plugins, and connectors can't be reached.
-fn agent_servers(
+pub(crate) fn agent_servers(
     mcp: Option<&McpWiring>,
     tools: &AgentTools,
     cwd: &Path,
