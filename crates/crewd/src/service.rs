@@ -1262,7 +1262,7 @@ impl Service {
         };
         for info in infos.iter_mut().filter(unknown) {
             if let Some(k) = known.iter().find(|k| k.runtime == info.runtime) {
-                info.crew_mcp = k.crew_mcp.clone();
+                info.crew_mcp = k.crew_mcp;
             }
         }
     }
