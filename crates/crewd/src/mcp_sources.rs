@@ -62,12 +62,42 @@ fn claude_json(home: &Path) -> PathBuf {
     }
 }
 
-fn project_entry<'a>(state: &'a Value, project: &Path) -> Option<&'a Value> {
-    state.get("projects")?.get(project.to_str()?)
+/// `~/.claude.json` keeps per-project state under the folder Claude ran in: a worktree's, or more
+/// often the main checkout's.
+fn project_entries<'a>(state: &'a Value, project: &Path, main: &Path) -> Vec<&'a Value> {
+    let mut found: Vec<&'a Value> = Vec::new();
+    for folder in [project, main] {
+        if let Some(entry) = folder.to_str().and_then(|f| state.get("projects")?.get(f))
+            && !found.iter().any(|e| std::ptr::eq(*e, entry))
+        {
+            found.push(entry);
+        }
+    }
+    found
+}
+
+/// Whether the user's own settings define hooks.
+pub fn user_has_hooks(homes: &CliHomes) -> bool {
+    homes.claude.as_deref().is_some_and(has_hooks)
+}
+
+fn has_hooks(dir: &Path) -> bool {
+    ["settings.json", "settings.local.json"]
+        .iter()
+        .filter_map(|f| read_json(&dir.join(f)))
+        .any(|v| v.get("hooks").is_some_and(|h| !h.is_null()))
+}
+
+/// Whether the project's own settings define hooks, which turning hooks off would also stop.
+pub fn project_has_hooks(project: &Path) -> bool {
+    has_hooks(&project.join(".claude"))
 }
 
 /// The project's `.mcp.json` servers that a headless run loads: approved ones only.
-pub fn project_servers(project: &Path, homes: &CliHomes) -> BTreeMap<String, Value> {
+pub fn project_servers(project: &Path, main: &Path, homes: &CliHomes) -> BTreeMap<String, Value> {
+    if project.as_os_str().is_empty() {
+        return BTreeMap::new();
+    }
     let Some(file) = read_json(&project.join(".mcp.json")) else {
         return BTreeMap::new();
     };
@@ -81,7 +111,7 @@ pub fn project_servers(project: &Path, homes: &CliHomes) -> BTreeMap<String, Val
     if let Some(home) = &homes.claude {
         layers.extend(read_json(&home.join("settings.json")));
         if let Some(state) = read_json(&claude_json(home)) {
-            layers.extend(project_entry(&state, project).cloned());
+            layers.extend(project_entries(&state, project, main).into_iter().cloned());
         }
     }
     let listed = |key: &str, name: &str| {
@@ -191,20 +221,23 @@ fn fill_root(v: Value, root: &str) -> Value {
 
 /// Every server a full Claude run in `project` could load, by tool name, with where it comes from
 /// and its definition when Crew can pass it on.
-pub fn claude_servers(project: &Path, homes: &CliHomes) -> Vec<(String, Source, Option<Value>)> {
+pub fn claude_servers(
+    project: &Path,
+    main: &Path,
+    homes: &CliHomes,
+) -> Vec<(String, Source, Option<Value>)> {
     let mut all: Vec<(String, Source, Option<Value>)> = Vec::new();
-    for (name, def) in project_servers(project, homes) {
+    for (name, def) in project_servers(project, main, homes) {
         all.push((tool_name(&name), Source::Project, Some(def)));
     }
     let Some(home) = &homes.claude else {
         return all;
     };
     if let Some(state) = read_json(&claude_json(home)) {
-        let local = project_entry(&state, project).and_then(|p| p.get("mcpServers"));
-        for (name, def) in servers_of(state.get("mcpServers"))
+        let local = project_entries(&state, project, main)
             .into_iter()
-            .chain(servers_of(local))
-        {
+            .flat_map(|p| servers_of(p.get("mcpServers")));
+        for (name, def) in servers_of(state.get("mcpServers")).into_iter().chain(local) {
             all.push((tool_name(&name), Source::User, Some(def)));
         }
         for name in state
@@ -234,8 +267,8 @@ pub fn claude_servers(project: &Path, homes: &CliHomes) -> Vec<(String, Source, 
 
 /// Looks up `names` in the order a run loads them: the project's servers, the user's, enabled
 /// plugins' and then claude.ai connectors.
-pub fn resolve(names: &[String], project: &Path, homes: &CliHomes) -> Resolved {
-    let known = claude_servers(project, homes);
+pub fn resolve(names: &[String], project: &Path, main: &Path, homes: &CliHomes) -> Resolved {
+    let known = claude_servers(project, main, homes);
     let mut out = Resolved::default();
     for name in names {
         match known.iter().find(|(n, _, _)| n == name) {
@@ -284,7 +317,8 @@ pub fn list(
     };
     match runtime {
         crew_core::agent::Runtime::ClaudeCode => {
-            claude_servers(project.unwrap_or(Path::new("")), homes)
+            let project = project.unwrap_or(Path::new(""));
+            claude_servers(project, project, homes)
                 .into_iter()
                 .map(|(name, source, _)| {
                     let source = match source {
@@ -383,7 +417,7 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let r = resolve(&names, &project, &homes);
+        let r = resolve(&names, &project, &project, &homes);
         assert_eq!(
             r.servers.keys().collect::<Vec<_>>(),
             ["db", "linear_api", "plugin_devtools_chrome"]

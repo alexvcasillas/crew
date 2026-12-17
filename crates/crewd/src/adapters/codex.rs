@@ -5,6 +5,7 @@ use super::{Caps, Invocation, Lean, RunRequest, RuntimeAdapter};
 use crate::codex_asks::CREW_SERVER;
 use crate::codex_runner::{CodexInvocation, Resume};
 use crate::mcp_sources::{codex_notifies, codex_servers};
+use crate::service::log;
 
 pub struct CodexAdapter;
 
@@ -84,14 +85,17 @@ fn lean_args(user_servers: &[String], notifies: bool, tools: &AgentTools) -> Vec
         if name == CREW_SERVER || tools.mcp_servers.contains(name) {
             continue;
         }
-        let key = if name
+        // Codex splits `-c` keys on dots and doesn't read quotes.
+        if !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
-            name.clone()
-        } else {
-            serde_json::to_string(name).expect("a string serializes")
-        };
+            log(format!(
+                "can't turn off Codex MCP server {name} for one run"
+            ));
+            continue;
+        }
+        let key = name;
         args.extend(["-c".to_string(), format!("mcp_servers.{key}.enabled=false")]);
     }
     if notifies && !tools.user_plugins {
@@ -150,6 +154,7 @@ mod tests {
             context: &context,
             extra_allowed: &[],
             read_only_root: None,
+            project_root: None,
             bins: &CliBins::default(),
             tools: &tools,
             scratch: None,

@@ -25,7 +25,7 @@ pub fn used_mcp_servers(store: &Store, agent: AgentId) -> Result<BTreeSet<String
         else {
             continue;
         };
-        if !server.is_empty() && !server.starts_with("crew") {
+        if !server.is_empty() && server != "crew" && !server.starts_with("crew_") {
             used.insert(server.to_string());
         }
     }

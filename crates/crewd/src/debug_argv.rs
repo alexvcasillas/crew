@@ -88,6 +88,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         context: &context,
         extra_allowed: &[],
         read_only_root: None,
+        project_root: None,
         bins: &opts.bins,
         tools: &tools,
         scratch: Some(&opts.scratch),

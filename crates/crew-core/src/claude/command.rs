@@ -406,50 +406,47 @@ impl ClaudeInvocation {
     }
 }
 
-/// What a lean run loads besides Crew's own server.
+/// What a lean run loads besides Crew's own server. The user's settings still load, so their
+/// guard rules, attribution and skills stay; their plugins and hooks are turned off by name.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LeanClaude {
     /// The kept servers, as a file so their env and headers stay off the command line.
     pub mcp_file: Option<PathBuf>,
-    /// `--strict-mcp-config` drops claude.ai connectors, so a run that keeps one loads the user's
-    /// settings and turns the rest off by name.
-    pub connectors: Option<KeepConnectors>,
-    pub user_plugins: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct KeepConnectors {
+    /// Off only when a claude.ai connector is kept: `--strict-mcp-config` drops those.
+    pub strict: bool,
+    /// Servers the user's config loads that the run doesn't keep, when it isn't strict.
     pub deny_servers: Vec<String>,
     pub disable_plugins: Vec<String>,
+    /// Also turns off the project's hooks, so it's left off when the project has some.
+    pub disable_hooks: bool,
 }
 
 impl ClaudeInvocation {
     pub fn make_lean(&mut self, lean: &LeanClaude) {
         let mut flags: Vec<String> = Vec::new();
-        match &lean.connectors {
-            None => {
-                flags.push("--strict-mcp-config".into());
-                if !lean.user_plugins {
-                    flags.extend(["--setting-sources".into(), "project,local".into()]);
+        if lean.strict {
+            flags.push("--strict-mcp-config".into());
+        }
+        if !lean.deny_servers.is_empty() || !lean.disable_plugins.is_empty() || lean.disable_hooks {
+            self.merge_settings(|value| {
+                if !lean.deny_servers.is_empty() {
+                    let deny = value["permissions"]["deny"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let more = lean
+                        .deny_servers
+                        .iter()
+                        .map(|s| serde_json::Value::String(format!("mcp__{s}")));
+                    value["permissions"]["deny"] = deny.into_iter().chain(more).collect();
                 }
-            }
-            Some(keep) => self.merge_settings(|value| {
-                let deny = value["permissions"]["deny"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let more = keep
-                    .deny_servers
-                    .iter()
-                    .map(|s| serde_json::Value::String(format!("mcp__{s}")));
-                value["permissions"]["deny"] = deny.into_iter().chain(more).collect();
-                if !lean.user_plugins {
-                    for id in &keep.disable_plugins {
-                        value["enabledPlugins"][id] = false.into();
-                    }
+                for id in &lean.disable_plugins {
+                    value["enabledPlugins"][id] = false.into();
+                }
+                if lean.disable_hooks {
                     value["disableAllHooks"] = true.into();
                 }
-            }),
+            });
         }
         if let Some(file) = &lean.mcp_file {
             flags.extend(["--mcp-config".into(), file.to_string_lossy().into_owned()]);
@@ -1348,28 +1345,46 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             .collect()
     }
 
+    fn strict() -> LeanClaude {
+        LeanClaude {
+            strict: true,
+            disable_plugins: vec!["cloudflare@cloudflare".into()],
+            disable_hooks: true,
+            ..LeanClaude::default()
+        }
+    }
+
     #[test]
-    fn lean_argv_has_strict_mcp_and_project_settings() {
-        let inv = lean_inv(SessionArg::New(Uuid::nil()), &LeanClaude::default());
+    fn lean_argv_is_strict_and_turns_user_plugins_off() {
+        let inv = lean_inv(SessionArg::New(Uuid::nil()), &strict());
         assert!(inv.args.contains(&"--strict-mcp-config".to_string()));
-        assert_eq!(after(&inv.args, "--setting-sources"), ["project,local"]);
+        assert!(
+            after(&inv.args, "--setting-sources").is_empty(),
+            "user settings still load"
+        );
         let n = inv.args.len();
         assert_eq!(&inv.args[n - 2..], ["--", "hi"]);
-        // Crew's own server stays inline and the allow list stays in --settings.
+        // Crew's own server stays inline, and one --settings holds the allow list and the switches.
         assert_eq!(after(&inv.args, "--mcp-config").len(), 1);
-        let settings: serde_json::Value =
-            serde_json::from_str(after(&inv.args, "--settings")[0]).unwrap();
+        let all = after(&inv.args, "--settings");
+        assert_eq!(all.len(), 1);
+        let settings: serde_json::Value = serde_json::from_str(all[0]).unwrap();
         assert_eq!(
             settings["permissions"]["allow"],
             serde_json::json!(["Bash(ls)"])
         );
+        assert_eq!(
+            settings["enabledPlugins"],
+            serde_json::json!({"cloudflare@cloudflare": false})
+        );
+        assert_eq!(settings["disableAllHooks"], true);
     }
 
     #[test]
     fn kept_servers_come_from_a_file() {
         let lean = LeanClaude {
             mcp_file: Some("/work/tmp/mcp-1.json".into()),
-            ..LeanClaude::default()
+            ..strict()
         };
         let inv = lean_inv(SessionArg::New(Uuid::nil()), &lean);
         let configs = after(&inv.args, "--mcp-config");
@@ -1380,30 +1395,30 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
 
     #[test]
     fn resume_keeps_lean_flags() {
-        let inv = lean_inv(SessionArg::Resume("abc".into()), &LeanClaude::default());
+        let inv = lean_inv(SessionArg::Resume("abc".into()), &strict());
         assert_eq!(after(&inv.args, "--resume"), ["abc"]);
         assert!(inv.args.contains(&"--strict-mcp-config".to_string()));
     }
 
     #[test]
-    fn user_plugins_keep_the_user_settings() {
+    fn project_hooks_and_user_plugins_can_stay() {
         let lean = LeanClaude {
-            user_plugins: true,
+            strict: true,
             ..LeanClaude::default()
         };
         let inv = lean_inv(SessionArg::New(Uuid::nil()), &lean);
-        assert!(inv.args.contains(&"--strict-mcp-config".to_string()));
-        assert!(after(&inv.args, "--setting-sources").is_empty());
+        let settings: serde_json::Value =
+            serde_json::from_str(after(&inv.args, "--settings")[0]).unwrap();
+        assert!(settings.get("disableAllHooks").is_none());
+        assert!(settings.get("enabledPlugins").is_none());
     }
 
     #[test]
     fn a_kept_connector_turns_the_rest_off_by_name() {
         let lean = LeanClaude {
-            connectors: Some(KeepConnectors {
-                deny_servers: vec!["supapulse".into(), "claude_ai_Gmail".into()],
-                disable_plugins: vec!["cloudflare@cloudflare".into()],
-            }),
-            ..LeanClaude::default()
+            strict: false,
+            deny_servers: vec!["supapulse".into(), "claude_ai_Gmail".into()],
+            ..strict()
         };
         let mut inv = build_claude(
             &agent(PermissionMode::EditFiles),
@@ -1417,7 +1432,6 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         inv.add_read_only_dir(Path::new("/work/original"));
         inv.make_lean(&lean);
         assert!(!inv.args.contains(&"--strict-mcp-config".to_string()));
-        assert!(after(&inv.args, "--setting-sources").is_empty());
         let all = after(&inv.args, "--settings");
         assert_eq!(all.len(), 1);
         let settings: serde_json::Value = serde_json::from_str(all[0]).unwrap();
@@ -1433,10 +1447,6 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
                 serde_json::json!("mcp__supapulse"),
                 serde_json::json!("mcp__claude_ai_Gmail")
             ]
-        );
-        assert_eq!(
-            settings["enabledPlugins"],
-            serde_json::json!({"cloudflare@cloudflare": false})
         );
         assert_eq!(settings["disableAllHooks"], true);
     }

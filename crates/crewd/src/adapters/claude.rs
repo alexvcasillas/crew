@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crew_core::agent::{AgentTools, Runtime};
-use crew_core::claude::{KeepConnectors, LeanClaude, SessionArg, build_claude};
+use crew_core::claude::{LeanClaude, SessionArg, build_claude};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Caps, Invocation, Lean, RunRequest, RuntimeAdapter};
 use crate::mcp_sources::{
-    CliHomes, Source, claude_servers, project_servers, resolve, user_plugin_ids,
+    CliHomes, Source, claude_servers, project_has_hooks, project_servers, resolve, user_has_hooks,
+    user_plugin_ids,
 };
 use crate::service::log;
 
@@ -63,6 +64,7 @@ impl RuntimeAdapter for ClaudeAdapter {
         }
         inv.make_lean(&lean(
             &req.cwd,
+            req.project_root.unwrap_or(&req.cwd),
             req.tools,
             req.scratch,
             req.homes,
@@ -74,6 +76,7 @@ impl RuntimeAdapter for ClaudeAdapter {
 
 fn lean(
     cwd: &Path,
+    main: &Path,
     tools: &AgentTools,
     scratch: Option<&Path>,
     homes: &CliHomes,
@@ -82,32 +85,34 @@ fn lean(
     let kept: Vec<String> = tools
         .mcp_servers
         .iter()
-        .filter(|n| !n.starts_with("crew"))
+        .filter(|n| !is_crew(n))
         .cloned()
         .collect();
-    let resolved = resolve(&kept, cwd, homes);
+    let known = claude_servers(cwd, main, homes);
+    let resolved = resolve(&kept, cwd, main, homes);
     for name in &resolved.missing {
         log(format!("kept MCP server {name} isn't on this Mac"));
     }
     let mut lean = LeanClaude {
-        user_plugins: tools.user_plugins,
+        strict: resolved.connectors.is_empty(),
         ..LeanClaude::default()
     };
-    // A run that loads the user's settings gets their servers and the project's itself.
-    let servers: BTreeMap<String, Value> = if resolved.connectors.is_empty() {
-        let mut all = project_servers(cwd, homes);
+    if !tools.user_plugins {
+        lean.disable_plugins = user_plugin_ids(homes);
+        lean.disable_hooks = user_has_hooks(homes) && !project_has_hooks(cwd);
+    }
+    // A strict run loads only the file, so the project's approved servers go in it too. One that
+    // keeps a connector loads the user's and project's servers itself and denies the rest.
+    let servers: BTreeMap<String, Value> = if lean.strict {
+        let mut all = project_servers(cwd, main, homes);
         all.extend(resolved.servers);
         all
     } else {
-        let known = claude_servers(cwd, homes);
-        lean.connectors = Some(KeepConnectors {
-            deny_servers: known
-                .iter()
-                .filter(|(n, source, _)| *source != Source::Project && !kept.contains(n))
-                .map(|(n, _, _)| n.clone())
-                .collect(),
-            disable_plugins: user_plugin_ids(homes),
-        });
+        lean.deny_servers = known
+            .iter()
+            .filter(|(n, source, _)| *source != Source::Project && !kept.contains(n))
+            .map(|(n, _, _)| n.clone())
+            .collect();
         let from_plugins = known
             .iter()
             .filter(|(_, source, _)| matches!(source, Source::Plugin(_)))
@@ -133,6 +138,11 @@ fn lean(
         Err(e) => log(format!("couldn't write the run's MCP server file: {e}")),
     }
     lean
+}
+
+/// Crew's own servers, which a run always gets.
+pub(crate) fn is_crew(name: &str) -> bool {
+    name == "crew" || name.starts_with("crew_")
 }
 
 /// Mode 0600 from the start: the file can hold a server's secrets.
@@ -182,19 +192,25 @@ mod tests {
     }
 
     fn prepare(tmp: &Path, kept: &[&str]) -> Vec<String> {
+        prepare_in(tmp, kept, &tmp.join("work"))
+    }
+
+    /// `cwd` may be a worktree of the project at `<tmp>/main`.
+    fn prepare_in(tmp: &Path, kept: &[&str], cwd: &Path) -> Vec<String> {
         let home = tmp.join(".claude");
         write(
             &tmp.join(".claude.json"),
             &json!({
                 "mcpServers": {"linear": {"command": "l", "env": {"TOKEN": "s3cret"}}, "other": {"command": "o"}},
+                "projects": {tmp.join("main").to_str().unwrap(): {"mcpServers": {"stripe": {"command": "s"}}}},
                 "claudeAiMcpEverConnected": ["claude.ai Gmail", "claude.ai Linear"],
             }),
         );
         write(
             &home.join("settings.json"),
-            &json!({"enabledPlugins": {"skills@market": true, "off@market": false}}),
+            &json!({"enabledPlugins": {"skills@market": true, "off@market": false}, "hooks": {"Stop": []}}),
         );
-        let cwd = tmp.join("work");
+        let cwd = cwd.to_path_buf();
         std::fs::create_dir_all(&cwd).unwrap();
         let scratch = tmp.join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
@@ -220,6 +236,7 @@ mod tests {
             context: &context,
             extra_allowed: &[],
             read_only_root: None,
+            project_root: Some(&tmp.join("main")),
             bins: &CliBins::default(),
             tools: &tools,
             scratch: Some(&scratch),
@@ -245,6 +262,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let args = prepare(tmp.path(), &["linear"]);
         assert!(args.contains(&"--strict-mcp-config".to_string()));
+        assert!(
+            after(&args, "--setting-sources").is_empty(),
+            "the user's settings still load"
+        );
+        let settings: Value = serde_json::from_str(after(&args, "--settings")[0]).unwrap();
+        assert_eq!(settings["enabledPlugins"], json!({"skills@market": false}));
+        assert_eq!(settings["disableAllHooks"], true);
         assert!(!args.iter().any(|a| a.contains("s3cret")), "{args:?}");
         let file = after(&args, "--mcp-config");
         assert_eq!(file.len(), 1);
@@ -261,6 +285,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["linear"]
         );
+    }
+
+    #[test]
+    fn a_local_server_of_the_main_checkout_is_found_from_a_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = prepare_in(tmp.path(), &["stripe"], &tmp.path().join("worktrees/x"));
+        let config: Value =
+            serde_json::from_slice(&std::fs::read(after(&args, "--mcp-config")[0]).unwrap())
+                .unwrap();
+        assert!(config["mcpServers"].get("stripe").is_some());
+    }
+
+    #[test]
+    fn a_project_with_hooks_keeps_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            &tmp.path().join("work/.claude/settings.json"),
+            &json!({"hooks": {"Stop": []}}),
+        );
+        let args = prepare(tmp.path(), &[]);
+        let settings: Value = serde_json::from_str(after(&args, "--settings")[0]).unwrap();
+        assert!(settings.get("disableAllHooks").is_none());
+        assert_eq!(settings["enabledPlugins"], json!({"skills@market": false}));
     }
 
     #[test]
@@ -285,7 +332,12 @@ mod tests {
         let settings: Value = serde_json::from_str(after(&args, "--settings")[0]).unwrap();
         assert_eq!(
             settings["permissions"]["deny"],
-            json!(["mcp__linear", "mcp__other", "mcp__claude_ai_Gmail"])
+            json!([
+                "mcp__linear",
+                "mcp__other",
+                "mcp__stripe",
+                "mcp__claude_ai_Gmail"
+            ])
         );
         assert_eq!(settings["enabledPlugins"], json!({"skills@market": false}));
         assert_eq!(settings["disableAllHooks"], true);

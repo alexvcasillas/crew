@@ -50,6 +50,8 @@ pub struct RunRequest<'a> {
     pub context: &'a CrewContext,
     pub extra_allowed: &'a [String],
     pub read_only_root: Option<&'a Path>,
+    /// The project's own folder, when `cwd` is a worktree of it.
+    pub project_root: Option<&'a Path>,
     pub bins: &'a CliBins,
     pub tools: &'a AgentTools,
     /// The thread's scratch folder, where a lean run's server file goes.
@@ -88,6 +90,18 @@ impl Invocation {
             Invocation::Codex(inv, _) => &mut inv.env,
         };
         env.push((k.to_string(), v));
+    }
+
+    /// The files it was given that live in `dir`, its scratch folder.
+    pub fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let Invocation::Claude(inv) = self else {
+            return Vec::new();
+        };
+        inv.args
+            .windows(2)
+            .filter(|w| w[0] == "--mcp-config" && Path::new(&w[1]).starts_with(dir))
+            .map(|w| PathBuf::from(&w[1]))
+            .collect()
     }
 
     /// `hooks` are Codex's; a Claude run asks through crew-mcp instead.

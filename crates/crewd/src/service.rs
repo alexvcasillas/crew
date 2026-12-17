@@ -2271,13 +2271,23 @@ impl Service {
                 if let Some(dir) = &scratch {
                     inv.push_env("TMPDIR", format!("{}/", dir.display()));
                 }
+                let files = scratch
+                    .as_deref()
+                    .map(|dir| inv.files_in(dir))
+                    .unwrap_or_default();
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
                 state.live.insert(job.run, (job.thread, handle));
                 self.start_timer(state, &job);
-                Some(
-                    self.clone()
-                        .watch(job.thread, job.run, job.agent, name, rx, join),
-                )
+                let watch = self
+                    .clone()
+                    .watch(job.thread, job.run, job.agent, name, rx, join);
+                // The kept servers' file holds their secrets, so it goes with the run.
+                Some(async move {
+                    watch.await;
+                    for file in files {
+                        let _ = std::fs::remove_file(file);
+                    }
+                })
             }
             Err(e) => {
                 log(format!(
@@ -2709,6 +2719,7 @@ impl Service {
             context: &context,
             extra_allowed,
             read_only_root: read_only_root.as_deref(),
+            project_root: Some(&project.root),
             bins: &self.0.bins,
             tools: &db.store.agent_tools(job.agent)?,
             scratch,
