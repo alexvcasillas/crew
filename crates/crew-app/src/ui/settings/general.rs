@@ -34,9 +34,9 @@ const PRIORITIES: [(AgentPriority, &str, &str); 3] = [
 
 /// What each of [`PRIORITIES`] does, in the same order.
 pub const PRIORITY_HINTS: [&str; 3] = [
-    "Yields to your apps, and builds use half the cores: about a fifth less CPU at the same speed.",
+    "Yields to your apps, and Cargo builds leave some cores free for them.",
     "The same priority as your apps, and builds use every core.",
-    "Efficiency cores only: quiet fans, but builds take about ten times as long.",
+    "Efficiency cores only: quiet fans, but builds take far longer.",
 ];
 
 pub const CODEX_FALLBACK: &str = "When Claude isn't signed in, Crew uses Codex's cheapest model.";

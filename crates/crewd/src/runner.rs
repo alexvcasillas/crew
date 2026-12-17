@@ -495,37 +495,25 @@ pub(crate) fn set_priority(cmd: &mut Command, priority: AgentPriority) {
 /// Added to crewd's own nice value, as `nice -n 10` does.
 const LOWER_BY: libc::c_int = 10;
 
-const BUILD_CAPS: [&str; 4] = [
-    "CARGO_BUILD_JOBS",
-    "MAKEFLAGS",
-    "CMAKE_BUILD_PARALLEL_LEVEL",
-    "GOFLAGS",
-];
-
-/// Lower and Background cap common build tools at half the cores. A value the run, crewd or the
-/// project already sets is kept.
+/// Lower and Background cap Cargo at half the cores, unless the run, crewd or the project sets
+/// its jobs. Only Cargo: make, CMake and go default to fewer jobs or take user flags the variable
+/// would override.
 pub(crate) fn set_build_caps(
     cmd: &mut Command,
     priority: AgentPriority,
     cwd: &Path,
     env: &[(String, String)],
 ) {
-    if priority == AgentPriority::Normal {
+    const VAR: &str = "CARGO_BUILD_JOBS";
+    if priority == AgentPriority::Normal
+        || env.iter().any(|(k, _)| k == VAR)
+        || std::env::var_os(VAR).is_some()
+        || cargo_jobs_configured(cwd)
+    {
         return;
     }
     let n = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
-    for var in BUILD_CAPS {
-        let set = env.iter().any(|(k, _)| k == var) || std::env::var_os(var).is_some();
-        if set || (var == "CARGO_BUILD_JOBS" && cargo_jobs_configured(cwd)) {
-            continue;
-        }
-        let value = match var {
-            "MAKEFLAGS" => format!("-j{n}"),
-            "GOFLAGS" => format!("-p={n}"),
-            _ => n.to_string(),
-        };
-        cmd.env(var, value);
-    }
+    cmd.env(VAR, n.to_string());
 }
 
 /// Cargo's environment would override a `jobs` set in its config files.
@@ -535,8 +523,9 @@ fn cargo_jobs_configured(cwd: &Path) -> bool {
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")));
     let sets_jobs = |text: String| {
         text.lines().any(|line| {
-            line.trim_start()
-                .strip_prefix("jobs")
+            let line = line.trim_start();
+            let key = line.strip_prefix("build.").unwrap_or(line);
+            key.strip_prefix("jobs")
                 .is_some_and(|rest| rest.trim_start().starts_with('='))
         })
     };

@@ -578,7 +578,7 @@ fn half_the_cores() -> usize {
 }
 
 #[tokio::test]
-async fn lower_caps_build_parallelism_at_half_the_cores_and_keeps_set_values() {
+async fn lower_caps_only_cargo_jobs_at_half_the_cores_and_keeps_set_values() {
     let n = half_the_cores();
     let seen = build_caps(
         AgentPriority::Lower,
@@ -586,17 +586,15 @@ async fn lower_caps_build_parallelism_at_half_the_cores_and_keeps_set_values() {
         manifest_dir(),
     )
     .await;
-    assert_eq!(
-        seen,
-        format!(
-            "CARGO_BUILD_JOBS={n}\nCMAKE_BUILD_PARALLEL_LEVEL={n}\nGOFLAGS=-p={n}\nMAKEFLAGS=-j1\n"
-        )
-    );
+    assert_eq!(seen, format!("CARGO_BUILD_JOBS={n}\nMAKEFLAGS=-j1\n"));
     assert_eq!(
         build_caps(AgentPriority::Background, vec![], manifest_dir()).await,
-        format!(
-            "CARGO_BUILD_JOBS={n}\nCMAKE_BUILD_PARALLEL_LEVEL={n}\nGOFLAGS=-p={n}\nMAKEFLAGS=-j{n}\n"
-        )
+        format!("CARGO_BUILD_JOBS={n}\n")
+    );
+    let own = vec![("CARGO_BUILD_JOBS".into(), "7".into())];
+    assert_eq!(
+        build_caps(AgentPriority::Lower, own, manifest_dir()).await,
+        "CARGO_BUILD_JOBS=7\n"
     );
     assert_eq!(
         build_caps(AgentPriority::Normal, vec![], manifest_dir()).await,
@@ -606,16 +604,13 @@ async fn lower_caps_build_parallelism_at_half_the_cores_and_keeps_set_values() {
 
 #[tokio::test]
 async fn a_projects_own_cargo_jobs_setting_is_kept() {
-    let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join(".cargo")).unwrap();
-    std::fs::write(
-        project.path().join(".cargo/config.toml"),
-        "[build]\njobs = 3\n",
-    )
-    .unwrap();
-    let inner = project.path().join("crates/app");
-    std::fs::create_dir_all(&inner).unwrap();
-    let seen = build_caps(AgentPriority::Lower, vec![], inner).await;
-    assert!(!seen.contains("CARGO_BUILD_JOBS"), "{seen}");
-    assert!(seen.contains("MAKEFLAGS="), "{seen}");
+    for config in ["[build]\njobs = 3\n", "build.jobs = 4\n"] {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join(".cargo")).unwrap();
+        std::fs::write(project.path().join(".cargo/config.toml"), config).unwrap();
+        let inner = project.path().join("crates/app");
+        std::fs::create_dir_all(&inner).unwrap();
+        let seen = build_caps(AgentPriority::Lower, vec![], inner).await;
+        assert_eq!(seen, "", "{config}");
+    }
 }

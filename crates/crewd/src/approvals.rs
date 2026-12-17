@@ -114,7 +114,10 @@ impl Service {
         self.publish_approval(&mut db, id).map_err(store_err)?;
         self.add_approval_message(&mut db, stored.thread, &body, run, id)
             .map_err(store_err)?;
-        state.waiting.insert(id, tx);
+        state.waiting.insert(id, (stored.thread, tx));
+        drop(db);
+        drop(state);
+        self.start_ready();
         Ok(PermissionWait {
             approval: Some(id),
             answer: rx,
@@ -450,7 +453,7 @@ impl Service {
             match decided.kind {
                 ApprovalKind::Blocked { .. } => {}
                 ApprovalKind::Permission { .. } => {
-                    if let Some(tx) = state.waiting.remove(&id) {
+                    if let Some((_, tx)) = state.waiting.remove(&id) {
                         let message = (!approve).then(|| DECLINED.to_string());
                         // The ask may have gone away with its connection.
                         let _ = tx.send(PermissionAnswer {
@@ -589,7 +592,7 @@ impl Service {
                 ),
                 Err(e) => crate::service::log(format!("couldn't cancel an ask: {e}")),
             }
-            if let Some(tx) = state.waiting.remove(&approval.id) {
+            if let Some((_, tx)) = state.waiting.remove(&approval.id) {
                 let _ = tx.send(stopped_answer());
             }
         }

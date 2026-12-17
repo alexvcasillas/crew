@@ -1124,6 +1124,24 @@ impl State {
             .collect()
     }
 
+    /// Working runs that count toward the limit on agents at once. As in crewd, a run waiting on
+    /// a permission ask doesn't.
+    pub fn holding_slots(&self) -> usize {
+        let asking: HashSet<RunId> = self
+            .approvals
+            .values()
+            .filter(|a| {
+                a.status == ApprovalStatus::Pending
+                    && matches!(a.kind, crew_core::store::ApprovalKind::Permission { .. })
+            })
+            .map(|a| a.run)
+            .collect();
+        self.working_runs()
+            .iter()
+            .filter(|r| !asking.contains(&r.id))
+            .count()
+    }
+
     /// Working runs that wait on you to answer an ask. A call the safety
     /// check stopped doesn't hold its run up.
     fn waiting_runs(&self) -> HashSet<RunId> {
@@ -1703,6 +1721,28 @@ pub(crate) mod tests {
             job_history: Default::default(),
         });
         (state, p, c, t)
+    }
+
+    #[test]
+    fn a_run_waiting_on_an_ask_holds_no_slot() {
+        let (mut state, _, _, t) = one_thread();
+        let asking = run(t.id, RunStatus::Working, 1);
+        for r in [
+            &asking,
+            &run(t.id, RunStatus::Working, 2),
+            &run(t.id, RunStatus::Queued, 3),
+        ] {
+            state.apply(status(r));
+        }
+        assert_eq!(state.holding_slots(), 2);
+        state.apply(ServerMsg::Approval {
+            thread: t.id,
+            approval: StoredApproval {
+                run: asking.id,
+                ..approval(t.id, 4)
+            },
+        });
+        assert_eq!(state.holding_slots(), 1);
     }
 
     #[test]

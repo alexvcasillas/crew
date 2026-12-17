@@ -1179,7 +1179,8 @@ impl Workspace {
                         .find(|r| r.status == RunStatus::Working)
                         .and_then(|r| state.agent(r.agent))
                         .map(|a| a.spec.name.as_str()),
-                    state.limits(),
+                    state.limits().paused,
+                    state.holding_slots(),
                 );
             }
             _ => {
@@ -1210,13 +1211,13 @@ pub fn stop_all_look(live: bool, stopping: bool) -> (bool, &'static str) {
     }
 }
 
-/// Why a queued run waits: another run in its thread, a pause, or the cap on agents at once.
-pub fn queued_line(busy_in_thread: Option<&str>, limits: &Limits) -> String {
+/// Why a queued run waits: another run in its thread, a pause, or the agents already working.
+pub fn queued_line(busy_in_thread: Option<&str>, paused: bool, working: usize) -> String {
     match busy_in_thread {
         Some(agent) => format!("Starts after {agent} finishes in this thread"),
-        None if limits.paused => "Waiting: runs are paused".into(),
-        None if limits.max_runs == 1 => "Waiting: 1 agent is already working".into(),
-        None => format!("Waiting: {} agents are already working", limits.max_runs),
+        None if paused => "Waiting: runs are paused".into(),
+        None if working == 1 => "Waiting: 1 agent is already working".into(),
+        None => format!("Waiting: {working} agents are already working"),
     }
 }
 
@@ -1746,7 +1747,6 @@ mod tests {
     use crew_core::event::Spend;
     use crew_core::ids::{AgentId, RunId, ThreadId};
     use crew_core::store::StoredRun;
-    use crew_proto::Limits;
 
     #[test]
     fn the_paused_line_counts_the_queue() {
@@ -1869,24 +1869,19 @@ mod tests {
 
     #[test]
     fn a_queued_run_says_what_it_waits_for() {
-        let cap = |max_runs, paused| Limits {
-            max_runs,
-            paused,
-            ..Limits::default()
-        };
         assert_eq!(
-            queued_line(Some("Forge"), &cap(2, false)),
+            queued_line(Some("Forge"), false, 2),
             "Starts after Forge finishes in this thread"
         );
         assert_eq!(
-            queued_line(None, &cap(2, false)),
-            "Waiting: 2 agents are already working"
+            queued_line(None, false, 4),
+            "Waiting: 4 agents are already working"
         );
         assert_eq!(
-            queued_line(None, &cap(1, false)),
+            queued_line(None, false, 1),
             "Waiting: 1 agent is already working"
         );
-        assert_eq!(queued_line(None, &cap(2, true)), "Waiting: runs are paused");
+        assert_eq!(queued_line(None, true, 0), "Waiting: runs are paused");
     }
 
     #[test]

@@ -70,7 +70,7 @@ const MIGRATIONS: &[&str] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentPriority {
-    /// 10 more than crewd's own nice value, and build tools capped at half the cores.
+    /// 10 more than crewd's own nice value, and Cargo builds capped at half the cores.
     #[default]
     Lower,
     Normal,
