@@ -111,7 +111,7 @@ impl RuntimeAdapter for GrokAdapter {
         for rule in req.extra_allowed {
             match rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) {
                 // One Grok can't match exactly gets no rule, so it's refused again.
-                Some(command) => retry.extend(exact_bash_flags(command).unwrap_or_default()),
+                Some(command) => retry.extend(exact_bash_flags(command).into_iter().flatten()),
                 None => allowed.push(grok_rule(rule, &req.cwd)),
             }
         }

@@ -1,12 +1,17 @@
 //! Grok's permission rules for "Allow and retry".
 //!
-//! Grok matches a `Bash(...)` allow rule against each segment of a chain, by prefix or by glob,
-//! and a deny rule against each segment and the whole command. So a retry allows each segment
-//! and denies anything longer, except where what follows is a chain operator.
+//! Grok matches a `Bash(...)` allow rule by prefix or by glob against each part of a chain, with
+//! quotes removed, and a deny rule against each part and the whole command. Only a command of
+//! one part can be allowed exactly: allow it and deny anything longer.
 
 use crate::agent::Runtime;
 
 pub const CANT_APPROVE: &str = "Grok can't approve this exact command. Ask the agent to write it without variables, or switch it to Auto.";
+
+pub const CANT_APPROVE_CHAIN: &str = "Grok can't approve this exact command. Ask the agent to run the parts one at a time, or switch it to Auto.";
+
+pub const NEVER_RM: &str =
+    "Grok won't run rm, even when it's allowed. Ask the agent for another way.";
 
 /// Why a stopped call can't be retried on `runtime`, or `None`.
 pub fn cant_retry(
@@ -16,59 +21,41 @@ pub fn cant_retry(
 ) -> Option<&'static str> {
     if *runtime == Runtime::Grok && tool == "Bash" {
         let command = input.get("command").and_then(serde_json::Value::as_str);
-        if command.and_then(bash_segments).is_none() {
-            return Some(CANT_APPROVE);
-        }
+        return exact_command(command.unwrap_or("")).err();
     }
     crate::claude::cant_retry(tool)
 }
 
 /// The `--allow` and `--deny` flags that let exactly `command` run, or `None` when Grok
 /// can't match it exactly.
-pub fn exact_bash_flags(command: &str) -> Option<Vec<(&'static str, String)>> {
-    let segments = bash_segments(command)?;
-    Some(
-        segments
-            .iter()
-            .flat_map(|s| {
-                [
-                    ("--allow", format!("Bash({s})")),
-                    ("--deny", format!("Bash({s}[! ;|&]*)")),
-                    ("--deny", format!("Bash({s} [! ;|&]*)")),
-                ]
-            })
-            .collect(),
-    )
+pub fn exact_bash_flags(command: &str) -> Option<[(&'static str, String); 2]> {
+    let command = exact_command(command).ok()?;
+    Some([
+        ("--allow", format!("Bash({command})")),
+        ("--deny", format!("Bash({command}?*)")),
+    ])
 }
 
-/// The segments of `command` as Grok matches them: split on `&&`, `||`, `;` and `|`, unquoted,
-/// with leading assignments and wrappers peeled. `None` when Grok can't match it exactly:
-/// variables, substitutions, subshells, redirects, background jobs, globs, control flow.
-pub fn bash_segments(command: &str) -> Option<Vec<String>> {
+/// `command` as Grok matches it, with quotes removed and leading assignments and wrappers
+/// peeled, or why Grok can't approve it exactly: a chain, variables, substitutions, subshells,
+/// redirects, background jobs, globs, control flow, or `rm`, which Grok never runs on a rule.
+pub fn exact_command(command: &str) -> Result<String, &'static str> {
     if command.contains(['\n', '\r', '\t']) {
-        return None;
+        return Err(CANT_APPROVE);
     }
-    let mut segments: Vec<String> = Vec::new();
-    for words in split(command)? {
-        let words = peel(words)?;
-        let segment = words.join(" ");
-        if segment.contains(['*', '?', '[', '(', ')']) {
-            return None;
-        }
-        if !segments.contains(&segment) {
-            segments.push(segment);
-        }
+    let mut parts = split(command).ok_or(CANT_APPROVE)?;
+    let words = peel(parts.remove(0)).ok_or(CANT_APPROVE)?;
+    if !parts.is_empty() {
+        return Err(CANT_APPROVE_CHAIN);
     }
-    if segments.is_empty() {
-        return None;
+    if words[0].rsplit('/').next() == Some("rm") {
+        return Err(NEVER_RM);
     }
-    // A deny for one would refuse the other.
-    for a in &segments {
-        if segments.iter().any(|b| b != a && b.starts_with(a.as_str())) {
-            return None;
-        }
+    let command = words.join(" ");
+    if command.contains(['*', '?', '[', '(', ')']) {
+        return Err(CANT_APPROVE);
     }
-    Some(segments)
+    Ok(command)
 }
 
 /// Words of each segment, quotes removed.
@@ -244,10 +231,12 @@ fn opts(words: &[String], with_value: &[&str], flag: impl Fn(&str) -> bool) -> O
     Some(n)
 }
 
+/// Grok sees through `env` only with assignments, not options.
 fn env_args(words: &[String]) -> Option<usize> {
-    let mut n = opts(words, &["-u", "--unset"], |o| {
-        matches!(o, "-i" | "--ignore-environment" | "-") || o.starts_with("--unset=")
-    })?;
+    if words.first()?.starts_with('-') {
+        return None;
+    }
+    let mut n = 0;
     while words.get(n).is_some_and(|w| is_assignment(w)) {
         n += 1;
     }
@@ -259,48 +248,60 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn segs(command: &str) -> Option<Vec<&str>> {
-        let got = bash_segments(command)?;
-        Some(got.leak().iter().map(String::as_str).collect())
-    }
-
-    #[test]
-    fn chains_split_into_segments() {
-        assert_eq!(segs("cp a.txt b.txt"), Some(vec!["cp a.txt b.txt"]));
-        assert_eq!(
-            segs("cp a.txt b.txt && ls -la a.txt b.txt"),
-            Some(vec!["cp a.txt b.txt", "ls -la a.txt b.txt"])
-        );
-        assert_eq!(
-            segs("make;cargo test || echo no | wc -l"),
-            Some(vec!["make", "cargo test", "echo no", "wc -l"])
-        );
+    fn exact(command: &str) -> Option<String> {
+        exact_command(command).ok()
     }
 
     #[test]
     fn quotes_go_and_spaces_collapse() {
         assert_eq!(
-            segs(r#"cp  "a.txt" 'b c.txt'"#),
-            Some(vec!["cp a.txt b c.txt"])
+            exact(r#"cp  "a.txt" 'b c.txt'"#).as_deref(),
+            Some("cp a.txt b c.txt")
         );
         assert_eq!(
-            segs(r#"echo "a \"b\"" c\ d"#),
-            Some(vec![r#"echo a "b" c d"#])
+            exact(r#"echo "a \"b\"" c\ d"#).as_deref(),
+            Some(r#"echo a "b" c d"#)
         );
-        assert_eq!(segs("echo 'a && b'"), Some(vec!["echo a && b"]));
+        assert_eq!(exact("echo 'a && b'").as_deref(), Some("echo a && b"));
     }
 
     #[test]
     fn assignments_and_wrappers_are_peeled() {
-        assert_eq!(
-            segs("RUST_LOG=debug timeout 30 nice -n 10 cargo test"),
-            Some(vec!["cargo test"])
-        );
-        assert_eq!(segs("env -u HOME A=1 npm test"), Some(vec!["npm test"]));
-        assert_eq!(segs("stdbuf -oL ionice -c 3 make"), Some(vec!["make"]));
-        assert_eq!(segs("timeout -s KILL 5s ls"), Some(vec!["ls"]));
-        assert_eq!(segs("chrt -f 10 make"), Some(vec!["make"]));
-        assert_eq!(segs("nice -5 make"), Some(vec!["make"]));
+        let cases = [
+            (
+                "RUST_LOG=debug timeout 30 nice -n 10 cargo test",
+                "cargo test",
+            ),
+            ("env A=1 npm test", "npm test"),
+            ("stdbuf -oL ionice -c 3 make", "make"),
+            ("timeout -s KILL 5s ls", "ls"),
+            ("chrt -f 10 make", "make"),
+            ("nice -5 make", "make"),
+        ];
+        for (command, peeled) in cases {
+            assert_eq!(exact(command).as_deref(), Some(peeled), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_chain_is_run_one_part_at_a_time() {
+        for c in [
+            "cp a b && ls",
+            "make; make test",
+            "ls | wc -l",
+            "a || b",
+            "a&&b",
+        ] {
+            assert_eq!(exact_command(c), Err(CANT_APPROVE_CHAIN), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn rm_is_never_offered() {
+        for c in ["rm c.txt", "nice rm -rf build", "/bin/rm x"] {
+            assert_eq!(exact_command(c), Err(NEVER_RM), "{c:?}");
+        }
+        assert!(exact("rmdir x").is_some());
     }
 
     #[test]
@@ -316,41 +317,39 @@ mod tests {
             "make 2>&1",
             "make > out.txt",
             "cat < in.txt",
-            "rm *.txt",
+            "ls *.txt",
             "ls a?",
             "ls [ab]",
             "make # build",
             "if true; then ls; fi",
+            "env -u FOO ls",
+            "env -i ls",
             "env -S 'a b' ls",
             "timeout 5",
             "ls\nrm x",
             "ls && ",
             "",
-            "ls && ls -la",
         ] {
-            assert_eq!(bash_segments(c), None, "{c:?}");
+            assert_eq!(exact_command(c), Err(CANT_APPROVE), "{c:?}");
         }
     }
 
     #[test]
     fn a_heredoc_in_a_substitution_is_not_offered() {
         let commit = "git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\"";
-        assert_eq!(bash_segments(commit), None);
+        assert_eq!(exact(commit), None);
     }
 
     #[test]
-    fn each_segment_is_allowed_and_anything_longer_denied() {
+    fn the_command_is_allowed_and_anything_longer_denied() {
         assert_eq!(
-            exact_bash_flags("cp a b && ls").unwrap(),
+            exact_bash_flags("nice -n 10 chmod 600 'c.txt'").unwrap(),
             [
-                ("--allow", "Bash(cp a b)".to_string()),
-                ("--deny", "Bash(cp a b[! ;|&]*)".to_string()),
-                ("--deny", "Bash(cp a b [! ;|&]*)".to_string()),
-                ("--allow", "Bash(ls)".to_string()),
-                ("--deny", "Bash(ls[! ;|&]*)".to_string()),
-                ("--deny", "Bash(ls [! ;|&]*)".to_string()),
+                ("--allow", "Bash(chmod 600 c.txt)".to_string()),
+                ("--deny", "Bash(chmod 600 c.txt?*)".to_string()),
             ]
         );
+        assert_eq!(exact_bash_flags("cp a b && ls"), None);
     }
 
     #[test]
@@ -360,7 +359,15 @@ mod tests {
             cant_retry(&Runtime::Grok, "Bash", &bash("cp $A b")),
             Some(CANT_APPROVE)
         );
-        assert_eq!(cant_retry(&Runtime::Grok, "Bash", &bash("cp a b")), None);
+        assert_eq!(
+            cant_retry(&Runtime::Grok, "Bash", &bash("a && b")),
+            Some(CANT_APPROVE_CHAIN)
+        );
+        assert_eq!(
+            cant_retry(&Runtime::Grok, "Bash", &bash("rm x")),
+            Some(NEVER_RM)
+        );
+        assert_eq!(cant_retry(&Runtime::Grok, "Bash", &bash("git push")), None);
         assert_eq!(
             cant_retry(&Runtime::ClaudeCode, "Bash", &bash("cp $A b")),
             None
