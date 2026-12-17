@@ -68,6 +68,22 @@ pub fn copy_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The detected folders in any order: the project keeps following detection.
+pub fn follows_detection(lines: &[String], detected: &[String]) -> bool {
+    folder_set(lines) == folder_set(detected)
+}
+
+fn folder_set(lines: &[String]) -> Vec<&str> {
+    let mut set: Vec<&str> = lines
+        .iter()
+        .map(|f| f.trim().trim_end_matches('/'))
+        .filter(|f| !f.is_empty())
+        .collect();
+    set.sort();
+    set.dedup();
+    set
+}
+
 /// A channel name: what you typed without a leading `#`, by the rules
 /// crewd checks a renamed channel with, and new in `project`.
 pub fn channel_name(text: &str, taken: &[&str], project: &str) -> Result<String, String> {
@@ -128,6 +144,11 @@ pub struct ProjectForm {
     pub project: ProjectId,
     pub setup: Entity<InputState>,
     pub copy_files: Entity<TextareaState>,
+    /// `None` until crewd says what it detected.
+    pub build_folders: Option<Entity<TextareaState>>,
+    build_detected: Vec<String>,
+    /// The list last loaded or sent, so the same one isn't sent twice.
+    build_sent: Vec<String>,
     pub new_channel: Entity<InputState>,
     pub error: Option<String>,
     pub channel_error: Option<String>,
@@ -137,6 +158,8 @@ pub struct ProjectForm {
     /// The setup last sent, so the same one isn't sent twice.
     sent: Option<Setup>,
     _edits: [Subscription; 2],
+    _build_edits: Option<Subscription>,
+    _build_load: Option<Task<()>>,
 }
 
 impl ProjectForm {
@@ -218,6 +241,19 @@ impl Workspace {
             InputEvent::Blur => this.flush_project_save(cx),
             _ => {}
         };
+        let answer = self.client.request(Request::BuildFolders { project });
+        let build_load = cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(found)) = answer
+                .await
+                .map(serde_json::from_value::<crew_proto::BuildFolders>)
+            else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.build_folders_loaded(project, found, window, cx);
+            })
+            .ok();
+        });
         let edits = [
             cx.subscribe(&setup, move |this, _, event, cx| edited(this, event, cx)),
             cx.subscribe(&copy_files, move |this, _, event, cx| {
@@ -234,6 +270,9 @@ impl Workspace {
                 project,
                 setup,
                 copy_files,
+                build_folders: None,
+                build_detected: Vec::new(),
+                build_sent: Vec::new(),
                 new_channel,
                 error: None,
                 channel_error: None,
@@ -242,9 +281,84 @@ impl Workspace {
                 debounce: None,
                 sent: pending,
                 _edits: edits,
+                _build_edits: None,
+                _build_load: Some(build_load),
             });
         }
         cx.notify();
+    }
+
+    fn build_folders_loaded(
+        &mut self,
+        project: ProjectId,
+        found: crew_proto::BuildFolders,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .projects_page()
+            .and_then(|p| p.form.as_ref())
+            .is_some_and(|f| f.project == project);
+        if !open {
+            return;
+        }
+        let shown = found.chosen.unwrap_or_else(|| found.detected.clone());
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(4)
+                .placeholder("target")
+                .default_value(shown.join("\n"))
+        });
+        let edits = cx.subscribe(&input, |this, _, event, cx| match event {
+            InputEvent::Change => this.project_changed(cx),
+            InputEvent::Blur => this.flush_project_save(cx),
+            _ => {}
+        });
+        if let Some(form) = self.projects_page().and_then(|p| p.form.as_mut()) {
+            form.build_folders = Some(input);
+            form.build_detected = found.detected;
+            form.build_sent = shown;
+            form._build_edits = Some(edits);
+        }
+        cx.notify();
+    }
+
+    /// The same list as detected is saved as `None`, so the project keeps following detection.
+    fn save_build_folders(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.projects_page().and_then(|p| p.form.as_mut()) else {
+            return;
+        };
+        let Some(input) = &form.build_folders else {
+            return;
+        };
+        let lines = copy_lines(&input.read(cx).value());
+        if lines == form.build_sent {
+            return;
+        }
+        form.build_sent = lines.clone();
+        let (project, id) = (form.project, form.id());
+        let folders = (!follows_detection(&lines, &form.build_detected)).then_some(lines);
+        let answer = self
+            .client
+            .request(Request::SetBuildFolders { project, folders });
+        cx.spawn(async move |this, cx| {
+            let Err(e) = answer.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if let Some(f) = this
+                    .projects_page()
+                    .and_then(|p| p.form.as_mut())
+                    .filter(|f| f.id() == id)
+                {
+                    f.error = Some(e);
+                    f.build_sent.clear();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn focus_project_field(
@@ -262,6 +376,12 @@ impl Workspace {
             "field-project-files" => {
                 let textarea = form.copy_files.clone();
                 textarea.update(cx, |t, cx| t.focus(window, cx));
+                return;
+            }
+            "field-project-build-folders" => {
+                if let Some(textarea) = form.build_folders.clone() {
+                    textarea.update(cx, |t, cx| t.focus(window, cx));
+                }
                 return;
             }
             _ => return,
@@ -329,6 +449,7 @@ impl Workspace {
     }
 
     fn autosave_project(&mut self, cx: &mut Context<Self>) {
+        self.save_build_folders(cx);
         let Some(form) = self
             .settings
             .as_ref()
@@ -701,6 +822,19 @@ impl Workspace {
                         div()
                             .font_family(code_family())
                             .child(control("project-copy-files", Textarea::new(&form.copy_files))),
+                    ))
+                    .child(editor_field(
+                        &jump,
+                        "field-project-build-folders",
+                        "Build folders to clone",
+                        Some("One per line, prefilled with what Crew found. Cloned copy-on-write into each new worktree when git ignores them. Python venvs and CMake builds are never cloned."),
+                        match &form.build_folders {
+                            Some(input) => div()
+                                .font_family(code_family())
+                                .child(control("project-build-folders", Textarea::new(input)))
+                                .into_any_element(),
+                            None => help("Looking for build folders…").into_any_element(),
+                        },
                     )),
             )
             .test_support()
@@ -799,7 +933,21 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_name, copy_lines};
+    use super::{channel_name, copy_lines, follows_detection};
+
+    #[test]
+    fn the_detected_folders_in_any_order_keep_following_detection() {
+        let detected = ["target".to_string(), "node_modules".into()];
+        assert!(follows_detection(
+            &["node_modules".into(), "target".into()],
+            &detected
+        ));
+        assert!(!follows_detection(&["target".into()], &detected));
+        assert!(follows_detection(
+            &["target/".into(), " node_modules//".into()],
+            &detected
+        ));
+    }
 
     #[test]
     fn copy_files_are_one_per_line() {

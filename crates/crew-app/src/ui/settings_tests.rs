@@ -551,6 +551,49 @@ fn a_reopened_project_shows_a_change_made_elsewhere(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn build_folders_start_from_what_crew_detects_and_save_edits(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("target")).unwrap();
+    std::fs::create_dir_all(repo.join(".build")).unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "").unwrap();
+    std::fs::write(repo.join("Package.swift"), "").unwrap();
+    std::fs::write(repo.join(".gitignore"), "target/\n.build/\n").unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&repo)
+        .status();
+    assert!(init.unwrap().success());
+    let w = world(home.path(), &repo, &[]);
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the project", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().project(w.project).is_some())
+    });
+
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-projects");
+    let shown = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, cx| {
+            let form = ws.settings.as_ref()?.projects.form.as_ref()?;
+            Some(form.build_folders.as_ref()?.read(cx).value().to_string())
+        })
+    };
+    wait_until(cx, "the detected folders", |cx| shown(cx).is_some());
+    assert_eq!(shown(cx).as_deref(), Some(".build\ntarget"));
+
+    click(cx, window, "project-build-folders");
+    press(cx, window, "cmd-a");
+    type_text(cx, window, "target");
+    cx.executor().advance_clock(AUTOSAVE_PAUSE);
+    wait_until(cx, "the list saved", |_| {
+        let found: crew_proto::BuildFolders = w.ask(Request::BuildFolders { project: w.project });
+        found.chosen == Some(vec!["target".to_string()])
+    });
+}
+
+#[gpui_kit::test]
 fn project_setup_command_is_saved(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();

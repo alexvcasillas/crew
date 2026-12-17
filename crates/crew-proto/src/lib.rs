@@ -492,6 +492,15 @@ pub enum Request {
         setup_command: Option<String>,
         copy_files: Vec<String>,
     },
+    /// Answered with [`BuildFolders`].
+    BuildFolders {
+        project: ProjectId,
+    },
+    /// `None` goes back to cloning what Crew detects.
+    SetBuildFolders {
+        project: ProjectId,
+        folders: Option<Vec<String>>,
+    },
     /// Answered with [`ThreadChanges`]: the uncommitted changes of the
     /// thread, per repo. Empty if it has none.
     ThreadDiff {
@@ -1536,6 +1545,14 @@ pub enum StepState {
     Working,
     Done,
     Failed,
+}
+
+/// Paths relative to the project folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildFolders {
+    pub detected: Vec<String>,
+    /// `None` while the project clones what Crew detects.
+    pub chosen: Option<Vec<String>>,
 }
 
 /// One folder in [`Request::DiskUsage`]'s answer.

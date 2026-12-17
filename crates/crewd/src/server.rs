@@ -672,6 +672,7 @@ async fn requests_and_notices(
                     | Request::SuggestPr { .. }
                     | Request::CleanUp { .. }
                     | Request::DiskUsage
+                    | Request::BuildFolders { .. }
                     | Request::FreeDisk { .. }
                     | Request::PrsToTry { .. }
                     | Request::StartTestBuild { .. }

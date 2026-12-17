@@ -437,6 +437,22 @@ static SETTINGS: &[SettingEntry] = &[
         &["env", "dotenv", "secrets", "worktree", "copy", "config"],
         &[],
     ),
+    entry(
+        Page::Projects,
+        Scope::Project,
+        "field-project-build-folders",
+        "Build folders to clone",
+        &[
+            "target",
+            "node_modules",
+            "cache",
+            "clone",
+            "worktree",
+            "disk",
+            "venv",
+        ],
+        &[],
+    ),
 ];
 
 pub fn settings_entries() -> &'static [SettingEntry] {

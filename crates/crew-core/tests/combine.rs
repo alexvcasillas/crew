@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::{git, repo};
+use crew_core::build_folders;
 use crew_core::worktree::{self, Clash, CombineError, CombineStep};
 
 /// A project whose `origin` is a bare repo, and a clone that opens pull requests on it.
@@ -75,8 +76,13 @@ fn two_pull_requests_merge_onto_main_in_order() {
     let main = git(&o.root, &["rev-parse", "origin/main"]);
 
     let mut steps = Vec::new();
-    let combined =
-        worktree::combine(&o.root, "main", &[46, 47], &dest, &mut |s| steps.push(s)).unwrap();
+    let combined = {
+        let folders = build_folders::detect(&o.root);
+        worktree::combine(&o.root, "main", &[46, 47], &dest, &folders, &mut |s| {
+            steps.push(s)
+        })
+        .unwrap()
+    };
 
     assert_eq!(combined.base_sha, main);
     assert_eq!(
@@ -117,7 +123,8 @@ fn a_clash_names_the_pull_request_and_the_file_and_leaves_nothing_behind() {
     o.open(47, "a.txt", "theirs\n");
     let dest = tmp.path().join("test-builds/demo");
 
-    let err = worktree::combine(&o.root, "main", &[45, 46, 47], &dest, &mut |_| {}).unwrap_err();
+    let err =
+        worktree::combine(&o.root, "main", &[45, 46, 47], &dest, &[], &mut |_| {}).unwrap_err();
 
     match err {
         CombineError::Clash(clash) => assert_eq!(
@@ -145,7 +152,7 @@ fn a_pull_request_that_clashes_with_main_itself_names_no_other() {
     git(&o.root, &["push", "-q", "origin", "main"]);
     let dest = tmp.path().join("tb");
 
-    let err = worktree::combine(&o.root, "main", &[46], &dest, &mut |_| {}).unwrap_err();
+    let err = worktree::combine(&o.root, "main", &[46], &dest, &[], &mut |_| {}).unwrap_err();
 
     let CombineError::Clash(clash) = err else {
         panic!("expected a clash, got {err:?}");
@@ -159,7 +166,7 @@ fn a_missing_pull_request_is_an_error_before_any_folder_is_made() {
     let tmp = tempfile::tempdir().unwrap();
     let o = Origin::new(tmp.path());
     let dest = tmp.path().join("tb");
-    let err = worktree::combine(&o.root, "main", &[99], &dest, &mut |_| {}).unwrap_err();
+    let err = worktree::combine(&o.root, "main", &[99], &dest, &[], &mut |_| {}).unwrap_err();
     assert!(matches!(err, CombineError::Git(_)), "{err:?}");
     assert!(!dest.exists());
     assert_eq!(worktrees(&o.root), 1);
@@ -171,7 +178,7 @@ fn removing_a_combined_folder_that_is_already_gone_tidies_git() {
     let o = Origin::new(tmp.path());
     o.open(46, "x.txt", "x\n");
     let dest = tmp.path().join("tb");
-    worktree::combine(&o.root, "main", &[46], &dest, &mut |_| {}).unwrap();
+    worktree::combine(&o.root, "main", &[46], &dest, &[], &mut |_| {}).unwrap();
     fs::remove_dir_all(&dest).unwrap();
     worktree::remove_combined(&o.root, &dest, &[46]).unwrap();
     assert_eq!(worktrees(&o.root), 1);

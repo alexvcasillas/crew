@@ -266,65 +266,6 @@ pub fn copy_files(root: &Path, dest: &Path, files: &[String]) -> Result<Vec<Stri
     Ok(skipped)
 }
 
-/// Build folders and the manifest that says the project uses them.
-const BUILD_FOLDERS: [(&str, &str); 2] =
-    [("target", "Cargo.toml"), ("node_modules", "package.json")];
-
-/// Clones `root`'s build folders into `dest` copy-on-write, so the worktree's first build reuses
-/// what `root` already built. Returns the folders cloned; a folder that can't be cloned is
-/// skipped, never copied in full.
-pub fn clone_build_folders(root: &Path, dest: &Path) -> Vec<String> {
-    let mut cloned = Vec::new();
-    for (folder, manifest) in BUILD_FOLDERS {
-        let (from, to) = (root.join(folder), dest.join(folder));
-        let real_dir = fs::symlink_metadata(&from).is_ok_and(|m| m.is_dir());
-        if !root.join(manifest).is_file() || !real_dir || to.exists() || !ignored(dest, folder) {
-            continue;
-        }
-        if clone_dir(&from, &to) {
-            cloned.push(folder.to_string());
-        } else {
-            let _ = fs::remove_dir_all(&to);
-        }
-    }
-    cloned
-}
-
-/// Whether git ignores `path` in `dir`, so a clone there never shows up as a change.
-pub fn ignored(dir: &Path, path: &str) -> bool {
-    Command::new("git")
-        .args(["check-ignore", "-q", "--no-index"])
-        .arg(format!("{path}/"))
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// `clonefile(2)` fails rather than copying when the two paths can't share blocks, such as
-/// across volumes.
-#[cfg(target_os = "macos")]
-fn clone_dir(from: &Path, to: &Path) -> bool {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let (Ok(from), Ok(to)) = (
-        CString::new(from.as_os_str().as_bytes()),
-        CString::new(to.as_os_str().as_bytes()),
-    ) else {
-        return false;
-    };
-    // SAFETY: both are valid NUL-terminated paths that outlive the call.
-    const CLONE_NOFOLLOW: u32 = 0x0001; // <sys/clonefile.h>
-    unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) == 0 }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clone_dir(_: &Path, _: &Path) -> bool {
-    false
-}
-
 fn is_plain_relative(path: &str) -> bool {
     let path = Path::new(path);
     !path.as_os_str().is_empty()
@@ -1190,6 +1131,7 @@ pub fn combine(
     base: &str,
     prs: &[u64],
     dest: &Path,
+    build_folders: &[String],
     on_step: &mut dyn FnMut(CombineStep),
 ) -> std::result::Result<Combined, CombineError> {
     let mut specs = vec![format!("+refs/heads/{base}:refs/remotes/origin/{base}")];
@@ -1205,7 +1147,7 @@ pub fn combine(
         let _ = remove_combined(root, dest, prs);
     }
     let base_sha = made?;
-    clone_build_folders(root, dest);
+    crate::build_folders::clone(root, dest, build_folders);
     Ok(Combined { base_sha })
 }
 

@@ -4,12 +4,11 @@ use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use crew_core::build_folders;
 use crew_core::ids::ThreadId;
 use crew_proto::{DiskEntry, DiskKind, DiskState, FreeWhat};
 
 use crate::service::{Reply, Service, blocking, json};
-
-const BUILD_FOLDERS: [&str; 2] = ["target", "node_modules"];
 
 /// A folder made this recently may be a checkout Crew is still making.
 const SETTLING: std::time::Duration = std::time::Duration::from_secs(60);
@@ -249,35 +248,52 @@ fn measure(root: &Path, owners: Vec<Owner>) -> Vec<DiskEntry> {
     entries
 }
 
-/// Build folders git ignores and tracks nothing in, in `dir` or one level down, such as in one
-/// of its repos.
+/// Build folders git ignores and tracks nothing in: in `dir`, its repos and their workspace
+/// members.
 fn build_folders(dir: &Path) -> Vec<PathBuf> {
-    let build = |parent: &Path, folder: &Path| {
-        let name = name_of(folder);
-        BUILD_FOLDERS.contains(&name.as_str())
-            && crew_core::worktree::ignored(parent, &name)
-            && !tracks_any(parent, &name)
+    let repos = if dir.join(".git").exists() {
+        vec![dir.to_path_buf()]
+    } else {
+        crew_core::project_kind::find_repos(dir)
+            .into_iter()
+            .map(|r| dir.join(r))
+            .filter(|r| !r.is_symlink())
+            .collect()
     };
     let mut found = Vec::new();
-    for child in subdirs(dir) {
-        if build(dir, &child) {
-            found.push(child);
-            continue;
-        }
-        found.extend(subdirs(&child).into_iter().filter(|g| build(&child, g)));
+    for repo in repos {
+        let ignored = build_folders::ignored(&repo, &build_folders::candidates(&repo));
+        let tracked = tracked(&repo, &ignored);
+        found.extend(
+            ignored
+                .iter()
+                .filter(|p| !tracked.iter().any(|t| t.starts_with(&format!("{p}/"))))
+                .map(|p| repo.join(p)),
+        );
     }
     found
 }
 
-/// Whether git tracks a file under `parent/name`, as with a force-added fixture.
-fn tracks_any(parent: &Path, name: &str) -> bool {
+/// Files git tracks under `paths`, as with a force-added fixture.
+fn tracked(repo: &Path, paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
     std::process::Command::new("git")
-        .args(["ls-files", "--", name])
-        .current_dir(parent)
+        .args(["ls-files", "-z", "--"])
+        .args(paths)
+        .current_dir(repo)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-        .is_ok_and(|o| !o.stdout.is_empty())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split('\0')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `dir` or something at its top level was made in the last minute. Making a checkout

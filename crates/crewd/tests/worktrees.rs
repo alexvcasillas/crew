@@ -9,8 +9,9 @@ use crew_core::ids::{AgentId, ChannelId, ProjectId, RunId, ThreadId};
 use crew_core::store::{Author, StoredChannel, StoredProject, StoredThread};
 use crew_core::worktree::Diff;
 use crew_proto::{
-    ChannelOverview, ClientMsg, DiskEntry, DiskKind, DiskState, FreeWhat, PROTO_VERSION, Request,
-    RunBar, ServerMsg, ThreadSummary, WorktreeState, read_frame, write_frame,
+    BuildFolders, ChannelOverview, ClientMsg, DiskEntry, DiskKind, DiskState, FreeWhat,
+    PROTO_VERSION, Request, RunBar, ServerMsg, ThreadSummary, WorktreeState, read_frame,
+    write_frame,
 };
 use crewd::{ServeOptions, serve};
 use tempfile::TempDir;
@@ -699,6 +700,64 @@ async fn a_new_worktree_starts_with_the_projects_build_folder() {
     let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;
     let paths: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, vec!["file.txt"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_build_folders_setting_overrides_what_is_detected() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let root = d.root();
+    std::fs::write(root.join("Package.swift"), "").unwrap();
+    std::fs::write(root.join("build.gradle"), "").unwrap();
+    std::fs::write(root.join(".gitignore"), ".build/\nbuild/\n.gradle/\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "swift and gradle"]);
+    for folder in [".build/debug", "build/classes", ".gradle/8.0"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("x"), folder).unwrap();
+    }
+
+    let found: BuildFolders = c.ok(Request::BuildFolders { project: s.project }).await;
+    assert_eq!(found.detected, [".build", ".gradle", "build"]);
+    assert_eq!(found.chosen, None);
+
+    let bad = c
+        .call(Request::SetBuildFolders {
+            project: s.project,
+            folders: Some(vec!["../elsewhere".into()]),
+        })
+        .await
+        .unwrap_err();
+    assert!(bad.contains("inside the project"), "{bad}");
+    let _: serde_json::Value = c
+        .ok(Request::SetBuildFolders {
+            project: s.project,
+            folders: Some(vec![" build/ ".into(), ".gradle//".into(), "".into()]),
+        })
+        .await;
+    let found: BuildFolders = c.ok(Request::BuildFolders { project: s.project }).await;
+    assert_eq!(
+        found.chosen,
+        Some(vec!["build".to_string(), ".gradle".into()])
+    );
+    let _: serde_json::Value = c
+        .ok(Request::SetBuildFolders {
+            project: s.project,
+            folders: Some(vec![".build".into()]),
+        })
+        .await;
+    let found: BuildFolders = c.ok(Request::BuildFolders { project: s.project }).await;
+    assert_eq!(found.chosen, Some(vec![".build".to_string()]));
+
+    post(&mut c, s.thread, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+
+    let wt = d.home.join("worktrees/demo/fix-login");
+    assert!(wt.join(".build/debug/x").is_file());
+    assert!(!wt.join("build").exists());
+    assert!(!wt.join(".gradle").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2021,6 +2080,76 @@ async fn disk_usage_lists_worktrees_and_leftovers_largest_first() {
     );
     assert_eq!((second.thread, second.title.as_str()), (None, "old-thing"));
     assert_eq!(second.build_bytes, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disk_usage_counts_and_frees_every_ecosystems_build_folders() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let (_s, wt, _) = worktree_and_leftover(&d, &mut c).await;
+    std::fs::remove_dir_all(wt.join("target")).unwrap();
+    let folders = [
+        ".venv",
+        ".build",
+        "packages/web/node_modules",
+        "packages/web/.next",
+    ];
+    let ignore: String = [".venv/", ".build/", "node_modules/", ".next/"].join("\n");
+    std::fs::write(wt.join(".gitignore"), ignore).unwrap();
+    for folder in folders {
+        std::fs::create_dir_all(wt.join(folder)).unwrap();
+        std::fs::write(wt.join(folder).join("big"), vec![1u8; 1 << 20]).unwrap();
+    }
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    let entry = entries.iter().find(|e| e.path == wt).unwrap();
+    assert!(entry.build_bytes >= 4 << 20, "{entry:?}");
+    let _: serde_json::Value = c
+        .ok(Request::FreeDisk {
+            path: wt.clone(),
+            what: FreeWhat::BuildFolders,
+        })
+        .await;
+
+    for folder in folders {
+        assert!(!wt.join(folder).exists(), "{folder}");
+    }
+    assert!(wt.join("file.txt").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disk_usage_walks_each_repo_of_a_multi_repo_folder() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let _ = worktree_and_leftover(&d, &mut c).await;
+    let multi = d.home.canonicalize().unwrap().join("worktrees/demo/multi");
+    let api = multi.join("api");
+    repo(&api);
+    std::fs::write(api.join(".gitignore"), "node_modules/\n").unwrap();
+    let deep = api.join("packages/web/node_modules");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("big"), vec![1u8; 1 << 20]).unwrap();
+    let nested = multi.join("services/payments/api");
+    repo(&nested);
+    std::fs::write(nested.join(".gitignore"), "target/\n").unwrap();
+    std::fs::create_dir_all(nested.join("target")).unwrap();
+    std::fs::write(nested.join("target/big"), vec![1u8; 1 << 20]).unwrap();
+    age(&multi);
+
+    let entries: Vec<DiskEntry> = c.ok(Request::DiskUsage).await;
+    let entry = entries.iter().find(|e| e.path == multi).unwrap();
+    assert!(entry.build_bytes >= 2 << 20, "{entry:?}");
+    let _: serde_json::Value = c
+        .ok(Request::FreeDisk {
+            path: multi.clone(),
+            what: FreeWhat::BuildFolders,
+        })
+        .await;
+    assert!(!deep.exists());
+    assert!(!nested.join("target").exists());
+    assert!(api.join("a.txt").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]
