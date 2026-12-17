@@ -618,3 +618,23 @@ async fn grok_handoff_works() {
     c.call(Request::StopRun { run }).await.unwrap();
     c.until_ended(run).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grok_run_spend_counts_in_usage() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let usage: Vec<crew_proto::RuntimeUsage> = c.ok(Request::UsageSince { since_ms: 0 }).await;
+    let grok: Vec<_> = usage
+        .iter()
+        .filter(|u| u.runtime == Runtime::Grok)
+        .collect();
+    assert_eq!(grok.len(), 1, "{usage:?}");
+    assert_eq!(grok[0].runs, 1);
+    assert_eq!(grok[0].spend.input_tokens, 22293);
+    assert_eq!(grok[0].spend.output_tokens, 26);
+    assert_eq!(grok[0].spend.cache_read_tokens, 1536);
+    assert_eq!(grok[0].spend.cost_micros, Some(30947));
+}

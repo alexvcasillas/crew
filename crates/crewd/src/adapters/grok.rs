@@ -50,7 +50,8 @@ impl RuntimeAdapter for GrokAdapter {
         Caps {
             steer_mid_turn: false,
             effort: false,
-            plan_limits: true,
+            // `grok usage` can't print the plan's limit outside Grok's background service.
+            plan_limits: false,
             lean: Lean::Partial("Grok loads your Claude Code plugins and allow rules"),
         }
     }
