@@ -446,6 +446,18 @@ impl Workspace {
         if open.busy {
             return;
         }
+        // A CLI's config and install change only when a person confirms.
+        let cli = matches!(
+            open.kind,
+            DialogKind::CliUpgrade(_) | DialogKind::CliConnect(_)
+        );
+        if cli && crate::ui::review_drafts::DRIVEN.with(std::cell::Cell::get) {
+            if let Some(open) = self.dialog.as_mut() {
+                open.error = Some("Only you can change a CLI, in Crew.".into());
+            }
+            cx.notify();
+            return;
+        }
         // A new channel's name and description, set once it is made.
         let mut new_channel: Option<(String, String)> = None;
         let checked = match &open.kind {

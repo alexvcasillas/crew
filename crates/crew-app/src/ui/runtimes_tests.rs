@@ -8,7 +8,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::Page;
 use super::test_ui::{
-    bounds_of, click, has, label_of, open_sized_tall, shows, wait_to_show, wait_until,
+    bounds_of, click, has, label_of, open_sized_tall, press, shows, wait_to_show, wait_until,
 };
 use super::thread_tests::{live_run, world};
 use super::workspace::Workspace;
@@ -169,6 +169,59 @@ fn connect_dialog_shows_exact_command(cx: &mut TestAppContext) {
             c.lines()
                 .any(|l| l.starts_with("mcp add ") && l.ends_with("--tools read,work,window"))
         })
+    });
+}
+
+fn driven<R>(f: impl FnOnce() -> R) -> R {
+    super::review_drafts::DRIVEN.with(|d| d.set(true));
+    let r = f();
+    super::review_drafts::DRIVEN.with(|d| d.set(false));
+    r
+}
+
+#[gpui_kit::test]
+fn ai_control_cant_connect_or_upgrade(cx: &mut TestAppContext) {
+    let s = start("exit 0");
+    let (window, _ws) = open_page(cx, &s, 1440.);
+    let grok = |file: &str| std::fs::read_to_string(s.tmp.path().join("grok/state").join(file));
+    wait_to_show(cx, window, "Grok Crew MCP: Not connected");
+    driven(|| click(cx, window, "runtime-grok-connect"));
+    wait_until(cx, "the dialog", |cx| has(cx, window, "cli-command"));
+    driven(|| click(cx, window, "dialog-confirm"));
+    driven(|| press(cx, window, "enter"));
+    for _ in 0..20 {
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        label_of(cx, window, "dialog-error").as_deref(),
+        Some("Only you can change a CLI, in Crew.")
+    );
+    let added = |c: std::io::Result<String>| c.unwrap_or_default().contains("mcp add");
+    assert!(!added(grok("calls")), "AI control connected Grok");
+    click(cx, window, "dialog-cancel");
+    click(cx, window, "runtimes-refresh");
+    wait_until(cx, "the check", |cx| {
+        has(cx, window, "runtime-grok-upgrade")
+    });
+    driven(|| click(cx, window, "runtime-grok-upgrade"));
+    wait_until(cx, "the dialog", |cx| has(cx, window, "cli-command"));
+    driven(|| click(cx, window, "dialog-confirm"));
+    driven(|| press(cx, window, "enter"));
+    for _ in 0..20 {
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        label_of(cx, window, "dialog-error").as_deref(),
+        Some("Only you can change a CLI, in Crew.")
+    );
+    let updated = grok("calls").unwrap_or_default();
+    assert!(
+        !updated.lines().any(|l| l == "update"),
+        "AI control upgraded Grok"
+    );
+    click(cx, window, "dialog-confirm");
+    wait_until(cx, "a person's click upgrades", |_| {
+        grok("calls").is_ok_and(|c| c.lines().any(|l| l == "update"))
     });
 }
 
