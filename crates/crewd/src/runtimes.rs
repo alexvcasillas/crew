@@ -339,6 +339,10 @@ pub(crate) async fn run_cmd(bin: &Path, args: &[&str]) -> Option<(bool, String)>
     run(bin, args, true).await.map(|r| (r.ok, r.stdout))
 }
 
+pub(crate) async fn probe_one(r: &Runtime, bins: &CliBins) -> RuntimeInfo {
+    probe(spec(r), &bin_of(r, bins)).await
+}
+
 async fn probe(spec: &CliSpec, bin: &Path) -> RuntimeInfo {
     let mut info = RuntimeInfo::missing(spec.runtime.clone());
     info.install_url = spec.install_url.into();

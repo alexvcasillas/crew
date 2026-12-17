@@ -157,3 +157,330 @@ async fn update_checks_run_every_six_hours() {
     assert_eq!(count.load(Ordering::SeqCst), 2, "at 6 h");
     task.abort();
 }
+
+mod upgrade {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+    use crew_core::event::RunStatus;
+    use crew_core::ids::{AgentId, ChannelId, ProjectId, ThreadId};
+    use crew_proto::{
+        ClientMsg, PROTO_VERSION, Request, ServerMsg, UpgradeAnswer, read_frame, write_frame,
+    };
+    use crewd::{ServeOptions, serve};
+    use tempfile::TempDir;
+    use tokio::net::UnixStream;
+    use tokio::time::timeout;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A claude whose runs wait for `state/release`, and whose `update`
+    /// moves `--version` from 1.0.0 to 2.0.0.
+    fn upgradable_claude(dir: &Path) -> PathBuf {
+        let s = dir.join("state");
+        std::fs::create_dir_all(&s).unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ok = manifest.join("tests/fake/claude_ok.sh");
+        let fixture = manifest.join("../crew-core/tests/fixtures/claude/read_file.jsonl");
+        let bin = dir.join("claude");
+        std::fs::write(
+            &bin,
+            format!(
+                r#"#!/bin/sh
+S='{s}'
+case "$1" in
+  --version) cat "$S/version" 2>/dev/null || echo "1.0.0 (Claude Code)";;
+  auth) exit 0;;
+  update)
+    echo update >> "$S/upgrades"
+    echo "Updating Claude Code"
+    sleep "$(cat "$S/upgrade_sleep" 2>/dev/null || echo 0)"
+    echo "2.0.0 (Claude Code)" > "$S/version"
+    echo "Updated to 2.0.0" >&2;;
+  *)
+    echo run >> "$S/runs"
+    while [ ! -f "$S/release" ]; do sleep 0.05; done
+    exec '{ok}' '{fixture}';;
+esac
+"#,
+                s = s.display(),
+                ok = ok.display(),
+                fixture = fixture.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    struct Daemon {
+        _tmp: TempDir,
+        home: PathBuf,
+    }
+
+    impl Daemon {
+        async fn start(claude: PathBuf) -> Daemon {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("crew");
+            let path = home.clone();
+            tokio::spawn(async move {
+                let opts = ServeOptions {
+                    no_title_runs: true,
+                    claude_bin: Some(claude),
+                    codex_bin: Some(PathBuf::from("/nonexistent/codex")),
+                    grok_bin: Some(PathBuf::from("/nonexistent/grok")),
+                    agy_bin: Some(PathBuf::from("/nonexistent/agy")),
+                    crew_mcp_bin: None,
+                    ..Default::default()
+                };
+                serve(&path, opts).await.unwrap();
+            });
+            let sock = home.join("crewd.sock");
+            timeout(WAIT, async {
+                while UnixStream::connect(&sock).await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("crewd did not start");
+            Daemon { _tmp: tmp, home }
+        }
+
+        async fn client(&self) -> Client {
+            let stream = UnixStream::connect(self.home.join("crewd.sock"))
+                .await
+                .unwrap();
+            let mut c = Client {
+                stream,
+                next_id: 1,
+                pending: Vec::new(),
+            };
+            c.call(Request::Hello {
+                version: PROTO_VERSION,
+            })
+            .await
+            .unwrap();
+            c
+        }
+    }
+
+    struct Client {
+        stream: UnixStream,
+        next_id: u64,
+        pending: Vec<ServerMsg>,
+    }
+
+    impl Client {
+        async fn call(&mut self, req: Request) -> Result<serde_json::Value, String> {
+            let id = self.next_id;
+            self.next_id += 1;
+            write_frame(&mut self.stream, &ClientMsg::Request { id, req })
+                .await
+                .unwrap();
+            loop {
+                let msg = timeout(WAIT, read_frame(&mut self.stream))
+                    .await
+                    .expect("timed out waiting for a response")
+                    .unwrap()
+                    .expect("connection closed");
+                match msg {
+                    ServerMsg::Response { id: got, result } if got == id => return result,
+                    other => self.pending.push(other),
+                }
+            }
+        }
+
+        async fn ok<T: serde::de::DeserializeOwned>(&mut self, req: Request) -> T {
+            serde_json::from_value(self.call(req).await.unwrap()).unwrap()
+        }
+
+        async fn until(&mut self, mut done: impl FnMut(&ServerMsg) -> bool) -> Vec<ServerMsg> {
+            let mut seen = Vec::new();
+            loop {
+                let msg = if self.pending.is_empty() {
+                    timeout(WAIT, read_frame(&mut self.stream))
+                        .await
+                        .expect("timed out waiting for crewd")
+                        .unwrap()
+                        .expect("connection closed")
+                } else {
+                    self.pending.remove(0)
+                };
+                let stop = done(&msg);
+                seen.push(msg);
+                if stop {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    async fn setup(c: &mut Client, root: &Path) -> ThreadId {
+        std::fs::create_dir_all(root).unwrap();
+        let project: ProjectId = c
+            .ok(Request::CreateProject {
+                name: "demo".into(),
+                root: root.to_string_lossy().into_owned(),
+                main_branch: "main".into(),
+                work_mode: None,
+                copy_files: vec![],
+                setup_command: None,
+            })
+            .await;
+        let channel: ChannelId = c
+            .ok(Request::CreateChannel {
+                project,
+                name: "general".into(),
+                agents: Vec::new(),
+            })
+            .await;
+        let _: AgentId = c
+            .ok(Request::CreateAgent {
+                spec: AgentSpec {
+                    name: "Forge".into(),
+                    role: "Builds things".into(),
+                    runtime: Runtime::ClaudeCode,
+                    model: "haiku".into(),
+                    instructions: String::new(),
+                    permission_mode: PermissionMode::ReadOnly,
+                    allowed_tools: vec![],
+                    handoff_policy: None,
+                    handoff_budget: None,
+                    max_run_minutes: 20,
+                },
+            })
+            .await;
+        let thread = c
+            .ok(Request::CreateThread {
+                channel,
+                title: "t".into(),
+                first_line: false,
+            })
+            .await;
+        c.call(Request::SubscribeAll).await.unwrap();
+        thread
+    }
+
+    async fn post(c: &mut Client, thread: ThreadId) {
+        c.call(Request::PostMessage {
+            thread,
+            body: "@Forge look".into(),
+            skill: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    fn is_status(m: &ServerMsg, want: RunStatus) -> bool {
+        matches!(m, ServerMsg::RunStatus { status, .. } if *status == want)
+    }
+
+    fn lines(path: &Path) -> usize {
+        std::fs::read_to_string(path).map_or(0, |s| s.lines().count())
+    }
+
+    fn upgrade_req() -> Request {
+        Request::UpgradeCli {
+            runtime: Runtime::ClaudeCode,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upgrade_waits_for_the_run_then_starts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let d = Daemon::start(upgradable_claude(dir.path())).await;
+        let mut c = d.client().await;
+        let thread = setup(&mut c, &dir.path().join("repo")).await;
+        post(&mut c, thread).await;
+        c.until(|m| is_status(m, RunStatus::Working)).await;
+
+        let answer: UpgradeAnswer = c.ok(upgrade_req()).await;
+        assert_eq!(
+            answer,
+            UpgradeAnswer::UpgradeQueued {
+                waiting_on: vec!["Forge".into()]
+            }
+        );
+        let again: UpgradeAnswer = c.ok(upgrade_req()).await;
+        assert_eq!(again, UpgradeAnswer::AlreadyPending);
+        assert_eq!(lines(&state.join("upgrades")), 0, "not while Forge works");
+
+        std::fs::write(state.join("upgrade_sleep"), "1").unwrap();
+        std::fs::write(state.join("release"), "").unwrap();
+        c.until(|m| matches!(m, ServerMsg::UpgradeOutput { .. }))
+            .await;
+        let during: UpgradeAnswer = c.ok(upgrade_req()).await;
+        assert_eq!(during, UpgradeAnswer::AlreadyPending);
+        c.until(|m| matches!(m, ServerMsg::UpgradeDone { .. }))
+            .await;
+        assert_eq!(lines(&state.join("upgrades")), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_waits_while_upgrading() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let d = Daemon::start(upgradable_claude(dir.path())).await;
+        std::fs::write(state.join("release"), "").unwrap();
+        std::fs::write(state.join("upgrade_sleep"), "1").unwrap();
+        let mut c = d.client().await;
+        let thread = setup(&mut c, &dir.path().join("repo")).await;
+
+        let answer: UpgradeAnswer = c.ok(upgrade_req()).await;
+        assert_eq!(answer, UpgradeAnswer::UpgradeStarted);
+        post(&mut c, thread).await;
+        let seen = c
+            .until(|m| matches!(m, ServerMsg::UpgradeDone { .. }))
+            .await;
+        assert!(
+            !seen.iter().any(|m| is_status(m, RunStatus::Working)),
+            "the run waited"
+        );
+        assert_eq!(lines(&state.join("runs")), 0);
+        let told = seen.iter().filter(|m| {
+            matches!(m, ServerMsg::Message { message, .. }
+                if message.body == "Waiting for the Claude Code upgrade.")
+        });
+        assert_eq!(told.count(), 1);
+        c.until(|m| is_status(m, RunStatus::Done)).await;
+        assert_eq!(lines(&state.join("runs")), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upgrade_reprobes_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Daemon::start(upgradable_claude(dir.path())).await;
+        let mut c = d.client().await;
+        c.call(Request::SubscribeAll).await.unwrap();
+        let answer: UpgradeAnswer = c.ok(upgrade_req()).await;
+        assert_eq!(answer, UpgradeAnswer::UpgradeStarted);
+        let seen = c
+            .until(|m| matches!(m, ServerMsg::RuntimesChanged { .. }))
+            .await;
+        let done = seen.iter().find_map(|m| match m {
+            ServerMsg::UpgradeDone { ok, version, .. } => Some((*ok, version.clone())),
+            _ => None,
+        });
+        assert_eq!(done, Some((true, Some("2.0.0".into()))));
+        let output: Vec<&str> = seen
+            .iter()
+            .filter_map(|m| match m {
+                ServerMsg::UpgradeOutput { line, .. } => Some(line.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(output.contains(&"Updating Claude Code"), "{output:?}");
+        assert!(
+            output.contains(&"Updated to 2.0.0"),
+            "stderr too: {output:?}"
+        );
+        let Some(ServerMsg::RuntimesChanged { runtimes }) = seen.last() else {
+            unreachable!()
+        };
+        assert_eq!(runtimes[0].version.as_deref(), Some("2.0.0"));
+    }
+}

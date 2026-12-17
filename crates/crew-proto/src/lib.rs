@@ -663,6 +663,11 @@ pub enum Request {
     /// Checks every installed CLI for updates now. Answered with
     /// `Vec<RuntimeInfo>`, which `RuntimesChanged` also carries.
     CheckUpdates,
+    /// Runs the CLI's own updater once no run uses it. Answered with
+    /// [`UpgradeAnswer`]; `UpgradeOutput` and `UpgradeDone` follow.
+    UpgradeCli {
+        runtime: Runtime,
+    },
     /// The project's open pull requests as GitHub lists them, and the test
     /// command saved for it. Answered with [`PrsToTry`].
     PrsToTry {
@@ -1685,6 +1690,17 @@ pub enum UpdateState {
     CouldntCheck,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum UpgradeAnswer {
+    UpgradeStarted,
+    /// The agents whose runs it waits for.
+    UpgradeQueued {
+        waiting_on: Vec<String>,
+    },
+    AlreadyPending,
+}
+
 /// Whether the CLI's own config has Crew's MCP server, from `<cli> mcp list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2106,6 +2122,17 @@ pub enum ServerMsg {
     /// check finished after its early answer.
     RuntimesChanged {
         runtimes: Vec<RuntimeInfo>,
+    },
+    /// A line the CLI's updater printed, on stdout or stderr.
+    UpgradeOutput {
+        runtime: Runtime,
+        line: String,
+    },
+    /// The upgrade ended. `version` is what `--version` says after it.
+    UpgradeDone {
+        runtime: Runtime,
+        ok: bool,
+        version: Option<String>,
     },
     /// This connection fell behind and missed notifications. crewd closes
     /// it next; connect and subscribe again to catch up.

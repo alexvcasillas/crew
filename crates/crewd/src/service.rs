@@ -726,6 +726,7 @@ impl Service {
 
     fn handle_now(&self, req: Request) -> Reply {
         match req {
+            Request::UpgradeCli { runtime } => self.upgrade_cli(runtime),
             Request::Hello { .. }
             | Request::Subscribe { .. }
             | Request::SubscribeAll
@@ -1204,7 +1205,15 @@ impl Service {
         }
     }
 
-    fn remember_runtimes(
+    pub(crate) fn updates(&self) -> &crate::cli_updates::Updates {
+        &self.0.updates
+    }
+
+    pub(crate) fn known_runtimes(&self) -> Vec<crew_proto::RuntimeInfo> {
+        self.0.runtimes.lock().unwrap().clone()
+    }
+
+    pub(crate) fn remember_runtimes(
         &self,
         mut infos: Vec<crew_proto::RuntimeInfo>,
     ) -> Vec<crew_proto::RuntimeInfo> {
@@ -2215,6 +2224,8 @@ impl Service {
         if state.shutting_down {
             return;
         }
+        self.start_due_upgrades(&state);
+        let mut held = Vec::new();
         loop {
             // In place, one agent writes in a folder at a time.
             let job = {
@@ -2225,7 +2236,13 @@ impl Service {
                     ..
                 } = &mut *state;
                 let db = self.db();
-                scheduler.next_ready_where(|job| self.may_write(&db, writers, changing, job))
+                scheduler.next_ready_where(|job| {
+                    if let Some(runtime) = self.held_for_upgrade(&db, job) {
+                        held.push((job.clone(), runtime));
+                        return false;
+                    }
+                    self.may_write(&db, writers, changing, job)
+                })
             };
             let Some(mut job) = job else { break };
             let pending = state.pending.remove(&job.run);
@@ -2243,6 +2260,9 @@ impl Service {
             } else if let Some(watch) = self.launch(&mut state, job, pending, true) {
                 state.watchers.spawn(watch);
             }
+        }
+        if !held.is_empty() {
+            self.tell_held(&mut self.db(), held);
         }
         self.update_waiting(&state);
     }
