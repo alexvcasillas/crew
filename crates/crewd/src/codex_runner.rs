@@ -30,7 +30,7 @@ use tokio::time::Instant;
 use crate::codex_asks::{Answer, AskFor, CREW_SERVER, Mapped, ReplyKind, Scope, map_request};
 use crate::runner::{
     EVENT_BUFFER, Group, PidSlot, READERS_GRACE, RunHandle, RunOutcome, STDERR_TAIL, escalate,
-    join_until, read_tail, set_priority,
+    join_until, read_tail, set_build_caps, set_priority,
 };
 use crate::runtimes::codex_signed_in;
 
@@ -270,6 +270,7 @@ async fn run(
         .process_group(0)
         .kill_on_drop(true);
     set_priority(&mut cmd, priority);
+    set_build_caps(&mut cmd, priority, &inv.cwd, &inv.env);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return RunOutcome::Failed(start_error(&e)),

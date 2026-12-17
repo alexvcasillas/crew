@@ -70,7 +70,7 @@ const MIGRATIONS: &[&str] = &[
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentPriority {
-    /// 10 more than crewd's own nice value.
+    /// 10 more than crewd's own nice value, and Cargo builds capped at half the cores.
     #[default]
     Lower,
     Normal,
@@ -138,7 +138,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Limits {
-            max_runs: 4,
+            max_runs: 2,
             paused: false,
             handoff_policy: HandoffPolicy::AskFirst,
             handoff_budget: 3,

@@ -289,6 +289,80 @@ async fn limits_survive_a_restart_and_beat_the_seed() {
     d.stop().await;
 }
 
+async fn three_waiting_on_two(c: &mut Client, threads: &[ThreadId]) -> StoredRun {
+    for (i, t) in threads.iter().enumerate() {
+        say(c, *t, &format!("@Forge {i}")).await;
+    }
+    for _ in 0..2 {
+        c.until(|m| is_status(m, RunStatus::Working)).await;
+    }
+    c.until(|m| is_status(m, RunStatus::Queued)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(c.runs(RunStatus::Working).await.len(), 2);
+    let mut queued = c.runs(RunStatus::Queued).await;
+    assert_eq!(queued.len(), 1);
+    queued.pop().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_agents_work_at_once_by_default_and_a_third_waits_for_a_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cap = ServeOptions::default().max_runs;
+    let d = Daemon::start(&tmp.path().join("crew"), cap, fake_claude(tmp.path(), true)).await;
+    let mut c = d.client().await;
+    let (_, threads) = setup(&mut c, tmp.path(), 3).await;
+    let third = three_waiting_on_two(&mut c, &threads).await;
+    assert_eq!(third.thread, threads[2]);
+
+    c.call(Request::StopThread { thread: threads[0] })
+        .await
+        .unwrap();
+    c.until(|m| matches!(m, ServerMsg::RunStatus { run, status: RunStatus::Working, .. } if *run == third.id))
+        .await;
+    c.call(Request::StopAll).await.unwrap();
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_waiting_run_leaves_the_working_ones_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Daemon::start(&tmp.path().join("crew"), 2, fake_claude(tmp.path(), true)).await;
+    let mut c = d.client().await;
+    let (_, threads) = setup(&mut c, tmp.path(), 3).await;
+    let third = three_waiting_on_two(&mut c, &threads).await;
+
+    c.call(Request::StopRun { run: third.id }).await.unwrap();
+    c.until(|m| matches!(m, ServerMsg::RunStatus { run, status: RunStatus::Stopped, .. } if *run == third.id))
+        .await;
+    assert!(c.runs(RunStatus::Queued).await.is_empty());
+    assert_eq!(c.runs(RunStatus::Working).await.len(), 2);
+    c.call(Request::StopAll).await.unwrap();
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn raising_the_cap_starts_a_waiting_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Daemon::start(&tmp.path().join("crew"), 2, fake_claude(tmp.path(), true)).await;
+    let mut c = d.client().await;
+    let (_, threads) = setup(&mut c, tmp.path(), 3).await;
+    let third = three_waiting_on_two(&mut c, &threads).await;
+
+    c.call(Request::SetLimits {
+        limits: Limits {
+            max_runs: 3,
+            ..Limits::default()
+        },
+    })
+    .await
+    .unwrap();
+    c.until(|m| matches!(m, ServerMsg::RunStatus { run, status: RunStatus::Working, .. } if *run == third.id))
+        .await;
+    assert_eq!(c.runs(RunStatus::Working).await.len(), 3);
+    c.call(Request::StopAll).await.unwrap();
+    d.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lowering_the_cap_keeps_live_runs_and_holds_new_ones() {
     let tmp = tempfile::tempdir().unwrap();

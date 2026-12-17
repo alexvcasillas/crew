@@ -144,6 +144,7 @@ impl Setup {
             rescan: Duration::from_millis(100),
             index: IndexOptions {
                 pause: Duration::ZERO,
+                background: false,
                 ..IndexOptions::default()
             },
             ..UsageOptions::off()
@@ -777,6 +778,7 @@ async fn requests_are_answered_during_a_big_first_scan() {
     s.usage.index = IndexOptions {
         chunk_bytes: 1024 * 1024,
         pause: Duration::from_millis(50),
+        background: false,
         ..IndexOptions::default()
     };
     let path = s.path("claude/projects/-work-big/big.jsonl");

@@ -15,7 +15,6 @@ use super::first_launch::STARTER_GAP;
 use super::palette::DEBOUNCE as PALETTE_DEBOUNCE;
 use super::palette::catalog::Item;
 use super::settings::agents::{AUTOSAVE_PAUSE, COMING_RUNTIMES, CREDENTIALS, INSTALL_CLAUDE};
-use super::settings::general::PRIORITY_HINTS;
 use super::settings::{JUMP_HIGHLIGHT, Page};
 use super::test_ui::{
     bounds_of, click, click_quickly, description_of, has, label_of, notifications, open_sized_tall,
@@ -1005,7 +1004,7 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     assert_eq!(page(cx, &ws), Some(Page::Limits));
 
     for label in [
-        "Agents at once",
+        "Agents working at once",
         "New runs",
         "Bringing in other agents",
         "Handoffs per thread",
@@ -1014,7 +1013,7 @@ fn handoffs_and_limits_save_each_change(cx: &mut TestAppContext) {
     }
     assert_eq!(
         label_of(cx, window, "limits-max-runs-value").as_deref(),
-        Some("4")
+        Some("2")
     );
     assert!(shows(cx, window, "Running (selected)"));
     assert!(shows(cx, window, "Ask first (selected)"));
@@ -1512,14 +1511,22 @@ fn agent_priority_starts_lower_and_saves_the_choice(cx: &mut TestAppContext) {
         label_of(cx, window, "general-priority-lower").as_deref(),
         Some("Lower (selected)")
     );
-    assert!(shows(cx, window, PRIORITY_HINTS[0]));
+    assert!(shows(
+        cx,
+        window,
+        "Yields to your apps, and Cargo builds leave some cores free for them."
+    ));
 
     click(cx, window, "general-priority-background");
     assert_eq!(
         label_of(cx, window, "general-priority-background").as_deref(),
         Some("Background (selected)")
     );
-    assert!(shows(cx, window, PRIORITY_HINTS[2]));
+    assert!(shows(
+        cx,
+        window,
+        "Efficiency cores only: quiet fans, but builds take far longer."
+    ));
     wait_until(cx, "crewd to save it", |cx| {
         let _ = cx;
         crew_core::store::Store::open(&home.path().join(crewd::server::DB_NAME))

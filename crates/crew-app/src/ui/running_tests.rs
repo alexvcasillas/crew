@@ -299,7 +299,7 @@ fn queued_run_shows_in_queued_group(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label_of(cx, window, format!("running-now-{queued}")).as_deref(),
-        Some("Starts when a run slot is free")
+        Some("Waiting: 1 agent is already working")
     );
     assert_eq!(
         label_of(cx, window, "running-tab-all").as_deref(),
@@ -486,7 +486,7 @@ fn pausing_new_runs_holds_new_runs_in_the_queue(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label_of(cx, window, "status-max-runs").as_deref(),
-        Some("Max 4 agents at once · change")
+        Some("Max 2 agents at once · change")
     );
 
     click(cx, window, "running-pause");

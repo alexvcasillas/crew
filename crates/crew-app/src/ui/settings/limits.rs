@@ -13,7 +13,8 @@ use crate::ui::workspace::Workspace;
 pub const AGENTS_AT_ONCE: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 pub const BUDGETS: [u32; 5] = [1, 2, 3, 5, 10];
 
-const AT_ONCE_HELP: &str = "More runs at once use more of your plan. Extra runs wait in the queue.";
+const AT_ONCE_HELP: &str =
+    "Each one builds and tests on your Mac and uses your plan. Extra runs wait in the queue.";
 const NEW_RUNS_HELP: &str = "Paused keeps live runs going and holds new ones in the queue.";
 const POLICY_HELP: &str = "Used when an agent, channel or thread doesn't set its own.";
 const BUDGET_HELP: &str = "After this many, Crew pauses and asks you.";
@@ -171,7 +172,7 @@ impl Workspace {
                         &jump,
                         "limits-row-max-runs",
                         "field-limits-max-runs",
-                        "Agents at once",
+                        "Agents working at once",
                         AT_ONCE_HELP,
                         value("limits-max-runs-value", limits.max_runs, at_once),
                     ))

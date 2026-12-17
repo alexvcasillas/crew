@@ -57,6 +57,7 @@ impl Logs {
             rescan: Duration::from_millis(100),
             index: crewd::IndexOptions {
                 pause: Duration::ZERO,
+                background: false,
                 ..crewd::IndexOptions::default()
             },
             ..crewd::UsageOptions::off()
@@ -1755,6 +1756,7 @@ fn scanning(logs: &Logs, pause_ms: u64) -> Daemon {
                 chunk_bytes: 64 * 1024,
                 pause: Duration::from_millis(pause_ms),
                 progress_from_bytes: 0,
+                background: false,
             },
             rescan: Duration::from_secs(60),
             ..logs.options()

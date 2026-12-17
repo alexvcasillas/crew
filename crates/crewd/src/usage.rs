@@ -247,7 +247,7 @@ impl Service {
             let svc = self.clone();
             let (index, rescan) = (opts.index, opts.rescan);
             tasks.indexer = Some(tokio::task::spawn_blocking(move || {
-                lower_priority();
+                let _band = index.background.then(lower_priority);
                 loop {
                     svc.index_pass(&roots, &index, &stop);
                     if stop.load(Ordering::SeqCst) {

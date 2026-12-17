@@ -261,6 +261,7 @@ fn a_stop_flag_pauses_and_a_later_pass_resumes() {
         chunk_bytes: MIB,
         pause: Duration::ZERO,
         progress_from_bytes: 0,
+        ..IndexOptions::default()
     };
     let stop = AtomicBool::new(false);
     let mut calls = 0;
@@ -295,6 +296,7 @@ fn a_log_deleted_mid_scan_lets_progress_finish() {
         chunk_bytes: MIB,
         pause: Duration::ZERO,
         progress_from_bytes: 0,
+        ..IndexOptions::default()
     };
     let stop = AtomicBool::new(false);
     scan_pass(&h.roots(), &h.store, &opts, &stop, &mut |_| {
@@ -353,6 +355,7 @@ fn a_log_replaced_before_it_is_read_is_read_from_the_start() {
         chunk_bytes: MIB,
         pause: Duration::ZERO,
         progress_from_bytes: 0,
+        ..IndexOptions::default()
     };
     let stop = AtomicBool::new(false);
     scan_pass(&h.roots(), &h.store, &opts, &stop, &mut |_| {
@@ -393,6 +396,7 @@ fn a_log_replaced_while_it_is_read_counts_only_the_new_one() {
         chunk_bytes: MIB,
         pause: Duration::ZERO,
         progress_from_bytes: 0,
+        ..IndexOptions::default()
     };
     let mut replaced = false;
     scan_pass(

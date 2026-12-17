@@ -33,6 +33,8 @@ pub struct IndexOptions {
     /// Progress is reported only when a pass starts with at least this much
     /// to read, so small catch-up passes stay quiet.
     pub progress_from_bytes: u64,
+    /// Index in macOS's background band. Off in tests: a busy machine can starve that band.
+    pub background: bool,
 }
 
 impl Default for IndexOptions {
@@ -41,16 +43,30 @@ impl Default for IndexOptions {
             chunk_bytes: 4 * 1024 * 1024,
             pause: Duration::from_millis(25),
             progress_from_bytes: 32 * 1024 * 1024,
+            background: true,
         }
     }
 }
 
-/// Moves the calling thread to the background band so a first scan never
-/// competes with agents for CPU or disk.
-pub fn lower_priority() {
+/// Moves the calling thread to the background band until dropped, so a first scan never
+/// competes with agents for CPU or disk, and a pooled thread doesn't stay there.
+#[must_use]
+pub fn lower_priority() -> Background {
     // SAFETY: setpriority only changes this thread's scheduling.
     unsafe {
         libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG);
+    }
+    Background(())
+}
+
+pub struct Background(());
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe {
+            libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, 0);
+        }
     }
 }
 
@@ -245,4 +261,23 @@ fn claude_session_of(path: &Path, projects: &[PathBuf]) -> String {
     name.strip_suffix(".jsonl")
         .map(str::to_string)
         .unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_background_band_ends_with_its_guard() {
+        let band = || unsafe { libc::getpriority(libc::PRIO_DARWIN_THREAD, 0) };
+        std::thread::spawn(move || {
+            let before = band();
+            let guard = lower_priority();
+            assert_ne!(band(), before);
+            drop(guard);
+            assert_eq!(band(), before);
+        })
+        .join()
+        .unwrap();
+    }
 }

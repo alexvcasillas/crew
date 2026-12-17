@@ -312,7 +312,7 @@ static SETTINGS: &[SettingEntry] = &[
         Page::Limits,
         Scope::Global,
         "field-limits-max-runs",
-        "Agents at once",
+        "Agents working at once",
         &["concurrent", "parallel", "runs", "queue", "limit"],
         &AT_ONCE,
     ),

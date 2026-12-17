@@ -1061,6 +1061,110 @@ async fn stop_thread_drops_queued_handoff() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_waiting_for_a_slot_runs_when_one_frees() {
+    let d = Daemon::start(Duration::from_secs(60)).await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c, 20).await;
+    set_budget(&mut c, chat.thread, 3).await;
+    c.call(Request::SetLimits {
+        limits: Limits {
+            max_runs: 1,
+            ..Limits::default()
+        },
+    })
+    .await
+    .unwrap();
+    let run = start_forge(&mut c, chat.thread).await;
+    let other: ThreadId = c
+        .ok(Request::CreateThread {
+            channel: chat.channel,
+            title: "other".into(),
+            first_line: false,
+        })
+        .await;
+    c.call(Request::PostMessage {
+        thread: other,
+        body: "@Forge also WAIT".into(),
+        skill: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let mut mcp = d.client().await;
+    handoff(&mut mcp, run, "Scout", "look").await.unwrap();
+    until_run(&mut c, chat.scout, RunStatus::Queued).await;
+
+    d.go("done");
+    until_run(&mut c, chat.scout, RunStatus::Done).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waiting_on_you_keeps_its_slot_through_several_asks() {
+    let d = Daemon::start(Duration::from_secs(60)).await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c, 20).await;
+    c.call(Request::SetLimits {
+        limits: Limits {
+            max_runs: 1,
+            ..Limits::default()
+        },
+    })
+    .await
+    .unwrap();
+    let run = start_forge(&mut c, chat.thread).await;
+    for i in 0..3 {
+        let other: ThreadId = c
+            .ok(Request::CreateThread {
+                channel: chat.channel,
+                title: format!("other {i}"),
+                first_line: false,
+            })
+            .await;
+        c.call(Request::PostMessage {
+            thread: other,
+            body: "@Forge also WAIT".into(),
+            skill: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    let mut mcp = d.client().await;
+    for i in 0..3 {
+        let ask = mcp
+            .send(Request::PermissionAsk {
+                run,
+                tool: "Bash".into(),
+                input: serde_json::json!({ "command": format!("touch {i}.txt") }),
+                tool_use_id: None,
+            })
+            .await;
+        let seen = c
+            .until(|m| matches!(m, ServerMsg::Approval { approval, .. } if approval.status == ApprovalStatus::Pending))
+            .await;
+        let pending = approvals(&seen).pop().unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let working: Vec<StoredRun> = c
+            .ok(Request::ListRuns {
+                status: Some(RunStatus::Working),
+            })
+            .await;
+        assert_eq!(working.len(), 1, "ask {i}");
+        assert_eq!(working[0].id, run);
+        c.call(Request::Decide {
+            approval: pending.id,
+            approve: true,
+            brief: None,
+        })
+        .await
+        .unwrap();
+        mcp.response(ask).await.unwrap();
+    }
+    c.call(Request::StopAll).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_on_approval_counts_toward_limit() {
     let d = Daemon::start(Duration::from_secs(6)).await;
     let mut c = d.client().await;
