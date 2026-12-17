@@ -4,6 +4,7 @@ use std::path::Path;
 use crew_core::agent::{AgentTools, PermissionMode, Runtime};
 use crew_core::claude::{ClaudeInvocation, McpWiring, StreamParser};
 use crew_core::event::Event;
+use crew_core::grok::exact_bash_flags;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -106,9 +107,19 @@ impl RuntimeAdapter for GrokAdapter {
         if req.mcp.is_some() {
             allowed.push(format!("MCPTool({CREW_SERVER}__*)"));
         }
-        allowed.extend(req.extra_allowed.iter().map(|r| grok_rule(r, &req.cwd)));
+        let mut retry = Vec::new();
+        for rule in req.extra_allowed {
+            match rule.strip_prefix("Bash(").and_then(|r| r.strip_suffix(')')) {
+                // One Grok can't match exactly gets no rule, so it's refused again.
+                Some(command) => retry.extend(exact_bash_flags(command).unwrap_or_default()),
+                None => allowed.push(grok_rule(rule, &req.cwd)),
+            }
+        }
         for rule in allowed {
             args.extend(["--allow".into(), rule]);
+        }
+        for (flag, rule) in retry {
+            args.extend([flag.into(), rule]);
         }
 
         let mut files = Vec::new();
@@ -184,9 +195,6 @@ fn grok_rule(rule: &str, cwd: &Path) -> String {
     let Some((tool, rest)) = rule.split_once('(') else {
         return rule.to_string();
     };
-    if tool == "Bash" {
-        return rule.to_string();
-    }
     if let Some(abs) = rest.strip_prefix("//") {
         return format!("{tool}(/{abs}");
     }
@@ -548,7 +556,6 @@ mod tests {
     #[test]
     fn rules_become_grok_paths() {
         let cwd = Path::new("/w");
-        assert_eq!(grok_rule("Bash(cp a b)", cwd), "Bash(cp a b)");
         assert_eq!(grok_rule("Edit(//etc/x)", cwd), "Edit(/etc/x)");
         assert_eq!(grok_rule("Write(./a.txt)", cwd), "Write(/w/a.txt)");
     }

@@ -41,7 +41,7 @@ impl Runtime {
             Runtime::ClaudeCode => "claude",
             Runtime::Codex => "codex",
             Runtime::Grok => "grok",
-            Runtime::Gemini => "gemini",
+            Runtime::Gemini => "agy",
         }
     }
 

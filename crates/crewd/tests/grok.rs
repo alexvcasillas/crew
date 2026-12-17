@@ -35,10 +35,15 @@ n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/count"
 for a in "$@"; do printf '%s\036' "$a" >> "$d/args.log"; done
 printf '\037' >> "$d/args.log"
 env > "$d/env-$n"
-sid=''; prompt=''; agent=''
+sid=''; prompt=''; agent=''; resumed=''; allows=''; denies=''
+nl='
+'
 while [ $# -gt 0 ]; do
   case "$1" in
-    -s|-r) sid=$2; shift ;;
+    -s) sid=$2; shift ;;
+    -r) sid=$2; resumed=1; shift ;;
+    --allow) r=${{2#Bash(}}; [ "$r" != "$2" ] && allows="$allows${{r%)}}$nl"; shift ;;
+    --deny) r=${{2#Bash(}}; [ "$r" != "$2" ] && denies="$denies${{r%)}}$nl"; shift ;;
     --prompt-file) prompt=$2; shift ;;
     --agent) agent=$2; shift ;;
   esac
@@ -57,11 +62,42 @@ case "$text" in
     echo "  grok login --device-code" >&2
     exit 1 ;;
 esac
+# Grok's matching: a deny on any segment or the whole command refuses it; otherwise every
+# segment needs an allow. A rule matches by prefix or as a glob over the whole text.
+matches() {{
+  old_ifs=$IFS; IFS=$nl
+  for p in $2; do
+    case "$1" in "$p"*|$p) IFS=$old_ifs; return 0 ;; esac
+  done
+  IFS=$old_ifs; return 1
+}}
+allowed() {{
+  segs=$(printf '%s\n' "$1" | awk '{{gsub(/ *(&&|\|\||;|\|) */, "\n"); print}}')
+  matches "$1" "$denies" && return 1
+  old_ifs=$IFS; IFS=$nl
+  for s in $segs; do
+    IFS=$old_ifs
+    matches "$s" "$denies" && return 1
+    matches "$s" "$allows" || return 1
+    IFS=$nl
+  done
+  IFS=$old_ifs; return 0
+}}
 f=hi
 case "$text" in
   *TOOL*) f=tool ;;
-  *BLOCK*) f=blocked ;;
+  *BLOCK*)
+    f=blocked
+    case "$text" in *WIDER*) touch "$d/wider" ;; esac ;;
 esac
+# A retry of the blocked call: the agent runs it again, under the rules it was given.
+if [ -n "$resumed" ] && [ -e "$d/blocked" ]; then
+  f=blocked
+  cmd='cp a.txt b.txt && ls -la a.txt b.txt'
+  [ -e "$d/wider" ] && cmd='cp a.txt b.txt --json && ls -la a.txt b.txt'
+  if allowed "$cmd"; then f=hi; echo ran > "$d/verdict-$n"; else echo refused > "$d/verdict-$n"; fi
+fi
+[ $f = blocked ] && touch "$d/blocked"
 old=$(head -1 '{fixtures}/'$f.jsonl | sed 's/.*"session_id":"\([^"]*\)".*/\1/')
 case "$text" in
   *WAIT*)
@@ -597,13 +633,55 @@ async fn grok_refused_call_is_a_blocked_call() {
     assert_eq!(flag(&calls[1], "-r"), Some(session));
     assert_eq!(
         flags(&calls[1], "--allow"),
-        ["Bash(cp a.txt b.txt && ls -la a.txt b.txt)"]
+        ["Bash(cp a.txt b.txt)", "Bash(ls -la a.txt b.txt)"]
     );
+    assert_eq!(verdict(&d, 2), "ran");
     let prompt = std::fs::read_to_string(d.dir().join("prompt-2.txt")).unwrap();
     assert!(
         prompt.contains("cp a.txt b.txt && ls -la a.txt b.txt"),
         "{prompt}"
     );
+}
+
+fn verdict(d: &Daemon, n: usize) -> String {
+    std::fs::read_to_string(d.dir().join(format!("verdict-{n}")))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Blocks, then allows and retries. With WIDER the retried agent runs `cp a.txt b.txt --json`.
+async fn block_and_retry(d: &Daemon, text: &str) {
+    let mut c = d.client().await;
+    let thread = setup(d, &mut c, PermissionMode::EditFiles).await;
+    c.post(thread, text).await;
+    let seen = c
+        .until(|m| {
+            matches!(m, ServerMsg::Approval { approval, .. }
+                if matches!(approval.kind, ApprovalKind::Blocked { .. }))
+        })
+        .await;
+    let Some(ServerMsg::Approval { approval, .. }) = seen.last() else {
+        unreachable!()
+    };
+    let approval: StoredApproval = approval.clone();
+    c.until_ended(approval.run).await;
+    c.call(Request::Decide {
+        approval: approval.id,
+        approve: true,
+        brief: None,
+    })
+    .await
+    .unwrap();
+    let retry = c.until_working().await;
+    c.until_ended(retry).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grok_retry_refuses_a_longer_command() {
+    let d = Daemon::start(None).await;
+    block_and_retry(&d, "@Forge BLOCK WIDER copy it").await;
+    assert_eq!(verdict(&d, 2), "refused");
 }
 
 #[tokio::test(flavor = "multi_thread")]

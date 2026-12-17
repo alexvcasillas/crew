@@ -1,5 +1,5 @@
 use crew_core::agent::{PermissionMode, Runtime};
-use crew_core::claude::{cant_retry, retry_rule};
+use crew_core::claude::retry_rule;
 use crew_core::event::{humanize_reason, tool_label};
 use crew_core::ids::{AgentId, ApprovalId, ThreadId};
 use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval};
@@ -28,8 +28,10 @@ pub(super) struct BriefEditor {
 
 /// Under a card's buttons: what "Allow and retry" lets through. A call no rule matches exactly is
 /// retried with no rule, so the safety check sees it again.
-pub fn retry_note(tool: &str, input: &serde_json::Value) -> &'static str {
-    match (tool == "Bash", retry_rule(tool, input).is_some()) {
+pub fn retry_note(runtime: &Runtime, tool: &str, input: &serde_json::Value) -> &'static str {
+    // Grok's Bash calls reach here only when they can be matched exactly.
+    let exact = (*runtime == Runtime::Grok && tool == "Bash") || retry_rule(tool, input).is_some();
+    match (tool == "Bash", exact) {
         (true, true) => "Allows only this exact command, for this one retry.",
         (false, true) => "Allows only this exact call, for this one retry.",
         (true, false) => {
@@ -355,8 +357,9 @@ impl Workspace {
         let agent = run
             .as_ref()
             .map_or_else(|| "An agent".to_string(), |r| self.name_of(r.agent));
-        let wants = match run.map(|r| r.runtime) {
-            Some(Runtime::Grok) => format!("Grok stopped {agent} to ask first"),
+        let runtime = run.map_or(Runtime::ClaudeCode, |r| r.runtime);
+        let wants = match runtime {
+            Runtime::Grok => format!("Grok stopped {agent} to ask first"),
             _ => format!("Claude's safety check stopped {agent}"),
         };
         let text = input_text(input);
@@ -373,7 +376,7 @@ impl Workspace {
         };
         let reason = humanize_reason(reason);
         let deciding = self.deciding.contains(&id);
-        let cant_allow = cant_retry(tool);
+        let cant_allow = crew_core::grok::cant_retry(&runtime, tool, input);
         let mut buttons = Vec::new();
         if cant_allow.is_none() {
             buttons.push(
@@ -434,7 +437,7 @@ impl Workspace {
                 card.child(
                     note(
                         "retry-note",
-                        retry_note(tool, input).to_string(),
+                        retry_note(&runtime, tool, input).to_string(),
                         "text-tertiary",
                     )
                     .mt(scale::row(-4.))
@@ -864,6 +867,7 @@ fn card_footer(buttons: Vec<AnyElement>, hint: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{decided_text, full_command, input_text, retry_note};
+    use crew_core::agent::Runtime;
     use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
     use crew_core::store::{ApprovalKind, ApprovalStatus, StoredApproval};
 
@@ -990,20 +994,44 @@ mod tests {
     fn the_retry_note_says_what_a_retry_allows() {
         use serde_json::json;
         assert_eq!(
-            retry_note("Bash", &json!({"command": "cargo fmt --all --check"})),
+            retry_note(
+                &Runtime::ClaudeCode,
+                "Bash",
+                &json!({"command": "cargo fmt --all --check"})
+            ),
             "Allows only this exact command, for this one retry."
         );
         assert_eq!(
-            retry_note("Edit", &json!({"file_path": "src/a.rs"})),
+            retry_note(
+                &Runtime::ClaudeCode,
+                "Edit",
+                &json!({"file_path": "src/a.rs"})
+            ),
             "Allows only this exact call, for this one retry."
         );
         assert_eq!(
-            retry_note("Bash", &json!({"command": "git log --format=%h,%s"})),
+            retry_note(
+                &Runtime::ClaudeCode,
+                "Bash",
+                &json!({"command": "git log --format=%h,%s"})
+            ),
             "Retries this exact command once. Claude's safety check may stop it again."
         );
         assert_eq!(
-            retry_note("Write", &json!({"file_path": "src/**/a.rs"})),
+            retry_note(
+                &Runtime::ClaudeCode,
+                "Write",
+                &json!({"file_path": "src/**/a.rs"})
+            ),
             "Retries this exact call once. Claude's safety check may stop it again."
+        );
+        assert_eq!(
+            retry_note(
+                &Runtime::Grok,
+                "Bash",
+                &json!({"command": "git log --format=%h,%s"})
+            ),
+            "Allows only this exact command, for this one retry."
         );
     }
 }

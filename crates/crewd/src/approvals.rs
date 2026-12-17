@@ -1,7 +1,7 @@
 //! Same lock order as the rest of the service: `state` before `db`.
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::claude::{cant_retry, retry_prompt, retry_rule};
+use crew_core::claude::{retry_prompt, retry_rule};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ApprovalId, RunId, ThreadId};
 use crew_core::policy::{self, Decision, PolicyInputs};
@@ -389,10 +389,18 @@ impl Service {
             // none: the prompt names it and says the user approved it.
             let rules = match &current.kind {
                 ApprovalKind::Blocked { tool, input, .. } if approve => {
-                    if let Some(why) = cant_retry(tool) {
+                    let runtime = db.store.run(current.run).map_err(store_err)?.runtime;
+                    if let Some(why) = crew_core::grok::cant_retry(&runtime, tool, input) {
                         return Err(why.into());
                     }
-                    Some(retry_rule(tool, input).into_iter().collect())
+                    // Grok's adapter splits the command into its own exact rules.
+                    let command = input.get("command").and_then(serde_json::Value::as_str);
+                    match command {
+                        Some(c) if runtime == Runtime::Grok && tool == "Bash" => {
+                            Some(vec![format!("Bash({c})")])
+                        }
+                        _ => Some(retry_rule(tool, input).into_iter().collect()),
+                    }
                 }
                 _ => None,
             };

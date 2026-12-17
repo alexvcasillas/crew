@@ -2,14 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-use crew_core::agent::Runtime;
-use gpui_kit::TestAppContext;
+use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::ids::{AgentId, ApprovalId};
+use crew_core::store::ApprovalKind;
+use crew_proto::Request;
+use gpui_kit::{AnyWindowHandle, TestAppContext};
 
+use super::inspector_tests::git_repo;
 use super::settings::agents::GROK_MID_RUN;
 use super::test_ui::{
-    click, has, open_tall, press, shows, type_text, wait_saved, wait_to_show, wait_until,
+    click, has, label_of, open_tall, press, shows, type_text, wait_saved, wait_to_show, wait_until,
 };
-use super::thread_tests::world;
+use super::thread_tests::{agent, ask, open_thread, world};
 use crate::test_support::{Daemon, fake_claude, short_home};
 
 fn fake_grok(dir: &Path) -> PathBuf {
@@ -65,4 +69,92 @@ fn grok_is_pickable_with_its_models(cx: &mut TestAppContext) {
         assert_eq!(agents[0].spec.runtime, Runtime::Grok);
         assert_eq!(agents[0].spec.model, "grok-4.7-build-fast");
     });
+}
+
+/// A grok whose runs are refused on `command`. Other calls go to the fake CLI.
+fn refused_grok(dir: &Path, command: &str) -> PathBuf {
+    let bin = fake_grok(dir);
+    let folder = bin.parent().unwrap();
+    std::fs::rename(&bin, folder.join("grok-cli")).unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crewd/tests/fixtures/grok/blocked.jsonl");
+    let stream = std::fs::read_to_string(fixture)
+        .unwrap()
+        .replace("cp a.txt b.txt && ls -la a.txt b.txt", command);
+    std::fs::write(folder.join("stream.jsonl"), stream).unwrap();
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --prompt-file ] && exec cat '{0}/stream.jsonl'; done\nexec '{0}/grok-cli' \"$@\"\n",
+        folder.display()
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// The temp folders and the daemon, kept until the test ends.
+type Kept = (tempfile::TempDir, tempfile::TempDir, Daemon);
+
+fn grok_card(cx: &mut TestAppContext, command: &str) -> (AnyWindowHandle, ApprovalId, Kept) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    git_repo(&root);
+    let home = short_home();
+    let opts = crewd::ServeOptions {
+        no_title_runs: true,
+        claude_bin: Some(fake_claude(tmp.path(), "exit 0")),
+        grok_bin: Some(refused_grok(tmp.path(), command)),
+        ..Default::default()
+    };
+    let daemon = Daemon::start_with_options(home.path().to_path_buf(), opts);
+    let w = world(home.path(), &root, &[]);
+    let _: AgentId = ask(
+        &w.client,
+        Request::CreateAgent {
+            spec: AgentSpec {
+                runtime: Runtime::Grok,
+                model: "grok-4.7-build-fast".into(),
+                permission_mode: PermissionMode::EditFiles,
+                ..agent("Forge", "Builds")
+            },
+        },
+    );
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    w.post("@Forge copy it");
+    let mut found = None;
+    wait_until(cx, "the blocked call", |cx| {
+        found = ws.read_with(cx, |ws, _| {
+            ws.state()
+                .pending_approvals(w.thread)
+                .into_iter()
+                .find(|a| matches!(a.kind, ApprovalKind::Blocked { .. }))
+                .map(|a| a.id)
+        });
+        found.is_some()
+    });
+    let id = found.unwrap();
+    wait_until(cx, "the card", |cx| {
+        has(cx, window, format!("approval-{id}"))
+    });
+    (window, id, (tmp, home, daemon))
+}
+
+#[gpui_kit::test]
+fn a_command_grok_cant_match_offers_no_retry(cx: &mut TestAppContext) {
+    let (window, id, _kept) = grok_card(cx, "cp $SRC b.txt");
+    assert!(!has(cx, window, format!("approval-retry-{id}")));
+    assert_eq!(
+        label_of(cx, window, format!("approval-no-retry-{id}")).as_deref(),
+        Some(crew_core::grok::CANT_APPROVE)
+    );
+    assert!(has(cx, window, format!("approval-another-{id}")));
+}
+
+#[gpui_kit::test]
+fn an_exact_grok_command_can_be_retried(cx: &mut TestAppContext) {
+    let (window, id, _kept) = grok_card(cx, "cp a.txt b.txt");
+    assert!(has(cx, window, format!("approval-retry-{id}")));
+    assert_eq!(
+        label_of(cx, window, format!("approval-retry-note-{id}")).as_deref(),
+        Some("Allows only this exact command, for this one retry.")
+    );
 }
