@@ -42,7 +42,12 @@ fn lean_preview(db: &Path, home: &Path) -> Result<()> {
         } else {
             tools.mcp_servers.join(", ")
         };
-        println!("{}\t{}", spec.name, kept);
+        let plugins = if tools.user_plugins {
+            "\tplugins on"
+        } else {
+            ""
+        };
+        println!("{}\t{}{plugins}", spec.name, kept);
     }
     Ok(())
 }

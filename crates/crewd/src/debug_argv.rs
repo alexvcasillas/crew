@@ -51,9 +51,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
     };
     let mut tools = store.agent_tools(*id)?;
     if !tools.migrated {
-        tools.mcp_servers = crew_core::lean::used_mcp_servers(&store, *id)?
-            .into_iter()
-            .collect();
+        tools = crew_core::lean::used_tools(&store, *id)?;
     }
     let context = CrewContext {
         project: project.name.clone(),

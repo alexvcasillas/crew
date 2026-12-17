@@ -263,7 +263,6 @@ impl Service {
         }))
     }
 
-    /// Without it, only a project's skills are found.
     /// Fills each new agent's MCP servers from its past runs.
     pub(crate) fn migrate_lean(&self) {
         match crate::lean_migration::migrate_lean(&self.db().store) {
@@ -284,6 +283,7 @@ impl Service {
         let _ = self.0.codex_home.set(home);
     }
 
+    /// Without it, only a project's skills are found.
     pub fn set_claude_home(&self, home: PathBuf) {
         let _ = self.0.claude_home.set(home);
     }
@@ -2275,18 +2275,16 @@ impl Service {
                     .as_deref()
                     .map(|dir| inv.files_in(dir))
                     .unwrap_or_default();
+                let files = RemoveOnDrop(files);
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
                 state.live.insert(job.run, (job.thread, handle));
                 self.start_timer(state, &job);
                 let watch = self
                     .clone()
                     .watch(job.thread, job.run, job.agent, name, rx, join);
-                // The kept servers' file holds their secrets, so it goes with the run.
                 Some(async move {
                     watch.await;
-                    for file in files {
-                        let _ = std::fs::remove_file(file);
-                    }
+                    drop(files);
                 })
             }
             Err(e) => {
@@ -3313,6 +3311,17 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The kept servers' file holds their secrets, so it goes with the run, even on a panic.
+struct RemoveOnDrop(Vec<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 #[cfg(test)]

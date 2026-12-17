@@ -1733,6 +1733,108 @@ fn migration_keeps_servers_the_agent_used() {
     assert_eq!(migrate_lean(&store).unwrap(), 0);
 }
 
+#[test]
+fn migration_keeps_plugins_for_an_agent_that_used_a_plugin_skill() {
+    use crew_core::event::ToolKind;
+    use crew_core::store::Store;
+    use crewd::lean_migration::migrate_lean;
+    let store = Store::open_in_memory().unwrap();
+    let p = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let c = store.create_channel(p, "general").unwrap();
+    let t = store.create_thread(c, "first").unwrap();
+    let a = store.create_agent(&forge()).unwrap();
+    let mut other = forge();
+    other.name = "Sentinel".into();
+    let b = store.create_agent(&other).unwrap();
+    for (agent, skill) in [(a, "superpowers:executing-plans"), (b, "unslop")] {
+        let run = store.create_run(t, agent).unwrap();
+        store
+            .append_event(
+                run,
+                &Event::ToolCall {
+                    id: skill.into(),
+                    name: "Skill".into(),
+                    kind: ToolKind::Other,
+                    target: None,
+                    input: serde_json::json!({ "skill": skill }),
+                },
+            )
+            .unwrap();
+    }
+    migrate_lean(&store).unwrap();
+    let tools = store.agent_tools(a).unwrap();
+    assert!(tools.user_plugins && tools.migrated);
+    assert!(tools.mcp_servers.is_empty());
+    let tools = store.agent_tools(b).unwrap();
+    assert!(!tools.user_plugins && tools.migrated);
+}
+
+/// What a `kill -9` leaves: a kept servers' file in an open thread's scratch folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_file_left_by_a_crash_goes_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let home = dir.path().join("crew");
+    std::fs::create_dir(&home).unwrap();
+    let sock = home.join("crewd.sock");
+    let start = |home: PathBuf| {
+        tokio::spawn(async move {
+            serve(
+                &home,
+                ServeOptions {
+                    no_title_runs: true,
+                    claude_bin: Some(fake("claude_ok.sh")),
+                    ..Default::default()
+                },
+            )
+            .await
+        })
+    };
+    let wait = |sock: PathBuf| async move {
+        timeout(WAIT, async {
+            while UnixStream::connect(&sock).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crewd did not start");
+    };
+    let server = start(home.clone());
+    wait(sock.clone()).await;
+    let mut c = Client::raw(&sock).await;
+    c.call(Request::Hello {
+        version: PROTO_VERSION,
+    })
+    .await
+    .unwrap();
+    let (_, threads) = setup(&mut c, &root, 1).await;
+    drop(c);
+    server.abort();
+    let _ = server.await;
+    let scratch = home.join("tmp").join(
+        threads[0]
+            .to_string()
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(12)
+            .collect::<String>(),
+    );
+    std::fs::create_dir_all(&scratch).unwrap();
+    let file = scratch.join("mcp-00000000-0000-0000-0000-000000000000.json");
+    std::fs::write(&file, r#"{"mcpServers":{"x":{"env":{"TOKEN":"s3cret"}}}}"#).unwrap();
+    let other = scratch.join("notes.txt");
+    std::fs::write(&other, "mine").unwrap();
+    let _ = std::fs::remove_file(&sock);
+    let server = start(home.clone());
+    wait(sock).await;
+    assert!(!file.exists(), "{} survived a restart", file.display());
+    assert!(other.exists());
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kept_servers_file_goes_when_the_run_ends() {
     let dir = tempfile::tempdir().unwrap();

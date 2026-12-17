@@ -530,11 +530,12 @@ impl Store {
             .optional()?)
     }
 
-    /// The events of the agent's runs that may be MCP tool calls, as stored.
-    pub fn mcp_call_bodies(&self, a: AgentId) -> Result<Vec<String>> {
+    /// The events of the agent's runs that may be MCP or Skill calls, as stored.
+    pub fn lean_call_bodies(&self, a: AgentId) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             r#"SELECT e.body FROM events e JOIN runs r ON r.id = e.run_id
-               WHERE r.agent_id = ?1 AND e.body LIKE '%"name":"mcp\_\_%' ESCAPE '\'"#,
+               WHERE r.agent_id = ?1
+                 AND (e.body LIKE '%"name":"mcp\_\_%' ESCAPE '\' OR e.body LIKE '%"name":"Skill"%')"#,
         )?;
         let rows = stmt.query_map([a.to_string()], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

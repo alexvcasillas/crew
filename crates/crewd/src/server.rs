@@ -203,6 +203,7 @@ pub async fn serve_until(
     tokio::task::spawn_blocking(move || refresher.refresh_kinds());
     service.clean_snapshots();
     service.migrate_lean();
+    service.sweep_server_files();
     service.sweep_scratch();
     let sweeper = service.sweep_blocked();
     let jobs = service.run_jobs();
