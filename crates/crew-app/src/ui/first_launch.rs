@@ -657,6 +657,8 @@ mod tests {
             crew_mcp: Default::default(),
             install_url: String::new(),
             checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         }
     }
 

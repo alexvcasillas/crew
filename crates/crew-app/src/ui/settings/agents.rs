@@ -1886,6 +1886,8 @@ mod tests {
             crew_mcp: Default::default(),
             install_url: String::new(),
             checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         };
         assert_eq!(
             claude_check(std::slice::from_ref(&missing)),
@@ -1950,6 +1952,8 @@ mod tests {
             crew_mcp: Default::default(),
             install_url: String::new(),
             checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         };
         assert!(!runtime_usable(&Runtime::Codex, &[]));
         assert!(runtime_usable(&Runtime::Codex, &[codex(true, Some(true))]));

@@ -158,6 +158,16 @@ const SPECS: [CliSpec; 4] = [
     },
 ];
 
+impl CliSpec {
+    /// `args` after the command name, as shown to people.
+    pub fn command(&self, args: &[&str]) -> Vec<String> {
+        std::iter::once(self.bin)
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+}
+
 pub fn spec(r: &Runtime) -> &'static CliSpec {
     match r {
         Runtime::ClaudeCode => &SPECS[0],
@@ -239,6 +249,8 @@ pub fn found(bins: &CliBins) -> Vec<RuntimeInfo> {
             info.path = path.map(|p| p.to_string_lossy().into_owned());
             info.install_url = spec.install_url.into();
             info.checks_updates = spec.update_check.is_some();
+            info.cli = spec.bin.into();
+            info.upgrade_command = spec.command(spec.upgrade);
             if let ModelsProbe::Fixed = spec.models {
                 info.models = claude_models();
             }
@@ -378,6 +390,8 @@ async fn probe(spec: &CliSpec, bin: &Path) -> RuntimeInfo {
     let mut info = RuntimeInfo::missing(spec.runtime.clone());
     info.install_url = spec.install_url.into();
     info.checks_updates = spec.update_check.is_some();
+    info.cli = spec.bin.into();
+    info.upgrade_command = spec.command(spec.upgrade);
     // Claude Code's are known without asking it.
     if let ModelsProbe::Fixed = spec.models {
         info.models = claude_models();

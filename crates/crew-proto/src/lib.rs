@@ -668,11 +668,11 @@ pub enum Request {
     UpgradeCli {
         runtime: Runtime,
     },
-    /// The exact command Connect runs, for the dialog to show. Answered
-    /// with `Vec<String>`.
+    /// The exact command Connect runs, or Disconnect without `scopes`,
+    /// for the dialog to show. Answered with `Vec<String>`.
     ConnectCommand {
         runtime: Runtime,
-        scopes: ConnectScopes,
+        scopes: Option<ConnectScopes>,
     },
     /// Adds Crew's MCP server to the CLI's own config with its `mcp add`,
     /// replacing an old `crew` entry. Answered with `Vec<RuntimeInfo>`.
@@ -1674,6 +1674,12 @@ pub struct RuntimeInfo {
     /// Whether the CLI can check for updates without installing one.
     #[serde(default)]
     pub checks_updates: bool,
+    /// The CLI's command name, such as `agy`.
+    #[serde(default)]
+    pub cli: String,
+    /// What Upgrade runs, as shown.
+    #[serde(default)]
+    pub upgrade_command: Vec<String>,
 }
 
 impl RuntimeInfo {
@@ -1691,6 +1697,8 @@ impl RuntimeInfo {
             crew_mcp: CrewMcp::Unknown,
             install_url: String::new(),
             checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         }
     }
 }

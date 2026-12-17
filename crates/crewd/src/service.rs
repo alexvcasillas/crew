@@ -732,15 +732,18 @@ impl Service {
     fn handle_now(&self, req: Request) -> Reply {
         match req {
             Request::UpgradeCli { runtime } => self.upgrade_cli(runtime),
-            Request::ConnectCommand { runtime, scopes } => {
-                let (bin, home) = self.connect_target()?;
-                json(crate::cli_connect::connect_argv(
-                    &runtime,
-                    &bin,
-                    home.as_deref(),
-                    &scopes,
-                ))
-            }
+            Request::ConnectCommand { runtime, scopes } => match scopes {
+                Some(scopes) => {
+                    let (bin, home) = self.connect_target()?;
+                    json(crate::cli_connect::connect_argv(
+                        &runtime,
+                        &bin,
+                        home.as_deref(),
+                        &scopes,
+                    ))
+                }
+                None => json(crate::cli_connect::disconnect_command(&runtime)),
+            },
             Request::Hello { .. }
             | Request::Subscribe { .. }
             | Request::SubscribeAll

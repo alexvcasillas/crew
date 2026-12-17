@@ -242,7 +242,7 @@ pub fn pretty_keys(keys: &str) -> String {
 }
 
 impl Workspace {
-    pub(super) fn open_settings(
+    pub(in crate::ui) fn open_settings(
         &mut self,
         page: Page,
         window: &mut Window,
