@@ -1097,6 +1097,7 @@ impl Workspace {
                     .child({
                         let text = runtime_chip(&a.spec);
                         runtime_badge(&a.spec)
+                            .max_w(relative(0.5))
                             .id(SharedString::from(format!("settings-agent-chip-{id}")))
                             .aria_label(text)
                             .test_support()

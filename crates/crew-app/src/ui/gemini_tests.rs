@@ -8,7 +8,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::agents::GEMINI_MID_RUN;
 use super::test_ui::{
-    click, has, open_tall, press, shows, type_text, wait_saved, wait_to_show, wait_until,
+    bounds_of, click, has, open_tall, press, shows, type_text, wait_saved, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -93,6 +93,13 @@ fn gemini_is_pickable_with_its_models(cx: &mut TestAppContext) {
         assert_eq!(agents[0].spec.runtime, Runtime::Gemini);
         assert_eq!(agents[0].spec.model, "gemini-4-hydrogen-low");
     });
+    let id = ws.read_with(cx, |ws, _| ws.state().agents()[0].id);
+    let row = bounds_of(cx, window, format!("settings-agent-{id}")).unwrap();
+    let chip = bounds_of(cx, window, format!("settings-agent-chip-{id}")).unwrap();
+    assert!(
+        chip.size.width <= row.size.width / 2.,
+        "the long model id leaves room for the name: {chip:?} in {row:?}"
+    );
 }
 
 /// Each agy model is one effort level, so the effort shows in its name, and medium is the default.

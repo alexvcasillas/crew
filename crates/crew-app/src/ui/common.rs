@@ -153,13 +153,17 @@ pub fn runtime_badge(spec: &AgentSpec) -> Div {
     runtime_badge_for(&spec.runtime, runtime_chip(spec))
 }
 
+/// A long model id, such as agy's, is cut to fit rather than spilling over its neighbors.
 pub fn runtime_badge_for(runtime: &Runtime, text: String) -> Div {
     chip_frame()
+        .flex_shrink(1.)
+        .min_w_0()
+        .max_w_full()
         .flex()
         .items_center()
         .gap(ui_px(4.))
         .child(provider_icon(runtime, 12.))
-        .child(text)
+        .child(div().min_w_0().truncate().child(text))
 }
 
 const CODEX_FAMILIES: [&str; 4] = ["luna", "sol", "terra", "astra"];
