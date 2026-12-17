@@ -753,3 +753,66 @@ async fn slow_runtimes_answer_early_and_follow_up() {
     let codex = later.iter().find(|r| r.runtime == Runtime::Codex).unwrap();
     assert!(!codex.installed);
 }
+
+#[tokio::test]
+async fn list_mcp_servers_names_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude_home = tmp.path().join(".claude");
+    std::fs::create_dir_all(&claude_home).unwrap();
+    std::fs::write(
+        tmp.path().join(".claude.json"),
+        serde_json::json!({
+            "mcpServers": {
+                "linear": {"command": "l", "env": {"TOKEN": "s3cret"}},
+                "web": {"type": "http", "url": "https://x", "headers": {"Authorization": "Bearer s3cret"}},
+            },
+            "claudeAiMcpEverConnected": ["claude.ai Gmail"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let home = tmp.path().join("crew");
+    let path = home.clone();
+    tokio::spawn(async move {
+        let opts = ServeOptions {
+            no_title_runs: true,
+            claude_bin: Some(PathBuf::from("/nonexistent/claude")),
+            codex_bin: Some(PathBuf::from("/nonexistent/codex")),
+            crew_mcp_bin: None,
+            claude_home: Some(claude_home),
+            ..Default::default()
+        };
+        serve(&path, opts).await.unwrap();
+    });
+    let d = Daemon { _tmp: tmp, home };
+    let sock = d.home.join("crewd.sock");
+    timeout(WAIT, async {
+        while UnixStream::connect(&sock).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("crewd did not start");
+    let mut c = d.client().await;
+    let list = c
+        .call(Request::ListMcpServers {
+            runtime: Runtime::ClaudeCode,
+            project: None,
+        })
+        .await
+        .unwrap();
+    let text = list.to_string();
+    assert!(
+        !text.contains("s3cret") && !text.contains("\"env\"") && !text.contains("\"headers\""),
+        "{text}"
+    );
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["linear", "web", "claude_ai_Gmail"]);
+    assert_eq!(list[0]["source"], "user");
+    assert_eq!(list[2]["source"], "connector");
+}

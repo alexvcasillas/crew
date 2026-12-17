@@ -270,6 +270,40 @@ pub fn codex_notifies(homes: &CliHomes) -> bool {
         .any(|l| l.split('=').next().is_some_and(|k| k.trim() == "notify"))
 }
 
+/// What the agent editor lists for `runtime`: names and sources only.
+pub fn list(
+    runtime: &crew_core::agent::Runtime,
+    project: Option<&Path>,
+    homes: &CliHomes,
+) -> Vec<crew_proto::McpServerInfo> {
+    use crew_proto::{McpServerInfo, McpSource};
+    let info = |name: String, source: McpSource| McpServerInfo {
+        name,
+        source,
+        tools_hint: None,
+    };
+    match runtime {
+        crew_core::agent::Runtime::ClaudeCode => {
+            claude_servers(project.unwrap_or(Path::new("")), homes)
+                .into_iter()
+                .map(|(name, source, _)| {
+                    let source = match source {
+                        Source::Project => McpSource::Project,
+                        Source::User => McpSource::User,
+                        Source::Plugin(id) => McpSource::Plugin(id),
+                        Source::Connector => McpSource::Connector,
+                    };
+                    info(name, source)
+                })
+                .collect()
+        }
+        crew_core::agent::Runtime::Codex => codex_servers(homes)
+            .into_iter()
+            .map(|name| info(name, McpSource::User))
+            .collect(),
+    }
+}
+
 /// The names of the servers in Codex's `config.toml`, from its `[mcp_servers.<name>]` tables.
 pub fn codex_servers(homes: &CliHomes) -> Vec<String> {
     let Some(text) = codex_config(homes) else {

@@ -3,6 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
+pub use crew_core::agent::AgentTools;
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, PlanWindow, RunStatus};
@@ -28,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 23;
+pub const PROTO_VERSION: u32 = 24;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -177,6 +178,22 @@ pub enum Request {
     /// every client gets a [`ServerMsg::AgentPriorityChanged`].
     SetAgentPriority {
         priority: AgentPriority,
+    },
+    /// The MCP servers an agent on `runtime` could keep: names and sources, never their
+    /// settings. Answered with `Vec<McpServerInfo>`.
+    ListMcpServers {
+        runtime: Runtime,
+        #[serde(default)]
+        project: Option<ProjectId>,
+    },
+    /// Answered with the agent's [`AgentTools`].
+    AgentTools {
+        agent: AgentId,
+    },
+    /// Saves what a lean run of the agent loads. Answered with null.
+    SetAgentTools {
+        agent: AgentId,
+        tools: AgentTools,
     },
     /// Checks every thread's pull request now, however lately it was
     /// checked. Answered with null once the round is done.
@@ -1650,6 +1667,25 @@ pub struct SkillInfo {
     pub source: SkillSource,
     pub path: String,
     pub shown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpServerInfo {
+    /// As in tool names: `mcp__<name>__<tool>`.
+    pub name: String,
+    pub source: McpSource,
+    #[serde(default)]
+    pub tools_hint: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpSource {
+    Project,
+    User,
+    /// The plugin's id.
+    Plugin(String),
+    Connector,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

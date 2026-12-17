@@ -881,6 +881,36 @@ impl Service {
                 self.publish_global(&mut db, ServerMsg::TitleSettingsChanged { titles });
                 Ok(serde_json::Value::Null)
             }
+            Request::ListMcpServers { runtime, project } => {
+                let root = match project {
+                    Some(p) => Some(self.db().store.project(p).map_err(|e| e.to_string())?.root),
+                    None => None,
+                };
+                json(&crate::mcp_sources::list(
+                    &runtime,
+                    root.as_deref(),
+                    &self.cli_homes(),
+                ))
+            }
+            Request::AgentTools { agent } => json(
+                &self
+                    .db()
+                    .store
+                    .agent_tools(agent)
+                    .map_err(|e| e.to_string())?,
+            ),
+            Request::SetAgentTools { agent, tools } => {
+                let db = self.db();
+                db.store.agent(agent).map_err(|e| e.to_string())?;
+                let tools = crew_core::agent::AgentTools {
+                    migrated: true,
+                    ..tools
+                };
+                db.store
+                    .set_agent_tools(agent, &tools)
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
+            }
             Request::SetAgentPriority { priority } => {
                 let mut db = self.db();
                 db.store
