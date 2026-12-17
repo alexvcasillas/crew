@@ -530,6 +530,16 @@ impl Store {
             .optional()?)
     }
 
+    /// The events of the agent's runs that may be MCP tool calls, as stored.
+    pub fn mcp_call_bodies(&self, a: AgentId) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            r#"SELECT e.body FROM events e JOIN runs r ON r.id = e.run_id
+               WHERE r.agent_id = ?1 AND e.body LIKE '%"name":"mcp\_\_%' ESCAPE '\'"#,
+        )?;
+        let rows = stmt.query_map([a.to_string()], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Kept in settings, so the agent's spec stays as it was.
     pub fn agent_tools(&self, a: AgentId) -> Result<AgentTools> {
         Ok(self

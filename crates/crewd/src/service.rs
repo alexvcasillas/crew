@@ -262,6 +262,15 @@ impl Service {
     }
 
     /// Without it, only a project's skills are found.
+    /// Fills each new agent's MCP servers from its past runs.
+    pub(crate) fn migrate_lean(&self) {
+        match crate::lean_migration::migrate_lean(&self.db().store) {
+            Ok(0) => {}
+            Ok(n) => log(format!("kept the MCP servers {n} agents used before")),
+            Err(e) => log(format!("couldn't fill the agents' MCP servers: {e}")),
+        }
+    }
+
     pub(crate) fn cli_homes(&self) -> crate::mcp_sources::CliHomes {
         crate::mcp_sources::CliHomes {
             claude: self.0.claude_home.get().cloned(),

@@ -1688,3 +1688,47 @@ async fn a_run_that_ends_with_background_work_says_it_stopped() {
 
 #[path = "service/queued.rs"]
 mod queued;
+
+#[test]
+fn migration_keeps_servers_the_agent_used() {
+    use crew_core::event::ToolKind;
+    use crew_core::store::Store;
+    use crewd::lean_migration::migrate_lean;
+    let store = Store::open_in_memory().unwrap();
+    let p = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let c = store.create_channel(p, "general").unwrap();
+    let t = store.create_thread(c, "first").unwrap();
+    let a = store.create_agent(&forge()).unwrap();
+    let mut other = forge();
+    other.name = "Sentinel".into();
+    let b = store.create_agent(&other).unwrap();
+    let run = store.create_run(t, a).unwrap();
+    for name in [
+        "mcp__claude_ai_Linear__list_issues",
+        "mcp__crew_run__handoff",
+        "mcp__claude_ai_Linear__get_issue",
+        "Bash",
+    ] {
+        store
+            .append_event(
+                run,
+                &Event::ToolCall {
+                    id: name.into(),
+                    name: name.into(),
+                    kind: ToolKind::Other,
+                    target: None,
+                    input: serde_json::json!({}),
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(migrate_lean(&store).unwrap(), 2);
+    let tools = store.agent_tools(a).unwrap();
+    assert_eq!(tools.mcp_servers, ["claude_ai_Linear"]);
+    assert!(tools.migrated && !tools.user_plugins);
+    let tools = store.agent_tools(b).unwrap();
+    assert!(tools.mcp_servers.is_empty() && tools.migrated);
+    assert_eq!(migrate_lean(&store).unwrap(), 0);
+}

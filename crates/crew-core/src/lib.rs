@@ -5,6 +5,7 @@ pub mod codex;
 pub mod edits;
 pub mod event;
 pub mod ids;
+pub mod lean;
 pub mod mention;
 pub mod policy;
 pub mod project_kind;

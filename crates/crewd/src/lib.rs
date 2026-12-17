@@ -8,6 +8,7 @@ pub mod codex_runner;
 mod disk;
 mod folders;
 mod jobs;
+pub mod lean_migration;
 mod library;
 mod mcp_sources;
 mod overview;
