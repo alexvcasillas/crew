@@ -886,7 +886,7 @@ impl Service {
                     Some(p) => Some(self.db().store.project(p).map_err(|e| e.to_string())?.root),
                     None => None,
                 };
-                json(&crate::mcp_sources::list(
+                json(crate::mcp_sources::list(
                     &runtime,
                     root.as_deref(),
                     &self.cli_homes(),

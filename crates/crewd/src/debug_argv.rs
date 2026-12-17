@@ -110,8 +110,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
     };
     let mcp_file = args
         .iter()
-        .filter(|a| a.ends_with(".json") && Path::new(a).starts_with(&opts.scratch))
-        .next_back()
+        .rfind(|a| a.ends_with(".json") && Path::new(a).starts_with(&opts.scratch))
         .cloned()
         .unwrap_or_default();
     out.push(format!("RUNTIME={runtime}"));
