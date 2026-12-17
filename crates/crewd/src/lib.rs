@@ -1,13 +1,17 @@
+pub mod adapters;
 mod approvals;
 mod background;
 mod build_folders;
 mod checkpoints;
 mod codex_asks;
 pub mod codex_runner;
+pub mod debug_argv;
 mod disk;
 mod folders;
 mod jobs;
+pub mod lean_migration;
 mod library;
+pub mod mcp_sources;
 mod overview;
 mod peer;
 mod power;

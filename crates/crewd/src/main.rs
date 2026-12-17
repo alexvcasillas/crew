@@ -31,6 +31,9 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
         std::env::var_os("CLAUDE_CONFIG_DIR"),
         std::env::var_os("HOME"),
     );
+    opts.codex_home = non_empty(std::env::var_os("CODEX_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| non_empty(std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".codex")));
     opts.usage = crewd::UsageOptions::from_env(&|k| std::env::var_os(k));
     opts.library.source = library_source();
     Ok((home, opts))
@@ -56,8 +59,50 @@ fn library_source() -> Option<crewd::LibrarySource> {
     })
 }
 
+/// `crewd debug-argv --db <copy> --agent <name> --scratch <dir> [--project <path>]`
+fn debug_argv(args: &[String]) -> Result<String, String> {
+    let flag = |name: &str| {
+        args.windows(2)
+            .find(|w| w[0] == name)
+            .map(|w| PathBuf::from(&w[1]))
+    };
+    let need = |name: &str| flag(name).ok_or_else(|| format!("Pass {name}."));
+    let (home, opts) = options()?;
+    let argv = crewd::debug_argv::ArgvOptions {
+        db: need("--db")?,
+        agent: need("--agent")?.to_string_lossy().into_owned(),
+        project: flag("--project"),
+        scratch: need("--scratch")?,
+        crew_home: home,
+        crew_mcp_bin: opts.crew_mcp_bin,
+        bins: crewd::service::CliBins {
+            claude: opts.claude_bin,
+            codex: opts.codex_bin,
+            ..Default::default()
+        },
+        homes: crewd::mcp_sources::CliHomes {
+            claude: opts.claude_home,
+            codex: opts.codex_home,
+        },
+    };
+    crewd::debug_argv::argv(&argv).map_err(|e| format!("{e:#}"))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("debug-argv") {
+        return match debug_argv(&args) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("crewd: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (home, opts) = match options() {
         Ok(v) => v,
         Err(e) => {

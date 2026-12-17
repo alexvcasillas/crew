@@ -3324,3 +3324,26 @@ fn library_a_failed_inner_transaction_undoes_only_its_own_writes() {
         .collect();
     assert_eq!(names, ["Outer", "After"]);
 }
+
+#[test]
+fn old_agent_loads_with_empty_tools() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store.create_agent(&spec("old")).unwrap();
+    assert_eq!(
+        store.agent_tools(a).unwrap(),
+        crew_core::agent::AgentTools::default()
+    );
+}
+
+#[test]
+fn tools_round_trip() {
+    let store = Store::open_in_memory().unwrap();
+    let a = store.create_agent(&spec("forge")).unwrap();
+    let tools = crew_core::agent::AgentTools {
+        mcp_servers: vec!["claude_ai_Linear".into()],
+        user_plugins: false,
+        migrated: true,
+    };
+    store.set_agent_tools(a, &tools).unwrap();
+    assert_eq!(store.agent_tools(a).unwrap(), tools);
+}

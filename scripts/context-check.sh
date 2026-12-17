@@ -1,0 +1,120 @@
+#!/bin/bash
+# Compares the context of a lean Crew turn with a bare CLI turn, for each agent named.
+#
+#   scripts/context-check.sh [--dry-run] [--db <copy>] [--project <path>] [--runs <n>] <agent>...
+#
+# Each agent runs "Reply with just the word hi." through its own CLI and model in its project
+# folder: bare, then as Crew would start it (from `crewd debug-argv`), each --runs times (3).
+# It compares the medians of input + cache read + cache write tokens and exits 1 when a Crew
+# turn is over the bare one by more than 2%. Without --db it reads a backup of ~/.crew/crew.db.
+# --dry-run prints the commands without running them. It costs real usage otherwise.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+CREWD=${CREWD_BIN:-$ROOT/target/debug/crewd}
+PROMPT="Reply with just the word hi."
+DRY=0
+DB=
+PROJECT=
+RUNS=3
+AGENTS=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dry-run) DRY=1 ;;
+    --db) DB=$2; shift ;;
+    --project) PROJECT=$2; shift ;;
+    --runs) RUNS=$2; shift ;;
+    -*) echo "context-check: unknown option $1" >&2; exit 2 ;;
+    *) AGENTS+=("$1") ;;
+  esac
+  shift
+done
+[ ${#AGENTS[@]} -gt 0 ] || { echo "usage: $0 [--dry-run] [--db <copy>] [--project <path>] <agent>..." >&2; exit 2; }
+[ -x "$CREWD" ] || { echo "context-check: build crewd first (cargo build -p crewd -p crew-mcp)" >&2; exit 2; }
+
+W=$(mktemp -d "${TMPDIR:-/tmp}/context-check.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+trap 'exit 130' INT TERM
+if [ -z "$DB" ]; then
+  DB=$W/crew.db
+  sqlite3 -readonly "${CREW_HOME:-$HOME/.crew}/crew.db" ".backup '$DB'" || exit 2
+fi
+
+show() { printf '%q ' "$@"; echo; }
+
+# Prints input + cache read + cache write tokens of one turn, read from the CLI's JSON output.
+tokens() {
+  python3 -I -c '
+import json, sys
+total = None
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("type") == "result":
+        u = e.get("usage", {})
+        total = sum(u.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    elif e.get("type") == "turn.completed":
+        total = e.get("usage", {}).get("input_tokens", 0)
+print(total if total is not None else "")
+'
+}
+
+median() { printf '%s\n' "$@" | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}'; }
+
+# Runs a command in $CWD $RUNS times and prints the median.
+measure() {
+  local seen=() n i
+  for i in $(seq "$RUNS"); do
+    n=$(cd "$CWD" && "$@" < /dev/null 2> "$W/stderr" | tokens)
+    [ -n "$n" ] || { echo "context-check: no usage from $1: $(tail -3 "$W/stderr")" >&2; return 1; }
+    seen+=("$n")
+  done
+  median "${seen[@]}"
+}
+
+status=0
+rows=()
+for agent in "${AGENTS[@]}"; do
+  scratch=$W/$agent
+  mkdir -p "$scratch"
+  args=(debug-argv --db "$DB" --agent "$agent" --scratch "$scratch")
+  [ -n "$PROJECT" ] && args+=(--project "$PROJECT")
+  # A Crew home of its own, so crew-mcp can't reach the running Crew.
+  vars=$(CREW_HOME=$W "$CREWD" "${args[@]}") || { status=1; continue; }
+  RUNTIME= MODEL= CWD= DEV_INSTRUCTIONS= CREW_CMD=()
+  eval "$vars"
+  case $RUNTIME in
+    claude_code)
+      bare=(claude -p --output-format json --no-session-persistence --model "$MODEL" -- "$PROMPT")
+      crew=("${CREW_CMD[@]}")
+      # Before `--`, so the prompt stays last.
+      last=$((${#crew[@]} - 2))
+      crew=("${crew[@]:0:$last}" --no-session-persistence "${crew[@]:$last}")
+      ;;
+    codex)
+      bare=(codex exec --json --skip-git-repo-check -m "$MODEL" "$PROMPT")
+      dev=$(printf '%s' "$DEV_INSTRUCTIONS" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
+      crew=("${CREW_CMD[0]}" exec --json --skip-git-repo-check -m "$MODEL" -c "developer_instructions=$dev" "${CREW_CMD[@]:2}" "$PROMPT")
+      ;;
+    *) echo "context-check: $agent has runtime '$RUNTIME'" >&2; status=1; continue ;;
+  esac
+  if [ $DRY = 1 ]; then
+    echo "== $agent ($RUNTIME) in $CWD"
+    echo "bare: $(show "${bare[@]}")"
+    echo "crew: $(show "${crew[@]}")"
+    continue
+  fi
+  b=$(measure "${bare[@]}") || { status=1; continue; }
+  c=$(measure "${crew[@]}") || { status=1; continue; }
+  delta=$(awk -v b="$b" -v c="$c" 'BEGIN { printf "%+.1f%%", (c - b) * 100 / b }')
+  verdict=ok
+  awk -v b="$b" -v c="$c" 'BEGIN { exit !(c > b * 1.02) }' && { verdict=OVER; status=1; }
+  rows+=("| $agent | $RUNTIME | $b | $c | $delta | $verdict |")
+done
+if [ ${#rows[@]} -gt 0 ]; then
+  echo "| agent | runtime | bare | crew | delta | |"
+  echo "| --- | --- | --- | --- | --- | --- |"
+  printf '%s\n' "${rows[@]}"
+fi
+exit $status

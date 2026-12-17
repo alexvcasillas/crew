@@ -71,6 +71,28 @@ impl Service {
         }
     }
 
+    /// Kept servers' files that a crash left, open threads included. Only at startup, before any run.
+    pub(crate) fn sweep_server_files(&self) {
+        let Ok(read) = std::fs::read_dir(self.scratch_root()) else {
+            return;
+        };
+        let dirs = read
+            .flatten()
+            .filter(|e| e.file_name().to_str().is_some_and(is_scratch_name));
+        for dir in dirs {
+            let Ok(files) = std::fs::read_dir(dir.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("mcp-") && name.ends_with(".json") {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+        }
+    }
+
     pub(crate) fn busy_threads(&self) -> HashSet<ThreadId> {
         busy_threads(&self.db())
     }

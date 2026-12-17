@@ -400,6 +400,14 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::Agents,
         Scope::Agent,
+        "field-agent-mcp",
+        "Tools and connectors",
+        &["mcp", "servers", "connectors", "lean", "plugins", "hooks"],
+        &[],
+    ),
+    entry(
+        Page::Agents,
+        Scope::Agent,
         "field-agent-handoffs",
         "Bringing in other agents",
         &[

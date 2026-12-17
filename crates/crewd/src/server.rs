@@ -46,6 +46,9 @@ pub struct ServeOptions {
     /// sessions. `None` turns them off. The `crewd` binary uses
     /// [`claude_home_from`].
     pub claude_home: Option<PathBuf>,
+    /// Codex's home, read for the user's MCP servers so a lean run can turn them off. `None`
+    /// reads nothing.
+    pub codex_home: Option<PathBuf>,
     /// For tests only: extra time each change count of a channel overview
     /// takes, to make counts slow. Leave it at zero.
     pub count_delay: Duration,
@@ -86,6 +89,7 @@ impl Default for ServeOptions {
             runtimes_wait: None,
             count_delay: Duration::ZERO,
             claude_home: None,
+            codex_home: None,
             no_title_runs: false,
             gh_bin: None,
             gh_timeout: None,
@@ -198,6 +202,8 @@ pub async fn serve_until(
     let refresher = service.clone();
     tokio::task::spawn_blocking(move || refresher.refresh_kinds());
     service.clean_snapshots();
+    service.migrate_lean();
+    service.sweep_server_files();
     service.sweep_scratch();
     let sweeper = service.sweep_blocked();
     let jobs = service.run_jobs();
@@ -206,6 +212,9 @@ pub async fn serve_until(
     let (stop_terminal, terminal_stopped) = tokio::sync::oneshot::channel();
     if let Some(home) = &opts.claude_home {
         service.set_claude_home(home.clone());
+    }
+    if let Some(home) = &opts.codex_home {
+        service.set_codex_home(home.clone());
     }
     service.set_library(crate::library::Library::new(
         opts.library,

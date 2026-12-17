@@ -1,12 +1,12 @@
 use crew_core::agent::{
-    AgentSpec, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
+    AgentSpec, AgentTools, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
 };
 use std::collections::HashMap;
 use std::time::Duration;
 
 use crew_core::ids::AgentId;
 use crew_core::policy::HandoffPolicy;
-use crew_proto::{ModelInfo, Request, RuntimeInfo};
+use crew_proto::{McpServerInfo, McpSource, ModelInfo, Request, RuntimeInfo};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -20,7 +20,7 @@ use super::runtimes::runtime_state;
 use super::{control, editor_field, form_error, help, segment, segmented};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
-use crate::ui::common::{monogram, provider_icon, runtime_badge, runtime_chip};
+use crate::ui::common::{monogram, provider_icon, runtime_badge, runtime_chip, switch};
 use crate::ui::workspace::Workspace;
 
 pub const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
@@ -150,6 +150,17 @@ pub struct AgentForm {
     sent: Option<AgentSpec>,
     debounce: Option<Task<()>>,
     _edits: Vec<Subscription>,
+    /// What a lean run loads. `None` until crewd answers.
+    pub tools: Option<AgentTools>,
+    pub servers: Vec<McpServerInfo>,
+    tools_task: Option<Task<()>>,
+}
+
+pub const NOT_FOUND: &str = "Not found on this Mac";
+pub const USER_PLUGINS: &str = "Your plugins and hooks";
+
+pub fn lean_help(name: &str) -> String {
+    format!("Lean by default: {name} only gets what's on here.")
 }
 
 pub const AUTO_NEEDS: &str = "Auto needs Opus 4.6, Sonnet 4.6, Haiku 5.5 or newer.";
@@ -428,6 +439,9 @@ impl AgentForm {
             sent: None,
             debounce: None,
             _edits: edits,
+            tools: None,
+            servers: Vec::new(),
+            tools_task: None,
         }
     }
 
@@ -574,6 +588,7 @@ impl Workspace {
     fn set_agent_form(&mut self, form: AgentForm, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_agent_save(cx);
         let name = form.name.clone();
+        let load = form.editing.map(|agent| (agent, form.runtime.clone()));
         if let Some(settings) = self.settings.as_mut() {
             settings.agents.form = Some(form);
             // A jump highlights a field of the form it opened, not the next.
@@ -587,7 +602,78 @@ impl Workspace {
         if new {
             name.update(cx, |input, cx| input.focus(window, cx));
         }
+        if let Some((agent, runtime)) = load {
+            self.load_agent_tools(agent, runtime, cx);
+        }
         cx.notify();
+    }
+
+    fn load_agent_tools(&mut self, agent: AgentId, runtime: Runtime, cx: &mut Context<Self>) {
+        let tools = self.client.request(Request::AgentTools { agent });
+        let servers = self.client.request(Request::ListMcpServers {
+            runtime,
+            project: None,
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let (tools, servers) = (tools.await, servers.await);
+            this.update(cx, |this, cx| {
+                let Some(form) = this.agent_form_mut().filter(|f| f.editing == Some(agent)) else {
+                    return;
+                };
+                form.tools = tools.ok().and_then(|v| serde_json::from_value(v).ok());
+                form.servers = servers
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                cx.notify();
+            })
+            .ok();
+        });
+        if let Some(form) = self.agent_form_mut() {
+            form.tools_task = Some(task);
+        }
+    }
+
+    /// Saves at once: a toggle has nothing to wait for.
+    fn change_agent_tools(&mut self, change: impl FnOnce(&mut AgentTools), cx: &mut Context<Self>) {
+        let Some(form) = self.agent_form_mut() else {
+            return;
+        };
+        let (Some(agent), Some(tools)) = (form.editing, form.tools.as_mut()) else {
+            return;
+        };
+        change(tools);
+        tools.migrated = true;
+        let req = Request::SetAgentTools {
+            agent,
+            tools: tools.clone(),
+        };
+        let answer = self.client.request(req);
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = answer.await {
+                this.update(cx, |this, cx| {
+                    if let Some(form) = this.agent_form_mut() {
+                        form.error = Some(e);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_mcp_server(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        self.change_agent_tools(
+            |tools| match tools.mcp_servers.iter().position(|n| *n == *name) {
+                Some(at) => {
+                    tools.mcp_servers.remove(at);
+                }
+                None => tools.mcp_servers.push(name.to_string()),
+            },
+            cx,
+        );
     }
 
     fn set_model(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -607,8 +693,12 @@ impl Workspace {
         let Some(form) = self.agent_form_mut().filter(|f| f.runtime != runtime) else {
             return;
         };
-        form.runtime = runtime;
+        form.runtime = runtime.clone();
+        let editing = form.editing;
         self.set_model(model, window, cx);
+        if let Some(agent) = editing {
+            self.load_agent_tools(agent, runtime, cx);
+        }
     }
 
     fn set_permission(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
@@ -1269,6 +1359,15 @@ impl Workspace {
                             control("agent-tools", Input::new(&form.allowed_tools)),
                         ))
                     })
+                    .when(form.editing.is_some(), |col| {
+                        col.child(editor_field(
+                            &jump,
+                            "field-agent-mcp",
+                            "Tools and connectors",
+                            None,
+                            self.render_agent_tools(form, &name, cx),
+                        ))
+                    })
                     .child(editor_field(
                         &jump,
                         "field-agent-handoffs",
@@ -1344,6 +1443,86 @@ impl Workspace {
                     }),
             )
             .test_support()
+    }
+
+    fn render_agent_tools(
+        &self,
+        form: &AgentForm,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let col = div().flex().flex_col().gap(ui_px(8.)).child(
+            div()
+                .id("agent-lean-help")
+                .aria_label(lean_help(name.trim()))
+                .child(help(lean_help(name.trim())))
+                .test_support(),
+        );
+        let Some(tools) = &form.tools else {
+            return col.child(help("Loading…"));
+        };
+        let row = |id: String, label: String, detail: &str, on: bool| {
+            let from = div()
+                .id(SharedString::from(format!("{id}-from")))
+                .aria_label(detail.to_string())
+                .child(help(detail.to_string()))
+                .test_support();
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .items_center()
+                .gap(ui_px(8.))
+                .cursor_pointer()
+                .text_size(scale::text(13.))
+                .role(Role::Switch)
+                .aria_label(label.clone())
+                .aria_description(if on { "on" } else { "off" })
+                .child(switch(on))
+                .child(label)
+                .child(from)
+                .test_support()
+        };
+        let mut names: Vec<(String, String)> = form
+            .servers
+            .iter()
+            .filter(|s| s.source != McpSource::Project)
+            .map(|s| {
+                let from = match &s.source {
+                    McpSource::Project => "this project".to_string(),
+                    McpSource::User => "your settings".to_string(),
+                    McpSource::Plugin(id) => {
+                        format!("plugin {}", id.split('@').next().unwrap_or(id))
+                    }
+                    McpSource::Connector => "claude.ai connector".to_string(),
+                };
+                (s.name.clone(), from)
+            })
+            .collect();
+        for kept in &tools.mcp_servers {
+            if !names.iter().any(|(n, _)| n == kept) {
+                names.push((kept.clone(), NOT_FOUND.to_string()));
+            }
+        }
+        let col = names.into_iter().fold(col, |col, (server, from)| {
+            let on = tools.mcp_servers.contains(&server);
+            let key = SharedString::from(server.clone());
+            col.child(
+                row(format!("agent-mcp-{server}"), server, &from, on).on_click(
+                    cx.listener(move |this, _, _, cx| this.toggle_mcp_server(key.clone(), cx)),
+                ),
+            )
+        });
+        col.child(
+            row(
+                "agent-user-plugins".into(),
+                USER_PLUGINS.into(),
+                "skills, plugins and hooks from your own setup",
+                tools.user_plugins,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.change_agent_tools(|t| t.user_plugins = !t.user_plugins, cx)
+            })),
+        )
     }
 
     fn render_model_picker(

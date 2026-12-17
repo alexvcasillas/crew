@@ -1,4 +1,5 @@
 mod client;
+mod debug;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -114,6 +115,9 @@ enum Command {
     /// Manage channels.
     #[command(subcommand)]
     Channel(ChannelCommand),
+    /// Check Crew itself.
+    #[command(subcommand)]
+    Debug(debug::DebugCommand),
 }
 
 #[derive(Subcommand)]
@@ -777,8 +781,13 @@ async fn idle(ctl: &mut Client, thread: ThreadId) -> Result<bool> {
 
 async fn run(cli: Cli) -> Result<()> {
     let home = crew_home()?;
+    let command = match cli.command {
+        Command::Debug(cmd) => return debug::run(cmd, &home),
+        other => other,
+    };
     let mut c = Client::connect(&home).await?;
-    match cli.command {
+    match command {
+        Command::Debug(_) => unreachable!("handled before connecting"),
         Command::InitDemo => init_demo(&mut c).await,
         Command::Say { thread, body } => {
             let thread = resolve_thread(&mut c, &thread).await?;

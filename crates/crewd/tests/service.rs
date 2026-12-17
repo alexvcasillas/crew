@@ -1688,3 +1688,227 @@ async fn a_run_that_ends_with_background_work_says_it_stopped() {
 
 #[path = "service/queued.rs"]
 mod queued;
+
+#[test]
+fn migration_keeps_servers_the_agent_used() {
+    use crew_core::event::ToolKind;
+    use crew_core::store::Store;
+    use crewd::lean_migration::migrate_lean;
+    let store = Store::open_in_memory().unwrap();
+    let p = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let c = store.create_channel(p, "general").unwrap();
+    let t = store.create_thread(c, "first").unwrap();
+    let a = store.create_agent(&forge()).unwrap();
+    let mut other = forge();
+    other.name = "Sentinel".into();
+    let b = store.create_agent(&other).unwrap();
+    let run = store.create_run(t, a).unwrap();
+    for name in [
+        "mcp__claude_ai_Linear__list_issues",
+        "mcp__crew_run__handoff",
+        "mcp__claude_ai_Linear__get_issue",
+        "Bash",
+    ] {
+        store
+            .append_event(
+                run,
+                &Event::ToolCall {
+                    id: name.into(),
+                    name: name.into(),
+                    kind: ToolKind::Other,
+                    target: None,
+                    input: serde_json::json!({}),
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(migrate_lean(&store).unwrap(), 2);
+    let tools = store.agent_tools(a).unwrap();
+    assert_eq!(tools.mcp_servers, ["claude_ai_Linear"]);
+    assert!(tools.migrated && !tools.user_plugins);
+    let tools = store.agent_tools(b).unwrap();
+    assert!(tools.mcp_servers.is_empty() && tools.migrated);
+    assert_eq!(migrate_lean(&store).unwrap(), 0);
+}
+
+#[test]
+fn migration_keeps_plugins_for_an_agent_that_used_a_plugin_skill() {
+    use crew_core::event::ToolKind;
+    use crew_core::store::Store;
+    use crewd::lean_migration::migrate_lean;
+    let store = Store::open_in_memory().unwrap();
+    let p = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let c = store.create_channel(p, "general").unwrap();
+    let t = store.create_thread(c, "first").unwrap();
+    let a = store.create_agent(&forge()).unwrap();
+    let mut other = forge();
+    other.name = "Sentinel".into();
+    let b = store.create_agent(&other).unwrap();
+    for (agent, skill) in [(a, "superpowers:executing-plans"), (b, "unslop")] {
+        let run = store.create_run(t, agent).unwrap();
+        store
+            .append_event(
+                run,
+                &Event::ToolCall {
+                    id: skill.into(),
+                    name: "Skill".into(),
+                    kind: ToolKind::Other,
+                    target: None,
+                    input: serde_json::json!({ "skill": skill }),
+                },
+            )
+            .unwrap();
+    }
+    migrate_lean(&store).unwrap();
+    let tools = store.agent_tools(a).unwrap();
+    assert!(tools.user_plugins && tools.migrated);
+    assert!(tools.mcp_servers.is_empty());
+    let tools = store.agent_tools(b).unwrap();
+    assert!(!tools.user_plugins && tools.migrated);
+}
+
+/// What a `kill -9` leaves: a kept servers' file in an open thread's scratch folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_file_left_by_a_crash_goes_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let home = dir.path().join("crew");
+    std::fs::create_dir(&home).unwrap();
+    let sock = home.join("crewd.sock");
+    let start = |home: PathBuf| {
+        tokio::spawn(async move {
+            serve(
+                &home,
+                ServeOptions {
+                    no_title_runs: true,
+                    claude_bin: Some(fake("claude_ok.sh")),
+                    ..Default::default()
+                },
+            )
+            .await
+        })
+    };
+    let wait = |sock: PathBuf| async move {
+        timeout(WAIT, async {
+            while UnixStream::connect(&sock).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crewd did not start");
+    };
+    let server = start(home.clone());
+    wait(sock.clone()).await;
+    let mut c = Client::raw(&sock).await;
+    c.call(Request::Hello {
+        version: PROTO_VERSION,
+    })
+    .await
+    .unwrap();
+    let (_, threads) = setup(&mut c, &root, 1).await;
+    drop(c);
+    server.abort();
+    let _ = server.await;
+    let scratch = home.join("tmp").join(
+        threads[0]
+            .to_string()
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(12)
+            .collect::<String>(),
+    );
+    std::fs::create_dir_all(&scratch).unwrap();
+    let file = scratch.join("mcp-00000000-0000-0000-0000-000000000000.json");
+    std::fs::write(&file, r#"{"mcpServers":{"x":{"env":{"TOKEN":"s3cret"}}}}"#).unwrap();
+    let other = scratch.join("notes.txt");
+    std::fs::write(&other, "mine").unwrap();
+    let _ = std::fs::remove_file(&sock);
+    let server = start(home.clone());
+    wait(sock).await;
+    assert!(!file.exists(), "{} survived a restart", file.display());
+    assert!(other.exists());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kept_servers_file_goes_when_the_run_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude_home = dir.path().join("claude/.claude");
+    std::fs::create_dir_all(&claude_home).unwrap();
+    std::fs::write(
+        dir.path().join("claude/.claude.json"),
+        r#"{"mcpServers": {"linear": {"command": "l", "env": {"TOKEN": "s3cret"}}}}"#,
+    )
+    .unwrap();
+    // Notes the file the run got and whether it was there, then answers.
+    let seen = dir.path().join("seen.txt");
+    let script = dir.path().join("claude-file.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfile=''\nprev=''\nfor a in \"$@\"; do\n  [ \"$prev\" = --mcp-config ] && case $a in *.json) file=$a ;; esac\n  prev=$a\ndone\n[ -f \"$file\" ] && echo \"$file\" > '{}'\nexec '{}' '{}'\n",
+            seen.display(),
+            fake("claude_ok.sh").display(),
+            fixture("read_file.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Daemon::start_opts(ServeOptions {
+        no_title_runs: true,
+        max_runs: 4,
+        claude_bin: Some(script),
+        claude_home: Some(claude_home),
+        ..Default::default()
+    })
+    .await;
+    let mut c = d.client().await;
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let (agent, threads) = setup(&mut c, &root, 1).await;
+    let _: serde_json::Value = c
+        .ok(Request::SetAgentTools {
+            agent,
+            tools: crew_core::agent::AgentTools {
+                mcp_servers: vec!["linear".into()],
+                ..Default::default()
+            },
+        })
+        .await;
+    let thread = threads[0];
+    let _: serde_json::Value = c.ok(Request::Subscribe { thread }).await;
+    let _: crew_core::ids::MessageId = c
+        .ok(Request::PostMessage {
+            thread,
+            body: "@Forge go".into(),
+            skill: None,
+            model_override: None,
+        })
+        .await;
+    c.until(|m| {
+        matches!(
+            m,
+            ServerMsg::RunStatus {
+                status: RunStatus::Done,
+                ..
+            }
+        )
+    })
+    .await;
+    let file = std::fs::read_to_string(&seen).expect("the run got its file");
+    let file = Path::new(file.trim());
+    let mut gone = false;
+    for _ in 0..100 {
+        if !file.exists() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(gone, "{} is still there", file.display());
+}
