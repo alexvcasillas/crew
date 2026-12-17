@@ -62,5 +62,25 @@ kill -KILL "$stubborn" 2>/dev/null
 [ $gone = 1 ] || fail "scripts/stop.sh left $stubborn running"
 [ $took -le 5 ] || fail "scripts/stop.sh took ${took}s"
 
+echo "== context-check --dry-run prints both commands and runs neither"
+cat > "$W/crewd" <<'EOF'
+#!/bin/sh
+cat <<'VARS'
+MODEL='opus'
+CWD='/'
+RUNTIME=claude_code
+MCP_FILE=''
+ENV_NAMES='CREW_RUN_ID TMPDIR'
+CREW_CMD=('claude' '-p' '--strict-mcp-config' '--' 'Reply with just the word hi.')
+VARS
+EOF
+chmod +x "$W/crewd"
+out=$(CREWD_BIN="$W/crewd" PATH="/nonexistent:/usr/bin:/bin" "$ROOT/scripts/context-check.sh" --dry-run --db /dev/null Forge 2>&1) \
+  || fail "context-check --dry-run failed: $out"
+echo "$out" | grep -q "^bare: claude -p --output-format json --no-session-persistence --model opus" \
+  || fail "no bare command: $out"
+echo "$out" | grep -q "^crew: claude -p --strict-mcp-config --no-session-persistence -- " \
+  || fail "no crew command: $out"
+
 rm -rf "$W"
 echo PASS

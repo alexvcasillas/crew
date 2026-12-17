@@ -7,7 +7,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Caps, Invocation, Lean, RunRequest, RuntimeAdapter};
-use crate::mcp_sources::{CliHomes, Source, claude_servers, project_servers, resolve};
+use crate::mcp_sources::{
+    CliHomes, Source, claude_servers, project_servers, resolve, user_plugin_ids,
+};
 use crate::service::log;
 
 pub struct ClaudeAdapter;
@@ -104,18 +106,7 @@ fn lean(
                 .filter(|(n, source, _)| *source != Source::Project && !kept.contains(n))
                 .map(|(n, _, _)| n.clone())
                 .collect(),
-            disable_plugins: known
-                .iter()
-                .filter_map(|(_, source, _)| match source {
-                    Source::Plugin(id) => Some(id.clone()),
-                    _ => None,
-                })
-                .fold(Vec::new(), |mut ids, id| {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    ids
-                }),
+            disable_plugins: user_plugin_ids(homes),
         });
         let from_plugins = known
             .iter()
@@ -198,6 +189,10 @@ mod tests {
                 "mcpServers": {"linear": {"command": "l", "env": {"TOKEN": "s3cret"}}, "other": {"command": "o"}},
                 "claudeAiMcpEverConnected": ["claude.ai Gmail", "claude.ai Linear"],
             }),
+        );
+        write(
+            &home.join("settings.json"),
+            &json!({"enabledPlugins": {"skills@market": true, "off@market": false}}),
         );
         let cwd = tmp.join("work");
         std::fs::create_dir_all(&cwd).unwrap();
@@ -292,5 +287,7 @@ mod tests {
             settings["permissions"]["deny"],
             json!(["mcp__linear", "mcp__other", "mcp__claude_ai_Gmail"])
         );
+        assert_eq!(settings["enabledPlugins"], json!({"skills@market": false}));
+        assert_eq!(settings["disableAllHooks"], true);
     }
 }

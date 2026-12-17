@@ -103,8 +103,19 @@ pub fn project_servers(project: &Path, homes: &CliHomes) -> BTreeMap<String, Val
         .collect()
 }
 
-/// User-scope plugins that are on: id and install folder.
-fn enabled_plugins(home: &Path) -> Vec<(String, PathBuf)> {
+/// Ids of the plugins the user's settings turn on.
+pub fn user_plugin_ids(homes: &CliHomes) -> Vec<String> {
+    let Some(home) = &homes.claude else {
+        return Vec::new();
+    };
+    plugin_switches(home)
+        .into_iter()
+        .filter(|(_, on)| *on)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn plugin_switches(home: &Path) -> BTreeMap<String, bool> {
     let mut on: BTreeMap<String, bool> = BTreeMap::new();
     for file in ["settings.json", "settings.local.json"] {
         if let Some(v) = read_json(&home.join(file)) {
@@ -118,6 +129,12 @@ fn enabled_plugins(home: &Path) -> Vec<(String, PathBuf)> {
             }
         }
     }
+    on
+}
+
+/// User-scope plugins that are on: id and install folder.
+fn enabled_plugins(home: &Path) -> Vec<(String, PathBuf)> {
+    let on = plugin_switches(home);
     let installed = read_json(&home.join("plugins/installed_plugins.json"));
     let installs = installed
         .as_ref()
