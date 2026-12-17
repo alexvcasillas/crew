@@ -1,0 +1,131 @@
+//! One adapter per runtime: how a run is built and started.
+
+mod claude;
+mod codex;
+
+use std::path::{Path, PathBuf};
+
+use crew_core::agent::{AgentSpec, Runtime};
+use crew_core::claude::{ClaudeInvocation, CrewContext, McpWiring};
+use crew_core::event::Event;
+use crew_core::store::AgentPriority;
+use crew_proto::SkillRef;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run};
+use crate::runner::{RunHandle, RunOutcome, spawn_run_at};
+use crate::service::CliBins;
+
+pub use claude::ClaudeAdapter;
+pub use codex::CodexAdapter;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lean {
+    Full,
+    Partial(&'static str),
+    None(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    pub steer_mid_turn: bool,
+    pub effort: bool,
+    pub plan_limits: bool,
+    pub lean: Lean,
+}
+
+pub struct RunRequest<'a> {
+    pub agent: &'a AgentSpec,
+    /// The prompt of a new session.
+    pub prompt: String,
+    pub cwd: PathBuf,
+    /// The session to continue and the prompt for it.
+    pub resume: Option<(String, String)>,
+    pub new_session: Uuid,
+    pub skill: Option<SkillRef>,
+    pub mcp: Option<McpWiring>,
+    pub context: &'a CrewContext,
+    pub extra_allowed: &'a [String],
+    pub read_only_root: Option<&'a Path>,
+    pub bins: &'a CliBins,
+}
+
+pub trait RuntimeAdapter: Send + Sync {
+    fn runtime(&self) -> Runtime;
+    fn caps(&self) -> Caps;
+    /// The session id a run records when it starts. Empty when the CLI
+    /// names it later.
+    fn session_id(&self, resume: Option<&str>, new_session: Uuid) -> String;
+    /// Whether its asks need crew-mcp.
+    fn asks_through_crew_mcp(&self) -> bool;
+    fn prepare(&self, req: RunRequest<'_>) -> Invocation;
+}
+
+pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
+    match r {
+        Runtime::ClaudeCode => &ClaudeAdapter,
+        Runtime::Codex => &CodexAdapter,
+    }
+}
+
+pub enum Invocation {
+    Claude(ClaudeInvocation),
+    Codex(Box<CodexInvocation>),
+}
+
+impl Invocation {
+    pub fn push_env(&mut self, k: &str, v: String) {
+        let env = match self {
+            Invocation::Claude(inv) => &mut inv.env,
+            Invocation::Codex(inv) => &mut inv.env,
+        };
+        env.push((k.to_string(), v));
+    }
+
+    /// `hooks` are Codex's; a Claude run asks through crew-mcp instead.
+    pub fn spawn(
+        self,
+        hooks: Hooks,
+        priority: AgentPriority,
+    ) -> (RunHandle, mpsc::Receiver<Event>, JoinHandle<RunOutcome>) {
+        match self {
+            Invocation::Claude(inv) => spawn_run_at(inv, priority),
+            Invocation::Codex(inv) => spawn_codex_run(*inv, hooks, priority),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_for_matches_each_runtime() {
+        assert_eq!(
+            adapter_for(&Runtime::ClaudeCode).runtime(),
+            Runtime::ClaudeCode
+        );
+        assert_eq!(adapter_for(&Runtime::Codex).runtime(), Runtime::Codex);
+    }
+
+    #[test]
+    fn claude_caps() {
+        assert_eq!(
+            ClaudeAdapter.caps(),
+            Caps {
+                steer_mid_turn: true,
+                effort: false,
+                plan_limits: true,
+                lean: Lean::Full,
+            }
+        );
+    }
+
+    #[test]
+    fn codex_caps() {
+        let caps = CodexAdapter.caps();
+        assert!(caps.steer_mid_turn && caps.effort && caps.plan_limits);
+    }
+}

@@ -9,9 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::claude::{
-    ClaudeInvocation, CrewContext, McpWiring, SessionArg, Teammate, build_claude,
-};
+use crew_core::claude::{CrewContext, McpWiring, Teammate};
 use crew_core::event::{Event, RunStatus, ToolKind};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
 use crew_core::mention::parse_mentions;
@@ -31,10 +29,11 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use uuid::Uuid;
 
+use crate::adapters::{Invocation, RunRequest, adapter_for};
 use crate::build_folders::for_repo;
-use crate::codex_runner::{CodexInvocation, Hooks, Resume, spawn_codex_run};
+use crate::codex_runner::Hooks;
 use crate::overview::{ChangeCache, LiveEdit};
-use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_setup};
+use crate::runner::{RunHandle, RunOutcome, spawn_setup};
 use crate::search::FileIndex;
 use crate::terminal::{Cmd, TerminalState};
 
@@ -2206,24 +2205,15 @@ impl Service {
                 let priority = db.store.agent_priority().unwrap_or_default();
                 drop(db);
                 // So the user's hooks can tell a Crew run apart.
-                let env = match &mut inv {
-                    Invocation::Claude(inv) => &mut inv.env,
-                    Invocation::Codex(inv) => &mut inv.env,
-                };
-                env.push(("CREW_RUN_ID".to_string(), job.run.to_string()));
+                inv.push_env("CREW_RUN_ID", job.run.to_string());
                 match self.make_scratch(job.thread) {
-                    Ok(dir) => env.push(("TMPDIR".to_string(), format!("{}/", dir.display()))),
+                    Ok(dir) => inv.push_env("TMPDIR", format!("{}/", dir.display())),
                     Err(e) => log(format!(
                         "couldn't make the scratch folder of thread {}: {e}",
                         job.thread
                     )),
                 }
-                let (handle, rx, join) = match inv {
-                    Invocation::Claude(inv) => spawn_run_at(inv, priority),
-                    Invocation::Codex(inv) => {
-                        spawn_codex_run(*inv, self.codex_hooks(job.thread, job.run), priority)
-                    }
-                };
+                let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
                 state.live.insert(job.run, (job.thread, handle));
                 self.start_timer(state, &job);
                 Some(
@@ -2604,22 +2594,17 @@ impl Service {
             }
             None => None,
         };
-        // Crew names a Claude session. Codex names its threads, so a Codex
-        // run gets its session once the thread has started or resumed.
+        let adapter = adapter_for(&spec.runtime);
         let new_session = Uuid::new_v4();
-        let session_id = match (&resume, &spec.runtime) {
-            (Some((id, _)), Runtime::ClaudeCode) => id.clone(),
-            (None, Runtime::ClaudeCode) => new_session.to_string(),
-            (_, Runtime::Codex) => String::new(),
-        };
+        let session_id =
+            adapter.session_id(resume.as_ref().map(|(id, _)| id.as_str()), new_session);
         db.store.start_run(job.run, &spec.runtime, &session_id)?;
         if announce {
             self.publish_status(db, job.thread, job.run, RunStatus::Working);
         }
-        // Codex asks through its app-server, so it needs no crew-mcp for that.
         if self.0.crew_mcp.is_none()
             && spec.permission_mode.edits()
-            && spec.runtime == Runtime::ClaudeCode
+            && adapter.asks_through_crew_mcp()
         {
             self.add_message(db, job.thread, Author::System, NO_CREW_MCP, Some(job.run))?;
         }
@@ -2654,67 +2639,19 @@ impl Service {
                 })
                 .collect(),
         };
-        let inv = match spec.runtime {
-            Runtime::ClaudeCode => {
-                let (session, prompt) = match resume {
-                    Some((id, prompt)) => (SessionArg::Resume(id), prompt),
-                    None => (SessionArg::New(new_session), fresh),
-                };
-                // Claude Code runs a skill when the prompt starts with it.
-                let prompt = match &skill {
-                    Some(skill) => format!("/{} {prompt}", skill.name),
-                    None => prompt,
-                };
-                let mut inv = build_claude(
-                    &spec,
-                    &prompt,
-                    &cwd,
-                    session,
-                    wiring,
-                    Some(&context),
-                    extra_allowed,
-                );
-                if let Some(bin) = &self.0.bins.claude {
-                    inv.bin = bin.clone();
-                }
-                if let Some(root) = &read_only_root {
-                    inv.add_read_only_dir(root);
-                }
-                Invocation::Claude(inv)
-            }
-            Runtime::Codex => {
-                // Codex reads anywhere but writes only in its folder, so
-                // the original folder needs no grant to be read.
-                let original = read_only_root.as_ref().map(|root| {
-                    format!(
-                        "Your folder holds a worktree of each repo. The original folder {} is there to read; don't change files in it.",
-                        root.display()
-                    )
-                });
-                let developer_instructions = [
-                    context.render_codex(&spec, wiring.is_some()),
-                    original.unwrap_or_default(),
-                    spec.instructions.clone(),
-                ]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-                Invocation::Codex(Box::new(CodexInvocation {
-                    bin: crate::runtimes::codex_bin(&self.0.bins),
-                    agent: spec.name.clone(),
-                    cwd,
-                    model: spec.model.clone(),
-                    permission_mode: spec.permission_mode.clone(),
-                    developer_instructions,
-                    prompt: fresh,
-                    skill: skill.map(|s| (s.name, s.path)),
-                    resume: resume.map(|(thread, prompt)| Resume { thread, prompt }),
-                    mcp: wiring,
-                    env: Vec::new(),
-                }))
-            }
-        };
+        let inv = adapter.prepare(RunRequest {
+            agent: &spec,
+            prompt: fresh,
+            cwd,
+            resume,
+            new_session,
+            skill,
+            mcp: wiring,
+            context: &context,
+            extra_allowed,
+            read_only_root: read_only_root.as_deref(),
+            bins: &self.0.bins,
+        });
         Ok((spec.name, inv))
     }
 
@@ -3159,11 +3096,6 @@ impl Service {
             msg,
         });
     }
-}
-
-enum Invocation {
-    Claude(ClaudeInvocation),
-    Codex(Box<CodexInvocation>),
 }
 
 /// A folder as compared between projects: links resolved when it exists,

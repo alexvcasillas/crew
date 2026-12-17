@@ -1,3 +1,4 @@
+pub mod adapters;
 mod approvals;
 mod background;
 mod build_folders;
