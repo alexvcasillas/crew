@@ -31,6 +31,13 @@ pub struct ServeOptions {
     pub max_runs: usize,
     pub claude_bin: Option<PathBuf>,
     pub codex_bin: Option<PathBuf>,
+    pub grok_bin: Option<PathBuf>,
+    pub agy_bin: Option<PathBuf>,
+    /// Check the CLIs for updates at launch and every six hours. Off for
+    /// tests, so they never run a real CLI's check.
+    pub update_checks: bool,
+    /// Where checks read each CLI's newest version. Off for tests.
+    pub latest: crate::cli_updates::Latest,
     /// Runs go without it if it is `None` or missing.
     pub crew_mcp_bin: Option<PathBuf>,
     /// How long one minute of an agent's `max_run_minutes` lasts. Tests
@@ -83,6 +90,10 @@ impl Default for ServeOptions {
             max_runs: 2,
             claude_bin: None,
             codex_bin: None,
+            grok_bin: None,
+            agy_bin: None,
+            update_checks: false,
+            latest: Default::default(),
             crew_mcp_bin: default_crew_mcp_bin(),
             minute: Duration::from_secs(60),
             notice_buffer: 4096,
@@ -186,8 +197,11 @@ pub async fn serve_until(
         CliBins {
             claude: opts.claude_bin,
             codex: opts.codex_bin,
+            grok: opts.grok_bin,
+            agy: opts.agy_bin,
             runtimes_wait: opts.runtimes_wait,
             no_title_runs: opts.no_title_runs,
+            latest: opts.latest,
         },
         abs_home.join(WORKTREES_DIR),
         usable_crew_mcp(opts.crew_mcp_bin).map(|bin| (bin, abs_home.clone())),
@@ -206,6 +220,7 @@ pub async fn serve_until(
     service.sweep_server_files();
     service.sweep_scratch();
     let sweeper = service.sweep_blocked();
+    let updates = opts.update_checks.then(|| service.watch_updates());
     let jobs = service.run_jobs();
     let pruner = service.prune_quiet();
     let prs = service.watch_prs();
@@ -250,6 +265,9 @@ pub async fn serve_until(
 
     log("shutting down, stopping all runs");
     sweeper.abort();
+    if let Some(updates) = updates {
+        updates.abort();
+    }
     jobs.abort();
     pruner.abort();
     prs.abort();
@@ -673,6 +691,10 @@ async fn requests_and_notices(
                     | Request::ThreadSummaries { .. }
                     | Request::Skills { .. }
                     | Request::Runtimes
+                    | Request::RuntimeConnections
+                    | Request::CheckUpdates
+                    | Request::ConnectCli { .. }
+                    | Request::DisconnectCli { .. }
                     // These wait for `gh` and for git over the network.
                     | Request::CheckPrs
                     | Request::OpenPr { .. }

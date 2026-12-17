@@ -728,6 +728,8 @@ async fn watch(
             | ServerMsg::ChannelOverviewStale { .. }
             | ServerMsg::AgentChanged { .. }
             | ServerMsg::RuntimesChanged { .. }
+            | ServerMsg::UpgradeOutput { .. }
+            | ServerMsg::UpgradeDone { .. }
             | ServerMsg::LimitsChanged { .. }
             | ServerMsg::PlanLimitsChanged { .. }
             | ServerMsg::UsageLimitsChanged { .. }

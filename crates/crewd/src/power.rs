@@ -26,6 +26,28 @@ pub(crate) fn fully_awake() -> bool {
     }
 }
 
+/// On battery below 20%. No when it can't tell.
+pub(crate) fn low_battery() -> bool {
+    match Command::new("/usr/bin/pmset").args(["-g", "batt"]).output() {
+        Ok(out) if out.status.success() => battery_low(&String::from_utf8_lossy(&out.stdout)),
+        _ => false,
+    }
+}
+
+/// `Now drawing from 'Battery Power'` and ` 17%;` out of `pmset -g batt`.
+fn battery_low(listing: &str) -> bool {
+    if !listing.contains("'Battery Power'") {
+        return false;
+    }
+    let percent = listing.split_whitespace().find_map(|w| {
+        w.trim_end_matches(';')
+            .strip_suffix('%')?
+            .parse::<u32>()
+            .ok()
+    });
+    percent.is_some_and(|p| p < 20)
+}
+
 /// Reads `"System Capabilities" = 15` out of `ioreg`'s listing.
 fn graphics_on(listing: &str) -> Option<bool> {
     let line = listing
@@ -37,7 +59,20 @@ fn graphics_on(listing: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::graphics_on;
+    use super::{battery_low, graphics_on};
+
+    #[test]
+    fn low_battery_is_on_battery_under_twenty() {
+        let batt = |source: &str, pct: u32| {
+            format!(
+                "Now drawing from '{source}'\n -InternalBattery-0 (id=1)\t{pct}%; discharging; 1:00 remaining present: true\n"
+            )
+        };
+        assert!(battery_low(&batt("Battery Power", 19)));
+        assert!(!battery_low(&batt("Battery Power", 20)));
+        assert!(!battery_low(&batt("AC Power", 5)));
+        assert!(!battery_low("Now drawing from 'AC Power'\n"));
+    }
 
     #[test]
     fn a_full_wake_has_graphics_and_a_dark_wake_doesnt() {

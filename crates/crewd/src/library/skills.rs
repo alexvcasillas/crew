@@ -26,10 +26,14 @@ pub struct SkillRoots {
 }
 
 impl SkillRoots {
-    fn of(&self, runtime: &Runtime) -> &Path {
+    fn of(&self, runtime: &Runtime) -> Result<&Path, String> {
         match runtime {
-            Runtime::ClaudeCode => &self.claude,
-            Runtime::Codex => &self.codex,
+            Runtime::ClaudeCode => Ok(&self.claude),
+            Runtime::Codex => Ok(&self.codex),
+            Runtime::Grok | Runtime::Gemini => Err(format!(
+                "Library skills don't install into {} yet.",
+                runtime.label()
+            )),
         }
     }
 }
@@ -259,14 +263,14 @@ pub(crate) fn install(
     }
     sweep(staging);
     for runtime in &runtimes {
-        let root = roots.of(runtime);
+        let root = roots.of(runtime)?;
         sweep(root);
         sweep(&root.join("skills"));
     }
     let manifest = read_manifest(manifest_path)?;
     let mut targets = Vec::new();
     for runtime in &runtimes {
-        let root = roots.of(runtime);
+        let root = roots.of(runtime)?;
         let dir = root.join("skills").join(skill.name);
         let exists = fs::symlink_metadata(&dir).is_ok();
         if exists && !(replace && ours(&dir, skill.slug, runtime, &manifest)) {

@@ -425,6 +425,8 @@ impl State {
             | ServerMsg::LibraryUpdatesReady
             | ServerMsg::Resync
             | ServerMsg::RuntimesChanged { .. }
+            | ServerMsg::UpgradeOutput { .. }
+            | ServerMsg::UpgradeDone { .. }
             | ServerMsg::ChannelOverviewStale { .. } => {}
         }
     }

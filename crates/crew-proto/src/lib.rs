@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 24;
+pub const PROTO_VERSION: u32 = 25;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -660,6 +660,34 @@ pub enum Request {
     /// over a second, the answer says only which CLIs were found, and
     /// `ServerMsg::RuntimesChanged` follows with the rest.
     Runtimes,
+    /// What `Runtimes` answers, plus whether each installed CLI has Crew's
+    /// MCP server, read from its own `mcp list`. Only the Runtimes page
+    /// asks, since that runs one more process per CLI.
+    RuntimeConnections,
+    /// Checks every installed CLI for updates now. Answered with
+    /// `Vec<RuntimeInfo>`, which `RuntimesChanged` also carries.
+    CheckUpdates,
+    /// Runs the CLI's own updater once no run uses it. Answered with
+    /// [`UpgradeAnswer`]; `UpgradeOutput` and `UpgradeDone` follow.
+    UpgradeCli {
+        runtime: Runtime,
+    },
+    /// The exact command Connect runs, or Disconnect without `scopes`,
+    /// for the dialog to show. Answered with `Vec<String>`.
+    ConnectCommand {
+        runtime: Runtime,
+        scopes: Option<ConnectScopes>,
+    },
+    /// Adds Crew's MCP server to the CLI's own config with its `mcp add`,
+    /// replacing an old `crew` entry. Answered with `Vec<RuntimeInfo>`.
+    ConnectCli {
+        runtime: Runtime,
+        scopes: ConnectScopes,
+    },
+    /// Removes it with the CLI's `mcp remove`. Answered like `ConnectCli`.
+    DisconnectCli {
+        runtime: Runtime,
+    },
     /// The project's open pull requests as GitHub lists them, and the test
     /// command saved for it. Answered with [`PrsToTry`].
     PrsToTry {
@@ -1637,6 +1665,99 @@ pub struct RuntimeInfo {
     /// asked of the CLI for Codex. Empty if unknown.
     #[serde(default)]
     pub models: Vec<ModelInfo>,
+    /// `None` until the first check.
+    #[serde(default)]
+    pub update: Option<UpdateState>,
+    /// When it was last checked for updates, in Unix ms.
+    #[serde(default)]
+    pub checked_at: Option<i64>,
+    #[serde(default)]
+    pub crew_mcp: CrewMcp,
+    #[serde(default)]
+    pub install_url: String,
+    /// Whether the CLI can check for updates without installing one.
+    #[serde(default)]
+    pub checks_updates: bool,
+    /// The CLI's command name, such as `agy`.
+    #[serde(default)]
+    pub cli: String,
+    /// What Upgrade runs, as shown.
+    #[serde(default)]
+    pub upgrade_command: Vec<String>,
+}
+
+impl RuntimeInfo {
+    /// Not found, with nothing known yet.
+    pub fn missing(runtime: Runtime) -> Self {
+        RuntimeInfo {
+            runtime,
+            installed: false,
+            version: None,
+            signed_in: None,
+            path: None,
+            models: Vec::new(),
+            update: None,
+            checked_at: None,
+            crew_mcp: CrewMcp::Unknown,
+            install_url: String::new(),
+            checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UpdateState {
+    UpToDate,
+    Available {
+        to: Option<String>,
+    },
+    /// Offline, or the CLI has no way to check without installing.
+    CouldntCheck,
+}
+
+/// Which of Crew's control tools a connected CLI gets. Window control is
+/// off unless asked for, and still needs AI control on in Crew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectScopes {
+    pub read: bool,
+    pub work: bool,
+    pub window: bool,
+}
+
+impl Default for ConnectScopes {
+    fn default() -> Self {
+        ConnectScopes {
+            read: true,
+            work: true,
+            window: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum UpgradeAnswer {
+    UpgradeStarted,
+    /// The agents whose runs it waits for.
+    UpgradeQueued {
+        waiting_on: Vec<String>,
+    },
+    AlreadyPending,
+}
+
+/// Whether the CLI's own config has Crew's MCP server, from `<cli> mcp list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrewMcp {
+    #[default]
+    Unknown,
+    NotConnected,
+    Connected,
+    /// A `crew` entry whose command is missing or isn't this app's.
+    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1715,6 +1836,8 @@ pub fn skill_key(
     let runtime = match runtime {
         Runtime::ClaudeCode => "claude_code",
         Runtime::Codex => "codex",
+        Runtime::Grok => "grok",
+        Runtime::Gemini => "gemini",
     };
     match source {
         SkillSource::Project => format!("{runtime}:project:{project}:{name}"),
@@ -2046,6 +2169,17 @@ pub enum ServerMsg {
     /// check finished after its early answer.
     RuntimesChanged {
         runtimes: Vec<RuntimeInfo>,
+    },
+    /// A line the CLI's updater printed, on stdout or stderr.
+    UpgradeOutput {
+        runtime: Runtime,
+        line: String,
+    },
+    /// The upgrade ended. `version` is what `--version` says after it.
+    UpgradeDone {
+        runtime: Runtime,
+        ok: bool,
+        version: Option<String>,
     },
     /// This connection fell behind and missed notifications. crewd closes
     /// it next; connect and subscribe again to catch up.

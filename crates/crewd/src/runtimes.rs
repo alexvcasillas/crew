@@ -1,5 +1,5 @@
-//! Never reads a CLI's credentials or config: only runs `--version`, the sign-in status command
-//! and, for Codex, `model/list` on a short-lived `codex app-server`.
+//! Never reads a CLI's credentials or config: only runs its version, sign-in status, models,
+//! update and mcp commands, and for Codex `model/list` on a short-lived `codex app-server`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use crew_core::agent::Runtime;
-use crew_core::claude::claude_bin_from;
 use crew_core::codex::CodexConn;
 use crew_core::codex::proto::{InitializeParams, ModelListResponse, method};
 use crew_proto::{ModelInfo, RuntimeInfo};
@@ -23,29 +22,224 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const CLAUDE_MODELS: [(&str, &str); 3] =
     [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 
-#[derive(Clone, Copy)]
-enum SignIn {
-    Claude,
-    Codex,
+/// How Crew asks a CLI whether it's signed in. Never by reading its credentials.
+#[derive(Debug, Clone, Copy)]
+pub enum SignInProbe {
+    /// `claude auth status`: exit code, and `"loggedIn": false` when out.
+    ClaudeAuthStatus,
+    /// `codex login status`: exit code only.
+    CodexLoginStatus,
+    /// Exit code of this command.
+    ExitCode(&'static [&'static str]),
+    /// The models command says "not authenticated" when signed out.
+    FromModels,
 }
 
-/// Claude Code, then Codex. The `claude` binary is the one runs use. A
-/// binary that is found counts as installed, even if `--version` fails.
+#[derive(Debug, Clone, Copy)]
+pub enum ModelsProbe {
+    /// Claude Code's aliases, known without asking.
+    Fixed,
+    /// `model/list` on a short-lived `codex app-server`.
+    CodexAppServer,
+    /// Lines such as `  * grok-4.7 (default)` or `  - grok-4.6`.
+    Bulleted(&'static [&'static str]),
+    /// Lines of `<id>\t<label>`.
+    Tabbed(&'static [&'static str]),
+}
+
+/// The CLI's own MCP commands. Crew's server is always named `crew`.
+#[derive(Debug, Clone, Copy)]
+pub struct McpCmds {
+    /// Up to the name.
+    pub add: &'static [&'static str],
+    /// Its flag for an environment variable of the server.
+    pub env_flag: &'static str,
+    /// Claude's `-e` takes several values, so it goes after the name.
+    pub env_after_name: bool,
+    /// Whether the server's command goes after `--`.
+    pub dash_dash: bool,
+    /// Up to the name.
+    pub remove: &'static [&'static str],
+    /// Lists the entries, or shows the `crew` one.
+    pub list: &'static [&'static str],
+}
+
+/// Where a CLI's newest version can be read without installing anything.
+#[derive(Debug, Clone, Copy)]
+pub enum UpdateCheck {
+    /// A command of the CLI's own that only checks.
+    Command(&'static [&'static str]),
+    /// The public address the CLI's own updater reads, compared with
+    /// its `--version`.
+    Feed {
+        url: &'static str,
+        read: FeedVersion,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FeedVersion {
+    /// The body is the version.
+    Text,
+    /// The version is the string at this path in a JSON body.
+    Json(&'static [&'static str]),
+}
+
+#[derive(Debug, Clone)]
+pub struct CliSpec {
+    pub runtime: Runtime,
+    pub bin: &'static str,
+    pub env_override: &'static str,
+    pub version: &'static [&'static str],
+    pub signed_in: SignInProbe,
+    pub models: ModelsProbe,
+    /// How to learn the newest version without installing it.
+    pub update_check: Option<UpdateCheck>,
+    pub upgrade: &'static [&'static str],
+    pub mcp: McpCmds,
+    pub install_url: &'static str,
+}
+
+const SPECS: [CliSpec; 4] = [
+    CliSpec {
+        runtime: Runtime::ClaudeCode,
+        bin: "claude",
+        env_override: "CREW_CLAUDE_BIN",
+        version: &["--version"],
+        signed_in: SignInProbe::ClaudeAuthStatus,
+        models: ModelsProbe::Fixed,
+        update_check: Some(UpdateCheck::Feed {
+            url: "https://downloads.claude.ai/claude-code-releases/latest",
+            read: FeedVersion::Text,
+        }),
+        upgrade: &["update"],
+        mcp: McpCmds {
+            add: &["mcp", "add", "-s", "user"],
+            env_flag: "-e",
+            env_after_name: true,
+            dash_dash: true,
+            remove: &["mcp", "remove", "-s", "user"],
+            list: &["mcp", "get", "crew"],
+        },
+        install_url: "https://docs.claude.com/en/docs/claude-code/setup",
+    },
+    CliSpec {
+        runtime: Runtime::Codex,
+        bin: "codex",
+        env_override: "CREW_CODEX_BIN",
+        version: &["--version"],
+        signed_in: SignInProbe::CodexLoginStatus,
+        models: ModelsProbe::CodexAppServer,
+        update_check: Some(UpdateCheck::Feed {
+            url: "https://registry.npmjs.org/@openai%2fcodex/latest",
+            read: FeedVersion::Json(&["version"]),
+        }),
+        upgrade: &["update"],
+        mcp: McpCmds {
+            add: &["mcp", "add"],
+            env_flag: "--env",
+            env_after_name: false,
+            dash_dash: true,
+            remove: &["mcp", "remove"],
+            list: &["mcp", "list", "--json"],
+        },
+        install_url: "https://github.com/openai/codex",
+    },
+    CliSpec {
+        runtime: Runtime::Grok,
+        bin: "grok",
+        env_override: "CREW_GROK_BIN",
+        version: &["--version"],
+        signed_in: SignInProbe::FromModels,
+        models: ModelsProbe::Bulleted(&["models"]),
+        update_check: Some(UpdateCheck::Command(&["update", "--check", "--json"])),
+        upgrade: &["update"],
+        mcp: McpCmds {
+            add: &["mcp", "add"],
+            env_flag: "-e",
+            env_after_name: false,
+            dash_dash: true,
+            remove: &["mcp", "remove"],
+            list: &["mcp", "list", "--json"],
+        },
+        install_url: "https://x.ai/cli",
+    },
+    CliSpec {
+        runtime: Runtime::Gemini,
+        bin: "agy",
+        env_override: "CREW_AGY_BIN",
+        version: &["--version"],
+        signed_in: SignInProbe::ExitCode(&["login", "--status"]),
+        models: ModelsProbe::Tabbed(&["models"]),
+        update_check: Some(UpdateCheck::Feed {
+            url: "https://antigravity.google/api/releases.json",
+            read: FeedVersion::Json(&["latest", "cli", "version"]),
+        }),
+        upgrade: &["update"],
+        mcp: McpCmds {
+            add: &["mcp", "add"],
+            env_flag: "-e",
+            env_after_name: false,
+            dash_dash: true,
+            remove: &["mcp", "remove"],
+            list: &["mcp", "list"],
+        },
+        install_url: "https://antigravity.google/docs/cli/install",
+    },
+];
+
+impl CliSpec {
+    /// `args` after the command name, as shown to people.
+    pub fn command(&self, args: &[&str]) -> Vec<String> {
+        std::iter::once(self.bin)
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+}
+
+pub fn spec(r: &Runtime) -> &'static CliSpec {
+    match r {
+        Runtime::ClaudeCode => &SPECS[0],
+        Runtime::Codex => &SPECS[1],
+        Runtime::Grok => &SPECS[2],
+        Runtime::Gemini => &SPECS[3],
+    }
+}
+
+/// Claude Code, Codex, Grok, then Gemini, probed at once. A binary that
+/// is found counts as installed, even if `--version` fails.
 pub async fn detect(bins: &CliBins) -> Vec<RuntimeInfo> {
-    let (claude, codex) = names(bins);
-    let (claude, codex) = tokio::join!(
-        probe(Runtime::ClaudeCode, &claude, SignIn::Claude),
-        probe(Runtime::Codex, &codex, SignIn::Codex),
-    );
-    vec![claude, codex]
+    let probes = Runtime::ALL.map(|r| {
+        let bin = bin_of(&r, bins);
+        async move { probe(spec(&r), &bin).await }
+    });
+    let [a, b, c, d] = probes;
+    let (a, b, c, d) = tokio::join!(a, b, c, d);
+    vec![a, b, c, d]
+}
+
+/// The binary runs and probes use: the override, its env var, or its name on `PATH`.
+pub fn bin_of(r: &Runtime, bins: &CliBins) -> PathBuf {
+    let set = match r {
+        Runtime::ClaudeCode => &bins.claude,
+        Runtime::Codex => &bins.codex,
+        Runtime::Grok => &bins.grok,
+        Runtime::Gemini => &bins.agy,
+    };
+    let spec = spec(r);
+    set.clone()
+        .unwrap_or_else(|| match std::env::var_os(spec.env_override) {
+            Some(v) if !v.is_empty() => PathBuf::from(v),
+            _ => PathBuf::from(spec.bin),
+        })
 }
 
 fn names(bins: &CliBins) -> (PathBuf, PathBuf) {
-    let claude = bins
-        .claude
-        .clone()
-        .unwrap_or_else(|| claude_bin_from(std::env::var_os("CREW_CLAUDE_BIN")));
-    (claude, codex_bin(bins))
+    (
+        bin_of(&Runtime::ClaudeCode, bins),
+        bin_of(&Runtime::Codex, bins),
+    )
 }
 
 pub(crate) fn claude_bin(bins: &CliBins) -> PathBuf {
@@ -60,7 +254,7 @@ pub(crate) async fn claude_signed_in(bin: &Path) -> Option<bool> {
 }
 
 pub(crate) fn codex_bin(bins: &CliBins) -> PathBuf {
-    bins.codex.clone().unwrap_or_else(|| PathBuf::from("codex"))
+    bin_of(&Runtime::Codex, bins)
 }
 
 fn claude_models() -> Vec<ModelInfo> {
@@ -73,25 +267,24 @@ fn claude_models() -> Vec<ModelInfo> {
         .collect()
 }
 
-/// Without running them: no version, sign-in or Codex models.
+/// Without running them: no version, sign-in or listed models.
 pub fn found(bins: &CliBins) -> Vec<RuntimeInfo> {
-    let (claude, codex) = names(bins);
-    [(Runtime::ClaudeCode, claude), (Runtime::Codex, codex)]
+    Runtime::ALL
         .into_iter()
-        .map(|(runtime, bin)| {
-            let path = find(&bin);
-            let models = match runtime {
-                Runtime::ClaudeCode => claude_models(),
-                Runtime::Codex => vec![],
-            };
-            RuntimeInfo {
-                runtime,
-                installed: path.is_some(),
-                version: None,
-                signed_in: None,
-                path: path.map(|p| p.to_string_lossy().into_owned()),
-                models,
+        .map(|runtime| {
+            let spec = spec(&runtime);
+            let path = find(&bin_of(&runtime, bins));
+            let mut info = RuntimeInfo::missing(runtime);
+            info.installed = path.is_some();
+            info.path = path.map(|p| p.to_string_lossy().into_owned());
+            info.install_url = spec.install_url.into();
+            info.checks_updates = spec.update_check.is_some();
+            info.cli = spec.bin.into();
+            info.upgrade_command = spec.command(spec.upgrade);
+            if let ModelsProbe::Fixed = spec.models {
+                info.models = claude_models();
             }
+            info
         })
         .collect()
 }
@@ -165,65 +358,94 @@ pub(crate) async fn codex_models(bin: &Path) -> Vec<ModelInfo> {
 struct Ran {
     ok: bool,
     stdout: String,
+    /// Kept only when stdout is.
+    stderr: String,
 }
 
 /// Runs `bin args` with a time limit. With `keep_success` false, the
 /// output of a command that succeeds is dropped unread.
 async fn run(bin: &Path, args: &[&str], keep_success: bool) -> Option<Ran> {
-    let child = Command::new(bin)
+    run_in(bin, args, keep_success, None).await
+}
+
+async fn run_in(bin: &Path, args: &[&str], keep_success: bool, cwd: Option<&Path>) -> Option<Ran> {
+    let mut cmd = Command::new(bin);
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    let child = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .output();
     let out = tokio::time::timeout(TIMEOUT, child).await.ok()?.ok()?;
     let ok = out.status.success();
-    let stdout = if ok && !keep_success {
-        String::new()
-    } else {
-        String::from_utf8_lossy(&out.stdout).into_owned()
+    let text = |b: &[u8]| {
+        if ok && !keep_success {
+            String::new()
+        } else {
+            String::from_utf8_lossy(b).into_owned()
+        }
     };
-    Some(Ran { ok, stdout })
+    Some(Ran {
+        ok,
+        stdout: text(&out.stdout),
+        stderr: text(&out.stderr),
+    })
 }
 
-async fn probe(runtime: Runtime, bin: &Path, sign_in: SignIn) -> RuntimeInfo {
-    let missing = RuntimeInfo {
-        runtime: runtime.clone(),
-        installed: false,
-        version: None,
-        signed_in: None,
-        path: None,
-        // Claude Code's are known without asking it.
-        models: match sign_in {
-            SignIn::Claude => claude_models(),
-            SignIn::Codex => vec![],
-        },
-    };
+/// Exit status and stdout of `bin args`, within the time limit.
+pub(crate) async fn run_cmd(bin: &Path, args: &[&str]) -> Option<(bool, String)> {
+    run(bin, args, true).await.map(|r| (r.ok, r.stdout))
+}
+
+/// Like [`run_cmd`] with stderr after stdout, run in `cwd` if given.
+pub(crate) async fn run_cmd_all(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+) -> Option<(bool, String)> {
+    run_in(bin, args, true, cwd)
+        .await
+        .map(|r| (r.ok, format!("{}{}", r.stdout, r.stderr)))
+}
+
+/// The CLI's `--version`, and nothing else.
+pub(crate) async fn version_of(spec: &CliSpec, bin: &Path) -> Option<String> {
+    match run_cmd(bin, spec.version).await {
+        Some((true, out)) => parse_version(&out),
+        _ => None,
+    }
+}
+
+pub(crate) async fn probe_one(r: &Runtime, bins: &CliBins) -> RuntimeInfo {
+    probe(spec(r), &bin_of(r, bins)).await
+}
+
+async fn probe(spec: &CliSpec, bin: &Path) -> RuntimeInfo {
+    let mut info = RuntimeInfo::missing(spec.runtime.clone());
+    info.install_url = spec.install_url.into();
+    info.checks_updates = spec.update_check.is_some();
+    info.cli = spec.bin.into();
+    info.upgrade_command = spec.command(spec.upgrade);
+    // Claude Code's are known without asking it.
+    if let ModelsProbe::Fixed = spec.models {
+        info.models = claude_models();
+    }
     let Some(path) = find(bin) else {
-        return missing;
+        return info;
     };
     // The version alongside the rest, so a slow CLI takes at most two
-    // time limits: Codex lists its models only once it is signed in.
-    let (version, (signed_in, models)) = tokio::join!(run(&path, &["--version"], true), async {
-        match sign_in {
-            SignIn::Claude => {
-                let signed_in = claude_signed_in(&path).await;
-                (signed_in, claude_models())
-            }
-            SignIn::Codex => {
-                let signed_in = codex_signed_in(&path).await.ok().flatten();
-                let models = match signed_in {
-                    Some(false) => vec![],
-                    _ => codex_models(&path).await,
-                };
-                (signed_in, models)
-            }
-        }
-    },);
+    // time limits: models are listed only once it's signed in.
+    let (version, (signed_in, models)) = tokio::join!(
+        run(&path, spec.version, true),
+        sign_in_and_models(spec, &path)
+    );
     // The binary is there even if it won't say its version, as a stuck or
     // stubbed CLI may not.
-    let version = match version {
+    info.version = match version {
         Some(ran) if ran.ok => parse_version(&ran.stdout),
         Some(_) => {
             log(format!("`{} --version` failed", path.display()));
@@ -238,13 +460,71 @@ async fn probe(runtime: Runtime, bin: &Path, sign_in: SignIn) -> RuntimeInfo {
             None
         }
     };
-    RuntimeInfo {
-        runtime,
-        installed: true,
-        version,
-        signed_in,
-        path: Some(path.to_string_lossy().into_owned()),
-        models,
+    info.installed = true;
+    info.signed_in = signed_in;
+    info.path = Some(path.to_string_lossy().into_owned());
+    info.models = models;
+    info
+}
+
+async fn sign_in_and_models(spec: &CliSpec, path: &Path) -> (Option<bool>, Vec<ModelInfo>) {
+    let signed_in = match spec.signed_in {
+        SignInProbe::ClaudeAuthStatus => claude_signed_in(path).await,
+        SignInProbe::CodexLoginStatus => codex_signed_in(path).await.ok().flatten(),
+        SignInProbe::ExitCode(args) => run(path, args, false).await.map(|r| r.ok),
+        SignInProbe::FromModels => {
+            let (ModelsProbe::Bulleted(args) | ModelsProbe::Tabbed(args)) = spec.models else {
+                return (None, Vec::new());
+            };
+            let Some(ran) = run(path, args, true).await else {
+                return (None, Vec::new());
+            };
+            let said = format!("{}{}", ran.stdout, ran.stderr).to_ascii_lowercase();
+            if said.contains("not authenticated") || said.contains("not logged in") {
+                return (Some(false), Vec::new());
+            }
+            let models = parse_models(spec.models, &ran.stdout);
+            return (ran.ok.then_some(true), models);
+        }
+    };
+    let models = match (signed_in, spec.models) {
+        (_, ModelsProbe::Fixed) => claude_models(),
+        (Some(false), _) => Vec::new(),
+        (_, ModelsProbe::CodexAppServer) => codex_models(path).await,
+        (_, ModelsProbe::Bulleted(args) | ModelsProbe::Tabbed(args)) => {
+            match run(path, args, true).await {
+                Some(ran) if ran.ok => parse_models(spec.models, &ran.stdout),
+                _ => Vec::new(),
+            }
+        }
+    };
+    (signed_in, models)
+}
+
+fn parse_models(how: ModelsProbe, stdout: &str) -> Vec<ModelInfo> {
+    let model = |id: &str, label: &str| ModelInfo {
+        id: id.to_string(),
+        label: label.to_string(),
+    };
+    match how {
+        ModelsProbe::Bulleted(_) => stdout
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim_start();
+                let rest = l.strip_prefix("* ").or_else(|| l.strip_prefix("- "))?;
+                let id = rest.split_whitespace().next()?;
+                Some(model(id, id))
+            })
+            .collect(),
+        ModelsProbe::Tabbed(_) => stdout
+            .lines()
+            .filter_map(|l| {
+                let (id, label) = l.split_once('\t')?;
+                let id = id.trim();
+                (!id.is_empty()).then(|| model(id, label.trim()))
+            })
+            .collect(),
+        ModelsProbe::Fixed | ModelsProbe::CodexAppServer => Vec::new(),
     }
 }
 
@@ -328,6 +608,7 @@ mod tests {
         let ran = |ok: bool, stdout: &str| Ran {
             ok,
             stdout: stdout.into(),
+            stderr: String::new(),
         };
         assert_eq!(signed_in(ran(true, "")), Some(true));
         assert_eq!(signed_in(ran(false, r#"{"loggedIn":false}"#)), Some(false));

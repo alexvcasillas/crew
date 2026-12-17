@@ -16,7 +16,11 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
             None => return Err("Set CREW_HOME or HOME.".into()),
         },
     };
-    let mut opts = ServeOptions::default();
+    let mut opts = ServeOptions {
+        update_checks: true,
+        latest: crewd::cli_updates::Latest::Web,
+        ..ServeOptions::default()
+    };
     if let Some(v) = non_empty(std::env::var_os("CREW_MAX_RUNS")) {
         opts.max_runs = v
             .to_str()
@@ -26,6 +30,8 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
     }
     opts.claude_bin = non_empty(std::env::var_os("CREW_CLAUDE_BIN")).map(PathBuf::from);
     opts.codex_bin = non_empty(std::env::var_os("CREW_CODEX_BIN")).map(PathBuf::from);
+    opts.grok_bin = non_empty(std::env::var_os("CREW_GROK_BIN")).map(PathBuf::from);
+    opts.agy_bin = non_empty(std::env::var_os("CREW_AGY_BIN")).map(PathBuf::from);
     opts.claude_home = claude_home_from(
         std::env::var_os("CREW_CLAUDE_HOME"),
         std::env::var_os("CLAUDE_CONFIG_DIR"),

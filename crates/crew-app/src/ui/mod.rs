@@ -96,6 +96,8 @@ mod review_tests;
 #[cfg(test)]
 mod running_tests;
 #[cfg(test)]
+mod runtimes_tests;
+#[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
 mod settings_tests;

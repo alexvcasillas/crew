@@ -14,10 +14,12 @@ use crate::usage::{
 
 const TOP_THREADS: usize = 10;
 
-fn run_tool(r: &StoredRun) -> Tool {
+/// `None` for runtimes whose usage Crew doesn't count yet.
+fn run_tool(r: &StoredRun) -> Option<Tool> {
     match r.runtime {
-        Runtime::ClaudeCode => Tool::Claude,
-        Runtime::Codex => Tool::Codex,
+        Runtime::ClaudeCode => Some(Tool::Claude),
+        Runtime::Codex => Some(Tool::Codex),
+        Runtime::Grok | Runtime::Gemini => None,
     }
 }
 
@@ -36,9 +38,9 @@ pub(crate) struct Piece {
 pub(crate) fn attribute(rows: &[BucketRow], runs: &[StoredRun], until_ms: i64) -> Vec<Piece> {
     let mut by_session: HashMap<(Tool, &str), Vec<usize>> = HashMap::new();
     for (i, r) in runs.iter().enumerate() {
-        if !r.session_id.is_empty() {
+        if let (false, Some(tool)) = (r.session_id.is_empty(), run_tool(r)) {
             by_session
-                .entry((run_tool(r), r.session_id.as_str()))
+                .entry((tool, r.session_id.as_str()))
                 .or_default()
                 .push(i);
         }
@@ -306,7 +308,7 @@ impl Store {
         let logged = self.logged_sessions(&runs)?;
         let mut record_sessions: HashSet<(Tool, &str)> = HashSet::new();
         for (i, run) in runs.iter().enumerate() {
-            let tool = run_tool(run);
+            let Some(tool) = run_tool(run) else { continue };
             let Some(ended) = run.ended_at else { continue };
             let Some(day) = day_of(q, ended) else {
                 continue;

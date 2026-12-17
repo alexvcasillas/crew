@@ -67,13 +67,64 @@ pub trait RuntimeAdapter: Send + Sync {
     fn session_id(&self, resume: Option<&str>, new_session: Uuid) -> String;
     /// Whether its asks need crew-mcp.
     fn asks_through_crew_mcp(&self) -> bool;
-    fn prepare(&self, req: RunRequest<'_>) -> Invocation;
+    fn prepare(&self, req: RunRequest<'_>) -> Result<Invocation, PrepareError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrepareError {
+    NotYetSupported(Runtime),
+}
+
+impl std::error::Error for PrepareError {}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PrepareError::NotYetSupported(r) => {
+                write!(f, "{} agents arrive in a later Crew update.", r.label())
+            }
+        }
+    }
+}
+
+/// For runtimes Crew detects but can't run yet.
+pub struct UnsupportedAdapter(pub Runtime);
+
+impl RuntimeAdapter for UnsupportedAdapter {
+    fn runtime(&self) -> Runtime {
+        self.0.clone()
+    }
+
+    fn caps(&self) -> Caps {
+        Caps {
+            steer_mid_turn: false,
+            effort: false,
+            plan_limits: false,
+            lean: Lean::None("Not supported yet"),
+        }
+    }
+
+    fn session_id(&self, _resume: Option<&str>, _new_session: Uuid) -> String {
+        String::new()
+    }
+
+    fn asks_through_crew_mcp(&self) -> bool {
+        false
+    }
+
+    fn prepare(&self, _req: RunRequest<'_>) -> Result<Invocation, PrepareError> {
+        Err(PrepareError::NotYetSupported(self.0.clone()))
+    }
 }
 
 pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
+    static GROK: UnsupportedAdapter = UnsupportedAdapter(Runtime::Grok);
+    static GEMINI: UnsupportedAdapter = UnsupportedAdapter(Runtime::Gemini);
     match r {
         Runtime::ClaudeCode => &ClaudeAdapter,
         Runtime::Codex => &CodexAdapter,
+        Runtime::Grok => &GROK,
+        Runtime::Gemini => &GEMINI,
     }
 }
 
@@ -128,6 +179,57 @@ mod tests {
             Runtime::ClaudeCode
         );
         assert_eq!(adapter_for(&Runtime::Codex).runtime(), Runtime::Codex);
+    }
+
+    #[test]
+    fn unsupported_runtime_refuses_runs() {
+        let agent = AgentSpec {
+            name: "Nova".into(),
+            role: "Engineer".into(),
+            runtime: Runtime::Grok,
+            model: "grok-4.7".into(),
+            instructions: String::new(),
+            permission_mode: crew_core::agent::PermissionMode::EditFiles,
+            allowed_tools: Vec::new(),
+            handoff_policy: None,
+            handoff_budget: None,
+            max_run_minutes: 0,
+        };
+        let context = CrewContext {
+            project: "demo".into(),
+            team: Vec::new(),
+            in_place: false,
+            review: None,
+        };
+        let (bins, tools, homes) = (
+            CliBins::default(),
+            AgentTools::default(),
+            CliHomes::default(),
+        );
+        let req = RunRequest {
+            agent: &agent,
+            prompt: "hi".into(),
+            cwd: PathBuf::from("/tmp"),
+            resume: None,
+            new_session: Uuid::new_v4(),
+            skill: None,
+            mcp: None,
+            context: &context,
+            extra_allowed: &[],
+            read_only_root: None,
+            project_root: None,
+            bins: &bins,
+            tools: &tools,
+            scratch: None,
+            homes: &homes,
+        };
+        let err = adapter_for(&Runtime::Grok).prepare(req).err().unwrap();
+        assert_eq!(err, PrepareError::NotYetSupported(Runtime::Grok));
+        assert_eq!(
+            err.to_string(),
+            "Grok agents arrive in a later Crew update."
+        );
+        assert_eq!(adapter_for(&Runtime::Gemini).runtime(), Runtime::Gemini);
     }
 
     #[test]

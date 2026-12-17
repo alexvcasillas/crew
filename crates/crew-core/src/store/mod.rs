@@ -554,6 +554,25 @@ impl Store {
         self.set_setting(&format!("agent_tools:{a}"), &value)
     }
 
+    /// When crewd last checked the agent CLIs for updates, in Unix ms.
+    pub fn cli_updates_checked_at(&self) -> Result<Option<i64>> {
+        Ok(self
+            .setting("cli_updates_checked_at")?
+            .and_then(|v| v.parse().ok()))
+    }
+
+    pub fn set_cli_updates_checked_at(&self, at: i64) -> Result<()> {
+        self.set_setting("cli_updates_checked_at", &at.to_string())
+    }
+
+    pub fn cli_updates_found(&self) -> Result<Option<String>> {
+        self.setting("cli_updates_found")
+    }
+
+    pub fn set_cli_updates_found(&self, found: &str) -> Result<()> {
+        self.set_setting("cli_updates_found", found)
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)

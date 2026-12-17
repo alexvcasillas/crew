@@ -1,7 +1,7 @@
 use crew_core::agent::{AgentTools, Runtime};
 use uuid::Uuid;
 
-use super::{Caps, Invocation, Lean, RunRequest, RuntimeAdapter};
+use super::{Caps, Invocation, Lean, PrepareError, RunRequest, RuntimeAdapter};
 use crate::codex_asks::CREW_SERVER;
 use crate::codex_runner::{CodexInvocation, Resume};
 use crate::mcp_sources::{codex_notifies, codex_servers};
@@ -34,7 +34,7 @@ impl RuntimeAdapter for CodexAdapter {
         false
     }
 
-    fn prepare(&self, req: RunRequest<'_>) -> Invocation {
+    fn prepare(&self, req: RunRequest<'_>) -> Result<Invocation, PrepareError> {
         let spec = req.agent;
         // Codex reads anywhere but writes only in its folder, so the
         // original folder needs no grant to be read.
@@ -58,7 +58,7 @@ impl RuntimeAdapter for CodexAdapter {
             codex_notifies(req.homes),
             req.tools,
         );
-        Invocation::Codex(
+        Ok(Invocation::Codex(
             Box::new(CodexInvocation {
                 bin: crate::runtimes::codex_bin(req.bins),
                 agent: spec.name.clone(),
@@ -73,7 +73,7 @@ impl RuntimeAdapter for CodexAdapter {
                 env: Vec::new(),
             }),
             lean,
-        )
+        ))
     }
 }
 
@@ -143,7 +143,7 @@ mod tests {
             user_plugins,
             migrated: true,
         };
-        let Invocation::Codex(_, lean) = CodexAdapter.prepare(RunRequest {
+        let Ok(Invocation::Codex(_, lean)) = CodexAdapter.prepare(RunRequest {
             agent: &spec,
             prompt: "hi".into(),
             cwd: tmp.path().into(),

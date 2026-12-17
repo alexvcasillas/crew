@@ -181,6 +181,8 @@ fn runtime_name(runtime: &Runtime) -> (&'static str, &'static str) {
     match runtime {
         Runtime::ClaudeCode => ("Claude Code", "claude"),
         Runtime::Codex => ("Codex", "codex"),
+        Runtime::Grok => ("Grok", "grok"),
+        Runtime::Gemini => ("Gemini", "agy"),
     }
 }
 

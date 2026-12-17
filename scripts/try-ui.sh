@@ -74,7 +74,7 @@ def ask(req):
             if "Err" in r:
                 sys.exit(f"crewd refused {req['type']}: {r['Err']}")
             return r.get("Ok")
-ask({"type": "hello", "version": 24})
+ask({"type": "hello", "version": 25})
 project = ask({"type": "create_project", "name": "demo", "root": demo, "main_branch": "main"})
 channel = ask({"type": "create_channel", "project": project, "name": "general"})
 for name in ["Forge", "Sentinel"]:

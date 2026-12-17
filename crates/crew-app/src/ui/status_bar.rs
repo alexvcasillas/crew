@@ -1,4 +1,3 @@
-use crew_core::agent::Runtime;
 use crew_proto::RuntimeInfo;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
@@ -48,10 +47,7 @@ pub fn runtime_words(runtimes: &[RuntimeInfo]) -> Vec<(String, &'static str)> {
         .iter()
         .filter(|r| r.installed)
         .map(|r| {
-            let name = match r.runtime {
-                Runtime::ClaudeCode => "Claude Code",
-                Runtime::Codex => "Codex",
-            };
+            let name = r.runtime.label();
             match r.signed_in {
                 Some(true) => (format!("{name} signed in"), "success"),
                 Some(false) => (format!("{name} signed out"), "warning"),
@@ -357,6 +353,13 @@ mod tests {
             signed_in,
             path: None,
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
+            checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         };
         let words = runtime_words(&[
             info(Runtime::ClaudeCode, true, Some(true)),

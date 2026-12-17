@@ -56,6 +56,19 @@ impl Daemon {
     /// Like [`Daemon::start_with`], with more settings. crew-mcp is always
     /// off, and Codex too unless `opts` names a fake one.
     pub fn start_with_options(home: PathBuf, opts: crewd::ServeOptions) -> Self {
+        Self::start_inner(home, opts, None)
+    }
+
+    /// Like [`Daemon::start_with_options`], with `crew_mcp` as Crew's MCP server.
+    pub fn start_with_crew_mcp(
+        home: PathBuf,
+        opts: crewd::ServeOptions,
+        crew_mcp: PathBuf,
+    ) -> Self {
+        Self::start_inner(home, opts, Some(crew_mcp))
+    }
+
+    fn start_inner(home: PathBuf, opts: crewd::ServeOptions, crew_mcp: Option<PathBuf>) -> Self {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let serve_home = home.clone();
         let thread = std::thread::spawn(move || {
@@ -66,7 +79,15 @@ impl Daemon {
                         .codex_bin
                         .clone()
                         .or_else(|| Some(PathBuf::from("/nonexistent/codex"))),
-                    crew_mcp_bin: None,
+                    grok_bin: opts
+                        .grok_bin
+                        .clone()
+                        .or_else(|| Some(PathBuf::from("/nonexistent/grok"))),
+                    agy_bin: opts
+                        .agy_bin
+                        .clone()
+                        .or_else(|| Some(PathBuf::from("/nonexistent/agy"))),
+                    crew_mcp_bin: crew_mcp,
                     // Never the real gh.
                     gh_bin: opts
                         .gh_bin

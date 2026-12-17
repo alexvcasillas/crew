@@ -22,7 +22,8 @@ use crew_core::store::{
 };
 use crew_core::{build_folders, worktree};
 use crew_proto::{
-    Limits, PermissionAnswer, Request, ServerMsg, SkillInfo, SkillRef, SkillSource, skill_key,
+    ConnectScopes, Limits, PermissionAnswer, Request, ServerMsg, SkillInfo, SkillRef, SkillSource,
+    skill_key,
 };
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -150,6 +151,9 @@ struct Inner {
     titles: Mutex<JoinSet<()>>,
     clock: crate::jobs::Clock,
     library: OnceLock<crate::library::Library>,
+    updates: crate::cli_updates::Updates,
+    /// The last full answer to `Runtimes`, so a check needn't probe again.
+    runtimes: Mutex<Vec<crew_proto::RuntimeInfo>>,
 }
 
 #[derive(Clone)]
@@ -167,14 +171,17 @@ pub(crate) fn log(msg: impl std::fmt::Display) {
     eprintln!("crewd: {msg}");
 }
 
-/// `None` means the default: `CREW_CLAUDE_BIN` or `claude`, and `codex`.
+/// `None` means the default: the CLI's `CREW_<NAME>_BIN`, else its name on `PATH`.
 #[derive(Debug, Clone, Default)]
 pub struct CliBins {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    pub grok: Option<PathBuf>,
+    pub agy: Option<PathBuf>,
     pub runtimes_wait: Option<Duration>,
     /// For tests only: never generate thread titles.
     pub no_title_runs: bool,
+    pub latest: crate::cli_updates::Latest,
 }
 
 /// What Crew's MCP server is told while controlling Crew is off.
@@ -260,6 +267,8 @@ impl Service {
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
             library: OnceLock::new(),
+            updates: crate::cli_updates::Updates::default(),
+            runtimes: Mutex::new(Vec::new()),
         }))
     }
 
@@ -671,6 +680,12 @@ impl Service {
                 self.thread_summaries(project, channels).await
             }
             Request::Runtimes => self.runtimes().await,
+            Request::RuntimeConnections => json(self.runtime_connections().await),
+            Request::CheckUpdates => json(self.check_updates().await),
+            Request::ConnectCli { runtime, scopes } => {
+                self.connect_cli(runtime, Some(scopes)).await
+            }
+            Request::DisconnectCli { runtime } => self.connect_cli(runtime, None).await,
             Request::Skills {
                 project,
                 force_reload,
@@ -718,6 +733,19 @@ impl Service {
 
     fn handle_now(&self, req: Request) -> Reply {
         match req {
+            Request::UpgradeCli { runtime } => self.upgrade_cli(runtime),
+            Request::ConnectCommand { runtime, scopes } => match scopes {
+                Some(scopes) => {
+                    let (bin, home) = self.connect_target()?;
+                    json(crate::cli_connect::connect_argv(
+                        &runtime,
+                        &bin,
+                        home.as_deref(),
+                        &scopes,
+                    ))
+                }
+                None => json(crate::cli_connect::disconnect_command(&runtime)),
+            },
             Request::Hello { .. }
             | Request::Subscribe { .. }
             | Request::SubscribeAll
@@ -1061,7 +1089,13 @@ impl Service {
             | Request::RunJobNow { .. }
             | Request::TestJob { .. }
             | Request::Skills { .. }
-            | Request::Runtimes => Err("This request is slow and is handled elsewhere.".into()),
+            | Request::Runtimes
+            | Request::RuntimeConnections
+            | Request::CheckUpdates
+            | Request::ConnectCli { .. }
+            | Request::DisconnectCli { .. } => {
+                Err("This request is slow and is handled elsewhere.".into())
+            }
             Request::RenameProject { project, name } => {
                 let name = name.trim();
                 if name.is_empty() {
@@ -1179,6 +1213,7 @@ impl Service {
         let service = self.clone();
         tokio::spawn(async move {
             let full = crate::runtimes::detect(&service.0.bins).await;
+            let full = service.remember_runtimes(full);
             if let Err(full) = tx.send(full) {
                 let mut db = service.db();
                 service.publish_global(&mut db, ServerMsg::RuntimesChanged { runtimes: full });
@@ -1187,8 +1222,213 @@ impl Service {
         let wait = self.0.bins.runtimes_wait.unwrap_or(QUICK_ANSWER);
         match tokio::time::timeout(wait, rx).await {
             Ok(Ok(full)) => json(full),
-            _ => json(crate::runtimes::found(&self.0.bins)),
+            _ => {
+                let mut found = crate::runtimes::found(&self.0.bins);
+                self.0.updates.apply(&mut found);
+                self.keep_crew_mcp(&mut found);
+                json(found)
+            }
         }
+    }
+
+    /// The crew-mcp Connect adds, and Crew's home when it isn't `~/.crew`.
+    fn connect_target(&self) -> Result<(PathBuf, Option<PathBuf>), String> {
+        let Some((bin, home)) = self.0.crew_mcp.clone() else {
+            return Err("Crew's MCP server isn't installed beside crewd.".into());
+        };
+        let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".crew"));
+        let home = (default.as_deref() != Some(home.as_path())).then_some(home);
+        Ok((bin, home))
+    }
+
+    async fn runtime_connections(&self) -> Vec<crew_proto::RuntimeInfo> {
+        let mut infos = crate::runtimes::detect(&self.0.bins).await;
+        self.fill_crew_mcp(&mut infos).await;
+        let infos = self.remember_runtimes(infos);
+        let mut db = self.db();
+        self.publish_global(
+            &mut db,
+            ServerMsg::RuntimesChanged {
+                runtimes: infos.clone(),
+            },
+        );
+        infos
+    }
+
+    /// Keeps what the last `mcp list` said, which plain detection doesn't ask.
+    fn keep_crew_mcp(&self, infos: &mut [crew_proto::RuntimeInfo]) {
+        let known = self.0.runtimes.lock().unwrap();
+        let unknown = |i: &&mut crew_proto::RuntimeInfo| {
+            i.installed && i.crew_mcp == crew_proto::CrewMcp::Unknown
+        };
+        for info in infos.iter_mut().filter(unknown) {
+            if let Some(k) = known.iter().find(|k| k.runtime == info.runtime) {
+                info.crew_mcp = k.crew_mcp;
+            }
+        }
+    }
+
+    /// Asks each installed CLI's `mcp list` at once.
+    pub(crate) async fn fill_crew_mcp(&self, infos: &mut [crew_proto::RuntimeInfo]) {
+        let ours = self.0.crew_mcp.as_ref().map(|(bin, _)| bin.clone());
+        let mut asks = JoinSet::new();
+        for (i, info) in infos.iter().enumerate() {
+            let Some(path) = info.path.clone().filter(|_| info.installed) else {
+                continue;
+            };
+            let (runtime, ours) = (info.runtime.clone(), ours.clone());
+            asks.spawn(async move {
+                let state =
+                    crate::cli_connect::crew_mcp_state(&runtime, Path::new(&path), ours.as_deref())
+                        .await;
+                (i, state)
+            });
+        }
+        while let Some(Ok((i, state))) = asks.join_next().await {
+            infos[i].crew_mcp = state;
+        }
+    }
+
+    /// Connects with `scopes`, or disconnects without, then tells clients.
+    async fn connect_cli(&self, runtime: Runtime, scopes: Option<ConnectScopes>) -> Reply {
+        let bin = crate::runtimes::find_bin(&crate::runtimes::bin_of(&runtime, &self.0.bins))
+            .ok_or_else(|| format!("{} isn't installed.", runtime.label()))?;
+        match scopes {
+            Some(scopes) => {
+                let (crew_mcp, home) = self.connect_target()?;
+                crate::cli_connect::connect(&runtime, &bin, &crew_mcp, home.as_deref(), &scopes)
+                    .await?
+            }
+            None => crate::cli_connect::disconnect(&runtime, &bin).await?,
+        }
+        let mut infos = self.known_runtimes();
+        if infos.is_empty() {
+            infos = crate::runtimes::found(&self.0.bins);
+        }
+        if let Some(info) = infos.iter_mut().find(|i| i.runtime == runtime) {
+            let ours = self.0.crew_mcp.as_ref().map(|(b, _)| b.as_path());
+            info.crew_mcp = crate::cli_connect::crew_mcp_state(&runtime, &bin, ours).await;
+        }
+        let infos = self.remember_runtimes(infos);
+        let mut db = self.db();
+        self.publish_global(
+            &mut db,
+            ServerMsg::RuntimesChanged {
+                runtimes: infos.clone(),
+            },
+        );
+        json(infos)
+    }
+
+    /// Keeps what the checks and upgrades found for the next start.
+    pub(crate) fn save_updates(&self) {
+        let db = self.db();
+        if let Some(at) = self.0.updates.last_checked()
+            && let Err(e) = db.store.set_cli_updates_checked_at(at)
+        {
+            log(e);
+        }
+        if let Err(e) = db.store.set_cli_updates_found(&self.0.updates.saved()) {
+            log(e);
+        }
+    }
+
+    pub(crate) fn updates(&self) -> &crate::cli_updates::Updates {
+        &self.0.updates
+    }
+
+    pub(crate) fn known_runtimes(&self) -> Vec<crew_proto::RuntimeInfo> {
+        self.0.runtimes.lock().unwrap().clone()
+    }
+
+    pub(crate) fn remember_runtimes(
+        &self,
+        mut infos: Vec<crew_proto::RuntimeInfo>,
+    ) -> Vec<crew_proto::RuntimeInfo> {
+        self.0.updates.apply(&mut infos);
+        self.keep_crew_mcp(&mut infos);
+        *self.0.runtimes.lock().unwrap() = infos.clone();
+        infos
+    }
+
+    /// Checks each installed CLI that can check without installing, all at
+    /// once, then tells clients.
+    pub(crate) async fn check_updates(&self) -> Vec<crew_proto::RuntimeInfo> {
+        // Before the first probe, the paths are enough: a full probe here
+        // would run every CLI at launch just for one check.
+        let known = self.known_runtimes();
+        let targets = if known.is_empty() {
+            crate::runtimes::found(&self.0.bins)
+        } else {
+            known
+        };
+        let mut checks = JoinSet::new();
+        for info in targets.iter().filter(|i| i.installed) {
+            let spec = crate::runtimes::spec(&info.runtime);
+            let (Some(bin), Some(_)) = (info.path.clone(), spec.update_check) else {
+                continue;
+            };
+            let (version, latest) = (info.version.clone(), self.0.bins.latest.clone());
+            checks.spawn(async move {
+                let state =
+                    crate::cli_updates::check(spec, Path::new(&bin), version.as_deref(), &latest)
+                        .await;
+                (spec.runtime.clone(), state)
+            });
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        while let Some(done) = checks.join_next().await {
+            if let Ok((runtime, state)) = done {
+                self.0.updates.record(&runtime, state, now);
+            }
+        }
+        self.save_updates();
+        let mut db = self.db();
+        // Still nothing probed: the probe applies these when it lands.
+        let known = self.known_runtimes();
+        if known.is_empty() {
+            let mut targets = targets;
+            self.0.updates.apply(&mut targets);
+            return targets;
+        }
+        let infos = self.remember_runtimes(known);
+        self.publish_global(
+            &mut db,
+            ServerMsg::RuntimesChanged {
+                runtimes: infos.clone(),
+            },
+        );
+        infos
+    }
+
+    /// At launch and every six hours, skipped while on battery below 20%.
+    pub(crate) fn watch_updates(&self) -> tokio::task::JoinHandle<()> {
+        let seeded = {
+            let db = self.db();
+            if let Ok(Some(found)) = db.store.cli_updates_found() {
+                self.0.updates.restore(&found);
+            }
+            db.store.cli_updates_checked_at().ok().flatten()
+        };
+        if let Some(at) = seeded {
+            self.0.updates.seed(at);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let svc = self.clone();
+        tokio::spawn(crate::cli_updates::every_on(
+            crate::cli_updates::EVERY,
+            crate::cli_updates::first_wait(seeded, now),
+            tokio::time::sleep,
+            move || {
+                let svc = svc.clone();
+                async move {
+                    if crate::power::low_battery() {
+                        return;
+                    }
+                    svc.check_updates().await;
+                }
+            },
+        ))
     }
 
     /// Found once and kept until `force_reload`. Codex ones are left out if it isn't installed or signed in; a listing
@@ -1808,10 +2048,7 @@ impl Service {
             // A skill goes to an agent that uses its CLI. Nothing is saved
             // otherwise.
             if let Some(skill) = &skill {
-                let runtime = match skill.runtime {
-                    Runtime::ClaudeCode => "Claude Code",
-                    Runtime::Codex => "Codex",
-                };
+                let runtime = skill.runtime.label();
                 if called.is_empty() {
                     return Err(format!(
                         "Mention an agent that uses {runtime} to run /{}.",
@@ -2134,6 +2371,8 @@ impl Service {
         if state.shutting_down {
             return;
         }
+        self.start_due_upgrades(&state);
+        let mut held = Vec::new();
         loop {
             // In place, one agent writes in a folder at a time.
             let job = {
@@ -2144,7 +2383,13 @@ impl Service {
                     ..
                 } = &mut *state;
                 let db = self.db();
-                scheduler.next_ready_where(|job| self.may_write(&db, writers, changing, job))
+                scheduler.next_ready_where(|job| {
+                    if let Some(runtime) = self.held_for_upgrade(&db, job) {
+                        held.push((job.clone(), runtime));
+                        return false;
+                    }
+                    self.may_write(&db, writers, changing, job)
+                })
             };
             let Some(mut job) = job else { break };
             let pending = state.pending.remove(&job.run);
@@ -2162,6 +2407,9 @@ impl Service {
             } else if let Some(watch) = self.launch(&mut state, job, pending, true) {
                 state.watchers.spawn(watch);
             }
+        }
+        if !held.is_empty() {
+            self.tell_held(&mut self.db(), held);
         }
         self.update_waiting(&state);
     }
@@ -2706,23 +2954,25 @@ impl Service {
                 })
                 .collect(),
         };
-        let inv = adapter.prepare(RunRequest {
-            agent: &spec,
-            prompt: fresh,
-            cwd,
-            resume,
-            new_session,
-            skill,
-            mcp: wiring,
-            context: &context,
-            extra_allowed,
-            read_only_root: read_only_root.as_deref(),
-            project_root: Some(&project.root),
-            bins: &self.0.bins,
-            tools: &db.store.agent_tools(job.agent)?,
-            scratch,
-            homes: &self.cli_homes(),
-        });
+        let inv = adapter
+            .prepare(RunRequest {
+                agent: &spec,
+                prompt: fresh,
+                cwd,
+                resume,
+                new_session,
+                skill,
+                mcp: wiring,
+                context: &context,
+                extra_allowed,
+                read_only_root: read_only_root.as_deref(),
+                project_root: Some(&project.root),
+                bins: &self.0.bins,
+                tools: &db.store.agent_tools(job.agent)?,
+                scratch,
+                homes: &self.cli_homes(),
+            })
+            .map_err(|e| StoreError::Invalid(e.to_string()))?;
         Ok((spec.name, inv))
     }
 

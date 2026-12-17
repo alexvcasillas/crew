@@ -6,7 +6,7 @@ use crew_core::claude::{LeanClaude, SessionArg, build_claude};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Caps, Invocation, Lean, RunRequest, RuntimeAdapter};
+use super::{Caps, Invocation, Lean, PrepareError, RunRequest, RuntimeAdapter};
 use crate::mcp_sources::{
     CliHomes, Source, claude_servers, project_has_hooks, project_servers, resolve, user_has_hooks,
     user_plugin_ids,
@@ -37,7 +37,7 @@ impl RuntimeAdapter for ClaudeAdapter {
         true
     }
 
-    fn prepare(&self, req: RunRequest<'_>) -> Invocation {
+    fn prepare(&self, req: RunRequest<'_>) -> Result<Invocation, PrepareError> {
         let (session, prompt) = match req.resume {
             Some((id, prompt)) => (SessionArg::Resume(id), prompt),
             None => (SessionArg::New(req.new_session), req.prompt),
@@ -70,7 +70,7 @@ impl RuntimeAdapter for ClaudeAdapter {
             req.homes,
             req.new_session,
         ));
-        Invocation::Claude(inv)
+        Ok(Invocation::Claude(inv))
     }
 }
 
@@ -225,7 +225,7 @@ mod tests {
             user_plugins: false,
             migrated: true,
         };
-        let Invocation::Claude(inv) = ClaudeAdapter.prepare(RunRequest {
+        let Ok(Invocation::Claude(inv)) = ClaudeAdapter.prepare(RunRequest {
             agent: &spec(),
             prompt: "hi".into(),
             cwd,

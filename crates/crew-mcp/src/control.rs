@@ -326,6 +326,11 @@ fn shut(req: &Request) -> bool {
             | Request::Handoff { .. }
             | Request::Report { .. }
             | Request::PermissionAsk { .. }
+            // These change a CLI's own config or install, so only a click
+            // in Crew's dialog that shows the command may start them.
+            | Request::ConnectCli { .. }
+            | Request::DisconnectCli { .. }
+            | Request::UpgradeCli { .. }
     )
 }
 
@@ -855,7 +860,23 @@ mod tests {
     use crew_proto::Request;
     use serde_json::json;
 
-    use super::{base64, listed, risk, shown, trim_patch, word};
+    use super::{base64, listed, risk, shown, shut, trim_patch, word};
+
+    #[test]
+    fn cli_config_and_upgrades_need_a_click_in_crew() {
+        use crew_core::agent::Runtime;
+        let r = || Runtime::Codex;
+        assert!(shut(&Request::ConnectCli {
+            runtime: r(),
+            scopes: Default::default(),
+        }));
+        assert!(shut(&Request::DisconnectCli { runtime: r() }));
+        assert!(shut(&Request::UpgradeCli { runtime: r() }));
+        assert!(!shut(&Request::ConnectCommand {
+            runtime: r(),
+            scopes: None,
+        }));
+    }
 
     #[test]
     fn a_snapshot_reads_as_a_line_an_element() {

@@ -652,6 +652,13 @@ mod tests {
                     label: "GPT-6-Luna".into(),
                 },
             ],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
+            checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         }
     }
 

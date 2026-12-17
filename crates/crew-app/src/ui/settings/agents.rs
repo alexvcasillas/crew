@@ -1,3 +1,4 @@
+use crate::ui::runs_with::runtime_word;
 use crew_core::agent::{
     AgentSpec, AgentTools, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
 };
@@ -32,11 +33,7 @@ pub const CODEX_LOGIN: &str = "Run `codex login` in a terminal.";
 pub const INSTALL_CODEX: &str = "Install Codex to run agents with it.";
 const COMING_SOON: &str = "Coming soon.";
 const MODEL_SEGMENTS: usize = 4;
-pub const COMING_RUNTIMES: [(&str, &str); 3] = [
-    ("grok", "Grok Build"),
-    ("cursor", "Cursor"),
-    ("acp", "Other ACP"),
-];
+pub const COMING_RUNTIMES: [(&str, &str); 2] = [("cursor", "Cursor"), ("acp", "Other ACP")];
 const PERMISSIONS: [(PermissionMode, &str, &str); 3] = [
     (
         PermissionMode::EditFiles,
@@ -224,7 +221,7 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
         // Only `claude` takes a list of tools to allow.
         allowed_tools: match d.runtime {
             Runtime::ClaudeCode => split_tools(d.allowed_tools),
-            Runtime::Codex => Vec::new(),
+            Runtime::Codex | Runtime::Grok | Runtime::Gemini => Vec::new(),
         },
         handoff_policy: d.policy,
         handoff_budget: budget,
@@ -297,6 +294,7 @@ pub fn runtime_usable(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> bool {
             .iter()
             .find(|r| r.runtime == Runtime::Codex)
             .is_some_and(|r| r.installed && r.signed_in != Some(false)),
+        Runtime::Grok | Runtime::Gemini => false,
     }
 }
 
@@ -349,11 +347,13 @@ impl Fields {
                 // Not listed yet: kept as the pick, not as another model.
                 models.is_empty() || models.iter().any(|m| m.id == spec.model)
             }
+            Runtime::Grok | Runtime::Gemini => true,
         };
         let model = match (&spec.runtime, known) {
             (_, true) => spec.model.clone(),
             (Runtime::ClaudeCode, false) => "sonnet".into(),
             (Runtime::Codex, false) => default_codex_model(models_of(runtimes, &Runtime::Codex)),
+            (Runtime::Grok | Runtime::Gemini, false) => spec.model.clone(),
         };
         Self {
             name: spec.name.clone(),
@@ -689,6 +689,8 @@ impl Workspace {
         let model = match runtime {
             Runtime::ClaudeCode => "sonnet".to_string(),
             Runtime::Codex => default_codex_model(models_of(&self.runtimes, &Runtime::Codex)),
+            // Not pickable yet.
+            Runtime::Grok | Runtime::Gemini => return,
         };
         let Some(form) = self.agent_form_mut().filter(|f| f.runtime != runtime) else {
             return;
@@ -1539,7 +1541,9 @@ impl Workspace {
                     label: (*label).into(),
                 })
                 .collect(),
-            Runtime::Codex => models_of(&self.runtimes, &Runtime::Codex).to_vec(),
+            Runtime::Codex | Runtime::Grok | Runtime::Gemini => {
+                models_of(&self.runtimes, &form.runtime).to_vec()
+            }
         };
         let picked = match (&form.runtime, form.model.is_empty()) {
             (Runtime::Codex, true) => default_codex_model(&models),
@@ -1598,10 +1602,14 @@ impl Workspace {
     fn render_runtime_cards(&self, picked: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
         let claude = self.render_runtime_card(Runtime::ClaudeCode, picked, cx);
         let codex = self.render_runtime_card(Runtime::Codex, picked, cx);
-        let coming = COMING_RUNTIMES.iter().map(|(key, name)| {
+        let known =
+            [Runtime::Grok, Runtime::Gemini].map(|r| (runtime_word(&r), r.label(), Some(r)));
+        let later = COMING_RUNTIMES.map(|(key, name)| (key, name, None));
+        let coming = known.into_iter().chain(later).map(|(key, name, runtime)| {
             runtime_card(SharedString::from(format!("runtime-{key}")), false, false)
                 .aria_label(format!("{name} Coming soon"))
-                .child(div().flex_1().child(*name))
+                .children(runtime.map(|r| provider_icon(&r, 16.)))
+                .child(div().flex_1().child(name))
                 .child(
                     div()
                         .flex_none()
@@ -1631,6 +1639,7 @@ impl Workspace {
         let (key, bin, name, install, login) = match runtime {
             Runtime::ClaudeCode => ("claude", "claude", "Claude Code", INSTALL_CLAUDE, None),
             Runtime::Codex => ("codex", "codex", "Codex", INSTALL_CODEX, Some(CODEX_LOGIN)),
+            Runtime::Grok | Runtime::Gemini => unreachable!("shown as coming soon"),
         };
         let info = self.runtimes.iter().find(|r| r.runtime == runtime);
         let (detail, status, token) = match (self.runtimes.is_empty(), info) {
@@ -1659,6 +1668,7 @@ impl Workspace {
         let enabled = match runtime {
             Runtime::ClaudeCode => true,
             Runtime::Codex => info.is_some_and(|i| i.installed),
+            Runtime::Grok | Runtime::Gemini => false,
         };
         let selected = *picked == runtime;
         let icon = provider_icon(&runtime, 16.);
@@ -1871,6 +1881,13 @@ mod tests {
             signed_in: None,
             path: None,
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
+            checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         };
         assert_eq!(
             claude_check(std::slice::from_ref(&missing)),
@@ -1930,6 +1947,13 @@ mod tests {
             signed_in,
             path: None,
             models: vec![],
+            update: None,
+            checked_at: None,
+            crew_mcp: Default::default(),
+            install_url: String::new(),
+            checks_updates: false,
+            cli: String::new(),
+            upgrade_command: Vec::new(),
         };
         assert!(!runtime_usable(&Runtime::Codex, &[]));
         assert!(runtime_usable(&Runtime::Codex, &[codex(true, Some(true))]));

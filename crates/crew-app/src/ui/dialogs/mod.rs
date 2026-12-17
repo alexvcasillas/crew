@@ -2,6 +2,8 @@ mod add_project;
 mod archive;
 mod channel_settings;
 mod clean_up;
+mod cli_connect;
+mod cli_upgrade;
 mod discard;
 mod job;
 mod open_pr;
@@ -39,6 +41,8 @@ pub(crate) use try_prs::{COMMAND_NOTE, FORK_NOTE};
 pub(crate) use try_prs::{TryPrs, build_label};
 
 const WIDTH: f32 = 420.;
+/// Room for a command with a full path in it.
+const CLI_WIDTH: f32 = 560.;
 const PADDING_X: f32 = 20.;
 const FOOTER_Y: f32 = 12.;
 
@@ -131,6 +135,8 @@ pub(super) enum DialogKind {
         since: Option<crew_core::worktree::SinceCheckpoint>,
     },
     TryPrs(Box<TryPrs>),
+    CliUpgrade(Box<cli_upgrade::CliUpgrade>),
+    CliConnect(Box<cli_connect::CliConnect>),
 }
 
 impl Workspace {
@@ -183,6 +189,7 @@ impl Workspace {
             Some(DialogKind::AddProject(_)) => (add_project::WIDTH, None),
             Some(DialogKind::Job(_)) => (job::WIDTH, Some(job::TOP)),
             Some(DialogKind::TryPrs(_)) => (try_prs::WIDTH, None),
+            Some(DialogKind::CliUpgrade(_) | DialogKind::CliConnect(_)) => (CLI_WIDTH, None),
             _ => (WIDTH, None),
         };
         let this = cx.entity().downgrade();
@@ -298,6 +305,8 @@ impl Workspace {
             } => self.open_pr_body(title, body, base, repos, this.clone(), cx),
             DialogKind::Job(form) => self.job_form_body(form, this.clone(), cx),
             DialogKind::TryPrs(form) => self.try_prs_body(form, this.clone(), cx),
+            DialogKind::CliUpgrade(u) => self.cli_upgrade_body(u),
+            DialogKind::CliConnect(c) => self.cli_connect_body(c, this.clone()),
         };
         let (confirm, danger) = match &open.kind {
             DialogKind::AddProject(_) => ("Add project".to_string(), false),
@@ -328,6 +337,11 @@ impl Workspace {
             DialogKind::Job(form) if form.editing().is_some() => ("Save".to_string(), false),
             DialogKind::Job(_) => ("Create job".to_string(), false),
             DialogKind::TryPrs(form) => (build_label(form.picked().len()), false),
+            DialogKind::CliUpgrade(u) => (u.confirm_label().to_string(), false),
+            DialogKind::CliConnect(c) => (
+                c.confirm_label(self.connect_stale(&c.runtime)).to_string(),
+                false,
+            ),
         };
         let busy = open.busy;
         let confirm = match &open.kind {
@@ -341,6 +355,9 @@ impl Workspace {
             DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
             DialogKind::AddProject(_) => "Adding…".to_string(),
             DialogKind::TryPrs(_) => "Starting…".to_string(),
+            DialogKind::CliUpgrade(_) => "Starting…".to_string(),
+            DialogKind::CliConnect(c) if c.disconnect => "Disconnecting…".to_string(),
+            DialogKind::CliConnect(_) => "Connecting…".to_string(),
             _ => confirm,
         };
         let job = self.job_form_ready(cx);
@@ -348,7 +365,8 @@ impl Workspace {
             || matches!(open.kind, DialogKind::Restore { since: None, .. })
             || (matches!(open.kind, DialogKind::AddProject(_)) && !self.add_project_ready())
             || job.is_some_and(|(ready, _)| !ready)
-            || matches!(&open.kind, DialogKind::TryPrs(form) if !form.ready(cx));
+            || matches!(&open.kind, DialogKind::TryPrs(form) if !form.ready(cx))
+            || matches!(&open.kind, DialogKind::CliConnect(c) if !c.ready());
         let cancel = this.clone();
         let test_run = this.clone();
         dialog
@@ -428,10 +446,29 @@ impl Workspace {
         if open.busy {
             return;
         }
+        // A CLI's config and install change only when a person confirms.
+        let cli = matches!(
+            open.kind,
+            DialogKind::CliUpgrade(_) | DialogKind::CliConnect(_)
+        );
+        if cli && crate::ui::review_drafts::DRIVEN.with(std::cell::Cell::get) {
+            if let Some(open) = self.dialog.as_mut() {
+                open.error = Some("Only you can change a CLI, in Crew.".into());
+            }
+            cx.notify();
+            return;
+        }
         // A new channel's name and description, set once it is made.
         let mut new_channel: Option<(String, String)> = None;
         let checked = match &open.kind {
             DialogKind::AddProject(_) => return self.confirm_add_project(window, cx),
+            DialogKind::CliUpgrade(_) => return self.confirm_cli_upgrade(window, cx),
+            DialogKind::CliConnect(c) => {
+                if !c.ready() {
+                    return;
+                }
+                Ok(c.request())
+            }
             DialogKind::Rename { thread, title, .. } => {
                 let title = title.read(cx).value().trim().to_string();
                 if title.is_empty() {
@@ -747,6 +784,24 @@ fn field_label(text: &'static str) -> Div {
         .font_weight(weight(FontWeight::MEDIUM))
         .text_color(color("text-secondary"))
         .child(text)
+}
+
+/// A command shown exactly as it will run.
+fn command_box(command: String) -> AnyElement {
+    div()
+        .id("cli-command")
+        .p(ui_px(10.))
+        .rounded(ui_px(6.))
+        .border_1()
+        .border_color(color("border-100"))
+        .bg(color("surface-200"))
+        .font_family(crate::theme::scale::code_family())
+        .text_size(scale::mono(12.))
+        .line_height(scale::line(18.))
+        .aria_label(command.clone())
+        .child(command)
+        .test_support()
+        .into_any_element()
 }
 
 fn hint() -> Div {

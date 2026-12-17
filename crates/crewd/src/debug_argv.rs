@@ -91,7 +91,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         tools: &tools,
         scratch: Some(&opts.scratch),
         homes: &opts.homes,
-    });
+    })?;
     inv.push_env("CREW_RUN_ID", String::new());
     inv.push_env("TMPDIR", String::new());
     let mut out = vec![
