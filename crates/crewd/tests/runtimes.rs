@@ -167,7 +167,8 @@ mod upgrade {
     use crew_core::event::RunStatus;
     use crew_core::ids::{AgentId, ChannelId, ProjectId, ThreadId};
     use crew_proto::{
-        ClientMsg, PROTO_VERSION, Request, ServerMsg, UpgradeAnswer, read_frame, write_frame,
+        ClientMsg, CrewMcp, PROTO_VERSION, Request, RuntimeInfo, ServerMsg, UpgradeAnswer,
+        read_frame, write_frame,
     };
     use crewd::{ServeOptions, serve};
     use tempfile::TempDir;
@@ -222,6 +223,10 @@ esac
 
     impl Daemon {
         async fn start(claude: PathBuf) -> Daemon {
+            Daemon::start_bins(claude, PathBuf::from("/nonexistent/grok")).await
+        }
+
+        async fn start_bins(claude: PathBuf, grok: PathBuf) -> Daemon {
             let tmp = tempfile::tempdir().unwrap();
             let home = tmp.path().join("crew");
             let path = home.clone();
@@ -230,7 +235,7 @@ esac
                     no_title_runs: true,
                     claude_bin: Some(claude),
                     codex_bin: Some(PathBuf::from("/nonexistent/codex")),
-                    grok_bin: Some(PathBuf::from("/nonexistent/grok")),
+                    grok_bin: Some(grok),
                     agy_bin: Some(PathBuf::from("/nonexistent/agy")),
                     crew_mcp_bin: None,
                     ..Default::default()
@@ -315,6 +320,34 @@ esac
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_runtimes_page_asks_each_cli_for_its_mcp_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = super::fake(tmp.path(), "grok");
+        let d = Daemon::start_bins(PathBuf::from("/nonexistent/claude"), grok).await;
+        let mut c = d.client().await;
+        let calls =
+            || std::fs::read_to_string(tmp.path().join("grok/state/calls")).unwrap_or_default();
+        let grok_mcp = |list: Vec<RuntimeInfo>| {
+            list.into_iter()
+                .find(|i| i.runtime == Runtime::Grok)
+                .unwrap()
+                .crew_mcp
+        };
+        let _: Vec<RuntimeInfo> = c.ok(Request::Runtimes).await;
+        assert!(!calls().contains("mcp "), "{}", calls());
+        let page: Vec<RuntimeInfo> = c.ok(Request::RuntimeConnections).await;
+        assert!(calls().contains("mcp list --json"), "{}", calls());
+        assert_eq!(grok_mcp(page), CrewMcp::NotConnected);
+        let again: Vec<RuntimeInfo> = c.ok(Request::Runtimes).await;
+        assert_eq!(
+            grok_mcp(again),
+            CrewMcp::NotConnected,
+            "kept, not asked again"
+        );
+        assert_eq!(calls().matches("mcp list").count(), 1);
     }
 
     async fn setup(c: &mut Client, root: &Path) -> ThreadId {

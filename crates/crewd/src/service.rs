@@ -679,6 +679,7 @@ impl Service {
                 self.thread_summaries(project, channels).await
             }
             Request::Runtimes => self.runtimes().await,
+            Request::RuntimeConnections => json(self.runtime_connections().await),
             Request::CheckUpdates => json(self.check_updates().await),
             Request::ConnectCli { runtime, scopes } => {
                 self.connect_cli(runtime, Some(scopes)).await
@@ -1088,6 +1089,7 @@ impl Service {
             | Request::TestJob { .. }
             | Request::Skills { .. }
             | Request::Runtimes
+            | Request::RuntimeConnections
             | Request::CheckUpdates
             | Request::ConnectCli { .. }
             | Request::DisconnectCli { .. } => {
@@ -1209,8 +1211,7 @@ impl Service {
         let (tx, rx) = oneshot::channel();
         let service = self.clone();
         tokio::spawn(async move {
-            let mut full = crate::runtimes::detect(&service.0.bins).await;
-            service.fill_crew_mcp(&mut full).await;
+            let full = crate::runtimes::detect(&service.0.bins).await;
             let full = service.remember_runtimes(full);
             if let Err(full) = tx.send(full) {
                 let mut db = service.db();
@@ -1223,6 +1224,7 @@ impl Service {
             _ => {
                 let mut found = crate::runtimes::found(&self.0.bins);
                 self.0.updates.apply(&mut found);
+                self.keep_crew_mcp(&mut found);
                 json(found)
             }
         }
@@ -1236,6 +1238,33 @@ impl Service {
         let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".crew"));
         let home = (default.as_deref() != Some(home.as_path())).then_some(home);
         Ok((bin, home))
+    }
+
+    async fn runtime_connections(&self) -> Vec<crew_proto::RuntimeInfo> {
+        let mut infos = crate::runtimes::detect(&self.0.bins).await;
+        self.fill_crew_mcp(&mut infos).await;
+        let infos = self.remember_runtimes(infos);
+        let mut db = self.db();
+        self.publish_global(
+            &mut db,
+            ServerMsg::RuntimesChanged {
+                runtimes: infos.clone(),
+            },
+        );
+        infos
+    }
+
+    /// Keeps what the last `mcp list` said, which plain detection doesn't ask.
+    fn keep_crew_mcp(&self, infos: &mut [crew_proto::RuntimeInfo]) {
+        let known = self.0.runtimes.lock().unwrap();
+        let unknown = |i: &&mut crew_proto::RuntimeInfo| {
+            i.installed && i.crew_mcp == crew_proto::CrewMcp::Unknown
+        };
+        for info in infos.iter_mut().filter(unknown) {
+            if let Some(k) = known.iter().find(|k| k.runtime == info.runtime) {
+                info.crew_mcp = k.crew_mcp.clone();
+            }
+        }
     }
 
     /// Asks each installed CLI's `mcp list` at once.
@@ -1303,6 +1332,7 @@ impl Service {
         mut infos: Vec<crew_proto::RuntimeInfo>,
     ) -> Vec<crew_proto::RuntimeInfo> {
         self.0.updates.apply(&mut infos);
+        self.keep_crew_mcp(&mut infos);
         *self.0.runtimes.lock().unwrap() = infos.clone();
         infos
     }

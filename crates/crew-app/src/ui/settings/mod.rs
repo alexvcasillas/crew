@@ -420,6 +420,7 @@ impl Workspace {
             Page::Skills => self.skills_page_opened(window, cx),
             Page::General => self.general_page_opened(window, cx),
             Page::Disk => self.disk_page_opened(cx),
+            Page::Runtimes => self.refresh_runtimes(cx),
             _ => {}
         }
     }

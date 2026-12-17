@@ -687,6 +687,7 @@ async fn requests_and_notices(
                     | Request::ThreadSummaries { .. }
                     | Request::Skills { .. }
                     | Request::Runtimes
+                    | Request::RuntimeConnections
                     | Request::CheckUpdates
                     | Request::ConnectCli { .. }
                     | Request::DisconnectCli { .. }

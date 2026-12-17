@@ -16,8 +16,10 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
             None => return Err("Set CREW_HOME or HOME.".into()),
         },
     };
-    let mut opts = ServeOptions::default();
-    opts.update_checks = true;
+    let mut opts = ServeOptions {
+        update_checks: true,
+        ..ServeOptions::default()
+    };
     if let Some(v) = non_empty(std::env::var_os("CREW_MAX_RUNS")) {
         opts.max_runs = v
             .to_str()

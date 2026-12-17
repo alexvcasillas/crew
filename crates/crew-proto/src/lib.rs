@@ -660,6 +660,10 @@ pub enum Request {
     /// over a second, the answer says only which CLIs were found, and
     /// `ServerMsg::RuntimesChanged` follows with the rest.
     Runtimes,
+    /// What `Runtimes` answers, plus whether each installed CLI has Crew's
+    /// MCP server, read from its own `mcp list`. Only the Runtimes page
+    /// asks, since that runs one more process per CLI.
+    RuntimeConnections,
     /// Checks every installed CLI for updates now. Answered with
     /// `Vec<RuntimeInfo>`, which `RuntimesChanged` also carries.
     CheckUpdates,

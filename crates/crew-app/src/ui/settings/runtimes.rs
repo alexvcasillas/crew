@@ -33,7 +33,7 @@ impl Workspace {
             return;
         }
         self.runtimes_checking = true;
-        let answer = self.client.request(Request::Runtimes);
+        let answer = self.client.request(Request::RuntimeConnections);
         self.runtimes_refresh = Some(cx.spawn(async move |this, cx| {
             let runtimes = answer.await.and_then(|v| {
                 serde_json::from_value::<Vec<RuntimeInfo>>(v).map_err(|e| e.to_string())

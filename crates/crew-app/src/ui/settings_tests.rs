@@ -680,7 +680,7 @@ fn settings_open_from_the_title_bar_and_list_shortcuts(cx: &mut TestAppContext) 
         seen.lock()
             .unwrap()
             .iter()
-            .filter(|r| matches!(r, Request::Runtimes))
+            .filter(|r| matches!(r, Request::RuntimeConnections))
             .count()
     };
     let (window, ws) = open_tall(cx, home.path());
@@ -701,7 +701,7 @@ fn settings_open_from_the_title_bar_and_list_shortcuts(cx: &mut TestAppContext) 
         ws.read_with(cx, |ws, _| !ws.runtimes_checking)
     });
     let before = asks();
-    assert!(before >= 1, "asked on connect");
+    assert_eq!(before, 1, "asked when the page opened");
     click(cx, window, "runtimes-refresh");
     wait_until(cx, "a second ask", |_| asks() == before + 1);
     wait_until(cx, "its answer", |cx| {
