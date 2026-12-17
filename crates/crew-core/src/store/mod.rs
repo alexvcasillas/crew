@@ -565,6 +565,14 @@ impl Store {
         self.set_setting("cli_updates_checked_at", &at.to_string())
     }
 
+    pub fn cli_updates_found(&self) -> Result<Option<String>> {
+        self.setting("cli_updates_found")
+    }
+
+    pub fn set_cli_updates_found(&self, found: &str) -> Result<()> {
+        self.set_setting("cli_updates_found", found)
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)

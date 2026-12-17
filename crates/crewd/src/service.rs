@@ -1375,6 +1375,9 @@ impl Service {
         {
             log(e);
         }
+        if let Err(e) = db.store.set_cli_updates_found(&self.0.updates.saved()) {
+            log(e);
+        }
         // Still nothing probed: the probe applies these when it lands.
         let known = self.known_runtimes();
         if known.is_empty() {
@@ -1394,12 +1397,22 @@ impl Service {
 
     /// At launch and every six hours, skipped while on battery below 20%.
     pub(crate) fn watch_updates(&self) -> tokio::task::JoinHandle<()> {
-        if let Ok(Some(at)) = self.db().store.cli_updates_checked_at() {
+        let seeded = {
+            let db = self.db();
+            if let Ok(Some(found)) = db.store.cli_updates_found() {
+                self.0.updates.restore(&found);
+            }
+            db.store.cli_updates_checked_at().ok().flatten()
+        };
+        if let Some(at) = seeded {
             self.0.updates.seed(at);
         }
+        let now = chrono::Utc::now().timestamp_millis();
         let svc = self.clone();
-        tokio::spawn(crate::cli_updates::every(
+        tokio::spawn(crate::cli_updates::every_on(
             crate::cli_updates::EVERY,
+            crate::cli_updates::first_wait(seeded, now),
+            tokio::time::sleep,
             move || {
                 let svc = svc.clone();
                 async move {

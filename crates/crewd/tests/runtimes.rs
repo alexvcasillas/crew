@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crew_core::agent::Runtime;
 use crew_proto::UpdateState;
-use crewd::cli_updates::{Latest, check, every, merge};
+use crewd::cli_updates::{Latest, Updates, check, every_on, first_wait, merge};
 use crewd::runtimes::{detect, spec};
 use crewd::service::CliBins;
 
@@ -218,6 +218,23 @@ async fn versions_compare_by_number_and_a_bad_feed_couldnt_check() {
     );
 }
 
+#[test]
+fn a_curlrc_is_never_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(".curlrc"), "write-out = \"LEAKED\"\n").unwrap();
+    let feed = tmp.path().join("feed");
+    std::fs::write(&feed, "2.1.351").unwrap();
+    let out = std::process::Command::new("/usr/bin/curl")
+        .args(crewd::cli_updates::curl_args(&format!(
+            "file://{}",
+            feed.display()
+        )))
+        .env("HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "2.1.351");
+}
+
 #[tokio::test]
 async fn with_the_web_off_nothing_is_fetched_or_run() {
     let tmp = tempfile::tempdir().unwrap();
@@ -227,26 +244,89 @@ async fn with_the_web_off_nothing_is_fetched_or_run() {
     assert!(!tmp.path().join("agy/state/calls").exists());
 }
 
-#[tokio::test(start_paused = true)]
+/// A clock that only moves when the loop sleeps: it notes each sleep and,
+/// after `steps` of them, never wakes again.
+type Nap = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+type Slept = std::sync::Arc<std::sync::Mutex<Vec<Duration>>>;
+
+fn fake_clock(steps: usize) -> (Slept, impl FnMut(Duration) -> Nap) {
+    let slept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s = slept.clone();
+    let sleep = move |d: Duration| {
+        let mut s = s.lock().unwrap();
+        s.push(d);
+        let wake = s.len() <= steps;
+        Box::pin(async move {
+            if !wake {
+                std::future::pending::<()>().await;
+            }
+        }) as Nap
+    };
+    (slept, sleep)
+}
+
+#[tokio::test]
 async fn update_checks_run_every_six_hours() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let count = Arc::new(AtomicUsize::new(0));
-    let c = count.clone();
-    let task = tokio::spawn(every(Duration::from_secs(6 * 3600), move || {
-        let c = c.clone();
-        async move {
-            c.fetch_add(1, Ordering::SeqCst);
-        }
-    }));
-    let hour = Duration::from_secs(3600);
-    tokio::time::sleep(Duration::from_millis(1)).await;
-    assert_eq!(count.load(Ordering::SeqCst), 1, "at launch");
-    tokio::time::sleep(3 * hour).await;
-    assert_eq!(count.load(Ordering::SeqCst), 1, "not at 3 h");
-    tokio::time::sleep(3 * hour).await;
-    assert_eq!(count.load(Ordering::SeqCst), 2, "at 6 h");
-    task.abort();
+    let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+    let t = ticks.clone();
+    let (slept, sleep) = fake_clock(3);
+    let six = Duration::from_secs(6 * 3600);
+    let run = every_on(six, Duration::ZERO, sleep, move || {
+        t.fetch_add(1, Ordering::SeqCst);
+        async {}
+    });
+    let _ = tokio::time::timeout(Duration::from_millis(100), run).await;
+    assert_eq!(*slept.lock().unwrap(), [Duration::ZERO, six, six, six]);
+    assert_eq!(ticks.load(Ordering::SeqCst), 3, "at launch, 6 h and 12 h");
+}
+
+#[tokio::test]
+async fn a_restart_waits_out_the_rest_of_six_hours() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hour = 3_600_000;
+    let now = 100 * hour;
+    let six = Duration::from_secs(6 * 3600);
+    assert_eq!(
+        first_wait(Some(now - 2 * hour), now),
+        Duration::from_secs(4 * 3600)
+    );
+    assert_eq!(first_wait(Some(now - 7 * hour), now), Duration::ZERO);
+    assert_eq!(first_wait(None, now), Duration::ZERO);
+    assert_eq!(first_wait(Some(now + hour), now), six, "a clock set back");
+    let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+    let t = ticks.clone();
+    let (slept, sleep) = fake_clock(0);
+    let run = every_on(
+        six,
+        first_wait(Some(now - 2 * hour), now),
+        sleep,
+        move || {
+            t.fetch_add(1, Ordering::SeqCst);
+            async {}
+        },
+    );
+    let _ = tokio::time::timeout(Duration::from_millis(100), run).await;
+    assert_eq!(ticks.load(Ordering::SeqCst), 0, "no check at the restart");
+    assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(4 * 3600)]);
+}
+
+#[test]
+fn what_a_check_found_outlives_a_restart() {
+    use crew_proto::RuntimeInfo;
+    let before = Updates::default();
+    before.record(&Runtime::Grok, available("1.0.112"), 42);
+    let after = Updates::default();
+    after.restore(&before.saved());
+    let mut infos = vec![RuntimeInfo {
+        checks_updates: true,
+        ..RuntimeInfo::missing(Runtime::Grok)
+    }];
+    after.apply(&mut infos);
+    assert_eq!(infos[0].update, Some(available("1.0.112")));
+    assert_eq!(infos[0].checked_at, Some(42));
+    after.restore("not json");
+    assert_eq!(after.last_checked(), Some(42), "a bad save changes nothing");
 }
 
 mod upgrade {

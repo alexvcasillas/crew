@@ -73,17 +73,8 @@ pub async fn check(
     let Some(installed) = installed else {
         return UpdateState::CouldntCheck;
     };
-    // A plain GET: no cookies, no identifiers, nothing but the address.
-    let args = [
-        "-fsS",
-        "--max-time",
-        "5",
-        "--max-filesize",
-        "2000000",
-        "--proto",
-        "=https,file",
-        &url,
-    ];
+    let args = curl_args(&url);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let newest = match run_cmd(Path::new("/usr/bin/curl"), &args).await {
         Some((true, body)) => feed_version(&body, read),
         _ => None,
@@ -95,6 +86,24 @@ pub async fn check(
         (Some(_), Some(_)) => UpdateState::UpToDate,
         _ => UpdateState::CouldntCheck,
     }
+}
+
+/// A plain GET: no cookies, no identifiers, nothing but the address.
+/// `-q` comes first so no `~/.curlrc` adds to it.
+pub fn curl_args(url: &str) -> Vec<String> {
+    [
+        "-q",
+        "-fsS",
+        "--max-time",
+        "5",
+        "--max-filesize",
+        "2000000",
+        "--proto",
+        "=https,file",
+        url,
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 fn feed_version(body: &str, read: FeedVersion) -> Option<String> {
@@ -159,17 +168,30 @@ pub fn merge(prev: Option<&UpdateState>, new: UpdateState) -> UpdateState {
     }
 }
 
-/// Calls `tick` at once and then every `period`.
-pub async fn every<F, Fut>(period: Duration, mut tick: F)
+/// What is left of six hours since `last`, so a restart doesn't check
+/// again early. At once if there was no check, a full period if the
+/// clock went back.
+pub fn first_wait(last: Option<i64>, now: i64) -> Duration {
+    match last {
+        None => Duration::ZERO,
+        Some(last) if last > now => EVERY,
+        Some(last) => EVERY.saturating_sub(Duration::from_millis((now - last) as u64)),
+    }
+}
+
+/// Waits `first`, then calls `tick` every `period`. `sleep` is
+/// `tokio::time::sleep` outside tests.
+pub async fn every_on<S, SF, F, Fut>(period: Duration, first: Duration, mut sleep: S, mut tick: F)
 where
+    S: FnMut(Duration) -> SF,
+    SF: Future<Output = ()>,
     F: FnMut() -> Fut,
     Fut: Future<Output = ()>,
 {
-    let mut timer = tokio::time::interval(period);
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    sleep(first).await;
     loop {
-        timer.tick().await;
         tick().await;
+        sleep(period).await;
     }
 }
 
@@ -193,6 +215,18 @@ impl Updates {
         let state = merge(prev.as_ref(), state);
         let at = if ok { Some(now) } else { at.flatten() };
         found.insert(key, (state, at));
+    }
+
+    /// What the checks found, to keep across a restart.
+    pub fn saved(&self) -> String {
+        serde_json::to_string(&*self.found.lock().unwrap()).unwrap_or_default()
+    }
+
+    /// Takes back what [`Updates::saved`] gave. Anything else is ignored.
+    pub fn restore(&self, saved: &str) {
+        if let Ok(found) = serde_json::from_str(saved) {
+            *self.found.lock().unwrap() = found;
+        }
     }
 
     pub fn seed(&self, at: i64) {
