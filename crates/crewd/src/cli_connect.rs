@@ -125,7 +125,16 @@ fn parse_listed(r: &Runtime, ok: bool, out: &str) -> Option<Option<PathBuf>> {
             let Some(line) = line else {
                 return Some(None);
             };
-            path(line.split_whitespace().nth(3).unwrap_or_default())
+            // The first three columns have no spaces; a path may, so the
+            // command runs to its first flag.
+            let mut rest = line.trim_start();
+            for _ in 0..3 {
+                rest = rest
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, r)| r)
+                    .trim_start();
+            }
+            path(rest.split(" -").next().unwrap_or_default().trim_end())
         }
     }
 }
@@ -200,6 +209,17 @@ async fn exec(bin: &Path, args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agy_command_path_may_have_spaces() {
+        let list = "NAME  TYPE   STATUS   COMMAND/URL\ncrew  stdio  enabled  /Applications/My Apps/Crew.app/Contents/MacOS/crew-mcp --control --tools read,work\n";
+        assert_eq!(
+            parse_listed(&Runtime::Gemini, true, list),
+            Some(Some(PathBuf::from(
+                "/Applications/My Apps/Crew.app/Contents/MacOS/crew-mcp"
+            )))
+        );
+    }
 
     #[test]
     fn listings_are_read() {
