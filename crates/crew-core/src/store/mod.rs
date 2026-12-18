@@ -611,6 +611,66 @@ impl Store {
         }
     }
 
+    /// `None` until the person accepts or edits the detected checks.
+    pub fn checks(&self, project: ProjectId) -> Result<Option<Vec<crate::checks::Check>>> {
+        match self.setting(&format!("checks:{project}"))? {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_checks(
+        &self,
+        project: ProjectId,
+        checks: Option<&[crate::checks::Check]>,
+    ) -> Result<()> {
+        let key = format!("checks:{project}");
+        match checks {
+            Some(checks) => self.set_setting(&key, &serde_json::to_string(checks)?),
+            None => self.delete_setting(&key),
+        }
+    }
+
+    pub fn dismissed_suggestions(&self, project: ProjectId) -> Result<Vec<String>> {
+        match self.setting(&format!("checks_dismissed:{project}"))? {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn dismiss_suggestion(&self, project: ProjectId, id: &str) -> Result<()> {
+        let mut ids = self.dismissed_suggestions(project)?;
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_string());
+        }
+        self.set_setting(
+            &format!("checks_dismissed:{project}"),
+            &serde_json::to_string(&ids)?,
+        )
+    }
+
+    pub fn undismiss_suggestion(&self, project: ProjectId, id: &str) -> Result<()> {
+        let ids: Vec<String> = self
+            .dismissed_suggestions(project)?
+            .into_iter()
+            .filter(|i| i != id)
+            .collect();
+        self.set_setting(
+            &format!("checks_dismissed:{project}"),
+            &serde_json::to_string(&ids)?,
+        )
+    }
+
+    pub fn clear_dismissed(&self, project: ProjectId) -> Result<()> {
+        self.delete_setting(&format!("checks_dismissed:{project}"))
+    }
+
+    fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn skill_shown(&self, key: &str) -> Result<bool> {
         Ok(self.setting(&format!("skill_shown:{key}"))?.as_deref() != Some("0"))
     }

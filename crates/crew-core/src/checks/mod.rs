@@ -1,0 +1,211 @@
+//! Lean checks: a project's tests, builds and lint, run by Crew so agents
+//! read a short summary instead of the whole output.
+
+mod detect;
+
+use serde::{Deserialize, Serialize};
+
+pub use detect::{Change, Detected, detect, detect_in, reconcile};
+
+/// Stands in for the report file's path in `report_flags`. crewd swaps it for
+/// a file in the thread's scratch folder.
+pub const REPORT: &str = "{report}";
+
+/// Ids of checks the person added start with this, so detection never removes them.
+pub const CUSTOM_PREFIX: &str = "custom.";
+
+pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    Tests,
+    Build,
+    Lint,
+    Typecheck,
+    Other,
+}
+
+impl CheckKind {
+    pub fn tool(&self) -> &'static str {
+        match self {
+            CheckKind::Tests => "run_tests",
+            CheckKind::Build => "run_build",
+            _ => "run_check",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            CheckKind::Tests => "Tests",
+            CheckKind::Build => "Build",
+            CheckKind::Lint => "Lint",
+            CheckKind::Typecheck => "Typecheck",
+            CheckKind::Other => "Other",
+        }
+    }
+}
+
+/// How exactly Crew reads a check's output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reading {
+    /// A built-in JSON or JUnit report.
+    Structured,
+    /// A known text format.
+    Text,
+    /// Error-looking lines plus the last 40 lines.
+    Basic,
+}
+
+impl Reading {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Reading::Structured => "Structured",
+            Reading::Text => "Text",
+            Reading::Basic => "Basic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Runner {
+    Jest,
+    Vitest,
+    Pytest,
+    CargoTest,
+    CargoNextest,
+    CargoBuild,
+    CargoClippy,
+    GoTest,
+    GoBuild,
+    Tsc,
+    Eslint,
+    Playwright,
+    Gradle,
+    Maven,
+    Unknown,
+}
+
+impl Runner {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Runner::Jest => "jest",
+            Runner::Vitest => "vitest",
+            Runner::Pytest => "pytest",
+            Runner::CargoTest => "cargo test",
+            Runner::CargoNextest => "cargo nextest",
+            Runner::CargoBuild => "cargo build",
+            Runner::CargoClippy => "cargo clippy",
+            Runner::GoTest => "go test",
+            Runner::GoBuild => "go build",
+            Runner::Tsc => "tsc",
+            Runner::Eslint => "eslint",
+            Runner::Playwright => "playwright",
+            Runner::Gradle => "gradle",
+            Runner::Maven => "maven",
+            Runner::Unknown => "unknown runner",
+        }
+    }
+
+    /// Arguments put before an agent's filter, so it lands where the runner
+    /// reads a test name. The filter itself is always one argv element.
+    pub fn filter_flag(&self) -> Option<&'static str> {
+        match self {
+            Runner::Pytest => Some("-k"),
+            Runner::GoTest => Some("-run"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub id: String,
+    pub name: String,
+    pub kind: CheckKind,
+    pub command: Vec<String>,
+    /// Folder relative to the project root the check runs in, for workspaces.
+    #[serde(default)]
+    pub package: Option<String>,
+    #[serde(default)]
+    pub runner: Option<Runner>,
+    /// Report flags the runner already has, added after `command`.
+    #[serde(default)]
+    pub report_flags: Vec<String>,
+    pub reading: Reading,
+    #[serde(default)]
+    pub allow_filter: bool,
+    #[serde(default = "default_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default = "yes")]
+    pub cache: bool,
+    #[serde(default = "yes")]
+    pub on: bool,
+}
+
+fn default_timeout() -> u64 {
+    DEFAULT_TIMEOUT_SECS
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Check {
+    /// What an agent passes to `run_check`: the id without its package.
+    pub fn call_name(&self) -> &str {
+        self.id.rsplit('.').next().unwrap_or(&self.id)
+    }
+
+    pub fn is_custom(&self) -> bool {
+        self.id.starts_with(CUSTOM_PREFIX)
+    }
+
+    pub fn runner(&self) -> Runner {
+        self.runner.unwrap_or(Runner::Unknown)
+    }
+
+    /// The full argv: command, report flags with `report` in place of
+    /// [`REPORT`], then the filter as one element. npm gets `--` before the
+    /// extras so they reach the script.
+    pub fn argv(&self, report: &str, filter: Option<&str>) -> Vec<String> {
+        let mut argv = self.command.clone();
+        let mut extra: Vec<String> = self
+            .report_flags
+            .iter()
+            .map(|f| f.replace(REPORT, report))
+            .collect();
+        if let Some(filter) = filter {
+            extra.extend(self.runner().filter_flag().map(str::to_string));
+            extra.push(filter.to_string());
+        }
+        let npm_run = self.command.first().is_some_and(|c| c == "npm")
+            && self.command.get(1).is_some_and(|c| c == "run");
+        if npm_run && !extra.is_empty() && !self.command.iter().any(|c| c == "--") {
+            argv.push("--".into());
+        }
+        argv.extend(extra);
+        argv
+    }
+
+    /// Whether the check writes a report file Crew should read.
+    pub fn writes_report(&self) -> bool {
+        self.report_flags.iter().any(|f| f.contains(REPORT))
+            || (self.runner() == Runner::Jest && self.reading == Reading::Structured)
+    }
+}
+
+/// Something optional that would make a check's results smaller or more
+/// exact. It only ever runs when the person clicks Install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub id: String,
+    pub check_id: String,
+    pub text: String,
+    pub command: Vec<String>,
+    /// Files the command is expected to change, relative to the project root.
+    pub changes: Vec<String>,
+    pub reading_after: Reading,
+}

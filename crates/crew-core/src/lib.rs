@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod build_folders;
+pub mod checks;
 pub mod claude;
 pub mod codex;
 pub mod edits;
