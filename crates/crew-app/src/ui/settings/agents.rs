@@ -27,7 +27,7 @@ use crate::ui::workspace::Workspace;
 pub const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 const INSTRUCTIONS_HELP: &str =
     "Added on top of the project's own CLAUDE.md or AGENTS.md, which still load.";
-pub const CREDENTIALS: &str = "Your sign-ins stay with each CLI. Crew never reads, stores or sends a login token, and never calls a provider's API itself. It starts `claude` or `codex` and reads what the CLI prints.";
+pub const CREDENTIALS: &str = "Your sign-ins stay with each CLI. Crew never reads, stores or sends a login token, and never calls a provider's API itself. It starts the CLI and reads what it prints.";
 pub const INSTALL_CLAUDE: &str = "Install Claude Code and run `claude auth login`.";
 pub const CODEX_LOGIN: &str = "Run `codex login` in a terminal.";
 pub const INSTALL_CODEX: &str = "Install Codex to run agents with it.";
@@ -525,7 +525,7 @@ impl AgentForm {
         };
         let name = input(f.name, "Forge", cx);
         let role = input(f.role, "Engineer", cx);
-        let other_model = input(f.other_model, "Other model, such as claude-sonnet-4-5", cx);
+        let other_model = input(f.other_model, "Other model, as the CLI names it", cx);
         let allowed_tools = input(
             f.allowed_tools,
             "e.g. Bash(cargo test:*), Bash(git diff:*)",
