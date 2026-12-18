@@ -2,15 +2,16 @@
 
 use std::collections::HashMap;
 
-use crew_core::agent::Runtime;
+use crew_core::agent::{PermissionMode, Runtime};
 use crew_core::ids::{AgentId, ChannelId, ProjectId};
 use crew_library::Kind;
 use crew_proto::{LibraryIndexInfo, MemberChoice, Request, TeamMember, TeamTemplateInfo};
-use gpui_kit::component::{Icon, IconName, WindowExt as _};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::preview::choice_for;
+use super::preview::{NO_CLI, ORDER, choice_for};
 use super::{Tab, decode};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
@@ -18,7 +19,7 @@ use crate::ui::common::monogram;
 use crate::ui::dialogs::DialogKind;
 use crate::ui::motion::{after, slide_between, stagger};
 use crate::ui::settings::Page;
-use crate::ui::settings::agents::runtime_usable;
+use crate::ui::settings::agents::{auto_allowed, default_model, runtime_usable};
 use crate::ui::workspace::Workspace;
 
 pub const EMPTY_TITLE: &str = "Start empty";
@@ -46,6 +47,8 @@ pub struct TemplatePlan {
     pub missing: Vec<(String, String)>,
     /// Members in the crew whose CLI isn't installed.
     pub left_out: Vec<(String, Runtime, AgentId)>,
+    /// The CLIs that can run agents, in the library's order of preference.
+    pub installed: Vec<Runtime>,
 }
 
 /// `security-engineer` reads as "Security Engineer" until the library is read.
@@ -85,10 +88,24 @@ impl TemplatePlan {
         if !self.missing.is_empty() {
             let missing: Vec<&str> = self.missing.iter().map(|(_, n)| n.as_str()).collect();
             lines.push(format!("Adds {} from the library", names(&missing)));
+            if self.installed.is_empty() {
+                lines.push(NO_CLI.into());
+            } else if !self.installed.contains(&Runtime::ClaudeCode) {
+                let clis: Vec<&str> = self.installed.iter().map(Runtime::label).collect();
+                lines.push(format!(
+                    "Claude Code isn't installed, so new agents run on {}.",
+                    clis.join(" or ")
+                ));
+            }
         }
         for (name, runtime, _) in &self.left_out {
+            let then = if self.installed.is_empty() {
+                ". Pick an installed CLI for it in Settings › Agents."
+            } else {
+                " unless you move it."
+            };
             lines.push(format!(
-                "{name} runs on {}, which isn't installed, so it isn't added. Pick an installed CLI for it in Settings › Agents.",
+                "{name} runs on {}, which isn't installed, so it isn't added{then}",
                 runtime.label()
             ));
         }
@@ -101,6 +118,22 @@ impl TemplatePlan {
             ));
         }
         lines
+    }
+
+    /// A missing member can only be added when some CLI can run it.
+    pub fn can_add(&self) -> bool {
+        self.missing.is_empty() || !self.installed.is_empty()
+    }
+
+    /// One "Run <name> on <CLI>" offer per left-out member.
+    pub fn switches(&self) -> Vec<(AgentId, String)> {
+        let Some(to) = self.installed.first() else {
+            return Vec::new();
+        };
+        self.left_out
+            .iter()
+            .map(|(name, _, id)| (*id, format!("Run {name} on {}", to.label())))
+            .collect()
     }
 
     pub fn confirm_label(&self) -> String {
@@ -153,7 +186,14 @@ impl Workspace {
     }
 
     pub(crate) fn template_plan(&self, template: &TeamTemplateInfo) -> TemplatePlan {
-        let mut plan = TemplatePlan::default();
+        let mut plan = TemplatePlan {
+            installed: ORDER
+                .iter()
+                .filter(|r| runtime_usable(r, &self.runtimes))
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
         for slug in &template.agents {
             let member = self.team_members.get(slug);
             let agent = member
@@ -173,6 +213,39 @@ impl Workspace {
             }
         }
         plan
+    }
+
+    /// Moves a left-out member to the first installed CLI and its default model.
+    fn move_to_installed(&mut self, agent: AgentId, cx: &mut Context<Self>) {
+        let Some(to) = ORDER
+            .iter()
+            .find(|r| runtime_usable(r, &self.runtimes))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(mut spec) = self.state().agent(agent).map(|a| a.spec.clone()) else {
+            return;
+        };
+        spec.model = default_model(&to, &self.runtimes);
+        spec.runtime = to;
+        if spec.permission_mode == PermissionMode::Auto && !auto_allowed(&spec.runtime, &spec.model)
+        {
+            spec.permission_mode = PermissionMode::EditFiles;
+        }
+        let answer = self.client.request(Request::UpdateAgent { agent, spec });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = answer.await {
+                this.update(cx, |this, cx| {
+                    if let Some(open) = this.dialog.as_mut() {
+                        open.error = Some(e);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn member_name(&self, slug: &str) -> String {
@@ -356,9 +429,25 @@ impl Workspace {
                 })
                 .test_support()
         };
-        let status = self
-            .picked_template(pick)
-            .map(|t| self.template_plan(t).status());
+        let plan = self.picked_template(pick).map(|t| self.template_plan(t));
+        let status = plan.as_ref().map(TemplatePlan::status);
+        let switches: Vec<AnyElement> = plan
+            .map(|p| p.switches())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(agent, label)| {
+                let this = this.clone();
+                Button::new(SharedString::from(format!("template-switch-{agent}")))
+                    .outline()
+                    .small()
+                    .label(label)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.move_to_installed(agent, cx))
+                            .ok();
+                    })
+                    .into_any_element()
+            })
+            .collect();
         let more = {
             let this = this.clone();
             div()
@@ -437,6 +526,9 @@ impl Workspace {
                         .test_support(),
                 )
             })
+            .when(!switches.is_empty(), |col| {
+                col.child(div().flex().flex_wrap().gap(ui_px(8.)).children(switches))
+            })
             .child(more)
             .test_support()
             .into_any_element()
@@ -472,6 +564,9 @@ impl Workspace {
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let made: Result<ChannelId, String> = async {
+                if plan.as_ref().is_some_and(|p| !p.can_add()) {
+                    return Err(NO_CLI.to_string());
+                }
                 let mut agents: Vec<AgentId> = Vec::new();
                 if let (Some(t), Some(plan)) = (&template, &plan) {
                     if plan.missing.is_empty() {
@@ -590,13 +685,14 @@ mod tests {
         let plan = TemplatePlan {
             missing: vec![("security-engineer".into(), "Security Engineer".into())],
             left_out: vec![("Sentinel".into(), Runtime::Codex, AgentId::new())],
+            installed: vec![Runtime::ClaudeCode],
             ..Default::default()
         };
         assert_eq!(
             plan.status(),
             [
                 "Adds Security Engineer from the library",
-                "Sentinel runs on Codex, which isn't installed, so it isn't added. Pick an installed CLI for it in Settings › Agents."
+                "Sentinel runs on Codex, which isn't installed, so it isn't added unless you move it."
             ]
         );
         assert_eq!(
@@ -604,5 +700,34 @@ mod tests {
             "Create channel and add Security Engineer"
         );
         assert_eq!(names(&["A", "B", "C"]), "A, B and C");
+    }
+
+    #[test]
+    fn status_says_which_installed_cli_new_and_left_out_agents_get() {
+        let sentinel = AgentId::new();
+        let plan = TemplatePlan {
+            missing: vec![("security-engineer".into(), "Security Engineer".into())],
+            left_out: vec![("Sentinel".into(), Runtime::ClaudeCode, sentinel)],
+            installed: vec![Runtime::Codex, Runtime::Grok],
+            ..Default::default()
+        };
+        assert_eq!(
+            plan.status(),
+            [
+                "Adds Security Engineer from the library",
+                "Claude Code isn't installed, so new agents run on Codex or Grok.",
+                "Sentinel runs on Claude Code, which isn't installed, so it isn't added unless you move it."
+            ]
+        );
+        assert_eq!(
+            plan.switches(),
+            [(sentinel, "Run Sentinel on Codex".to_string())]
+        );
+        let plan = TemplatePlan {
+            missing: vec![("security-engineer".into(), "Security Engineer".into())],
+            ..Default::default()
+        };
+        assert!(!plan.can_add());
+        assert_eq!(plan.status()[1], super::super::preview::NO_CLI);
     }
 }

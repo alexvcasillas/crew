@@ -38,6 +38,8 @@ fingerprint() {
     find "$d" -maxdepth 1 -type f \( -name '*settings*' -o -name 'config*' \) ! -name 'remote-settings*' -exec shasum {} + 2>/dev/null
     [ -d "$d/skills" ] && ls -lA "$d/skills"
   done
+  # Claude Code rewrites ~/.claude.json all the time; its MCP servers are what Crew could touch.
+  [ -f "$REAL_HOME/.claude.json" ] && /usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: v.get("mcpServers") for k, v in (d.get("projects") or {}).items()}, sort_keys=True)); print(json.dumps(d.get("mcpServers"), sort_keys=True))' "$REAL_HOME/.claude.json" | shasum
   return 0
 }
 fingerprint > "$E/fingerprint-before"
@@ -58,6 +60,8 @@ cp -R "$ROOT/library" "$E/site/raw/$SHA/library"
 echo "$SHA" > "$E/site/api/main"
 PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
+# Nothing from the caller's environment points at a real CLI or Crew home.
+unset CLAUDE_CONFIG_DIR CREW_CODEX_BIN CREW_GROK_BIN CREW_AGY_BIN
 export CREW_HOME="$E/h" HOME="$E/home" CREW_CLAUDE_HOME="$E/home/.claude" CODEX_HOME="$E/home/.codex"
 export CREW_CLAUDE_BIN="$E/bin/claude" PATH="$E/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export CREW_USAGE_SCAN=off CREW_LIVE_LIMITS=off
@@ -67,7 +71,8 @@ export CREW_LIBRARY_COMMIT_URL="http://127.0.0.1:$PORT/api/main" CREW_LIBRARY_RA
 CREWD=$!
 cleanup() {
   status=$?
-  # The app and the site server, started by the driver below.
+  trap - EXIT
+  # What the driver below started and hasn't stopped itself.
   if [ -f "$E/pids" ]; then
     while read -r pid; do "$ROOT/scripts/stop.sh" "$pid" 10; done < "$E/pids"
   fi
@@ -82,7 +87,8 @@ cleanup() {
   fi
   exit $status
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 i=0
 until [ -S "$E/h/crewd.sock" ]; do
   i=$((i + 1)); [ $i -gt 100 ] && { echo "crewd didn't start: $E/crewd.log"; exit 1; }
@@ -96,11 +102,24 @@ bin_dir, work, sha, port, library = sys.argv[1:6]
 home = os.path.join(work, "h")
 step_name = "setup"
 mcp = None
-pids = open(os.path.join(work, "pids"), "a")
+
+live = []
+def save_pids():
+    with open(os.path.join(work, "pids"), "w") as f:
+        f.writelines(f"{p.pid}\n" for p in live)
 
 def started(p):
-    pids.write(f"{p.pid}\n"); pids.flush()
+    live.append(p); save_pids()
     return p
+
+def stop(p):
+    """Stops and reaps p, then forgets its pid so cleanup never signals a reused one."""
+    if p.stdin:
+        p.stdin.close()
+    if p.poll() is None:
+        p.terminate()
+    p.wait()
+    live.remove(p); save_pids()
 
 def fail(why):
     print(f"FAIL at {step_name}: {why}")
@@ -354,7 +373,7 @@ mcp.wait("update-notice", gone=True)
 ok("the notice, the edited state, and Keep mine hides it")
 
 step("7. offline: the saved copy, then nothing")
-server.terminate(); server.wait()
+stop(server)
 mcp.click("library-open")
 mcp.click("library-refresh")
 until("the saved copy", lambda: "from the saved copy" in (mcp.label("library-footer") or ""))
@@ -367,14 +386,14 @@ mcp.shot("8-offline.png")
 ok("from the saved copy, then Can't reach the library")
 
 step("8. a relaunch adds nothing twice")
-mcp.p.stdin.close(); mcp.p.wait()
-app.terminate(); app.wait()
+stop(mcp.p)
+stop(app)
 launch()
 mcp.wait(f"project-{project}")
 got = sorted(a["spec"]["name"] for a in agents())
 if got != ["Forge", "Scout", "Security Engineer", "Sentinel"]:
     fail(f"agents after a relaunch {got}")
 ok("four agents, no duplicates")
-mcp.p.stdin.close(); mcp.p.wait()
-app.terminate(); app.wait()
+stop(mcp.p)
+stop(app)
 PY

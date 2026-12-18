@@ -2016,9 +2016,10 @@ impl Workspace {
             }
         };
         // Claude Code stays pickable while crewd checks, as before.
-        let enabled = match runtime {
-            Runtime::ClaudeCode => true,
-            Runtime::Codex | Runtime::Grok | Runtime::Gemini => info.is_some_and(|i| i.installed),
+        let enabled = match (picker, &runtime) {
+            (Picker::Library, _) => runtime_usable(&runtime, &self.runtimes),
+            (Picker::Agent, Runtime::ClaudeCode) => true,
+            (Picker::Agent, _) => info.is_some_and(|i| i.installed),
         };
         let selected = *picked == runtime;
         let icon = provider_icon(&runtime, 16.);

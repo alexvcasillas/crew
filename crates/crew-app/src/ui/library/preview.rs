@@ -25,7 +25,7 @@ use crate::ui::workspace::Workspace;
 pub const SHOWN_LINES: usize = 24;
 pub const NAME_TAKEN: &str = "That name is taken. Pick another.";
 pub const NOTE: &str = "Suggestions come from the library. You can change all three now or later in Settings › Agents.";
-const ORDER: [Runtime; 4] = [
+pub(super) const ORDER: [Runtime; 4] = [
     Runtime::ClaudeCode,
     Runtime::Codex,
     Runtime::Grok,
@@ -46,7 +46,11 @@ pub struct Choice {
     pub notes: Vec<String>,
     /// The library's name is taken, so `name` is a proposal.
     pub taken: bool,
+    /// An installed CLI can run it.
+    pub runnable: bool,
 }
+
+pub const NO_CLI: &str = "Install Claude Code, Codex, Grok or Gemini first, so the agent can run.";
 
 fn suggested_runtime(s: SuggestedRuntime) -> Runtime {
     match s {
@@ -112,9 +116,13 @@ pub fn choice_for(entry: &IndexEntry, runtimes: &[RuntimeInfo], taken: &[String]
                 ));
                 other.clone()
             }
-            None => wanted.clone(),
+            None => {
+                notes.push(NO_CLI.into());
+                wanted.clone()
+            }
         }
     };
+    let runnable = runtime_usable(&runtime, runtimes);
     let model = match entry.model.as_deref() {
         Some(m) if offers(&runtime, runtimes, m) => m.to_string(),
         Some(m) => {
@@ -146,6 +154,7 @@ pub fn choice_for(entry: &IndexEntry, runtimes: &[RuntimeInfo], taken: &[String]
         model,
         permission,
         notes,
+        runnable,
     }
 }
 
@@ -228,6 +237,9 @@ impl Workspace {
     }
 
     pub(crate) fn library_set_runtime(&mut self, runtime: Runtime, cx: &mut Context<Self>) {
+        if !runtime_usable(&runtime, &self.runtimes) {
+            return;
+        }
         let model = default_model(&runtime, &self.runtimes);
         if let Some(form) = self.add_form_mut() {
             form.choice.runtime = runtime;
@@ -267,7 +279,10 @@ impl Workspace {
         let (Some(form), Some(entry)) = (lib.add.as_ref(), lib.selected_entry()) else {
             return;
         };
-        if form.slug != entry.slug || matches!(form.state, AddState::Adding | AddState::Added(_)) {
+        if form.slug != entry.slug
+            || matches!(form.state, AddState::Adding | AddState::Added(_))
+            || !runtime_usable(&form.choice.runtime, &self.runtimes)
+        {
             return;
         }
         let typed = form.name.read(cx).value().trim().to_string();
@@ -528,6 +543,7 @@ impl Workspace {
             .collect();
         let added = matches!(form.state, AddState::Added(_));
         let adding = form.state == AddState::Adding;
+        let runnable = runtime_usable(&form.choice.runtime, &self.runtimes);
         let error = match &form.state {
             AddState::Failed(e) => Some(e.clone()),
             _ => None,
@@ -686,7 +702,7 @@ impl Workspace {
                                     .primary()
                                     .w(ui_px(150.))
                                     .label(label)
-                                    .disabled(adding || added)
+                                    .disabled(adding || added || !runnable)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.add_library_agent(cx)),
                                     ),
@@ -751,6 +767,21 @@ mod tests {
             info(Runtime::Grok, false, &[]),
             info(Runtime::Gemini, false, &[]),
         ]
+    }
+
+    #[test]
+    fn with_no_cli_installed_nothing_can_be_added() {
+        let none = vec![
+            info(Runtime::ClaudeCode, false, &[]),
+            info(Runtime::Codex, false, &[]),
+            info(Runtime::Grok, false, &[]),
+            info(Runtime::Gemini, false, &[]),
+        ];
+        let c = choice_for(&entry("opus", SuggestedPermission::ReadOnly), &none, &[]);
+        assert!(!c.runnable);
+        assert_eq!(c.notes, [super::NO_CLI]);
+        let c = choice_for(&entry("opus", SuggestedPermission::ReadOnly), &all(), &[]);
+        assert!(c.runnable);
     }
 
     #[test]

@@ -75,18 +75,22 @@ impl Workspace {
         if lib.team_state == TeamState::Adding {
             return;
         }
-        let members: Vec<MemberChoice> = lib
+        let choices: Vec<_> = lib
             .missing(team)
             .into_iter()
-            .map(|m| {
-                let c = choice_for(m, &runtimes, &taken);
-                MemberChoice {
-                    slug: m.slug.clone(),
-                    hash: m.hash.clone(),
-                    runtime: c.runtime,
-                    model: c.model,
-                    permission_mode: c.permission,
-                }
+            .map(|m| (m, choice_for(m, &runtimes, &taken)))
+            .collect();
+        if choices.iter().any(|(_, c)| !c.runnable) {
+            return;
+        }
+        let members: Vec<MemberChoice> = choices
+            .into_iter()
+            .map(|(m, c)| MemberChoice {
+                slug: m.slug.clone(),
+                hash: m.hash.clone(),
+                runtime: c.runtime,
+                model: c.model,
+                permission_mode: c.permission,
             })
             .collect();
         let answer = self.client.request(Request::AddLibraryTeam {
@@ -171,10 +175,18 @@ impl Workspace {
             TeamState::Failed(e) => Some(e.clone()),
             _ => None,
         };
+        let mut runnable = true;
         let status: Vec<String> = if missing.is_empty() {
             vec!["Everyone in this team is in your crew. Nothing new to add.".into()]
         } else {
-            missing.iter().map(|m| adds_line(&m.name)).collect()
+            let mut lines = Vec::new();
+            for m in &missing {
+                let c = choice_for(m, &self.runtimes, &[]);
+                runnable &= c.runnable;
+                lines.push(adds_line(&m.name));
+                lines.extend(c.notes.into_iter().map(|n| format!("{}: {n}", m.name)));
+            }
+            lines
         };
         let label = if added && !adding {
             "Added".to_string()
@@ -252,7 +264,7 @@ impl Workspace {
                         Button::new("library-team-add")
                             .primary()
                             .label(label)
-                            .disabled(adding || added)
+                            .disabled(adding || added || !runnable)
                             .on_click(cx.listener(|this, _, _, cx| this.add_library_team(cx))),
                     ),
             )

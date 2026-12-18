@@ -791,7 +791,9 @@ fn a_member_whose_cli_isnt_installed_is_left_out_and_said_so(cx: &mut TestAppCon
     new_channel(cx, &l);
     let status = label_of(cx, l.window, "template-status").unwrap();
     assert!(
-        status.contains("Sentinel runs on Codex, which isn't installed, so it isn't added."),
+        status.contains(
+            "Sentinel runs on Codex, which isn't installed, so it isn't added unless you move it."
+        ),
         "{status}"
     );
     create(cx, &l, "solo");
@@ -1063,4 +1065,32 @@ fn the_dialog_starts_from_a_template_only_when_its_whole_team_is_in_the_crew(
             .unwrap()
             .contains("(selected)")
     );
+}
+
+#[gpui_kit::test]
+fn a_left_out_member_can_move_to_an_installed_cli_from_the_dialog(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    let spec = crew_core::agent::AgentSpec {
+        runtime: crew_core::agent::Runtime::Codex,
+        model: String::new(),
+        ..super::thread_tests::agent("Sentinel", "Reviewer")
+    };
+    let _: serde_json::Value = l.w.ask(crew_proto::Request::UpdateAgent {
+        agent: l.w.agents[1],
+        spec,
+    });
+    new_channel(cx, &l);
+    let switch = format!("template-switch-{}", l.w.agents[1]);
+    assert_eq!(
+        label_of(cx, l.window, switch.clone()).as_deref(),
+        Some("Run Sentinel on Claude Code")
+    );
+    click(cx, l.window, switch);
+    wait_until(cx, "Sentinel on Claude", |cx| {
+        agent_named(cx, &l, "Sentinel")
+            .is_some_and(|a| a.runtime == crew_core::agent::Runtime::ClaudeCode)
+    });
+    create(cx, &l, "pair");
+    let channel = made(cx, &l, "pair");
+    assert_eq!(channel_agents(&l, channel), [l.w.agents[0], l.w.agents[1]]);
 }
