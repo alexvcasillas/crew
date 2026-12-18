@@ -1010,15 +1010,14 @@ async fn runs_hear_their_crew_context_in_one_system_prompt() {
     assert_eq!(prompts.len(), 1, "{:?}", calls[0]);
     assert_eq!(
         prompts[0][1],
-        "You are Scout, Reviews code, working in Crew with other agents in project demo.\n\
+        "You are Scout, Reviews code, working in Crew on project demo.\n\
          You are read-only: review and report, don't change files.\n\
          Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
-         Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
-         When you review changes, list each finding on its own line as `path:line: comment`.\n\
-         Other agents here:\n\
-         - Forge (Builds things, edits files)\n\
-         To bring in another agent, call the mcp__crew_run__handoff tool with the agent's name and a short brief. Writing @Name in your final reply also works.\n\
-         After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.\n\
+         Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
+         List each review finding on its own line as `path:line: comment`.\n\
+         Other agents here, who edit files unless read-only: Forge (Builds things).\n\
+         To bring in another agent, call mcp__crew_run__handoff with its name and a short brief, or write @Name in your final reply.\n\
+         After a change you can see, run it, screenshot what changed, attach each with mcp__crew_run__attach_image and a caption, and say what you checked.\n\
          \n\
          Be brief."
     );
