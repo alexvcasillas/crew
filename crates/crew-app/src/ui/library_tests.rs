@@ -625,3 +625,201 @@ fn a_missing_member_that_cannot_be_downloaded_adds_nothing(cx: &mut TestAppConte
     );
     assert_eq!(agent_count(cx, &l), 1, "all or nothing: no Sentinel either");
 }
+
+fn new_channel(cx: &mut TestAppContext, l: &Lib) {
+    let project = l.w.project;
+    cx.update_window(l.window, |_, window, cx| {
+        l.ws.update(cx, |ws, cx| ws.open_new_channel_dialog(project, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, "the templates", |cx| {
+        has(cx, l.window, "template-ship-a-feature")
+            && l.ws.read_with(cx, |ws, _| !ws.team_members.is_empty())
+    });
+}
+
+fn create(cx: &mut TestAppContext, l: &Lib, name: &str) {
+    let name = name.to_string();
+    cx.update_window(l.window, |_, window, cx| {
+        l.ws.update(cx, |ws, cx| {
+            if let Some(super::dialogs::DialogKind::NewChannel { name: input, .. }) =
+                ws.dialog.as_ref().map(|d| &d.kind)
+            {
+                input.update(cx, |input, cx| input.set_value(name, window, cx));
+            }
+        });
+    })
+    .unwrap();
+    click(cx, l.window, "dialog-confirm");
+}
+
+fn channel_named(
+    cx: &mut TestAppContext,
+    l: &Lib,
+    name: &str,
+) -> Option<crew_core::ids::ChannelId> {
+    let project = l.w.project;
+    l.ws.read_with(cx, |ws, _| {
+        ws.state()
+            .channels(project)
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.id)
+    })
+}
+
+fn channel_agents(l: &Lib, channel: crew_core::ids::ChannelId) -> Vec<crew_core::ids::AgentId> {
+    l.w.ask(crew_proto::Request::ChannelAgents { channel })
+}
+
+fn made(cx: &mut TestAppContext, l: &Lib, name: &str) -> crew_core::ids::ChannelId {
+    wait_until(cx, "the channel", |cx| channel_named(cx, l, name).is_some());
+    channel_named(cx, l, name).unwrap()
+}
+
+#[gpui_kit::test]
+fn the_new_channel_dialog_offers_the_built_in_templates(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    new_channel(cx, &l);
+    assert_eq!(
+        label_of(cx, l.window, "template-ship-a-feature").as_deref(),
+        Some("Ship a feature (selected)")
+    );
+    assert!(has(cx, l.window, "template-explore-a-codebase"));
+    assert!(has(cx, l.window, "template-security-pass"));
+    assert_eq!(
+        label_of(cx, l.window, "template-empty").as_deref(),
+        Some(super::library::templates::EMPTY_TITLE)
+    );
+    assert_eq!(
+        label_of(cx, l.window, "template-status").as_deref(),
+        Some("Forge and Sentinel are already in your crew. Nothing new to add.")
+    );
+    assert!(has(cx, l.window, "template-more"));
+}
+
+#[gpui_kit::test]
+fn a_template_with_all_members_present_creates_the_channel_with_them(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    new_channel(cx, &l);
+    create(cx, &l, "payments");
+    let channel = made(cx, &l, "payments");
+    assert_eq!(channel_agents(&l, channel), [l.w.agents[0], l.w.agents[1]]);
+}
+
+#[gpui_kit::test]
+fn a_template_with_a_missing_member_says_so_and_adds_it_on_confirm(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    new_channel(cx, &l);
+    click(cx, l.window, "template-security-pass");
+    assert_eq!(
+        label_of(cx, l.window, "template-status").as_deref(),
+        Some("Adds Security Engineer from the library")
+    );
+    assert_eq!(
+        label_of(cx, l.window, "dialog-confirm").as_deref(),
+        Some("Create channel and add Security Engineer")
+    );
+    create(cx, &l, "audit");
+    let channel = made(cx, &l, "audit");
+    assert_eq!(agent_count(cx, &l), 3);
+    let agents = channel_agents(&l, channel);
+    assert_eq!(agents.len(), 2);
+    assert_eq!(
+        agents[1], l.w.agents[1],
+        "Sentinel second, as the team lists it"
+    );
+}
+
+#[gpui_kit::test]
+fn an_offline_library_blocks_only_templates_that_need_it(cx: &mut TestAppContext) {
+    let site = LibrarySite::new();
+    site.offline(true);
+    let l = settings_agents_with(cx, &["Forge", "Sentinel"], site);
+    new_channel(cx, &l);
+    click(cx, l.window, "template-security-pass");
+    create(cx, &l, "audit");
+    wait_until(cx, "the error", |cx| {
+        shows(cx, l.window, crew_proto::LIBRARY_UNREACHABLE)
+    });
+    assert!(channel_named(cx, &l, "audit").is_none());
+    assert_eq!(agent_count(cx, &l), 2);
+    click(cx, l.window, "template-ship-a-feature");
+    click(cx, l.window, "dialog-confirm");
+    let channel = made(cx, &l, "audit");
+    assert_eq!(channel_agents(&l, channel).len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_deleted_member_is_dropped_quietly(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    let _: serde_json::Value = l.w.ask(crew_proto::Request::DeleteAgent {
+        agent: l.w.agents[1],
+    });
+    wait_until(cx, "the delete", |cx| agent_count(cx, &l) == 1);
+    new_channel(cx, &l);
+    assert_eq!(
+        label_of(cx, l.window, "template-status").as_deref(),
+        Some("Adds Sentinel from the library")
+    );
+}
+
+#[gpui_kit::test]
+fn start_empty_creates_a_channel_with_no_agents(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    new_channel(cx, &l);
+    click(cx, l.window, "template-empty");
+    assert!(!has(cx, l.window, "template-status"));
+    create(cx, &l, "scratch");
+    let channel = made(cx, &l, "scratch");
+    assert!(channel_agents(&l, channel).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_member_whose_cli_isnt_installed_is_left_out_and_said_so(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    let spec = crew_core::agent::AgentSpec {
+        runtime: crew_core::agent::Runtime::Codex,
+        model: String::new(),
+        ..super::thread_tests::agent("Sentinel", "Reviewer")
+    };
+    let _: serde_json::Value = l.w.ask(crew_proto::Request::UpdateAgent {
+        agent: l.w.agents[1],
+        spec,
+    });
+    new_channel(cx, &l);
+    let status = label_of(cx, l.window, "template-status").unwrap();
+    assert!(
+        status.contains("Sentinel runs on Codex, which isn't installed, so it isn't added."),
+        "{status}"
+    );
+    create(cx, &l, "solo");
+    let channel = made(cx, &l, "solo");
+    assert_eq!(channel_agents(&l, channel), [l.w.agents[0]]);
+}
+
+#[gpui_kit::test]
+fn user_added_templates_appear_after_the_built_in_ones(cx: &mut TestAppContext) {
+    let site = LibrarySite::new();
+    std::fs::write(
+        site.root().join("teams/review-pair.json"),
+        r#"{"name": "Review pair", "description": "Two reviewers.", "agents": ["sentinel", "security-engineer"]}"#,
+    )
+    .unwrap();
+    crew_library::write_index(&site.root()).unwrap();
+    let l = settings_agents_with(cx, &["Forge", "Sentinel"], site);
+    open_library(cx, &l);
+    resolved(cx, &l, 2);
+    open_team(cx, &l, "review-pair");
+    click(cx, l.window, "library-team-add");
+    wait_until(cx, "the team", |cx| {
+        agent_named(cx, &l, "Security Engineer").is_some()
+    });
+    new_channel(cx, &l);
+    let order: Vec<String> = l.ws.read_with(cx, |ws, _| {
+        ws.team_templates.iter().map(|t| t.slug.clone()).collect()
+    });
+    assert_eq!(order.last().map(String::as_str), Some("review-pair"));
+    assert_eq!(order.len(), 4);
+    assert!(has(cx, l.window, "template-review-pair"));
+}

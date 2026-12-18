@@ -9,7 +9,7 @@ pub mod composer;
 mod connect;
 #[cfg(debug_assertions)]
 mod dev_hooks;
-mod dialogs;
+pub(crate) mod dialogs;
 pub mod diff_view;
 mod first_launch;
 mod folder;

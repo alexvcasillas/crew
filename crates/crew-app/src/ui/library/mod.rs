@@ -5,6 +5,7 @@ mod browser;
 pub mod preview;
 pub mod skill;
 pub mod teams;
+pub mod templates;
 
 use std::collections::HashMap;
 

@@ -22,6 +22,7 @@ impl Workspace {
         if self.state().project(project).is_none() {
             return;
         }
+        self.load_channel_templates(cx);
         let name = cx.new(|cx| InputState::new(window, cx));
         let description = cx.new(|cx| InputState::new(window, cx).placeholder("What goes here"));
         self.show_dialog(
@@ -29,6 +30,7 @@ impl Workspace {
                 project,
                 name: name.clone(),
                 description,
+                template: crate::ui::library::templates::TemplatePick::Default,
             },
             window,
             cx,
@@ -81,6 +83,8 @@ impl Workspace {
         project: ProjectId,
         name: &Entity<InputState>,
         description: &Entity<InputState>,
+        template: &crate::ui::library::templates::TemplatePick,
+        this: WeakEntity<Workspace>,
     ) -> AnyElement {
         let title = format!(
             "New channel in {}",
@@ -111,6 +115,7 @@ impl Workspace {
                     )
                     .test_support(),
             )
+            .child(self.render_templates(template, this))
             .child(
                 div()
                     .id("new-channel-description")
