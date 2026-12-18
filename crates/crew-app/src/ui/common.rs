@@ -88,15 +88,43 @@ const CLAUDE_SVG: &[u8] = include_bytes!("../../assets/icons/claude.svg");
 const OPENAI_SVG: &[u8] = include_bytes!("../../assets/icons/openai.svg");
 /// The Grok (xAI) mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
 const GROK_SVG: &[u8] = include_bytes!("../../assets/icons/grok.svg");
-/// The Gemini mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
+/// The Gemini mark in its own colors, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
+/// Drawn as an image, because an icon is tinted as a one-color mask.
 const GEMINI_SVG: &[u8] = include_bytes!("../../assets/icons/gemini.svg");
 
+fn gemini_image() -> std::sync::Arc<Image> {
+    static IMAGE: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+        std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, GEMINI_SVG.to_vec()))
+    });
+    IMAGE.clone()
+}
+
 pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
-    let (id, label, svg, token) = match runtime {
-        Runtime::ClaudeCode => ("provider-claude", "Claude mark", CLAUDE_SVG, "brand-claude"),
-        Runtime::Codex => ("provider-openai", "OpenAI mark", OPENAI_SVG, "text-primary"),
-        Runtime::Grok => ("provider-grok", "Grok mark", GROK_SVG, "text-primary"),
-        Runtime::Gemini => ("provider-gemini", "Gemini mark", GEMINI_SVG, "text-primary"),
+    let (id, label, mark) = match runtime {
+        Runtime::ClaudeCode => (
+            "provider-claude",
+            "Claude mark",
+            Some((CLAUDE_SVG, "brand-claude")),
+        ),
+        Runtime::Codex => (
+            "provider-openai",
+            "OpenAI mark",
+            Some((OPENAI_SVG, "text-primary")),
+        ),
+        Runtime::Grok => (
+            "provider-grok",
+            "Grok mark",
+            Some((GROK_SVG, "text-primary")),
+        ),
+        Runtime::Gemini => ("provider-gemini", "Gemini mark", None),
+    };
+    let child = match mark {
+        Some((svg, token)) => Icon::default()
+            .data(svg)
+            .size(ui_px(size))
+            .text_color(color(token))
+            .into_any_element(),
+        None => img(gemini_image()).size(ui_px(size)).into_any_element(),
     };
     div()
         .id(id)
@@ -106,12 +134,7 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
         .justify_center()
         .size(ui_px(size))
         .aria_label(label)
-        .child(
-            Icon::default()
-                .data(svg)
-                .size(ui_px(size))
-                .text_color(color(token)),
-        )
+        .child(child)
         .test_support()
         .into_any_element()
 }
@@ -751,7 +774,7 @@ mod tests {
 
     #[test]
     fn every_runtime_has_its_vendors_mark() {
-        for svg in [super::GROK_SVG, super::GEMINI_SVG, super::OPENAI_SVG] {
+        for svg in [super::GROK_SVG, super::OPENAI_SVG] {
             let text = std::str::from_utf8(svg).unwrap();
             assert!(
                 text.starts_with("<svg fill=\"currentColor\""),
@@ -760,6 +783,9 @@ mod tests {
             assert!(text.contains("<path d="));
         }
         assert!(!super::CLAUDE_SVG.is_empty());
+        let gemini = std::str::from_utf8(super::GEMINI_SVG).unwrap();
+        assert!(gemini.contains("#3186FF") && gemini.contains("linearGradient"));
+        assert!(!gemini.contains("currentColor"), "keeps its own colors");
     }
 
     #[test]
