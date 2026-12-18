@@ -218,7 +218,7 @@ impl Workspace {
                     let avatar = div()
                         .id(SharedString::from(format!("template-{slug}-avatar-{i}")))
                         .when(i > 0, |d| d.ml(ui_px(-8.)))
-                        .child(monogram(n, 22.))
+                        .child(monogram(n, 22.).rounded_full())
                         .test_support();
                     let key = format!("template-{slug}-avatar-{i}");
                     if on {

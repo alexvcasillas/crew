@@ -653,6 +653,12 @@ impl Workspace {
             if let ClientEvent::Msg(crew_proto::ServerMsg::LibraryUpdatesReady) = &event {
                 self.load_library_updates(cx);
             }
+            // An edited agent's notice offers to replace the edits instead.
+            if let ClientEvent::Msg(crew_proto::ServerMsg::AgentChanged { agent }) = &event
+                && self.library_updates.iter().any(|u| u.agent == agent.id)
+            {
+                self.load_library_updates(cx);
+            }
             if let ClientEvent::Msg(crew_proto::ServerMsg::RuntimesChanged { runtimes }) = &event {
                 self.runtimes = runtimes.clone();
             }

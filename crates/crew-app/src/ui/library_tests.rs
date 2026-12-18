@@ -1025,3 +1025,16 @@ fn an_agent_not_from_the_library_never_shows_a_notice(cx: &mut TestAppContext) {
     assert!(!has(cx, l.window, format!("update-dot-{forge}")));
     assert!(!has(cx, l.window, "update-notice"));
 }
+
+#[gpui_kit::test]
+fn an_edit_made_elsewhere_turns_the_notice_to_its_edited_state(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let agent = updated_agent(cx, &l, false);
+    assert!(has(cx, l.window, "update-apply"));
+    let mut spec = agent_named(cx, &l, "Security Engineer").unwrap();
+    spec.instructions.push_str("\n- Mine.\n");
+    let _: serde_json::Value = l.w.ask(crew_proto::Request::UpdateAgent { agent, spec });
+    wait_until(cx, "the edited state", |cx| {
+        has(cx, l.window, "update-apply-replace")
+    });
+}

@@ -613,6 +613,8 @@ impl Workspace {
                     div()
                         .flex()
                         .flex_col()
+                        .flex_1()
+                        .min_w_0()
                         .gap(ui_px(2.))
                         .child(
                             div()

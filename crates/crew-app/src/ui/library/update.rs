@@ -212,6 +212,7 @@ impl Workspace {
             }
             let (mark, text, token) = match line {
                 Line::Same(t) => (" ", t, None),
+                Line::Added(t) if added == "~" => (added, t, Some(("warning", "warning-subtle"))),
                 Line::Added(t) => (added, t, Some(("success", "success-subtle"))),
                 Line::Removed(t) => ("−", t, Some(("danger", "danger-border"))),
             };

@@ -110,6 +110,7 @@ impl Workspace {
 
     fn render_library_list(&self, lib: &LibraryState, cx: &mut Context<Self>) -> impl IntoElement {
         let counts = lib.tab_counts();
+        let listed = lib.index.ready().is_some();
         let tabs = Tab::ALL
             .into_iter()
             .zip(counts)
@@ -140,19 +141,21 @@ impl Workspace {
                             }))
                             .child(tab.label()),
                     )
-                    .child(
-                        div()
-                            .px(ui_px(6.))
-                            .rounded(ui_px(8.))
-                            .bg(color("surface-200"))
-                            .text_size(scale::text(11.))
-                            .text_color(color("text-secondary"))
-                            .child(self.roll_text(
-                                format!("library-tab-count-{}", tab.key()),
-                                &n.to_string(),
-                                cx,
-                            )),
-                    )
+                    .when(listed, |t| {
+                        t.child(
+                            div()
+                                .px(ui_px(6.))
+                                .rounded(ui_px(8.))
+                                .bg(color("surface-200"))
+                                .text_size(scale::text(11.))
+                                .text_color(color("text-secondary"))
+                                .child(self.roll_text(
+                                    format!("library-tab-count-{}", tab.key()),
+                                    &n.to_string(),
+                                    cx,
+                                )),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.library_tab(tab, cx)))
                     .test_support()
             })
