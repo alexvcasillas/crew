@@ -2132,6 +2132,9 @@ pub struct TeamMember {
     /// The library's name for it.
     pub name: String,
     pub agent: Option<AgentId>,
+    /// The CLI the library suggests for it.
+    #[serde(default)]
+    pub runtime: Option<crew_library::SuggestedRuntime>,
 }
 
 pub const LIBRARY_EDITS_WOULD_BE_REPLACED: &str = "Your edits would be replaced.";

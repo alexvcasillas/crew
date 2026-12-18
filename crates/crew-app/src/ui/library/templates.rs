@@ -11,7 +11,8 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::preview::{NO_CLI, ORDER, choice_for};
+use super::cli_ready;
+use super::preview::{CHECKING, NO_CLI, ORDER, choice_for, suggested_runtime};
 use super::{Tab, decode};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
@@ -19,7 +20,7 @@ use crate::ui::common::monogram;
 use crate::ui::dialogs::DialogKind;
 use crate::ui::motion::{after, slide_between, stagger};
 use crate::ui::settings::Page;
-use crate::ui::settings::agents::{auto_allowed, default_model, runtime_usable};
+use crate::ui::settings::agents::{auto_allowed, default_model};
 use crate::ui::workspace::Workspace;
 
 pub const EMPTY_TITLE: &str = "Start empty";
@@ -49,6 +50,10 @@ pub struct TemplatePlan {
     pub left_out: Vec<(String, Runtime, AgentId)>,
     /// The CLIs that can run agents, in the library's order of preference.
     pub installed: Vec<Runtime>,
+    /// A missing member's CLI, by slug, when the library suggests one other than Claude Code.
+    pub suggested: HashMap<String, Runtime>,
+    /// crewd hasn't said yet which CLIs are installed.
+    pub checking: bool,
 }
 
 /// `security-engineer` reads as "Security Engineer" until the library is read.
@@ -88,15 +93,38 @@ impl TemplatePlan {
         if !self.missing.is_empty() {
             let missing: Vec<&str> = self.missing.iter().map(|(_, n)| n.as_str()).collect();
             lines.push(format!("Adds {} from the library", names(&missing)));
-            if self.installed.is_empty() {
-                lines.push(NO_CLI.into());
-            } else if !self.installed.contains(&Runtime::ClaudeCode) {
-                let clis: Vec<&str> = self.installed.iter().map(Runtime::label).collect();
-                lines.push(format!(
-                    "Claude Code isn't installed, so new agents run on {}.",
-                    clis.join(" or ")
-                ));
+            if self.checking {
+                lines.push(CHECKING.into());
+                return lines;
             }
+            match self.installed.first() {
+                None => lines.push(NO_CLI.into()),
+                Some(to) => {
+                    for want in ORDER.iter().filter(|r| !self.installed.contains(r)) {
+                        let moved: Vec<&str> = self
+                            .missing
+                            .iter()
+                            .filter(|(slug, _)| {
+                                self.suggested.get(slug).unwrap_or(&Runtime::ClaudeCode) == want
+                            })
+                            .map(|(_, n)| n.as_str())
+                            .collect();
+                        if moved.is_empty() {
+                            continue;
+                        }
+                        let run = if moved.len() == 1 { "runs" } else { "run" };
+                        lines.push(format!(
+                            "{} isn't installed, so {} {run} on {}.",
+                            want.label(),
+                            names(&moved),
+                            to.label()
+                        ));
+                    }
+                }
+            }
+        } else if self.checking {
+            lines.push(CHECKING.into());
+            return lines;
         }
         for (name, runtime, _) in &self.left_out {
             let then = if self.installed.is_empty() {
@@ -122,7 +150,7 @@ impl TemplatePlan {
 
     /// A missing member can only be added when some CLI can run it.
     pub fn can_add(&self) -> bool {
-        self.missing.is_empty() || !self.installed.is_empty()
+        !self.checking && (self.missing.is_empty() || !self.installed.is_empty())
     }
 
     /// One "Run <name> on <CLI>" offer per left-out member.
@@ -189,9 +217,10 @@ impl Workspace {
         let mut plan = TemplatePlan {
             installed: ORDER
                 .iter()
-                .filter(|r| runtime_usable(r, &self.runtimes))
+                .filter(|r| cli_ready(r, &self.runtimes))
                 .cloned()
                 .collect(),
+            checking: self.runtimes.is_empty(),
             ..Default::default()
         };
         for slug in &template.agents {
@@ -200,16 +229,21 @@ impl Workspace {
                 .and_then(|m| m.agent)
                 .and_then(|id| self.state().agent(id));
             match agent {
-                Some(a) if runtime_usable(&a.spec.runtime, &self.runtimes) => {
+                Some(a) if plan.checking || cli_ready(&a.spec.runtime, &self.runtimes) => {
                     plan.present.push((a.spec.name.clone(), a.id));
                 }
                 Some(a) => plan
                     .left_out
                     .push((a.spec.name.clone(), a.spec.runtime.clone(), a.id)),
-                None => plan.missing.push((
-                    slug.clone(),
-                    member.map_or_else(|| title_case(slug), known_name),
-                )),
+                None => {
+                    if let Some(want) = member.and_then(|m| m.runtime) {
+                        plan.suggested.insert(slug.clone(), suggested_runtime(want));
+                    }
+                    plan.missing.push((
+                        slug.clone(),
+                        member.map_or_else(|| title_case(slug), known_name),
+                    ));
+                }
             }
         }
         plan
@@ -217,11 +251,7 @@ impl Workspace {
 
     /// Moves a left-out member to the first installed CLI and its default model.
     fn move_to_installed(&mut self, agent: AgentId, cx: &mut Context<Self>) {
-        let Some(to) = ORDER
-            .iter()
-            .find(|r| runtime_usable(r, &self.runtimes))
-            .cloned()
-        else {
+        let Some(to) = ORDER.iter().find(|r| cli_ready(r, &self.runtimes)).cloned() else {
             return;
         };
         let Some(mut spec) = self.state().agent(agent).map(|a| a.spec.clone()) else {
@@ -564,8 +594,8 @@ impl Workspace {
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let made: Result<ChannelId, String> = async {
-                if plan.as_ref().is_some_and(|p| !p.can_add()) {
-                    return Err(NO_CLI.to_string());
+                if let Some(p) = plan.as_ref().filter(|p| !p.can_add()) {
+                    return Err(if p.checking { CHECKING } else { NO_CLI }.to_string());
                 }
                 let mut agents: Vec<AgentId> = Vec::new();
                 if let (Some(t), Some(plan)) = (&template, &plan) {
@@ -715,7 +745,7 @@ mod tests {
             plan.status(),
             [
                 "Adds Security Engineer from the library",
-                "Claude Code isn't installed, so new agents run on Codex or Grok.",
+                "Claude Code isn't installed, so Security Engineer runs on Codex.",
                 "Sentinel runs on Claude Code, which isn't installed, so it isn't added unless you move it."
             ]
         );
@@ -729,5 +759,59 @@ mod tests {
         };
         assert!(!plan.can_add());
         assert_eq!(plan.status()[1], super::super::preview::NO_CLI);
+    }
+
+    #[test]
+    fn status_names_each_missing_cli_not_just_claude() {
+        let plan = TemplatePlan {
+            missing: vec![
+                ("security-engineer".into(), "Security Engineer".into()),
+                ("backend-architect".into(), "Backend Architect".into()),
+                ("api-tester".into(), "API Tester".into()),
+            ],
+            suggested: [
+                ("backend-architect".to_string(), Runtime::Codex),
+                ("api-tester".to_string(), Runtime::Codex),
+            ]
+            .into(),
+            installed: vec![Runtime::ClaudeCode],
+            ..Default::default()
+        };
+        assert_eq!(
+            plan.status(),
+            [
+                "Adds Security Engineer, Backend Architect and API Tester from the library",
+                "Codex isn't installed, so Backend Architect and API Tester run on Claude Code."
+            ]
+        );
+        let plan = TemplatePlan {
+            installed: vec![Runtime::Gemini],
+            ..plan
+        };
+        assert_eq!(
+            &plan.status()[1..],
+            [
+                "Claude Code isn't installed, so Security Engineer runs on Gemini.",
+                "Codex isn't installed, so Backend Architect and API Tester run on Gemini."
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_is_added_while_crewd_checks_the_clis() {
+        let plan = TemplatePlan {
+            missing: vec![("security-engineer".into(), "Security Engineer".into())],
+            checking: true,
+            ..Default::default()
+        };
+        assert!(!plan.can_add());
+        assert_eq!(
+            plan.status(),
+            [
+                "Adds Security Engineer from the library",
+                super::super::preview::CHECKING
+            ]
+        );
+        assert!(plan.switches().is_empty());
     }
 }

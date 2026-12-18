@@ -10,15 +10,15 @@ use super::{Library, LibraryError, plain_slug};
 use crate::service::Service;
 
 impl Library {
-    /// The library's name for an agent slug: the starter's, else the saved index's.
-    fn agent_name(&self, slug: &str) -> Option<String> {
+    /// The library's name and suggested CLI for an agent slug: the starter's, else the saved index's.
+    fn agent_named(&self, slug: &str) -> Option<(String, Option<crew_library::SuggestedRuntime>)> {
         if let Some(starter) = crew_library::starter(slug) {
-            return Some(starter.name);
+            return Some((starter.name, starter.runtime));
         }
         self.cached_agents()
             .into_iter()
             .find(|e| e.slug == slug)
-            .map(|e| e.name)
+            .map(|e| (e.name, e.runtime))
     }
 
     /// A team that comes with Crew needs no network.
@@ -101,7 +101,7 @@ impl Service {
         Ok(slugs
             .iter()
             .map(|slug| {
-                let name = lib.agent_name(slug);
+                let (name, runtime) = lib.agent_named(slug).unzip();
                 let by_slug = items
                     .iter()
                     .find(|(id, item)| item.slug == *slug && live(id))
@@ -122,6 +122,7 @@ impl Service {
                     slug: slug.clone(),
                     name: name.clone().unwrap_or_else(|| slug.clone()),
                     agent: by_slug.or_else(by_name),
+                    runtime: runtime.flatten(),
                 }
             })
             .collect())

@@ -905,6 +905,12 @@ async fn team_a_missing_member_resolves_to_none_with_its_library_name() {
             ("not-in-the-library", None),
         ]
     );
+    assert_eq!(
+        got[0].runtime,
+        Some(crew_library::SuggestedRuntime::ClaudeCode),
+        "the library's suggestion"
+    );
+    assert_eq!(got[2].runtime, None);
     d.stop().await;
 }
 
