@@ -152,7 +152,7 @@ impl CodexInvocation {
         self.cwd.to_string_lossy().into_owned()
     }
 
-    fn sandbox(&self) -> SandboxMode {
+    pub fn sandbox(&self) -> SandboxMode {
         match self.permission_mode {
             PermissionMode::ReadOnly => SandboxMode::ReadOnly,
             PermissionMode::EditFiles | PermissionMode::Auto => SandboxMode::WorkspaceWrite,
