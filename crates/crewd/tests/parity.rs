@@ -849,8 +849,37 @@ async fn parity_handoff_and_report() {
                 None
             }
             Runtime::Codex => {
-                let args = calls(d.dir(), "codex").concat().join(" ");
-                assert!(args.contains("mcp_servers.crew_run.command="), "{args}");
+                let calls = calls(d.dir(), "codex");
+                let args = calls
+                    .iter()
+                    .find(|c| c.first().is_some_and(|a| a == "app-server"))
+                    .unwrap_or_else(|| panic!("no app-server: {calls:?}"));
+                assert!(
+                    args.contains(&r#"mcp_servers.crew_run.command="/bin/echo""#.to_string()),
+                    "{args:?}"
+                );
+                let server_args = args
+                    .iter()
+                    .find(|a| a.starts_with("mcp_servers.crew_run.args="))
+                    .unwrap_or_else(|| panic!("{args:?}"));
+                assert!(
+                    server_args.contains(&format!(r#""{run}""#)),
+                    "{server_args}"
+                );
+                // Codex shows the model only the server, so the instructions name each tool in full.
+                let start = codex_messages(d.dir(), 1)
+                    .into_iter()
+                    .find(|m| m["method"] == "thread/start")
+                    .unwrap();
+                let rules = start["params"]["developerInstructions"].as_str().unwrap();
+                assert!(
+                    rules.contains("call mcp__crew_run__handoff with"),
+                    "{rules}"
+                );
+                assert!(
+                    rules.contains("with mcp__crew_run__attach_image and"),
+                    "{rules}"
+                );
                 None
             }
             Runtime::Grok => Some(agent_front(Path::new(flag(&first, "--agent").unwrap()))),

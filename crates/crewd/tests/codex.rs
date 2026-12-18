@@ -646,7 +646,7 @@ async fn edit_agents_write_in_the_worktree_and_file_changes_ask() {
         "{instructions}"
     );
     assert!(
-        instructions.contains("call handoff with its name"),
+        instructions.contains("call mcp__crew_run__handoff with its name"),
         "{instructions}"
     );
 

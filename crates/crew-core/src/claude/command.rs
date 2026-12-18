@@ -23,24 +23,49 @@ pub const CHECK_TOOLS: [&str; 3] = [
     "mcp__crew_run__run_build",
     "mcp__crew_run__run_check",
 ];
-/// Added to an agent's Crew instructions when its checks are on.
+/// Added to a Claude agent's Crew instructions when its checks are on.
 pub const CHECKS_LINE: &str = "Use run_tests, run_build and run_check for tests, builds and lint, not the shell; view_image for screenshots.";
-/// Codex's line: it has its own image viewer, so Crew's isn't served there.
-pub const CHECKS_LINE_NO_IMAGES: &str =
-    "Use run_tests, run_build and run_check for tests, builds and lint, not the shell.";
 
-/// `text` with the checks line after it when the run has the check tools.
-pub fn with_checks(text: String, mcp: Option<&McpWiring>) -> String {
+/// How the instructions name a crew_run tool, as each CLI shows it to the model. A bare name
+/// is enough only for Claude, whose tool search finds it; Codex lists just the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolNames {
+    Claude,
+    Codex,
+    Grok,
+    Gemini,
+}
+
+impl ToolNames {
+    pub fn tool(self, name: &str) -> String {
+        match self {
+            ToolNames::Claude => name.to_string(),
+            ToolNames::Codex => format!("mcp__{MCP_SERVER}__{name}"),
+            ToolNames::Grok => format!("{MCP_SERVER}__{name}"),
+            ToolNames::Gemini => format!("{MCP_SERVER}'s {name}"),
+        }
+    }
+}
+
+/// `text` with the checks line after it when the run has the check tools. Codex has its own image
+/// viewer, so its line leaves out Crew's.
+pub fn with_checks(text: String, mcp: Option<&McpWiring>, names: ToolNames) -> String {
     let Some(m) = mcp.filter(|m| m.checks.is_some()) else {
         return text;
     };
-    let line = if m.view_image {
-        CHECKS_LINE
-    } else {
-        CHECKS_LINE_NO_IMAGES
-    };
+    let t = |name| names.tool(name);
+    let mut line = format!(
+        "Use {}, {} and {} for tests, builds and lint, not the shell",
+        t("run_tests"),
+        t("run_build"),
+        t("run_check")
+    );
+    if m.view_image {
+        line += &format!("; {} for screenshots", t("view_image"));
+    }
+    line.push('.');
     if text.is_empty() {
-        line.to_string()
+        line
     } else {
         format!("{text}\n{line}")
     }
@@ -309,9 +334,10 @@ impl CrewContext {
         self.render_with(agent, handoff, wired, true)
     }
 
-    /// For a Codex agent, which sees crew-mcp's tools by server and tool name.
-    pub fn render_codex(&self, agent: &AgentSpec, wired: bool) -> String {
-        let handoff = wired.then(|| handoff_lines("handoff", "attach_image"));
+    /// For a Codex, Grok or Gemini agent, with crew-mcp's tools named as that CLI names them.
+    pub fn render_codex(&self, agent: &AgentSpec, wired: bool, names: ToolNames) -> String {
+        let handoff =
+            wired.then(|| handoff_lines(&names.tool("handoff"), &names.tool("attach_image")));
         // Codex runs get no draft tools.
         self.render_with(agent, handoff, false, false)
     }
@@ -600,7 +626,7 @@ pub fn build_claude(
     let system = [
         context.map(|c| c.render(agent, mcp.is_some())),
         Some(agent.instructions.clone()),
-        Some(with_checks(String::new(), mcp.as_ref())),
+        Some(with_checks(String::new(), mcp.as_ref(), ToolNames::Claude)),
     ]
     .into_iter()
     .flatten()
@@ -1157,17 +1183,28 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
     fn codex_context_names_the_handoff_tool_of_the_crew_server() {
         let a = agent(PermissionMode::EditFiles);
         assert_eq!(
-            context().render_codex(&a, true),
+            context().render_codex(&a, true, ToolNames::Codex),
             "You are reviewer, Reviews code, working in Crew on project demo.\n\
              You can edit files in this thread's worktree.\n\
              Run tests for code you change as you work, and the full suite once, at hand-back (pull request or done): CI reruns it.\n\
 Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
              List each review finding on its own line as `path:line: comment`.\n\
              Other agents here, who edit files unless read-only: Forge (Builds features); Scout (read-only).\n\
-             To bring in another agent, call handoff with its name and a short brief, or write @Name in your final reply.\n\
-             After a change you can see, run it, screenshot what changed, attach each with attach_image and a caption, and say what you checked."
+             To bring in another agent, call mcp__crew_run__handoff with its name and a short brief, or write @Name in your final reply.\n\
+             After a change you can see, run it, screenshot what changed, attach each with mcp__crew_run__attach_image and a caption, and say what you checked."
         );
-        let plain = context().render_codex(&a, false);
+        // Each CLI gets the names its model sees: Codex lists only the server, so a bare
+        // `handoff` points at nothing there.
+        let grok = context().render_codex(&a, true, ToolNames::Grok);
+        assert!(grok.contains("call crew_run__handoff with"), "{grok}");
+        assert!(grok.contains("with crew_run__attach_image and"), "{grok}");
+        let gemini = context().render_codex(&a, true, ToolNames::Gemini);
+        assert!(gemini.contains("call crew_run's handoff with"), "{gemini}");
+        assert!(
+            gemini.contains("with crew_run's attach_image and"),
+            "{gemini}"
+        );
+        let plain = context().render_codex(&a, false, ToolNames::Codex);
         assert!(!plain.contains("handoff"));
         assert!(!plain.contains("background"));
         assert_eq!(
@@ -1586,12 +1623,19 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         assert!(CHECKS_LINE.len().div_ceil(4) < 40);
         let mut w = wired();
         w.checks = Some(1);
-        assert_eq!(with_checks(String::new(), Some(&w)), CHECKS_LINE);
-        assert_eq!(with_checks("x".into(), None), "x");
+        assert_eq!(
+            with_checks(String::new(), Some(&w), ToolNames::Claude),
+            CHECKS_LINE
+        );
+        assert_eq!(with_checks("x".into(), None, ToolNames::Codex), "x");
+        assert_eq!(
+            with_checks(String::new(), Some(&w), ToolNames::Grok),
+            "Use crew_run__run_tests, crew_run__run_build and crew_run__run_check for tests, builds and lint, not the shell; crew_run__view_image for screenshots."
+        );
         w.view_image = false;
         assert_eq!(
-            with_checks("x".into(), Some(&w)),
-            format!("x\n{CHECKS_LINE_NO_IMAGES}")
+            with_checks("x".into(), Some(&w), ToolNames::Codex),
+            "x\nUse mcp__crew_run__run_tests, mcp__crew_run__run_build and mcp__crew_run__run_check for tests, builds and lint, not the shell."
         );
         assert!(
             w.config_json()

@@ -978,7 +978,7 @@ async fn block_denies_matching_commands() {
     let (front, body) = agent_file(d.dir(), 1);
     assert_eq!(front["mcpServers"][0]["timeoutSeconds"], 630, "{front}");
     assert_eq!(
-        body.matches(crew_core::claude::command::CHECKS_LINE)
+        body.matches("Use crew_run's run_tests, crew_run's run_build and crew_run's run_check for tests, builds and lint, not the shell; crew_run's view_image for screenshots.")
             .count(),
         1,
         "{body}"

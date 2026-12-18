@@ -9,8 +9,8 @@
 # turn is over the bare one by more than 2%. Without --db it reads a backup of ~/.crew/crew.db.
 # --dry-run prints the commands without running them. It costs real usage otherwise.
 # --bare reuses a bare median measured earlier, so only the Crew turns run.
-# A bare Codex turn runs in the agent's own sandbox mode (workspace-write unless it's read-only),
-# as a plain `codex` has write access too. The table says which mode each bare turn used.
+# Both Codex turns run in the agent's own sandbox mode (workspace-write unless it's read-only), as
+# a plain `codex` has write access too. The table says which mode they used.
 # --json keeps each runtime's numbers in that file (crates/crew-app/assets/context-check.json is
 # what the agent editor's context meter shows), replacing that runtime's earlier ones.
 set -u
@@ -138,7 +138,7 @@ for agent in "${AGENTS[@]}"; do
     codex)
       bare=(codex exec --json --skip-git-repo-check -s "$SANDBOX" -m "$MODEL" "$PROMPT")
       dev=$(printf '%s' "$DEV_INSTRUCTIONS" | python3 -I -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
-      crew=("${CREW_CMD[0]}" exec --json --skip-git-repo-check -m "$MODEL" -c "developer_instructions=$dev" "${CREW_CMD[@]:2}" "$PROMPT")
+      crew=("${CREW_CMD[0]}" exec --json --skip-git-repo-check -s "$SANDBOX" -m "$MODEL" -c "developer_instructions=$dev" "${CREW_CMD[@]:2}" "$PROMPT")
       ;;
     grok)
       bare=(grok -p "$PROMPT" --output-format streaming-messages-json -m "$MODEL")
@@ -173,7 +173,7 @@ for agent in "${AGENTS[@]}"; do
   [ -n "$JSON" ] && keep "$RUNTIME" "${bare[0]}" "$b" "$c"
 done
 if [ ${#rows[@]} -gt 0 ]; then
-  echo "| agent | runtime | bare sandbox | bare | crew | delta | |"
+  echo "| agent | runtime | sandbox | bare | crew | delta | |"
   echo "| --- | --- | --- | --- | --- | --- | --- |"
   printf '%s\n' "${rows[@]}"
 fi
