@@ -388,7 +388,9 @@ static SETTINGS: &[SettingEntry] = &[
         Scope::Agent,
         "field-agent-runtime",
         "Runtime",
-        &["cli", "claude", "codex", "grok", "gemini", "agy", "provider"],
+        &[
+            "cli", "claude", "codex", "grok", "gemini", "agy", "provider",
+        ],
         &["Claude Code", "Codex", "Grok", "Gemini"],
     ),
     entry(

@@ -33,7 +33,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$MODE" = run ]; then
-  E=${E:-$(mktemp -d "${TMPDIR:-/tmp}/crew-matrix.XXXXXX")}
+  # One fixed folder, so Codex's own trust entry for it is only ever one line in its config.
+  E=${E:-${TMPDIR:-/tmp}/crew-matrix}
   # Only a folder this script made before is cleared, never anything else.
   if [ -e "$E" ] && [ ! -e "$E/.crew-matrix" ] && [ -n "$(ls -A "$E")" ]; then
     echo "$E isn't empty and wasn't made by this script. Pick another folder."; exit 2
@@ -51,13 +52,14 @@ done
 
 export CREW_RUN_ID="matrix-$(date +%s)"
 exec python3 -I - "$BIN" "$E" "$MAX" "$ONLY" "$OUT" "$MODE" <<'PY'
-import datetime, hashlib, json, os, re, signal, socket, struct, subprocess, sys, time
+import atexit, datetime, hashlib, json, os, re, signal, socket, struct, subprocess, sys, time
 
 bin_dir, work, max_runs, only, out, mode = (sys.argv[1], sys.argv[2], int(sys.argv[3]),
                                             sys.argv[4].split(","), sys.argv[5], sys.argv[6])
 home = os.path.expanduser("~")
 crew_home = os.path.join(work, "h")
 limits_file = os.path.join(work, "limits.json")
+seen_file = os.path.join(work, "seen.json")
 procs = []
 SPEND_CAP_MICROS = 2_000_000
 ORDER = ["claude_code", "codex", "grok", "gemini"]
@@ -88,6 +90,8 @@ def stop_all():
                 p.wait(15)
             except subprocess.TimeoutExpired:
                 p.kill()
+
+atexit.register(lambda: stop_all())
 
 def fail(why):
     print(f"FAIL: {why}")
@@ -360,7 +364,7 @@ def handed_in(thread):
     return carded(thread, HANDOFF_CARD)
 
 def broke(thread):
-    return any(NO_BALANCE.search(m["body"]) for m in messages(thread))
+    return any(m["author"] == "System" and NO_BALANCE.search(m["body"]) for m in messages(thread))
 
 def note_limits():
     seen = json.load(open(limits_file)) if os.path.exists(limits_file) else []
@@ -368,6 +372,16 @@ def note_limits():
         if l.get("windows"):
             seen = [x for x in seen if x["runtime"] != l["runtime"]] + [l]
     json.dump(seen, open(limits_file, "w"))
+
+# What each CLI was when it ran, so judging later never claims a newer version or another day.
+seen = json.load(open(seen_file)) if os.path.exists(seen_file) else {}
+if mode != "judge":
+    for runtime in ORDER:
+        if CLI[runtime] in only and runtime not in seen:
+            info = runtimes.get(runtime, {})
+            seen[runtime] = {"version": info.get("version") or "unknown", "installed": bool(info.get("installed")),
+                             "signed_in": info.get("signed_in"), "checked_at": datetime.date.today().isoformat()}
+    json.dump(seen, open(seen_file, "w"), indent=2)
 
 if mode != "judge":
     skills = mcp.request({"type": "skills", "project": project, "force_reload": True})
@@ -408,32 +422,30 @@ if mode != "judge":
 # --- What it saw -------------------------------------------------------------
 
 rows = []
-today = datetime.date.today().isoformat()
 limits = json.load(open(limits_file)) if os.path.exists(limits_file) else []
 for runtime in ORDER:
-    if CLI[runtime] not in only:
+    if CLI[runtime] not in only or runtime not in seen:
         continue
-    info = runtimes.get(runtime, {})
-    version = info.get("version") or "unknown"
+    info = seen[runtime]
     def row(feature, result):
-        rows.append({"runtime": runtime, "feature": feature, "result": result, "checked_at": today,
-                     "cli_version": version})
+        rows.append({"runtime": runtime, "feature": feature, "result": result, "checked_at": info["checked_at"],
+                     "cli_version": info["version"]})
     def rest(result, skip=()):
         for f in FEATURES:
             if f not in skip and not any(r["runtime"] == runtime and r["feature"] == f for r in rows):
                 row(f, result)
+    if not info["installed"]:
+        rest("not checked: not installed")
+        continue
+    if info["signed_in"] is False:
+        rest("not checked: signed out")
+        continue
     row(STEER, "not checked: needs a turn long enough to steer" if runtime in ("claude_code", "codex")
         else "falls back: messages wait for the run to end")
     if runtime == "grok":
         row(LIMITS, "falls back: not available from Grok yet")
     elif runtime in ("claude_code", "codex"):
         row(LIMITS, "not checked: Crew reads them with your sign-in, which the matrix never does")
-    if not info.get("installed"):
-        rest("not checked: not installed")
-        continue
-    if info.get("signed_in") is False:
-        rest("not checked: signed out")
-        continue
     t = threads()
     name = NAME[runtime]
     if name not in t:
@@ -490,8 +502,15 @@ after = fingerprint()
 changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 if changed:
     fail("a CLI's config changed: " + ", ".join(changed))
+# CLIs left out with --only keep what the table said about them.
+judged = {r["runtime"] for r in rows}
+if os.path.exists(out):
+    try:
+        rows += [r for r in json.load(open(out)) if r["runtime"] not in judged]
+    except ValueError:
+        pass
 order = {f: i for i, f in enumerate(FEATURES)}
-rows.sort(key=lambda r: (order[r["feature"]], ORDER.index(r["runtime"])))
+rows.sort(key=lambda r: (order.get(r["feature"], len(order)), ORDER.index(r["runtime"])))
 open(out, "w").write(json.dumps(rows, indent=2) + "\n")
 print(f"PASS: {len(rows)} rows in {out}")
 PY

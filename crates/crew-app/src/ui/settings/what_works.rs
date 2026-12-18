@@ -102,7 +102,10 @@ impl Matrix {
 
     /// "agy 1.5.22 · Dec 18": the version and day it was checked, only if it was.
     pub fn column(&self, runtime: &Runtime) -> Option<String> {
-        let r = self.rows.iter().find(|r| r.runtime == *runtime)?;
+        let r = self
+            .rows
+            .iter()
+            .find(|r| r.runtime == *runtime && !matches!(r.cli_version.as_str(), "" | "unknown"))?;
         let day = chrono::NaiveDate::parse_from_str(&r.checked_at, "%Y-%m-%d")
             .map_or_else(|_| r.checked_at.clone(), |d| d.format("%b %-d").to_string());
         Some(format!("{} {} · {day}", runtime.cli(), r.cli_version))
@@ -272,6 +275,14 @@ mod tests {
             m.column(&Runtime::Codex),
             None,
             "never claims what it didn't test"
+        );
+        let missing = Matrix::from_json(
+            r#"[{"runtime":"codex","feature":"Runs and resume","result":"not checked: not installed","checked_at":"2026-12-18","cli_version":"unknown"}]"#,
+        );
+        assert_eq!(
+            missing.column(&Runtime::Codex),
+            None,
+            "no version, no header"
         );
         assert!(Matrix::from_json("[]").features.is_empty());
         assert!(Matrix::from_json("not json").features.is_empty());
