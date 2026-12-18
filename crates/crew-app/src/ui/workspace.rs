@@ -166,6 +166,7 @@ pub struct Workspace {
     pub(crate) library: Option<super::library::LibraryState>,
     pub(crate) team_templates: Vec<crew_proto::TeamTemplateInfo>,
     pub(crate) team_members: HashMap<String, crew_proto::TeamMember>,
+    channel_agents_asked: HashSet<ChannelId>,
     snapshot_seen: bool,
     pub(super) pick_folder: PickFolder,
     pub(super) pick_file: PickFolder,
@@ -389,6 +390,7 @@ impl Workspace {
             library: None,
             team_templates: Vec::new(),
             team_members: HashMap::new(),
+            channel_agents_asked: HashSet::new(),
             snapshot_seen: false,
             pick_folder: native_picker(),
             pick_file: native_file_picker(),
@@ -774,6 +776,34 @@ impl Workspace {
         }
     }
 
+    /// Reads the open channel's own agents once.
+    fn load_channel_agents(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.nav.channel else {
+            return;
+        };
+        if self.state.knows_channel_agents(channel) || !self.channel_agents_asked.insert(channel) {
+            return;
+        }
+        let answer = self
+            .client
+            .request(crew_proto::Request::ChannelAgents { channel });
+        cx.spawn(async move |this, cx| {
+            let Ok(agents) = answer
+                .await
+                .and_then(|v| serde_json::from_value::<Vec<AgentId>>(v).map_err(|e| e.to_string()))
+            else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.state.set_channel_agents(channel, agents);
+                this.sync(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// A reply that mentions no one goes to it.
     fn last_agent(&self) -> Option<String> {
         let thread = self.nav.thread?;
@@ -803,9 +833,15 @@ impl Workspace {
             .map(|a| a.spec.name.as_str())
             .collect();
         super::common::set_agent_names(&names);
-        let agents: Vec<MentionAgent> = self
-            .state
-            .agents()
+        self.load_channel_agents(cx);
+        let own = self
+            .nav
+            .channel
+            .map(|c| self.state.channel_agents(c))
+            .unwrap_or_default();
+        let mut ordered = self.state.agents();
+        ordered.sort_by_key(|a| own.iter().position(|id| *id == a.id).unwrap_or(usize::MAX));
+        let agents: Vec<MentionAgent> = ordered
             .into_iter()
             .map(|a| MentionAgent {
                 id: a.id,

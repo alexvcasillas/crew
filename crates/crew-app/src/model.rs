@@ -157,6 +157,8 @@ pub struct State {
     channels: HashMap<ChannelId, StoredChannel>,
     threads: HashMap<ThreadId, StoredThread>,
     agents: HashMap<AgentId, StoredAgent>,
+    /// Each channel's own agents, in order, once read.
+    channel_agents: HashMap<ChannelId, Vec<AgentId>>,
     runs: HashMap<RunId, StoredRun>,
     /// Sorted by `created_at`, ties in arrival order. Complete only for
     /// watched threads: other threads have what arrived since connecting.
@@ -987,6 +989,27 @@ impl State {
     }
 
     /// Agents that aren't deleted, oldest first.
+    /// The channel's own agents, in order, without deleted ones.
+    pub fn channel_agents(&self, channel: ChannelId) -> Vec<AgentId> {
+        self.channel_agents
+            .get(&channel)
+            .map(|ids| {
+                ids.iter()
+                    .copied()
+                    .filter(|id| self.agent(*id).is_some_and(|a| a.deleted_at.is_none()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn knows_channel_agents(&self, channel: ChannelId) -> bool {
+        self.channel_agents.contains_key(&channel)
+    }
+
+    pub fn set_channel_agents(&mut self, channel: ChannelId, agents: Vec<AgentId>) {
+        self.channel_agents.insert(channel, agents);
+    }
+
     pub fn agents(&self) -> Vec<&StoredAgent> {
         sorted(
             self.agents.values().filter(|a| a.deleted_at.is_none()),
