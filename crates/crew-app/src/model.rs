@@ -395,6 +395,8 @@ impl State {
             ServerMsg::TestBuildGone { project } => {
                 self.test_builds.retain(|b| b.project != project);
             }
+            // The install dialog follows these itself.
+            ServerMsg::InstallProgress { .. } | ServerMsg::InstallDone { .. } => {}
             ServerMsg::TitleSettingsChanged { titles } => self.titles_changed(titles),
             ServerMsg::AgentPriorityChanged { priority } => self.agent_priority_changed(priority),
             ServerMsg::ThreadPrChanged { pr } => self.pr_changed(*pr),

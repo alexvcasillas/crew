@@ -11,6 +11,7 @@ pub mod codex_runner;
 pub mod debug_argv;
 mod disk;
 mod folders;
+mod install;
 mod jobs;
 pub mod lean_migration;
 mod library;

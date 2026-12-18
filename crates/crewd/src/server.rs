@@ -70,6 +70,8 @@ pub struct ServeOptions {
     /// For tests only: how long a check tool waits before answering "still
     /// running". `None` follows the run's CLI.
     pub check_reply_deadline: Option<Duration>,
+    /// For tests only: the PATH checks and installs run with.
+    pub check_path: Option<std::ffi::OsString>,
 }
 
 /// Claude Code's home: `CREW_CLAUDE_HOME`, else `CLAUDE_CONFIG_DIR` (where
@@ -110,6 +112,7 @@ impl Default for ServeOptions {
             usage: crate::UsageOptions::off(),
             library: crate::LibraryOptions::default(),
             check_reply_deadline: None,
+            check_path: None,
         }
     }
 }
@@ -215,6 +218,7 @@ pub async fn serve_until(
     service.set_count_delay(opts.count_delay);
     service.set_gh(opts.gh_bin, opts.gh_timeout);
     service.set_check_reply_deadline(opts.check_reply_deadline);
+    service.checks().set_path(opts.check_path);
     service.sweep_check_groups();
     // Folders may have gained or lost repos while crewd was off. Walking
     // them can take a while, so it runs beside serving; clients hear of

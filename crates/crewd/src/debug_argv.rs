@@ -76,6 +76,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         review: false,
         approve_drafts: store.ai_approval().unwrap_or(false),
         checks: None,
+        block: Vec::new(),
     });
     let mut inv = adapter_for(&spec.runtime).prepare(RunRequest {
         agent: spec,

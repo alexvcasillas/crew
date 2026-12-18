@@ -148,6 +148,9 @@ impl RuntimeAdapter for GeminiAdapter {
         if let Some(root) = req.read_only_root {
             deny.push(format!("write_file({})", root.display()));
         }
+        for command in req.mcp.iter().flat_map(|m| &m.block) {
+            deny.push(format!("command({command})"));
+        }
         let settings = json!({ "permissions": { "allow": allow, "deny": deny } });
 
         let rules = [

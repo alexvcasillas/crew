@@ -834,6 +834,7 @@ mod tests {
             review: false,
             approve_drafts: false,
             checks: None,
+            block: Vec::new(),
         });
         assert_eq!(
             i.args(),
@@ -861,6 +862,7 @@ mod tests {
             review: false,
             approve_drafts: false,
             checks: None,
+            block: Vec::new(),
         });
         let tools =
             format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,report"]"#);
@@ -900,6 +902,7 @@ mod tests {
             review: false,
             approve_drafts: false,
             checks: Some(630),
+            block: Vec::new(),
         });
         let args = i.args();
         assert!(

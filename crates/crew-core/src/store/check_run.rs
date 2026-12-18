@@ -71,6 +71,7 @@ fn row_to_run(row: &Row) -> rusqlite::Result<(i64, CheckRun)> {
             log: row.get(15)?,
             summary: String::new(),
             failures: 0,
+            reminded: false,
         },
     ))
 }

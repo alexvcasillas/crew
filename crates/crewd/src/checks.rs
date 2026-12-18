@@ -14,7 +14,7 @@ use crew_core::checks::{
     self, Check, CheckKind, CheckRun, CheckRunKind, CheckState, Outcome, Reading, Runner, Summary,
 };
 use crew_core::event::Event;
-use crew_core::ids::{ProjectId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ProjectId, RunId, ThreadId};
 use crew_core::store::AgentPriority;
 use nix::sys::signal::Signal;
 use nix::unistd::Pid;
@@ -49,6 +49,20 @@ pub(crate) struct Checks {
     undelivered: Mutex<HashMap<Key, (Instant, Arc<String>)>>,
     /// For tests: how long a call waits before saying "still running".
     reply_deadline: Mutex<Option<Duration>>,
+    /// Shell commands that run a check, by run and tool call, until their result.
+    shell: Mutex<HashMap<(RunId, String), ShellCall>>,
+    /// The line an agent's next prompt in a thread starts with.
+    reminders: Mutex<HashMap<(ThreadId, AgentId), String>>,
+    pub(crate) installs: crate::install::Installs,
+    /// For tests: the PATH checks and installs run with.
+    path: Mutex<Option<std::ffi::OsString>>,
+}
+
+struct ShellCall {
+    record: CheckRun,
+    agent: AgentId,
+    started: Instant,
+    shell: String,
 }
 
 struct Inflight {
@@ -74,6 +88,14 @@ impl Checks {
         *lock(&self.reply_deadline) = d;
     }
 
+    pub(crate) fn set_path(&self, path: Option<std::ffi::OsString>) {
+        *lock(&self.path) = path;
+    }
+
+    pub(crate) fn path(&self) -> Option<std::ffi::OsString> {
+        lock(&self.path).clone()
+    }
+
     /// Stops the checks `run` started; their groups are killed.
     pub(crate) fn stop_run(&self, run: RunId) {
         for inf in lock(&self.inflight).values() {
@@ -81,6 +103,12 @@ impl Checks {
                 let _ = inf.stop.send(true);
             }
         }
+        lock(&self.shell).retain(|(r, _), _| *r != run);
+    }
+
+    /// The reminder for `agent`'s next prompt in `thread`, once.
+    pub(crate) fn take_reminder(&self, thread: ThreadId, agent: AgentId) -> Option<String> {
+        lock(&self.reminders).remove(&(thread, agent))
     }
 
     fn thread_lock(&self, thread: ThreadId) -> Arc<tokio::sync::Mutex<()>> {
@@ -458,6 +486,7 @@ pub(crate) struct Spawned<'a> {
     pub stop: watch::Receiver<bool>,
     /// Kept while the check runs, so the next crewd can end what's left.
     pub record: Option<PathBuf>,
+    pub path: Option<std::ffi::OsString>,
 }
 
 pub(crate) struct Ran {
@@ -497,6 +526,9 @@ pub(crate) async fn execute(s: Spawned<'_>) -> Ran {
         let _ = std::fs::remove_file(report);
     }
     let mut cmd = tokio::process::Command::new(&s.argv[0]);
+    if let Some(path) = &s.path {
+        cmd.env("PATH", path);
+    }
     cmd.args(&s.argv[1..])
         .current_dir(&s.cwd)
         .env_remove("CREW_RUN_ID")
@@ -867,6 +899,7 @@ impl Service {
             log: None,
             summary: String::new(),
             failures: 0,
+            reminded: false,
         };
 
         let hit = hash.as_ref().and_then(|h| {
@@ -925,6 +958,7 @@ impl Service {
             priority: self.agent_priority(),
             stop,
             record: Some(dir.join(format!("{run_key}.pgid"))),
+            path: self.checks().path(),
         })
         .await;
         record.secs = ran.outcome.secs;
@@ -1061,6 +1095,7 @@ impl Service {
             priority: self.agent_priority(),
             stop,
             record: None,
+            path: self.checks().path(),
         })
         .await;
         if let Some(e) = ran.spawn_error {
@@ -1085,28 +1120,119 @@ impl Service {
         })
     }
 
+    /// Watches an agent's shell for commands that run one of the project's
+    /// checks. Called for each event before it is kept; the record comes after
+    /// the call's result.
+    pub(crate) fn note_shell(&self, run: RunId, event: &Event) -> Option<CheckRun> {
+        match event {
+            Event::ToolCall {
+                id, name, input, ..
+            } if name == "Bash" => {
+                let shell = input.get("command")?.as_str()?;
+                let (agent, settings) = {
+                    let db = self.db();
+                    let agent = db.store.run(run).ok()?.agent;
+                    (agent, db.store.agent_checks(agent).unwrap_or_default())
+                };
+                if !settings.on {
+                    return None;
+                }
+                let ctx = self.check_context(run).ok()?;
+                let on: Vec<&Check> = ctx.checks.iter().filter(|c| c.on).collect();
+                let check = on
+                    .iter()
+                    .find(|c| checks::shell_runs(&c.command.join(" "), shell))?;
+                let record = CheckRun {
+                    key: format!("shell-{id}"),
+                    run,
+                    thread: ctx.thread,
+                    project: ctx.project,
+                    check_id: check.id.clone(),
+                    name: check.name.clone(),
+                    tool: call_of(check, &on),
+                    kind: CheckRunKind::Shell,
+                    started_at_ms: now_ms(),
+                    secs: 0,
+                    state: CheckState::Passed,
+                    cached: false,
+                    timed_out: false,
+                    reading: Reading::Basic,
+                    tokens_full: 0,
+                    tokens_summary: 0,
+                    log: None,
+                    summary: String::new(),
+                    failures: 0,
+                    reminded: settings.shell.on(&ctx.runtime) == checks::ShellChecks::Remind,
+                };
+                lock(&self.checks().shell).insert(
+                    (run, id.clone()),
+                    ShellCall {
+                        record,
+                        agent,
+                        started: Instant::now(),
+                        shell: shell.to_string(),
+                    },
+                );
+                None
+            }
+            Event::ToolResult {
+                id,
+                is_error,
+                output,
+            } => {
+                let call = lock(&self.checks().shell).remove(&(run, id.clone()))?;
+                let mut record = call.record;
+                record.secs = call.started.elapsed().as_secs();
+                record.state = if *is_error {
+                    CheckState::Failed
+                } else {
+                    CheckState::Passed
+                };
+                // All of it entered the agent's context.
+                record.tokens_full = checks::tokens(output.len() as u64);
+                record.tokens_summary = record.tokens_full;
+                if record.reminded {
+                    lock(&self.checks().reminders).insert(
+                        (record.thread, call.agent),
+                        checks::reminder_line(&call.shell, &record.tool),
+                    );
+                }
+                Some(record)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn keep_shell_run(&self, record: &CheckRun) {
+        self.finish_check(record);
+    }
+
     /// The MCP tool timeout to ask for, when the agent's checks are on and
-    /// the project has any.
+    /// the project has any, and the check commands its shell may not run.
     pub(crate) fn checks_wiring(
         &self,
         db: &crate::service::Db,
         agent: crew_core::ids::AgentId,
+        runtime: &Runtime,
         project: ProjectId,
         root: &Path,
-    ) -> Option<u64> {
-        if !db.store.agent_checks(agent).unwrap_or_default().on {
+    ) -> Option<(u64, Vec<String>)> {
+        let settings = db.store.agent_checks(agent).unwrap_or_default();
+        if !settings.on {
             return None;
         }
         let checks = match db.store.checks(project).ok().flatten() {
             Some(checks) => checks,
             None => checks::detect(root).checks,
         };
-        let longest = checks
-            .iter()
-            .filter(|c| c.on)
-            .map(|c| c.timeout_secs)
-            .max()?;
-        Some(longest + MCP_TIMEOUT_MARGIN)
+        let on: Vec<&Check> = checks.iter().filter(|c| c.on).collect();
+        let longest = on.iter().map(|c| c.timeout_secs).max()?;
+        let block = if settings.shell.on(runtime) == checks::ShellChecks::Block {
+            on.iter().map(|c| c.command.join(" ")).collect()
+        } else {
+            Vec::new()
+        };
+        Some((longest + MCP_TIMEOUT_MARGIN, block))
     }
 
     pub(crate) fn project_checks(

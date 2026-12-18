@@ -743,6 +743,8 @@ async fn watch(
             | ServerMsg::UsageChanged { .. }
             | ServerMsg::TestBuildChanged { .. }
             | ServerMsg::TestBuildGone { .. }
+            | ServerMsg::InstallProgress { .. }
+            | ServerMsg::InstallDone { .. }
             | ServerMsg::JobChanged { .. }
             | ServerMsg::JobRemoved { .. }
             | ServerMsg::TitleSettingsChanged { .. }

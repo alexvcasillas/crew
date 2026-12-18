@@ -35,6 +35,12 @@ struct Daemon {
 
 impl Daemon {
     async fn start_with(claude: &str, deadline: Option<Duration>) -> Daemon {
+        Daemon::start_full(claude, deadline, false).await
+    }
+
+    /// `wired` gives runs Crew's MCP server, so the check tools and their
+    /// deny rules; `bin` under the temp folder comes first on the checks' PATH.
+    async fn start_full(claude: &str, deadline: Option<Duration>, wired: bool) -> Daemon {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("crew");
         let claude = script(
@@ -42,13 +48,20 @@ impl Daemon {
             claude.trim_start_matches("#!/bin/sh\n"),
         );
         let path = home.clone();
+        let tmp_path = tmp.path().to_path_buf();
+        std::fs::create_dir_all(tmp_path.join("bin")).unwrap();
+        script(&tmp_path.join("crew-mcp-fake"), "exit 0");
+        let mut check_path = tmp_path.join("bin").into_os_string();
+        check_path.push(":");
+        check_path.push(std::env::var_os("PATH").unwrap_or_default());
         tokio::spawn(async move {
             let opts = ServeOptions {
                 no_title_runs: true,
                 max_runs: 4,
                 claude_bin: Some(claude),
-                crew_mcp_bin: None,
+                crew_mcp_bin: wired.then(|| tmp_path.join("crew-mcp-fake")),
                 check_reply_deadline: deadline,
+                check_path: Some(check_path),
                 ..Default::default()
             };
             if let Err(e) = serve(&path, opts).await {
@@ -892,4 +905,392 @@ async fn missing_script_says_it_cant_start() {
         run_check(&mut c, s.run, "run_check", Some("typecheck"), None).await,
         "Typecheck couldn't start: Missing script: typecheck. Tell the user; don't try other commands for it."
     );
+}
+
+/// Claude that logs its argv to `<dir>/argv.log` and, when the prompt says
+/// "test now", runs `pnpm test` in its shell with 4,000 characters of output.
+fn claude_shell(dir: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+printf '\036' >> '{dir}/argv.log'
+printf '%s\0' "$@" >> '{dir}/argv.log'
+for last; do :; done
+case "$last" in
+  *"test now")
+    out=$(head -c 4000 /dev/zero | tr '\0' x)
+    printf '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"toolu_t1","name":"Bash","input":{{"command":"cd web && pnpm test"}}}}]}}}}\n'
+    printf '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_t1","is_error":false,"content":"%s"}}]}}}}\n' "$out"
+    ;;
+esac
+printf '{{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"session_id":"s"}}\n'
+"#,
+        dir = dir.display()
+    )
+}
+
+fn pnpm_test() -> Check {
+    Check {
+        id: "tests".into(),
+        name: "Tests".into(),
+        kind: CheckKind::Tests,
+        command: vec!["pnpm".into(), "run".into(), "test".into()],
+        package: None,
+        runner: Some(Runner::Jest),
+        report_flags: Vec::new(),
+        reading: Reading::Text,
+        allow_filter: true,
+        timeout_secs: 600,
+        cache: true,
+        on: true,
+    }
+}
+
+async fn post_and_wait(c: &mut Client, thread: ThreadId, body: &str, n: usize) {
+    c.call(Request::PostMessage {
+        thread,
+        body: body.into(),
+        skill: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    timeout(WAIT, async {
+        loop {
+            let runs = c.runs(thread).await;
+            if runs.len() == n && runs.iter().all(|r| r.status == RunStatus::Done) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run did not end");
+}
+
+async fn thread_of(c: &mut Client, run: RunId) -> ThreadId {
+    let runs: Vec<StoredRun> = c.ok(Request::ListRuns { status: None }).await;
+    runs.into_iter().find(|r| r.id == run).unwrap().thread
+}
+
+async fn forge(c: &mut Client) -> crew_core::ids::AgentId {
+    let agents: Vec<crew_core::store::StoredAgent> = c
+        .ok(Request::ListAgents {
+            include_deleted: false,
+        })
+        .await;
+    agents
+        .into_iter()
+        .find(|a| a.spec.name == "Forge")
+        .unwrap()
+        .id
+}
+
+/// The argv of each run, in order.
+fn argvs(dir: &Path) -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(dir.join("argv.log")).unwrap_or_default();
+    text.split('\u{1e}')
+        .filter(|r| !r.is_empty())
+        .map(|r| r.split_terminator('\0').map(str::to_string).collect())
+        .collect()
+}
+
+#[tokio::test]
+async fn shell_test_run_is_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Daemon::start_with(&claude_shell(tmp.path()), None).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let thread = thread_of(&mut c, s.run).await;
+    set_checks(&mut c, s.project, vec![pnpm_test()]).await;
+    post_and_wait(&mut c, thread, "@Forge test now", 2).await;
+
+    let shell: Vec<_> = c
+        .checks_seen()
+        .await
+        .into_iter()
+        .filter(|r| r.kind == crew_core::checks::CheckRunKind::Shell)
+        .collect();
+    assert_eq!(shell.len(), 1, "{shell:?}");
+    assert_eq!(shell[0].name, "Tests");
+    assert_eq!(shell[0].tokens_full, 1000);
+    assert_eq!(shell[0].tool, "run_tests");
+}
+
+#[tokio::test]
+async fn remind_adds_activity_note_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Daemon::start_full(&claude_shell(tmp.path()), None, true).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let thread = thread_of(&mut c, s.run).await;
+    set_checks(&mut c, s.project, vec![pnpm_test()]).await;
+    post_and_wait(&mut c, thread, "@Forge test now", 2).await;
+    post_and_wait(&mut c, thread, "@Forge next", 3).await;
+    post_and_wait(&mut c, thread, "@Forge and again", 4).await;
+
+    let shell = c
+        .checks_seen()
+        .await
+        .into_iter()
+        .find(|r| r.kind == crew_core::checks::CheckRunKind::Shell)
+        .expect("no shell record");
+    assert!(shell.reminded);
+    assert_eq!(
+        crew_core::checks::reminded_note(&shell.tool),
+        "Crew reminded the agent to use run_tests next time."
+    );
+    let runs = argvs(tmp.path());
+    assert_eq!(runs.len(), 4);
+    let line = crew_core::checks::reminder_line("cd web && pnpm test", "run_tests");
+    for (i, argv) in runs.iter().enumerate() {
+        assert!(!argv.iter().any(|a| a == "--disallowedTools"), "run {i}");
+        let prompt = argv.last().unwrap();
+        assert_eq!(prompt.contains(&line), i == 2, "run {i}: {prompt}");
+    }
+    assert_eq!(runs[2].last().unwrap().matches(&line).count(), 1);
+}
+
+#[tokio::test]
+async fn block_denies_matching_commands_for_claude() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = Daemon::start_full(&claude_shell(tmp.path()), None, true).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let thread = thread_of(&mut c, s.run).await;
+    set_checks(&mut c, s.project, vec![pnpm_test()]).await;
+    let agent = forge(&mut c).await;
+    c.call(Request::SetAgentChecks {
+        agent,
+        checks: crew_core::checks::AgentChecks {
+            shell: crew_core::checks::ShellChecks::Block,
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    post_and_wait(&mut c, thread, "@Forge go", 2).await;
+
+    let argv = argvs(tmp.path()).pop().unwrap();
+    let at = argv
+        .iter()
+        .position(|a| a == "--disallowedTools")
+        .expect("no deny");
+    assert_eq!(argv[at + 1], "Bash(pnpm run test*)");
+    let rules = argv
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .map(|i| argv[i + 1].clone())
+        .unwrap();
+    assert_eq!(
+        rules
+            .matches(crew_core::claude::command::CHECKS_LINE)
+            .count(),
+        1
+    );
+}
+
+/// A package.json whose tests run jest without jest-junit, so Crew suggests it.
+fn jest_project(root: &Path) {
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"jest"},"devDependencies":{"jest":"30.0.0"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+    std::fs::write(root.join("other.txt"), "mine\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "jest"]);
+}
+
+/// A fake pnpm in the checks' PATH. `add` logs its argv and folder, then
+/// adds jest-junit, and exits with `add_exit`; `run test` passes.
+fn fake_pnpm(d: &Daemon, add_exit: i32) -> PathBuf {
+    let log = d.dir().join("pnpm.log");
+    script(
+        &d.dir().join("bin/pnpm"),
+        &format!(
+            r#"case "$1" in
+  add)
+    echo "$* @ $(pwd -P)" >> '{log}'
+    echo "Packages: +3"
+    printf '{{"scripts":{{"test":"jest"}},"devDependencies":{{"jest":"30.0.0","jest-junit":"16.0.0"}}}}' > package.json
+    echo "jest-junit: 16.0.0" >> pnpm-lock.yaml
+    echo "Done in 0.1s"
+    exit {add_exit} ;;
+  run)
+    echo "Tests:       3 passed, 3 total" ;;
+esac"#,
+            log = log.display()
+        ),
+    );
+    log
+}
+
+async fn repo(d: &Daemon) -> PathBuf {
+    std::fs::canonicalize(d.dir().join("repo")).unwrap()
+}
+
+#[tokio::test]
+async fn install_runs_shown_command_in_project_folder() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    let log = fake_pnpm(&d, 0);
+    c.call(Request::SubscribeAll).await.unwrap();
+    let checks: crew_proto::ProjectChecks =
+        c.ok(Request::ProjectChecks { project: s.project }).await;
+    let suggestion = checks.suggestions.first().expect("no suggestion").clone();
+    assert_eq!(suggestion.id, "tests:jest-junit");
+
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project: s.project,
+            id: suggestion.id.clone(),
+        })
+        .await;
+    assert!(installed.ok, "{installed:?}");
+    assert_eq!(installed.changed, ["package.json", "pnpm-lock.yaml"]);
+    assert_eq!(installed.reading_after, Some(Reading::Structured));
+    assert!(installed.tried.is_some());
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        logged.trim(),
+        format!("add -D jest-junit @ {}", root.display())
+    );
+    c.settle().await;
+    let lines: Vec<String> = c
+        .pending
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::InstallProgress { line, .. } => Some(line.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&"Packages: +3".to_string()), "{lines:?}");
+    assert!(lines.contains(&"Trying the Tests check once with the new report…".to_string()));
+}
+
+#[tokio::test]
+async fn install_refuses_when_target_files_are_dirty() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    let log = fake_pnpm(&d, 0);
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"test":"jest --ci"},"devDependencies":{"jest":"30.0.0"}}"#,
+    )
+    .unwrap();
+    let err = c
+        .call(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "Commit or stash package.json first, so Undo can't lose your changes."
+    );
+    assert!(!log.exists(), "pnpm ran");
+}
+
+#[tokio::test]
+async fn undo_restores_only_files_it_changed() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    fake_pnpm(&d, 0);
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap();
+    let lock = std::fs::read_to_string(root.join("pnpm-lock.yaml")).unwrap();
+    std::fs::write(root.join("other.txt"), "edited\n").unwrap();
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+        })
+        .await;
+    assert!(installed.ok);
+    c.call(Request::UndoInstall {
+        project: s.project,
+        id: "tests:jest-junit".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        package
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("pnpm-lock.yaml")).unwrap(),
+        lock
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("other.txt")).unwrap(),
+        "edited\n"
+    );
+}
+
+#[tokio::test]
+async fn failed_install_changes_nothing() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    fake_pnpm(&d, 1);
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap();
+    let lock = std::fs::read_to_string(root.join("pnpm-lock.yaml")).unwrap();
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+        })
+        .await;
+    assert!(!installed.ok);
+    assert_eq!(installed.error.as_deref(), Some("pnpm exited with code 1"));
+    assert!(installed.changed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        package
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("pnpm-lock.yaml")).unwrap(),
+        lock
+    );
+}
+
+#[tokio::test]
+async fn dismissed_suggestion_stays_hidden_until_cleared() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    jest_project(&repo(&d).await);
+    let ids = |p: &crew_proto::ProjectChecks| -> Vec<String> {
+        p.suggestions.iter().map(|s| s.id.clone()).collect()
+    };
+    let before: crew_proto::ProjectChecks =
+        c.ok(Request::ProjectChecks { project: s.project }).await;
+    assert_eq!(ids(&before), ["tests:jest-junit"]);
+    c.call(Request::DismissSuggestion {
+        project: s.project,
+        id: "tests:jest-junit".into(),
+    })
+    .await
+    .unwrap();
+    let hidden: crew_proto::ProjectChecks =
+        c.ok(Request::ProjectChecks { project: s.project }).await;
+    assert!(ids(&hidden).is_empty());
+    assert_eq!(hidden.dismissed, ["tests:jest-junit"]);
+    c.call(Request::ClearDismissed { project: s.project })
+        .await
+        .unwrap();
+    let back: crew_proto::ProjectChecks = c.ok(Request::ProjectChecks { project: s.project }).await;
+    assert_eq!(ids(&back), ["tests:jest-junit"]);
 }

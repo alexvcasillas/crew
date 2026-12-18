@@ -533,6 +533,42 @@ pub enum Request {
         project: ProjectId,
         check: crew_core::checks::Check,
     },
+    /// Runs a suggestion's command in the project folder, after the person's
+    /// click. Lines come as [`ServerMsg::InstallProgress`]; answered with an
+    /// [`Installed`], also sent as [`ServerMsg::InstallDone`].
+    InstallSuggestion {
+        project: ProjectId,
+        id: String,
+    },
+    /// Stops the project's install while it runs.
+    StopInstall {
+        project: ProjectId,
+    },
+    /// Puts back the files an install changed, and the check as it was.
+    UndoInstall {
+        project: ProjectId,
+        id: String,
+    },
+    DismissSuggestion {
+        project: ProjectId,
+        id: String,
+    },
+    UndismissSuggestion {
+        project: ProjectId,
+        id: String,
+    },
+    /// Answered with the agent's [`crew_core::checks::AgentChecks`].
+    AgentChecks {
+        agent: AgentId,
+    },
+    SetAgentChecks {
+        agent: AgentId,
+        checks: crew_core::checks::AgentChecks,
+    },
+    /// Brings every dismissed suggestion of the project back.
+    ClearDismissed {
+        project: ProjectId,
+    },
     /// Answered with [`ThreadChanges`]: the uncommitted changes of the
     /// thread, per repo. Empty if it has none.
     ThreadDiff {
@@ -1709,6 +1745,20 @@ pub struct TriedCheck {
     pub reading: crew_core::checks::Reading,
 }
 
+/// How an install went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installed {
+    pub ok: bool,
+    /// Files it changed that were clean before, relative to the project.
+    pub changed: Vec<String>,
+    /// How the check reads now; `None` when the install failed.
+    pub reading_after: Option<crew_core::checks::Reading>,
+    /// The check's one try after a good install.
+    pub tried: Option<TriedCheck>,
+    /// Why it failed, such as "pnpm exited with code 1".
+    pub error: Option<String>,
+}
+
 /// One folder in [`Request::DiskUsage`]'s answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskEntry {
@@ -2188,6 +2238,17 @@ pub enum ServerMsg {
     },
     TestBuildGone {
         project: ProjectId,
+    },
+    /// A line of a suggestion's install, as it prints it.
+    InstallProgress {
+        project: ProjectId,
+        id: String,
+        line: String,
+    },
+    InstallDone {
+        project: ProjectId,
+        id: String,
+        installed: Box<Installed>,
     },
     TitleSettingsChanged {
         titles: TitleSettings,

@@ -113,6 +113,12 @@ impl RuntimeAdapter for GrokAdapter {
         for rule in SOURCE_DENIES {
             args.extend(["--deny".into(), rule.into()]);
         }
+        for command in req.mcp.iter().flat_map(|m| &m.block) {
+            args.extend([
+                "--deny".into(),
+                crew_core::claude::command::block_rule(command),
+            ]);
+        }
         if let Some(root) = req.read_only_root {
             args.extend(["--deny".into(), format!("Edit({}/**)", root.display())]);
             args.extend(["--deny".into(), format!("Write({}/**)", root.display())]);
@@ -596,6 +602,15 @@ mod tests {
     }
 
     fn prepare(tmp: &Path, kept: &[&str], wired: bool) -> (Vec<String>, Vec<(String, String)>) {
+        prepare_blocking(tmp, kept, wired, &[])
+    }
+
+    fn prepare_blocking(
+        tmp: &Path,
+        kept: &[&str],
+        wired: bool,
+        block: &[&str],
+    ) -> (Vec<String>, Vec<(String, String)>) {
         let home = tmp.join(".claude");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
@@ -640,6 +655,7 @@ mod tests {
             review: false,
             approve_drafts: false,
             checks: None,
+            block: block.iter().map(|b| b.to_string()).collect(),
         });
         let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
             agent: &agent,
@@ -713,6 +729,7 @@ mod tests {
             review: false,
             approve_drafts: false,
             checks: Some(630),
+            block: Vec::new(),
         };
         let tools = AgentTools {
             mcp_servers: Vec::new(),
@@ -729,5 +746,18 @@ mod tests {
         assert!(def["args"].to_string().contains("checks"), "{def}");
         // Neither Grok nor agy has a tool timeout setting; crewd answers within 50 s instead.
         assert!(!def.to_string().contains("timeout"), "{def}");
+    }
+
+    #[test]
+    fn block_denies_matching_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (args, _) = prepare_blocking(tmp.path(), &[], true, &["pnpm run test"]);
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--deny" && w[1] == "Bash(pnpm run test*)"),
+            "{args:?}"
+        );
+        let (args, _) = prepare(tmp.path(), &[], true);
+        assert!(!args.iter().any(|a| a.contains("pnpm run test")));
     }
 }

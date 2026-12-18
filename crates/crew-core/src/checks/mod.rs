@@ -270,6 +270,9 @@ pub struct CheckRun {
     pub summary: String,
     #[serde(default)]
     pub failures: usize,
+    /// A shell run the agent was reminded about.
+    #[serde(default)]
+    pub reminded: bool,
 }
 
 /// How an agent treats test runs in its own shell.
@@ -283,6 +286,53 @@ pub enum ShellChecks {
     Remind,
     /// Deny them where the CLI can.
     Block,
+}
+
+impl ShellChecks {
+    /// What Crew can do on `runtime`: Codex has no deny rules, so Block reminds there.
+    pub fn on(self, runtime: &crate::agent::Runtime) -> ShellChecks {
+        match (self, runtime) {
+            (ShellChecks::Block, crate::agent::Runtime::Codex) => ShellChecks::Remind,
+            (mode, _) => mode,
+        }
+    }
+}
+
+pub const CODEX_CANT_BLOCK: &str = "Codex can't block shell commands, so Crew reminds instead";
+
+/// The Activity note under a shell run Crew reminded the agent about.
+pub fn reminded_note(tool: &str) -> String {
+    format!("Crew reminded the agent to use {tool} next time.")
+}
+
+/// The line the agent's next prompt starts with after a shell run.
+pub fn reminder_line(shell: &str, tool: &str) -> String {
+    format!(
+        "Last turn you ran {shell} in the shell. Use {tool} instead; it returns a short summary."
+    )
+}
+
+/// The words of a command, with `run` dropped after a package manager, so
+/// `pnpm test` and `pnpm run test` read the same.
+fn command_words(command: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = command.split_whitespace().collect();
+    if words.len() > 2 && matches!(words[0], "pnpm" | "npm" | "yarn" | "bun") && words[1] == "run" {
+        words.remove(1);
+    }
+    words
+}
+
+/// Whether `shell`, one command line the agent ran, runs `check`'s command.
+/// Each part between `&&`, `||`, `;` and `|` is compared on its own.
+pub fn shell_runs(check: &str, shell: &str) -> bool {
+    let want = command_words(check);
+    if want.is_empty() {
+        return false;
+    }
+    shell
+        .split(['&', '|', ';', '\n'])
+        .map(command_words)
+        .any(|words| words.len() >= want.len() && words[..want.len()] == want[..])
 }
 
 pub const DEFAULT_SCREENSHOT_PX: u32 = 1280;

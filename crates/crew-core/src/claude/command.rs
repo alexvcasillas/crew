@@ -164,6 +164,13 @@ pub struct McpWiring {
     /// The agent's checks are on: the check tools, and how long in seconds the
     /// CLI should wait for one of them.
     pub checks: Option<u64>,
+    /// Check commands the agent may not run in its shell.
+    pub block: Vec<String>,
+}
+
+/// The deny rule for a blocked check command, in Claude's and Grok's words.
+pub fn block_rule(command: &str) -> String {
+    format!("Bash({command}*)")
 }
 
 #[derive(Serialize)]
@@ -620,6 +627,16 @@ pub fn build_claude(
         args.push("--settings".into());
         args.push(allow_settings(&extra));
     }
+    if let Some(mcp) = mcp.as_ref().filter(|m| !m.block.is_empty()) {
+        args.push("--disallowedTools".into());
+        args.push(
+            mcp.block
+                .iter()
+                .map(|c| block_rule(c))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
     if let Some(mcp) = &mcp {
         args.push("--mcp-config".into());
         args.push(mcp.config_json());
@@ -808,6 +825,7 @@ mod tests {
             review: false,
             approve_drafts: false,
             checks: None,
+            block: Vec::new(),
             crew_mcp_bin: PathBuf::from("/work/bin/crew-mcp"),
             run,
             crew_home: PathBuf::from("/work/crew \"home\""),
@@ -1003,6 +1021,7 @@ mod tests {
             review: true,
             approve_drafts,
             checks: None,
+            block: Vec::new(),
         };
         let context = CrewContext {
             review: Some(Reviewing {
@@ -1368,6 +1387,7 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             review: false,
             approve_drafts: false,
             checks: None,
+            block: Vec::new(),
         }
     }
 
@@ -1548,5 +1568,54 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         w.checks = Some(1);
         assert_eq!(with_checks(String::new(), Some(&w)), CHECKS_LINE);
         assert_eq!(with_checks("x".into(), None), "x");
+    }
+
+    #[test]
+    fn block_denies_matching_commands() {
+        let mut w = wired();
+        w.checks = Some(630);
+        w.block = vec!["pnpm run test".into(), "pnpm run lint".into()];
+        let inv = build_claude(
+            &agent(PermissionMode::EditFiles),
+            "hi",
+            Path::new("/work/demo"),
+            SessionArg::New(Uuid::nil()),
+            Some(w),
+            None,
+            &[],
+        );
+        assert_eq!(
+            after(&inv.args, "--disallowedTools"),
+            ["Bash(pnpm run test*),Bash(pnpm run lint*)"]
+        );
+        assert!(after(&checks_inv(Some(630)).args, "--disallowedTools").is_empty());
+    }
+
+    #[test]
+    fn codex_reminds_where_it_cant_block() {
+        use crate::agent::Runtime;
+        use crate::checks::{CODEX_CANT_BLOCK, ShellChecks};
+        assert_eq!(ShellChecks::Block.on(&Runtime::Codex), ShellChecks::Remind);
+        assert_eq!(ShellChecks::Block.on(&Runtime::Grok), ShellChecks::Block);
+        assert_eq!(ShellChecks::Let.on(&Runtime::Codex), ShellChecks::Let);
+        assert_eq!(
+            CODEX_CANT_BLOCK,
+            "Codex can't block shell commands, so Crew reminds instead"
+        );
+    }
+
+    #[test]
+    fn shell_commands_match_their_check() {
+        use crate::checks::shell_runs;
+        assert!(shell_runs("pnpm run test", "pnpm test"));
+        assert!(shell_runs(
+            "pnpm run test",
+            "cd web && pnpm run test -- auth"
+        ));
+        assert!(shell_runs("cargo test", "cargo test -p crewd 2>&1 | tail"));
+        assert!(!shell_runs("pnpm run test", "pnpm run test:e2e"));
+        assert!(!shell_runs("pnpm run test", "echo pnpm run test"));
+        assert!(!shell_runs("cargo test", "cargo testx"));
+        assert!(!shell_runs("", "ls"));
     }
 }
