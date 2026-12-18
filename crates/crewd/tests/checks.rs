@@ -752,7 +752,7 @@ async fn stopping_the_run_kills_the_check_group() {
         .await
         .expect("the call never answered")
         .unwrap();
-    assert!(reply.starts_with("Tests failed"), "{reply}");
+    assert!(reply.starts_with("Tests stopped after"), "{reply}");
 }
 
 #[tokio::test]

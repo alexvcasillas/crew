@@ -33,6 +33,7 @@ use crate::theme::scale::{self, ui_px, weight};
 #[cfg(test)]
 pub(crate) use add_project::NOT_A_FOLDER;
 pub(crate) use add_project::{repos_line, setup_file_in, short_remote, size_label};
+pub(crate) use check_edit::thousands;
 use discard::discard_label;
 pub(crate) use job::JobForm;
 #[cfg(test)]

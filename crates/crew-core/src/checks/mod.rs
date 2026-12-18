@@ -235,6 +235,8 @@ pub enum CheckRunKind {
     Check,
     /// Run by the agent in its own shell.
     Shell,
+    /// A picture the agent looked at through view_image.
+    Image,
 }
 
 impl CheckRunKind {
@@ -242,6 +244,7 @@ impl CheckRunKind {
         match self {
             CheckRunKind::Check => "check",
             CheckRunKind::Shell => "shell",
+            CheckRunKind::Image => "image",
         }
     }
 }
@@ -282,6 +285,15 @@ pub struct CheckRun {
     /// A shell run the agent was reminded about.
     #[serde(default)]
     pub reminded: bool,
+    /// The command as run, with the agent's filter.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub log_lines: u64,
+    #[serde(default)]
+    pub warnings: u64,
 }
 
 /// How an agent treats test runs in its own shell.
@@ -355,6 +367,8 @@ pub struct AgentChecks {
     /// The longest side of pictures the agent looks at through view_image.
     pub screenshot_px: u32,
     pub jpeg: bool,
+    /// view_image may crop to an area.
+    pub crop: bool,
 }
 
 impl Default for AgentChecks {
@@ -364,6 +378,15 @@ impl Default for AgentChecks {
             shell: ShellChecks::Remind,
             screenshot_px: DEFAULT_SCREENSHOT_PX,
             jpeg: true,
+            crop: true,
         }
     }
+}
+
+/// Roughly what a picture costs a model: fitted in 1568 px, a token per 750 pixels.
+pub fn image_tokens(width: u32, height: u32) -> u64 {
+    let long = width.max(height).max(1) as f64;
+    let scale = (1568.0 / long).min(1.0);
+    let (w, h) = (width as f64 * scale, height as f64 * scale);
+    (w * h / 750.0).round() as u64
 }

@@ -1,13 +1,14 @@
 //! `view_image`: the agent's own smaller copy of a picture. The person's
 //! attachments stay full size.
 
-use crew_core::ids::RunId;
+use crew_core::checks::{CheckRun, CheckRunKind, CheckState, Reading, image_tokens};
+use crew_core::ids::{RunId, ThreadId};
 use crew_core::text::base64;
 use crew_proto::{ImageCrop, ViewedImage};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageFormat};
 
-use crate::service::Service;
+use crate::service::{Service, log, now_ms};
 
 const JPEG_QUALITY: u8 = 80;
 
@@ -35,7 +36,12 @@ pub(crate) fn shrink(
         img = img.crop_imm(x, y, w, h);
     }
     let (w, h) = img.dimensions();
-    let longest = longest.max(64);
+    // 0 is "Full size".
+    let longest = if longest == 0 {
+        u32::MAX
+    } else {
+        longest.max(64)
+    };
     if w.max(h) > longest {
         let (nw, nh) = if w >= h {
             (
@@ -95,12 +101,60 @@ impl Service {
         crop: Option<ImageCrop>,
     ) -> Result<ViewedImage, String> {
         let (_, bytes, _) = self.read_picture(run, path, "viewed")?;
-        let agent = self.db().store.run(run).map_err(|e| e.to_string())?.agent;
-        let settings = self.db().store.agent_checks(agent).unwrap_or_default();
-        tokio::task::spawn_blocking(move || {
+        let stored = self.db().store.run(run).map_err(|e| e.to_string())?;
+        let settings = self
+            .db()
+            .store
+            .agent_checks(stored.agent)
+            .unwrap_or_default();
+        if crop.is_some() && !settings.crop {
+            return Err("Cropping is off for this agent; ask without a crop.".into());
+        }
+        let viewed = tokio::task::spawn_blocking(move || {
             shrink(&bytes, crop, settings.screenshot_px, settings.jpeg)
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+        self.keep_image_saving(run, stored.thread, &viewed);
+        Ok(viewed)
+    }
+
+    /// One `image` row in check_runs, so Usage › Savings can count it.
+    fn keep_image_saving(&self, run: RunId, thread: ThreadId, viewed: &ViewedImage) {
+        let db = self.db();
+        let Ok(project) = db.store.project_of_thread(thread) else {
+            return;
+        };
+        let record = CheckRun {
+            key: format!("image-{}", now_ms()),
+            run,
+            thread,
+            project: project.id,
+            check_id: "view_image".into(),
+            name: "Screenshot".into(),
+            tool: "view_image".into(),
+            kind: CheckRunKind::Image,
+            started_at_ms: now_ms(),
+            secs: 0,
+            state: CheckState::Passed,
+            cached: false,
+            timed_out: false,
+            reading: Reading::Structured,
+            tokens_full: image_tokens(viewed.original_width, viewed.original_height),
+            tokens_summary: image_tokens(viewed.width, viewed.height),
+            log: None,
+            summary: String::new(),
+            failures: 0,
+            total: 0,
+            cant_start: None,
+            reminded: false,
+            command: String::new(),
+            filter: None,
+            log_lines: 0,
+            warnings: 0,
+        };
+        if let Err(e) = db.store.add_check_run(&record) {
+            log(format!("couldn't keep a picture's saving: {e}"));
+        }
     }
 }

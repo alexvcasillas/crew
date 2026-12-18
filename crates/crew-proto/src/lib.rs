@@ -533,6 +533,17 @@ pub enum Request {
         project: ProjectId,
         check: crew_core::checks::Check,
     },
+    /// Stops a check while it runs, from Activity.
+    StopCheck {
+        thread: ThreadId,
+        check: String,
+    },
+    /// Answered with [`Savings`]: what checks and smaller pictures kept out
+    /// of agents' context between the two times.
+    Savings {
+        from_ms: i64,
+        to_ms: i64,
+    },
     /// Runs a suggestion's command in the project folder, after the person's
     /// click. Lines come as [`ServerMsg::InstallProgress`]; answered with an
     /// [`Installed`], also sent as [`ServerMsg::InstallDone`].
@@ -1758,6 +1769,22 @@ pub struct TriedCheck {
     pub secs: u64,
     pub log_lines: u64,
     pub reading: crew_core::checks::Reading,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Savings {
+    pub totals: crew_core::store::CheckSavings,
+    pub by_project: Vec<crew_core::store::ProjectSaved>,
+    pub by_check: Vec<crew_core::store::CheckSaved>,
+    /// A suggestion that would save more, for the project that saves most.
+    #[serde(default)]
+    pub hint: Option<SavingsHint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavingsHint {
+    pub project: ProjectId,
+    pub text: String,
 }
 
 /// How an install went.

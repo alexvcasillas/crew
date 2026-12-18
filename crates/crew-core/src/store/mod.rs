@@ -30,7 +30,7 @@ pub use approval::{
     blocked_text_for, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
     stopped_text, stopper, stopper_name,
 };
-pub use check_run::CheckSavings;
+pub use check_run::{CheckSaved, CheckSavings, ProjectSaved};
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use library::{LibraryItem, StoredTeam};

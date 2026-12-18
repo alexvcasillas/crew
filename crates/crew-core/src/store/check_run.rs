@@ -19,6 +19,26 @@ pub struct CheckSavings {
     /// Agents' own shell test runs, and the tokens their output cost.
     pub shell_runs: u64,
     pub shell_tokens: u64,
+    /// Pictures view_image made smaller, and the tokens that saved.
+    pub images: u64,
+    pub image_tokens_saved: u64,
+    /// Tokens kept out of context by checks and smaller pictures.
+    pub kept: u64,
+}
+
+/// Tokens a project's checks kept out of context.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectSaved {
+    pub project: ProjectId,
+    pub saved: u64,
+}
+
+/// A check's runs and the tokens they kept out, by check name.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckSaved {
+    pub name: String,
+    pub runs: u64,
+    pub saved: u64,
 }
 
 fn reading_str(r: Reading) -> &'static str {
@@ -51,10 +71,10 @@ fn row_to_run(row: &Row) -> rusqlite::Result<(i64, CheckRun)> {
             check_id: row.get(4)?,
             name: row.get(5)?,
             tool: String::new(),
-            kind: if kind == "shell" {
-                CheckRunKind::Shell
-            } else {
-                CheckRunKind::Check
+            kind: match kind.as_str() {
+                "shell" => CheckRunKind::Shell,
+                "image" => CheckRunKind::Image,
+                _ => CheckRunKind::Check,
             },
             started_at_ms: row.get(7)?,
             secs: row.get::<_, i64>(8)? as u64,
@@ -74,6 +94,10 @@ fn row_to_run(row: &Row) -> rusqlite::Result<(i64, CheckRun)> {
             total: row.get::<_, i64>(17)? as u64,
             cant_start: row.get(18)?,
             reminded: false,
+            command: String::new(),
+            filter: None,
+            log_lines: 0,
+            warnings: 0,
         },
     ))
 }
@@ -155,7 +179,10 @@ impl Store {
                COALESCE(SUM(CASE WHEN kind = 'check' THEN tokens_full END), 0), \
                COALESCE(SUM(CASE WHEN kind = 'check' THEN tokens_summary END), 0), \
                COALESCE(SUM(kind = 'shell'), 0), \
-               COALESCE(SUM(CASE WHEN kind = 'shell' THEN tokens_full END), 0) \
+               COALESCE(SUM(CASE WHEN kind = 'shell' THEN tokens_full END), 0), \
+               COALESCE(SUM(kind = 'image'), 0), \
+               COALESCE(SUM(CASE WHEN kind = 'image' THEN MAX(tokens_full - tokens_summary, 0) END), 0), \
+               COALESCE(SUM(CASE WHEN kind != 'shell' THEN MAX(tokens_full - tokens_summary, 0) END), 0) \
              FROM check_runs WHERE started_at >= ?1 AND started_at < ?2 \
                AND (?3 IS NULL OR project = ?3)",
             params![from_ms, to_ms, project],
@@ -167,8 +194,44 @@ impl Store {
                     tokens_summary: row.get::<_, i64>(3)? as u64,
                     shell_runs: row.get::<_, i64>(4)? as u64,
                     shell_tokens: row.get::<_, i64>(5)? as u64,
+                    images: row.get::<_, i64>(6)? as u64,
+                    image_tokens_saved: row.get::<_, i64>(7)? as u64,
+                    kept: row.get::<_, i64>(8)? as u64,
                 })
             },
         )?)
+    }
+
+    /// Tokens kept out by each project's checks in the range, most first.
+    pub fn savings_by_project(&self, from_ms: i64, to_ms: i64) -> Result<Vec<ProjectSaved>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project, SUM(MAX(tokens_full - tokens_summary, 0)) AS saved FROM check_runs \
+             WHERE kind != 'shell' AND started_at >= ?1 AND started_at < ?2 \
+             GROUP BY project ORDER BY saved DESC",
+        )?;
+        let rows = stmt.query_map(params![from_ms, to_ms], |row| {
+            Ok(ProjectSaved {
+                project: ProjectId(uuid_col(row, 0)?),
+                saved: row.get::<_, i64>(1)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Runs and tokens kept out per check name in the range, most saved first.
+    pub fn savings_by_check(&self, from_ms: i64, to_ms: i64) -> Result<Vec<CheckSaved>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name, COUNT(*), SUM(MAX(tokens_full - tokens_summary, 0)) AS saved \
+             FROM check_runs WHERE kind = 'check' AND started_at >= ?1 AND started_at < ?2 \
+             GROUP BY name ORDER BY saved DESC",
+        )?;
+        let rows = stmt.query_map(params![from_ms, to_ms], |row| {
+            Ok(CheckSaved {
+                name: row.get(0)?,
+                runs: row.get::<_, i64>(1)? as u64,
+                saved: row.get::<_, i64>(2)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

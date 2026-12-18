@@ -1180,6 +1180,11 @@ impl Service {
                 json(self.attach_image(run, &path, caption)?)
             }
             Request::ProjectChecks { project } => json(self.project_checks(project)?),
+            Request::StopCheck { thread, check } => {
+                self.checks().stop_check(thread, &check);
+                Ok(serde_json::Value::Null)
+            }
+            Request::Savings { from_ms, to_ms } => json(self.savings(from_ms, to_ms)?),
             Request::StopInstall { project } => {
                 self.stop_install(project);
                 Ok(serde_json::Value::Null)

@@ -7,6 +7,7 @@ mod chart;
 mod controls;
 mod limits;
 mod motion;
+mod savings;
 mod scan;
 mod split;
 
@@ -331,6 +332,9 @@ pub(super) struct UsageTab {
     pub(super) motion: std::cell::RefCell<motion::Motion>,
     /// Asked again while a request was in flight.
     again: bool,
+    pub(super) savings_open: bool,
+    pub(super) savings: Option<crew_proto::Savings>,
+    pub(super) savings_task: Option<Task<()>>,
 }
 
 impl UsageTab {
@@ -511,7 +515,7 @@ impl Workspace {
         let empty = tab.summary.as_ref().is_some_and(|s| {
             s.totals.tokens.processed() == 0 && s.crew.cost_micros == 0 && s.scan.is_empty()
         });
-        div()
+        let main = div()
             .id("running-main")
             .flex()
             .flex_col()
@@ -533,7 +537,14 @@ impl Workspace {
                     .mb(ui_px(16.))
                     .child(self.render_running_bar(view, cx)),
             )
-            .child(controls::render(tab, now, cx))
+            .child(self.render_usage_switch(tab.savings_open, cx));
+        if tab.savings_open {
+            return main
+                .child(self.render_savings(tab.savings.as_ref(), cx))
+                .test_support()
+                .into_any_element();
+        }
+        main.child(controls::render(tab, now, cx))
             .when_some(tab.error.clone(), |main, e| {
                 let line = format!("Couldn't load usage. {e}");
                 main.child(

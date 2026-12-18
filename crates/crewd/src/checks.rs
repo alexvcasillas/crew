@@ -114,6 +114,15 @@ impl Checks {
         lock(&self.shell).retain(|(r, _), _| *r != run);
     }
 
+    /// Stops `check` while it runs in `thread`; its group is killed.
+    pub(crate) fn stop_check(&self, thread: ThreadId, check: &str) {
+        for ((t, id, _), inf) in lock(&self.inflight).iter() {
+            if *t == thread && id == check {
+                let _ = inf.stop.send(true);
+            }
+        }
+    }
+
     /// The reminder for `agent`'s next prompt in `thread`, once.
     pub(crate) fn take_reminder(&self, thread: ThreadId, agent: AgentId) -> Option<String> {
         lock(&self.reminders).remove(&(thread, agent))
@@ -914,6 +923,14 @@ impl Service {
             total: 0,
             cant_start: None,
             reminded: false,
+            command: {
+                let mut shown = check.clone();
+                shown.report_flags.clear();
+                shown.argv("", filter).join(" ")
+            },
+            filter: filter.map(str::to_string),
+            log_lines: 0,
+            warnings: 0,
         };
 
         let hit = hash.as_ref().and_then(|h| {
@@ -1000,6 +1017,17 @@ impl Service {
             text = cant_start(&check.name, &why);
             record.cant_start = Some(line);
         }
+        if ran.stopped && !ran.outcome.timed_out {
+            let head = format!(
+                "{} stopped after {}: the person stopped it. Don't run it again unless they ask.",
+                check.name,
+                checks::duration(ran.outcome.secs)
+            );
+            text = std::iter::once(head.as_str())
+                .chain(text.lines().skip(1))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         record.state = match (ran.stopped || ran.outcome.timed_out, summary.passed) {
             (true, _) => CheckState::Stopped,
             (false, true) => CheckState::Passed,
@@ -1010,6 +1038,8 @@ impl Service {
         record.tokens_full = summary.tokens_full;
         record.tokens_summary = checks::tokens(text.len() as u64);
         record.failures = summary.failures;
+        record.log_lines = ran.outcome.log_lines;
+        record.warnings = summary.counts.warnings.unwrap_or(0);
         let c = &summary.counts;
         record.total = [c.passed, c.failed, c.skipped]
             .iter()
@@ -1186,6 +1216,10 @@ impl Service {
                     total: 0,
                     cant_start: None,
                     reminded: settings.shell.on(&ctx.runtime) == checks::ShellChecks::Remind,
+                    command: shell.to_string(),
+                    filter: None,
+                    log_lines: 0,
+                    warnings: 0,
                 };
                 lock(&self.checks().shell).insert(
                     (run, id.clone()),
@@ -1256,6 +1290,59 @@ impl Service {
             Vec::new()
         };
         Some((longest + MCP_TIMEOUT_MARGIN, block))
+    }
+
+    pub(crate) fn savings(&self, from_ms: i64, to_ms: i64) -> Result<crew_proto::Savings, String> {
+        let db = self.db();
+        let totals = db
+            .store
+            .check_savings(None, from_ms, to_ms)
+            .map_err(|e| e.to_string())?;
+        let by_project = db
+            .store
+            .savings_by_project(from_ms, to_ms)
+            .map_err(|e| e.to_string())?;
+        let by_check = db
+            .store
+            .savings_by_check(from_ms, to_ms)
+            .map_err(|e| e.to_string())?;
+        let top = by_project
+            .first()
+            .and_then(|p| Some((p.project, db.store.project(p.project).ok()?)));
+        let dismissed = top
+            .as_ref()
+            .and_then(|(id, _)| db.store.dismissed_suggestions(*id).ok())
+            .unwrap_or_default();
+        drop(db);
+        // Reads the top project's manifests only: no command runs.
+        let hint = top.and_then(|(id, project)| {
+            let found = self.checks().detect(&project.root);
+            let s = found
+                .suggestions
+                .iter()
+                .find(|s| s.missing.is_none() && !dismissed.contains(&s.id))?;
+            let check = found.checks.iter().find(|c| c.id == s.check_id)?;
+            let package = s.command.last()?;
+            Some(crew_proto::SavingsHint {
+                project: id,
+                text: format!(
+                    "{}'s {} read as {}. Installing {package} would save about 40% more on that check.",
+                    project.name,
+                    check.name,
+                    match check.reading {
+                        Reading::Structured => "Structured",
+                        Reading::Text => "Text",
+                        Reading::Basic => "Basic",
+                    }
+                ),
+            })
+        });
+        Ok(crew_proto::Savings {
+            totals,
+            by_project,
+            by_check,
+            hint,
+        })
     }
 
     pub(crate) fn project_checks(

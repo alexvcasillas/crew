@@ -8,7 +8,7 @@ use std::process::Command;
 use crew_core::checks::{Check, CheckRun, CheckRunKind, CheckState, Reading};
 use crew_core::ids::{RunId, ThreadId};
 use crew_proto::{ProjectChecks, Request};
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::test_ui::{
     click, has, label_of, open_tall, press, shows, type_text, wait_to_show, wait_until,
@@ -515,6 +515,10 @@ fn broken_check_offers_edit_and_remove(cx: &mut TestAppContext) {
             total: 0,
             cant_start: Some("ERR_PNPM_NO_SCRIPT  Missing script: typecheck".into()),
             reminded: false,
+            command: String::new(),
+            filter: None,
+            log_lines: 0,
+            warnings: 0,
         })
         .unwrap();
     p.rescan(cx);
@@ -566,4 +570,458 @@ fn runner_missing_offers_copy_command(cx: &mut TestAppContext) {
     assert_eq!(copied.as_deref(), Some("uv add --dev pytest"));
     assert!(has(cx, p.window, "checks-missing-install"));
     assert!(has(cx, p.window, "checks-missing-path"));
+}
+
+/// A thread whose one run is done, with crewd's checks finding `bin` first.
+struct ThreadPage {
+    _tmp: tempfile::TempDir,
+    _home: tempfile::TempDir,
+    _daemon: Daemon,
+    w: World,
+    window: AnyWindowHandle,
+    ws: Entity<Workspace>,
+    run: RunId,
+    dir: PathBuf,
+}
+
+const SAID: &str = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I fixed session.ts and ran the auth tests."}]},"session_id":"s"}"#;
+
+fn thread_page(cx: &mut TestAppContext, pnpm_run: &str) -> ThreadPage {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("package.json"), JEST_PACKAGE).unwrap();
+    std::fs::write(repo.join("pnpm-lock.yaml"), "").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let repo = repo.canonicalize().unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(&bin.join("pnpm"), pnpm_run);
+    let mut path = bin.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let claude = crate::test_support::fake_claude(
+        tmp.path(),
+        &[
+            r#"printf '{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":[]}\n'"#.to_string(),
+            format!("printf '%s\\n' '{SAID}'"),
+            r#"printf '{"type":"result","subtype":"success","is_error":false,"result":"I fixed session.ts and ran the auth tests.","duration_ms":1,"num_turns":1,"permission_denials":[],"session_id":"s"}\n'"#.to_string(),
+        ]
+        .join("\n"),
+    );
+    let home = short_home();
+    let daemon = Daemon::start_with_options(
+        home.path().to_path_buf(),
+        crewd::ServeOptions {
+            no_title_runs: true,
+            claude_bin: Some(claude),
+            check_path: Some(path),
+            ..Default::default()
+        },
+    );
+    let w = world(home.path(), &repo, &["Forge"]);
+    let (window, ws) = super::thread_tests::open_thread(cx, home.path(), &w);
+    w.post("@Forge fix it");
+    let mut run = None;
+    wait_until(cx, "the run to finish", |cx| {
+        run = ws.read_with(cx, |ws, _| {
+            ws.state()
+                .thread_runs(w.thread)
+                .into_iter()
+                .find(|r| r.status == crew_core::event::RunStatus::Done)
+                .map(|r| r.id)
+        });
+        run.is_some()
+    });
+    click(cx, window, "inspector-tab-activity");
+    ThreadPage {
+        dir: tmp.path().to_path_buf(),
+        _tmp: tmp,
+        _home: home,
+        _daemon: daemon,
+        w,
+        window,
+        ws,
+        run: run.unwrap(),
+    }
+}
+
+impl ThreadPage {
+    /// As crewd would publish it: the inspector syncs after each message.
+    fn send(&self, cx: &mut TestAppContext, seq: u64, check: CheckRun) {
+        let msg = crew_proto::ServerMsg::Event {
+            thread: self.w.thread,
+            run: self.run,
+            seq: 10_000 + seq,
+            event: crew_core::event::Event::Check {
+                check: Box::new(check),
+            },
+        };
+        let ws = self.ws.clone();
+        cx.update_window(self.window, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.state_mut().apply(msg);
+                ws.sync_inspector(window, cx);
+                cx.notify();
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn check(&self, name: &str, state: CheckState) -> CheckRun {
+        CheckRun {
+            key: format!("{}-1", name.to_lowercase()),
+            run: self.run,
+            thread: self.w.thread,
+            project: self.w.project,
+            check_id: name.to_lowercase(),
+            name: name.into(),
+            tool: "run_tests".into(),
+            kind: CheckRunKind::Check,
+            started_at_ms: crate::ui::common::now_ms(),
+            secs: 41,
+            state,
+            cached: false,
+            timed_out: false,
+            reading: Reading::Structured,
+            tokens_full: 20_000,
+            tokens_summary: 120,
+            log: None,
+            summary: String::new(),
+            failures: 0,
+            total: 0,
+            cant_start: None,
+            reminded: false,
+            command: String::new(),
+            filter: None,
+            log_lines: 0,
+            warnings: 0,
+        }
+    }
+
+    /// The Activity row index of the check row with key `key`.
+    fn row_of(&self, cx: &mut TestAppContext, key: &str) -> usize {
+        let mut ix = None;
+        wait_until(cx, &format!("the {key} row"), |cx| {
+            ix = self.ws.read_with(cx, |ws, _| {
+                ws.inspector.rows.iter().position(|r| {
+                    matches!(r, super::activity::ActivityRow::Check { check, .. } if check.key == key)
+                })
+            });
+            ix.is_some()
+        });
+        ix.unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn activity_shows_running_with_stop(cx: &mut TestAppContext) {
+    let p = thread_page(cx, "touch started\nsleep 30");
+    let client = p.w.client.clone();
+    let run = p.run;
+    let answer = std::thread::spawn(move || {
+        super::thread_tests::ask::<String>(
+            &client,
+            Request::RunCheck {
+                run,
+                tool: "run_tests".into(),
+                name: None,
+                filter: Some("auth".into()),
+                package: None,
+            },
+        )
+    });
+    let mut ix = None;
+    wait_until(cx, "the running check", |cx| {
+        ix = p.ws.read_with(cx, |ws, _| {
+            ws.inspector.rows.iter().position(|r| {
+                matches!(r, super::activity::ActivityRow::Check { check, .. } if check.state == CheckState::Running)
+            })
+        });
+        ix.is_some()
+    });
+    let ix = ix.unwrap();
+    assert_eq!(
+        label_of(cx, p.window, ("check-title", ix)).as_deref(),
+        Some("Running tests")
+    );
+    let sub = label_of(cx, p.window, ("check-sub", ix)).unwrap();
+    assert!(sub.starts_with("auth · 0:"), "{sub}");
+    let command = label_of(cx, p.window, ("check-command", ix)).unwrap();
+    assert!(
+        command.starts_with("pnpm run test") && command.contains("auth"),
+        "{command}"
+    );
+
+    click(cx, p.window, ("check-stop", ix));
+    let text = answer.join().unwrap();
+    assert!(text.starts_with("Tests stopped"), "{text}");
+    wait_until(cx, "the stopped row", |cx| {
+        label_of(cx, p.window, ("check-title", ix)).as_deref() == Some("Tests stopped")
+    });
+    assert!(!has(cx, p.window, ("check-stop", ix)));
+}
+
+#[gpui_kit::test]
+fn activity_failed_expands_summary_and_opens_log(cx: &mut TestAppContext) {
+    let p = thread_page(cx, "exit 0");
+    let launches = super::diff_tests::fake_editors(cx, p.window, &p.ws, &[], false);
+    let log = p.dir.join("test-1.log");
+    std::fs::write(&log, "x\n").unwrap();
+    let mut failed = p.check("Tests", CheckState::Failed);
+    failed.failures = 2;
+    failed.total = 314;
+    failed.log_lines = 4812;
+    failed.log = Some(log.display().to_string());
+    failed.summary = [
+        "Tests failed in 41s: 312 passed, 2 failed.",
+        "FAIL session.test.ts › refreshes an expired token",
+        "Expected 200, received 401 · session.test.ts:88",
+        "FAIL login.test.ts › rejects a wrong password",
+        "TypeError: reading 'id' · login.ts:42",
+        "Full log: .crew-scratch/checks/test-1.log (4,812 lines)",
+    ]
+    .join("\n");
+    p.send(cx, 1, failed);
+    let ix = p.row_of(cx, "tests-1");
+    assert_eq!(
+        label_of(cx, p.window, ("check-title", ix)).as_deref(),
+        Some("Tests failed")
+    );
+    assert_eq!(
+        label_of(cx, p.window, ("check-sub", ix)).as_deref(),
+        Some("41s · 2 of 314")
+    );
+    assert!(!has(cx, p.window, ("check-summary", ix)), "closed at first");
+
+    click(cx, p.window, ("check-head", ix));
+    let summary = label_of(cx, p.window, ("check-summary", ix)).unwrap();
+    assert!(summary.starts_with("FAIL session.test.ts"), "{summary}");
+    assert_eq!(summary.lines().count(), 4);
+    assert_eq!(
+        label_of(cx, p.window, ("check-counts", ix)).as_deref(),
+        Some("4,812 lines · agent got 6")
+    );
+    click(cx, p.window, ("check-open-log", ix));
+    let opened = super::diff_tests::wait_for_launches(cx, &launches, 1);
+    assert_eq!(opened[0], vec![log.display().to_string()]);
+}
+
+#[gpui_kit::test]
+fn activity_cached_and_stopped_and_basic_entries(cx: &mut TestAppContext) {
+    let p = thread_page(cx, "exit 0");
+    let now = crate::ui::common::now_ms();
+    let mut lint = p.check("Lint", CheckState::Passed);
+    lint.started_at_ms = now - 180_000;
+    p.send(cx, 1, lint.clone());
+    let mut cached = lint.clone();
+    cached.key = "lint-2".into();
+    cached.cached = true;
+    cached.started_at_ms = now;
+    p.send(cx, 2, cached);
+    let mut build = p.check("Build", CheckState::Passed);
+    build.secs = 72;
+    build.warnings = 14;
+    p.send(cx, 3, build);
+    let mut stopped = p.check("Tests", CheckState::Stopped);
+    stopped.timed_out = true;
+    stopped.secs = 600;
+    p.send(cx, 4, stopped);
+    let mut basic = p.check("E2E tests", CheckState::Passed);
+    basic.key = "e2e-1".into();
+    basic.reading = Reading::Basic;
+    basic.secs = 243;
+    p.send(cx, 5, basic);
+    let mut shell = p.check("Tests", CheckState::Passed);
+    shell.key = "shell-t1".into();
+    shell.kind = CheckRunKind::Shell;
+    shell.command = "pnpm test".into();
+    shell.tokens_full = 18_000;
+    shell.reminded = true;
+    p.send(cx, 6, shell);
+
+    let title = |cx: &mut TestAppContext, key: &str| {
+        let ix = p.row_of(cx, key);
+        (
+            label_of(cx, p.window, ("check-title", ix)).unwrap(),
+            label_of(cx, p.window, ("check-sub", ix)).unwrap(),
+            label_of(cx, p.window, ("check-note", ix)),
+        )
+    };
+    assert_eq!(
+        title(cx, "lint-2"),
+        (
+            "Lint: same as 3 min ago".into(),
+            "nothing changed, not run again".into(),
+            None
+        )
+    );
+    assert_eq!(
+        title(cx, "build-1"),
+        ("Build passed".into(), "1m 12s · 14 warnings".into(), None)
+    );
+    assert_eq!(
+        title(cx, "tests-1"),
+        (
+            "Tests stopped after 10 min".into(),
+            "the agent was told".into(),
+            Some("Last lines and the log are kept. Change the limit in Projects › Checks.".into())
+        )
+    );
+    assert_eq!(
+        title(cx, "e2e-1"),
+        (
+            "E2E tests read as Basic".into(),
+            "4m 3s · passed".into(),
+            Some("Crew didn't recognise the output, so the agent got error lines and the last 40 lines.".into())
+        )
+    );
+    assert_eq!(
+        title(cx, "shell-t1"),
+        (
+            "Ran pnpm test in its shell".into(),
+            "full output, ~18k tokens".into(),
+            Some("Crew reminded the agent to use run_tests next time.".into())
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn message_chips_show_check_results(cx: &mut TestAppContext) {
+    let p = thread_page(cx, "exit 0");
+    let mut tests = p.check("Tests", CheckState::Running);
+    p.send(cx, 1, tests.clone());
+    tests.state = CheckState::Failed;
+    tests.failures = 2;
+    p.send(cx, 2, tests);
+    let mut build = p.check("Build", CheckState::Passed);
+    build.key = "build-1".into();
+    p.send(cx, 3, build);
+    let mut lint = p.check("Lint", CheckState::Passed);
+    lint.key = "lint-1".into();
+    lint.cached = true;
+    p.send(cx, 4, lint);
+    let mut shell = p.check("Tests", CheckState::Passed);
+    shell.key = "shell-x".into();
+    shell.kind = CheckRunKind::Shell;
+    p.send(cx, 5, shell);
+
+    let chip = |cx: &mut TestAppContext, i: usize| {
+        label_of(cx, p.window, format!("check-chip-{}-{i}", p.run))
+    };
+    wait_until(cx, "the chips", |cx| chip(cx, 0).is_some());
+    assert_eq!(chip(cx, 0).as_deref(), Some("Tests: 2 failed"));
+    assert_eq!(chip(cx, 1).as_deref(), Some("Build passed"));
+    assert_eq!(chip(cx, 2).as_deref(), Some("Lint · from cache"));
+    assert_eq!(chip(cx, 3), None, "a shell run gets no chip");
+}
+
+fn open_agent(
+    cx: &mut TestAppContext,
+    runtime: crew_core::agent::Runtime,
+) -> (
+    World,
+    AnyWindowHandle,
+    crew_core::ids::AgentId,
+    tempfile::TempDir,
+    Daemon,
+    tempfile::TempDir,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let daemon = Daemon::start_with_options(
+        home.path().to_path_buf(),
+        crewd::ServeOptions {
+            no_title_runs: true,
+            claude_bin: Some(crate::test_support::fake_claude(tmp.path(), "exit 0")),
+            ..Default::default()
+        },
+    );
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let agent: crew_core::ids::AgentId = w.ask(Request::CreateAgent {
+        spec: crew_core::agent::AgentSpec {
+            runtime,
+            ..super::thread_tests::agent("Engineer", "Builds")
+        },
+    });
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the agent", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().agent(agent).is_some())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-agents");
+    click(cx, window, format!("settings-agent-{agent}"));
+    wait_until(cx, "the checks section", |cx| {
+        has(cx, window, "agent-checks-on")
+    });
+    (w, window, agent, tmp, daemon, home)
+}
+
+fn agent_checks(w: &World, agent: crew_core::ids::AgentId) -> crew_core::checks::AgentChecks {
+    w.ask(Request::AgentChecks { agent })
+}
+
+#[gpui_kit::test]
+fn agent_editor_checks_toggle_and_shell_choice(cx: &mut TestAppContext) {
+    use crew_core::checks::ShellChecks;
+    let (w, window, agent, _tmp, _daemon, _home) =
+        open_agent(cx, crew_core::agent::Runtime::ClaudeCode);
+    assert!(shows(cx, window, "Let this agent use the project's checks"));
+    assert_eq!(
+        label_of(cx, window, "agent-shell-remind").as_deref(),
+        Some("Remind it to use the check (selected)")
+    );
+    assert!(!has(cx, window, "agent-shell-codex"));
+    click(cx, window, "agent-checks-on");
+    wait_until(cx, "checks off", |_| !agent_checks(&w, agent).on);
+    click(cx, window, "agent-shell-block");
+    wait_until(cx, "block saved", |_| {
+        agent_checks(&w, agent).shell == ShellChecks::Block
+    });
+    assert_eq!(
+        label_of(cx, window, "agent-shell-block").as_deref(),
+        Some("Block it (selected)")
+    );
+
+    let (_w, window, _agent, _tmp2, _daemon2, _home2) =
+        open_agent(cx, crew_core::agent::Runtime::Codex);
+    assert!(shows(
+        cx,
+        window,
+        "Codex can't block shell commands, so Crew reminds instead."
+    ));
+}
+
+#[gpui_kit::test]
+fn agent_editor_screenshot_size(cx: &mut TestAppContext) {
+    let (w, window, agent, _tmp, _daemon, _home) =
+        open_agent(cx, crew_core::agent::Runtime::ClaudeCode);
+    assert_eq!(
+        label_of(cx, window, "agent-shot-1280").as_deref(),
+        Some("1280 px (selected)")
+    );
+    assert_eq!(
+        label_of(cx, window, "agent-shot-after").as_deref(),
+        Some("After 1280×800 JPEG · 180 KB ~1,370 tokens · cropped: often under 500")
+    );
+    assert!(shows(
+        cx,
+        window,
+        super::settings::agent_checks::UPLOADS_KEPT
+    ));
+    click(cx, window, "agent-shot-0");
+    wait_until(cx, "full size saved", |_| {
+        agent_checks(&w, agent).screenshot_px == 0
+    });
+    click(cx, window, "agent-shot-crop");
+    wait_until(cx, "crop off", |_| !agent_checks(&w, agent).crop);
+    click(cx, window, "agent-shot-jpeg");
+    wait_until(cx, "png", |_| !agent_checks(&w, agent).jpeg);
+    wait_until(cx, "the after line", |cx| {
+        label_of(cx, window, "agent-shot-after").as_deref()
+            == Some("After 2880×1800 PNG · 2.1 MB ~2,050 tokens")
+    });
 }

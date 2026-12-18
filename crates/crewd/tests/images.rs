@@ -506,3 +506,47 @@ async fn attach_image_still_full_size() {
     .expect("no image event");
     assert_eq!(std::fs::read(kept).unwrap(), bytes);
 }
+
+#[tokio::test]
+async fn view_image_keeps_its_saving_and_follows_agent_settings() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("big.png");
+    real_png(&shot, 2880, 1800);
+    view(&mut c, thread, &shot, None).await.unwrap();
+    {
+        let store = crew_core::store::Store::open(&d.home.join("crew.db")).unwrap();
+        let savings = store.check_savings(None, 0, i64::MAX).unwrap();
+        assert_eq!(savings.images, 1);
+        assert_eq!(
+            savings.image_tokens_saved,
+            crew_core::checks::image_tokens(2880, 1800)
+                - crew_core::checks::image_tokens(1280, 800)
+        );
+    }
+
+    let agent = c.runs(thread).await[0].agent;
+    let settings = crew_core::checks::AgentChecks {
+        screenshot_px: 0,
+        crop: false,
+        ..Default::default()
+    };
+    c.call(Request::SetAgentChecks {
+        agent,
+        checks: settings,
+    })
+    .await
+    .unwrap();
+    let full = view(&mut c, thread, &shot, None).await.unwrap();
+    assert_eq!((full.width, full.height), (2880, 1800));
+    let crop = crew_proto::ImageCrop {
+        x: 0,
+        y: 0,
+        w: 10,
+        h: 10,
+    };
+    let err = view(&mut c, thread, &shot, Some(crop)).await.unwrap_err();
+    assert_eq!(err, "Cropping is off for this agent; ask without a crop.");
+}

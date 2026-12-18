@@ -1,3 +1,4 @@
+pub mod agent_checks;
 pub mod agents;
 pub mod appearance;
 pub mod checks;

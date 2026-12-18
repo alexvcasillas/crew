@@ -535,6 +535,10 @@ fn check_runs_are_kept_and_totalled_in_one_query() {
         total: 0,
         cant_start: None,
         reminded: false,
+        command: String::new(),
+        filter: None,
+        log_lines: 0,
+        warnings: 0,
     };
     store
         .add_check_run(&row(100, CheckRunKind::Check, false, 18_000, 300))

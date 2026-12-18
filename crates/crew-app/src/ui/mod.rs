@@ -3,6 +3,7 @@ mod agent_view;
 mod approval_card;
 mod changes;
 mod channel_view;
+mod check_rows;
 mod common;
 pub mod composer;
 mod connect;

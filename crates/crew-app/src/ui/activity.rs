@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crew_core::checks::{CheckRun, CheckState};
 use crew_core::claude::parse::classifier_reason;
 use crew_core::event::{Event, ToolKind, humanize_reason, tool_label};
 use crew_core::ids::RunId;
@@ -82,6 +83,12 @@ pub enum ActivityRow {
         path: Option<String>,
         size: Option<u64>,
     },
+    /// A check Crew ran, or a test run in the agent's shell. `before` is when
+    /// the run a cached result repeats started.
+    Check {
+        check: Box<CheckRun>,
+        before: Option<i64>,
+    },
     /// The model the run used for its message alone, and its agent's own.
     Model {
         model: String,
@@ -152,6 +159,8 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
     let mut cwd = String::new();
     let mut rows: Vec<ActivityRow> = Vec::new();
     let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut checks: HashMap<String, usize> = HashMap::new();
+    let mut finished: HashMap<String, i64> = HashMap::new();
     for logged in events.iter().filter(|e| e.run == run) {
         match &logged.event {
             Event::SessionStarted { cwd: dir, .. } => cwd = dir.clone(),
@@ -245,7 +254,26 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
             Event::Image { caption, .. } => {
                 rows.push(ActivityRow::Note(format!("Attached a picture: {caption}")))
             }
-            Event::Check { check } => rows.push(ActivityRow::Note(format!("Ran {}", check.name))),
+            Event::Check { check } => {
+                let before = check
+                    .cached
+                    .then(|| finished.get(&check.check_id).copied())
+                    .flatten();
+                if !check.cached && check.state != CheckState::Running {
+                    finished.insert(check.check_id.clone(), check.started_at_ms);
+                }
+                let row = ActivityRow::Check {
+                    check: check.clone(),
+                    before,
+                };
+                match checks.get(&check.key) {
+                    Some(&ix) => rows[ix] = row,
+                    None => {
+                        checks.insert(check.key.clone(), rows.len());
+                        rows.push(row);
+                    }
+                }
+            }
             // Lines the parser didn't know stay in the store but aren't shown. Plain text is.
             Event::Raw { line } => {
                 if let Some(note) = raw_note(line) {
@@ -381,7 +409,14 @@ impl Workspace {
         if matches!(row, ActivityRow::Skill { .. } | ActivityRow::Model { .. }) {
             return render_request_row(ix, row);
         }
+        let mut spins = matches!(row, ActivityRow::Tool(t) if t.state == StepState::Running);
         let (icon, token, content): (IconName, &str, AnyElement) = match row {
+            ActivityRow::Check { check, before } => {
+                let (icon, token, content, running) =
+                    self.render_activity_check(ix, check, *before, cx);
+                spins = running;
+                (icon, token, content)
+            }
             ActivityRow::Thinking(text) => (
                 IconName::Bot,
                 "text-tertiary",
@@ -505,16 +540,20 @@ impl Workspace {
                     })
                 },
             )
-            .child(div().flex_none().w(ui_px(16.)).pt(scale::row(2.)).child(
-                if matches!(row, ActivityRow::Tool(t) if t.state == StepState::Running) {
-                    spinner(("activity-spinner", ix), 14., token).into_any_element()
-                } else {
-                    Icon::new(icon)
-                        .size(ui_px(14.))
-                        .text_color(color(token))
-                        .into_any_element()
-                },
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .w(ui_px(16.))
+                    .pt(scale::row(2.))
+                    .child(if spins {
+                        spinner(("activity-spinner", ix), 14., token).into_any_element()
+                    } else {
+                        Icon::new(icon)
+                            .size(ui_px(14.))
+                            .text_color(color(token))
+                            .into_any_element()
+                    }),
+            )
             .child(div().flex_1().min_w_0().child(content))
             .test_support()
             .into_any_element()
@@ -945,6 +984,10 @@ pub fn row_label(row: &ActivityRow) -> String {
         }
         ActivityRow::Error(message) => message.clone(),
         ActivityRow::Note(text) => text.clone(),
+        ActivityRow::Check { check, before } => {
+            let t = super::check_rows::check_text(check, *before, super::common::now_ms());
+            format!("{} {}", t.title, t.sub)
+        }
         ActivityRow::Finished {
             ok: true, summary, ..
         } => format!("Finished {summary}"),
