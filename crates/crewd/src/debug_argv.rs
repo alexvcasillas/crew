@@ -68,6 +68,11 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         in_place: project.work_mode == WorkMode::InPlace,
         review: None,
     };
+    let checks = match store.checks(project.id)? {
+        Some(checks) => checks,
+        None => crew_core::checks::detect(&project.root).checks,
+    };
+    let wired = crate::checks::wiring(&store.agent_checks(*id)?, &checks, &spec.runtime);
     let mcp = opts.crew_mcp_bin.as_ref().map(|bin| McpWiring {
         crew_mcp_bin: bin.clone(),
         run: RunId::new(),
@@ -75,8 +80,8 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         report: false,
         review: false,
         approve_drafts: store.ai_approval().unwrap_or(false),
-        checks: None,
-        block: Vec::new(),
+        checks: wired.as_ref().map(|w| w.0),
+        block: wired.map(|w| w.1).unwrap_or_default(),
     });
     let mut inv = adapter_for(&spec.runtime).prepare(RunRequest {
         agent: spec,
@@ -152,6 +157,53 @@ fn quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_with_checks_gets_the_check_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("web");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"test":"jest"},"devDependencies":{"jest":"30.0.0"}}"#,
+        )
+        .unwrap();
+        let db = tmp.path().join("crew.db");
+        let store = Store::open(&db).unwrap();
+        store.create_project("web", &root, "main").unwrap();
+        let spec = crew_core::agent::AgentSpec {
+            name: "Luna".into(),
+            role: String::new(),
+            runtime: crew_core::agent::Runtime::Codex,
+            model: "gpt-5".into(),
+            instructions: String::new(),
+            permission_mode: crew_core::agent::PermissionMode::EditFiles,
+            allowed_tools: vec![],
+            handoff_policy: None,
+            handoff_budget: None,
+            max_run_minutes: 0,
+            effort: None,
+        };
+        let agent = store.create_agent(&spec).unwrap();
+        let opts = || ArgvOptions {
+            db: db.clone(),
+            agent: "Luna".into(),
+            project: None,
+            scratch: tmp.path().join("scratch"),
+            crew_home: tmp.path().to_path_buf(),
+            crew_mcp_bin: Some("/bin/crew-mcp".into()),
+            bins: CliBins::default(),
+            homes: CliHomes::default(),
+        };
+        let on = argv(&opts()).unwrap();
+        assert!(on.contains("tool_timeout_sec"), "{on}");
+        let off = crew_core::checks::AgentChecks {
+            on: false,
+            ..Default::default()
+        };
+        store.set_agent_checks(agent, &off).unwrap();
+        assert!(!argv(&opts()).unwrap().contains("tool_timeout_sec"));
+    }
 
     #[test]
     fn quote_survives_single_quotes() {

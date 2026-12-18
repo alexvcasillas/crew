@@ -728,6 +728,26 @@ fn cant_start(name: &str, why: &str) -> String {
     format!("{name} couldn't start: {why}. Tell the user; don't try other commands for it.")
 }
 
+/// The MCP tool timeout and the shell commands to deny, for an agent with
+/// `settings` on a project with `checks`. None when it gets no check tools.
+pub(crate) fn wiring(
+    settings: &checks::AgentChecks,
+    checks: &[Check],
+    runtime: &Runtime,
+) -> Option<(u64, Vec<String>)> {
+    if !settings.on {
+        return None;
+    }
+    let on: Vec<&Check> = checks.iter().filter(|c| c.on).collect();
+    let longest = on.iter().map(|c| c.timeout_secs).max()?;
+    let block = if settings.shell.on(runtime) == checks::ShellChecks::Block {
+        on.iter().map(|c| c.command.join(" ")).collect()
+    } else {
+        Vec::new()
+    };
+    Some((longest + MCP_TIMEOUT_MARGIN, block))
+}
+
 impl Service {
     fn check_context(&self, run: RunId) -> Result<Context, String> {
         let db = self.db();
@@ -1282,14 +1302,7 @@ impl Service {
             Some(checks) => checks,
             None => self.checks().detect(root).checks,
         };
-        let on: Vec<&Check> = checks.iter().filter(|c| c.on).collect();
-        let longest = on.iter().map(|c| c.timeout_secs).max()?;
-        let block = if settings.shell.on(runtime) == checks::ShellChecks::Block {
-            on.iter().map(|c| c.command.join(" ")).collect()
-        } else {
-            Vec::new()
-        };
-        Some((longest + MCP_TIMEOUT_MARGIN, block))
+        wiring(&settings, &checks, runtime)
     }
 
     pub(crate) fn savings(&self, from_ms: i64, to_ms: i64) -> Result<crew_proto::Savings, String> {

@@ -25,7 +25,7 @@ pub const CHECK_TOOLS: [&str; 3] = [
     "mcp__crew_run__run_check",
 ];
 /// Added to an agent's Crew instructions when its checks are on.
-pub const CHECKS_LINE: &str = "Run tests, builds and lint with run_tests, run_build and run_check, not in the shell. To look at a screenshot, use view_image.";
+pub const CHECKS_LINE: &str = "Use run_tests, run_build and run_check for tests, builds and lint, not the shell; view_image for screenshots.";
 
 /// `text` with [`CHECKS_LINE`] after it when the run has the check tools.
 pub fn with_checks(text: String, mcp: Option<&McpWiring>) -> String {
