@@ -840,3 +840,31 @@ async fn plan_limits_include_gemini_weekly() {
     assert_eq!(gemini.windows[0].used_percent, 2.0);
     assert_eq!(gemini.windows[0].resets_at_ms, Some(1_798_101_775_000));
 }
+
+/// An open Usage tab learns Gemini's limits from the event, without asking again.
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_limits_reach_an_open_usage_tab() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    // As the app does: global notices reach it.
+    c.call(Request::SubscribeAll).await.unwrap();
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let seen = c
+        .until(|m| {
+            matches!(m, ServerMsg::UsageLimitsChanged { limits } if limits.providers.iter().any(|p|
+                p.tool == crew_core::usage::Tool::Gemini && !p.windows.is_empty()))
+        })
+        .await;
+    let Some(ServerMsg::UsageLimitsChanged { limits }) = seen.last() else {
+        unreachable!()
+    };
+    let gemini = limits
+        .providers
+        .iter()
+        .find(|p| p.tool == crew_core::usage::Tool::Gemini)
+        .unwrap();
+    assert_eq!(gemini.windows[0].id, "weekly");
+    assert_eq!(gemini.windows[0].used_percent, 2.0);
+}

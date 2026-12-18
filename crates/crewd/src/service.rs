@@ -3460,6 +3460,9 @@ impl Service {
                 all.push(limits.clone());
                 drop(all);
                 self.publish_global(&mut db, ServerMsg::PlanLimitsChanged { limits });
+                drop(db);
+                // Usage › Plan limits reads the same windows.
+                self.publish_usage_limits_if_changed();
                 return;
             };
             let before = all[i].windows.clone();
@@ -3470,6 +3473,8 @@ impl Service {
             all[i].clone()
         };
         self.publish_global(&mut db, ServerMsg::PlanLimitsChanged { limits });
+        drop(db);
+        self.publish_usage_limits_if_changed();
     }
 
     pub(crate) fn publish_global(&self, db: &mut Db, msg: ServerMsg) {
