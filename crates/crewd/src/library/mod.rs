@@ -106,6 +106,11 @@ fn shown(items: Vec<IndexEntry>) -> Vec<IndexEntry> {
 }
 
 impl Library {
+    /// Where agy reads your skills from, under `skills/`.
+    pub(crate) fn gemini_root(&self) -> &Path {
+        &self.skill_roots.gemini
+    }
+
     pub(crate) fn new(
         opts: LibraryOptions,
         crew_home: &Path,

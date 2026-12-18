@@ -476,3 +476,68 @@ async fn an_install_is_pinned_to_the_version_the_user_saw() {
     assert!(skill_dir(s.claude(), SKILL).exists());
     d.stop().await;
 }
+
+#[tokio::test]
+async fn a_skill_installed_only_for_gemini_is_listed_for_gemini_agents() {
+    let s = Setup::new();
+    let agy = s.tmp.path().join("agy");
+    std::fs::write(&agy, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut opts = s.options();
+    opts.agy_bin = Some(agy);
+    opts.claude_home = Some(s.claude());
+    opts.grok_bin = Some(PathBuf::from("/nonexistent/grok"));
+    opts.codex_bin = Some(PathBuf::from("/nonexistent/codex"));
+    let d = Daemon::start(&s.home(), opts).await;
+    let mut c = d.client().await;
+    install(&mut c, &[Runtime::Gemini], None, false)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(s.gemini().join("skills/broken")).unwrap();
+    let root = s.tmp.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    let project: crew_core::ids::ProjectId = c
+        .ok(Request::CreateProject {
+            name: "demo".into(),
+            root: root.to_string_lossy().into_owned(),
+            main_branch: String::new(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        })
+        .await;
+    let list = |listed: &[crew_proto::SkillInfo], runtime: Runtime| -> Vec<String> {
+        listed
+            .iter()
+            .filter(|s| s.runtime == runtime)
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    let listed: Vec<crew_proto::SkillInfo> = c
+        .ok(Request::Skills {
+            project,
+            force_reload: true,
+        })
+        .await;
+    assert_eq!(
+        list(&listed, Runtime::Gemini),
+        [SKILL],
+        "the broken one is skipped"
+    );
+    assert!(list(&listed, Runtime::ClaudeCode).is_empty());
+    install(&mut c, &[Runtime::ClaudeCode], None, false)
+        .await
+        .unwrap();
+    let listed: Vec<crew_proto::SkillInfo> = c
+        .ok(Request::Skills {
+            project,
+            force_reload: true,
+        })
+        .await;
+    assert_eq!(
+        list(&listed, Runtime::Gemini),
+        [SKILL],
+        "a name in both folders shows once"
+    );
+    d.stop().await;
+}

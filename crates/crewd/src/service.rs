@@ -1543,6 +1543,17 @@ impl Service {
                     })
                     .collect();
                 found.extend(crate::skills::for_other_clis(&found, &others));
+                if others.contains(&Runtime::Gemini)
+                    && let Some(root) = self.library().map(|l| l.gemini_root().to_path_buf())
+                {
+                    let listed = found.clone();
+                    let own = tokio::task::spawn_blocking(move || {
+                        crate::skills::scan_gemini(&root, &listed)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    found.extend(own);
+                }
                 found
             }
         };

@@ -266,6 +266,24 @@ pub fn for_other_clis(claude: &[Found], runtimes: &[Runtime]) -> Vec<Found> {
         .collect()
 }
 
+/// agy's own `skills` folder under `gemini_root`, after the ones `listed` already gives Gemini. A
+/// name already listed shows once; a folder without a readable `SKILL.md` is skipped.
+pub fn scan_gemini(gemini_root: &Path, listed: &[Found]) -> Vec<Found> {
+    scan_base(gemini_root, "", &SkillSource::Global)
+        .into_iter()
+        .filter(|f| f.path.ends_with("/SKILL.md"))
+        .filter(|f| {
+            !listed
+                .iter()
+                .any(|l| l.runtime == Runtime::Gemini && l.name == f.name)
+        })
+        .map(|f| Found {
+            runtime: Runtime::Gemini,
+            ..f
+        })
+        .collect()
+}
+
 #[derive(Deserialize, Default)]
 struct SkillsList {
     #[serde(default)]
