@@ -1085,6 +1085,30 @@ impl Service {
         })
     }
 
+    /// The MCP tool timeout to ask for, when the agent's checks are on and
+    /// the project has any.
+    pub(crate) fn checks_wiring(
+        &self,
+        db: &crate::service::Db,
+        agent: crew_core::ids::AgentId,
+        project: ProjectId,
+        root: &Path,
+    ) -> Option<u64> {
+        if !db.store.agent_checks(agent).unwrap_or_default().on {
+            return None;
+        }
+        let checks = match db.store.checks(project).ok().flatten() {
+            Some(checks) => checks,
+            None => checks::detect(root).checks,
+        };
+        let longest = checks
+            .iter()
+            .filter(|c| c.on)
+            .map(|c| c.timeout_secs)
+            .max()?;
+        Some(longest + MCP_TIMEOUT_MARGIN)
+    }
+
     pub(crate) fn project_checks(
         &self,
         project: ProjectId,

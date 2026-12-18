@@ -346,6 +346,7 @@ fn agent_may(req: &Request, own: Option<RunId>) -> bool {
         Request::Handoff { run, .. }
         | Request::AttachImage { run, .. }
         | Request::RunCheck { run, .. }
+        | Request::ViewImage { run, .. }
         | Request::PermissionAsk { run, .. }
         | Request::Report { run, .. }
         | Request::ReviewTool { run, .. } => own == Some(*run),

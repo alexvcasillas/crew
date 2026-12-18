@@ -39,6 +39,9 @@ const REVIEW_TOOLS: [&str; 9] = [
 
 const DEFAULT_TOOLS: [&str; 2] = ["handoff", "approve"];
 
+/// Served with the `checks` scope.
+const CHECK_TOOLS: [&str; 3] = ["run_tests", "run_build", "run_check"];
+
 /// Control tools that only read. `ui_*` ones are `window`; the rest are `work`.
 const READ_TOOLS: [&str; 7] = [
     "overview",
@@ -77,7 +80,7 @@ struct Args {
     /// Serve only these tools, comma separated. `handoff` and `approve`
     /// by default. With `--control`, the groups `read`, `work` and
     /// `window`, all of them by default.
-    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft", "read", "work", "window"])]
+    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft", "checks", "read", "work", "window"])]
     tools: Vec<String>,
 }
 
@@ -97,8 +100,11 @@ impl Ctx {
             let group = control_group(tool);
             return self.tools.is_empty() || self.tools.iter().any(|t| t == group);
         }
-        if tool == "attach_image" {
+        if tool == "attach_image" || tool == "view_image" {
             return true;
+        }
+        if CHECK_TOOLS.contains(&tool) {
+            return self.tools.iter().any(|t| t == "checks");
         }
         // `review` names the draft tools as a group.
         if REVIEW_TOOLS.contains(&tool) {
@@ -404,6 +410,61 @@ fn run_tools() -> Value {
             },
         },
         {
+            "name": "run_tests",
+            "description": "Run the project's tests through Crew and get a short summary back: counts, each failing test with its first lines, and the full log's path. Use it instead of running tests in the shell.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "filter": {"type": "string", "description": "A test name or file pattern, passed to the test runner as one argument."},
+                    "package": {"type": "string", "description": "A workspace package folder, such as apps/web. Leave it out for the whole project."},
+                },
+            },
+        },
+        {
+            "name": "run_build",
+            "description": "Build the project through Crew and get its errors in full and its warnings counted, with the full log's path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "package": {"type": "string", "description": "A workspace package folder, such as apps/web. Leave it out for the whole project."},
+                },
+            },
+        },
+        {
+            "name": "run_check",
+            "description": "Run another of the project's checks through Crew, such as lint or typecheck, and get a short summary back.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "The check's name, such as lint or typecheck."},
+                    "package": {"type": "string", "description": "A workspace package folder, such as apps/web. Leave it out for the whole project."},
+                },
+                "required": ["name"],
+            },
+        },
+        {
+            "name": "view_image",
+            "description": "Look at a PNG or JPEG picture, such as a screenshot, at a smaller size that stays readable. Crop to an area to see it closer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path of the picture."},
+                    "crop": {
+                        "type": "object",
+                        "description": "An area to show, in pixels of the original picture.",
+                        "properties": {
+                            "x": {"type": "integer"},
+                            "y": {"type": "integer"},
+                            "w": {"type": "integer"},
+                            "h": {"type": "integer"},
+                        },
+                        "required": ["x", "y", "w", "h"],
+                    },
+                },
+                "required": ["path"],
+            },
+        },
+        {
             "name": "attach_image",
             "description": "Attach a PNG or JPEG picture, such as a screenshot of what you changed, to your reply in Crew. The user sees it under your reply.",
             "inputSchema": {
@@ -463,6 +524,56 @@ async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
             };
             match ask(&ctx.home, req).await {
                 Ok(_) => text(id, "Attached.", false),
+                Err(e) => text(id, &e, true),
+            }
+        }
+        Some(tool @ ("run_tests" | "run_build" | "run_check")) => {
+            let req = Request::RunCheck {
+                run: ctx.run,
+                tool: tool.to_string(),
+                name: str_arg("name"),
+                filter: str_arg("filter"),
+                package: str_arg("package"),
+            };
+            match ask(&ctx.home, req).await {
+                Ok(Value::String(s)) => text(id, &s, false),
+                Ok(other) => text(id, &other.to_string(), false),
+                Err(e) => text(id, &e, true),
+            }
+        }
+        Some("view_image") => {
+            let Some(path) = str_arg("path") else {
+                return text(id, "view_image needs a path.", true);
+            };
+            let crop = match args.get("crop") {
+                None | Some(Value::Null) => None,
+                Some(c) => match serde_json::from_value::<crew_proto::ImageCrop>(c.clone()) {
+                    Ok(c) => Some(c),
+                    Err(_) => return text(id, "crop needs x, y, w and h in pixels.", true),
+                },
+            };
+            let req = Request::ViewImage {
+                run: ctx.run,
+                path,
+                crop,
+            };
+            match ask(&ctx.home, req).await {
+                Ok(v) => match serde_json::from_value::<crew_proto::ViewedImage>(v) {
+                    Ok(img) => {
+                        let note = format!(
+                            "Showing {}×{} of {}×{}.",
+                            img.width, img.height, img.original_width, img.original_height
+                        );
+                        result(
+                            id,
+                            json!({"content": [
+                                {"type": "text", "text": note},
+                                {"type": "image", "data": img.data, "mimeType": img.mime},
+                            ], "isError": false}),
+                        )
+                    }
+                    Err(e) => text(id, &e.to_string(), true),
+                },
                 Err(e) => text(id, &e, true),
             }
         }

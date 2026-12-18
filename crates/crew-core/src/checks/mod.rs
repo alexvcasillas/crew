@@ -271,3 +271,40 @@ pub struct CheckRun {
     #[serde(default)]
     pub failures: usize,
 }
+
+/// How an agent treats test runs in its own shell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellChecks {
+    /// Let them run.
+    Let,
+    /// Let them run, and remind the agent to use the tools next time.
+    #[default]
+    Remind,
+    /// Deny them where the CLI can.
+    Block,
+}
+
+pub const DEFAULT_SCREENSHOT_PX: u32 = 1280;
+
+/// An agent's check settings, kept beside its spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentChecks {
+    pub on: bool,
+    pub shell: ShellChecks,
+    /// The longest side of pictures the agent looks at through view_image.
+    pub screenshot_px: u32,
+    pub jpeg: bool,
+}
+
+impl Default for AgentChecks {
+    fn default() -> Self {
+        AgentChecks {
+            on: true,
+            shell: ShellChecks::Remind,
+            screenshot_px: DEFAULT_SCREENSHOT_PX,
+            jpeg: true,
+        }
+    }
+}

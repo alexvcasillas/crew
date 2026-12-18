@@ -1354,6 +1354,7 @@ dependencies = [
  "crew-core",
  "crew-library",
  "crew-proto",
+ "image",
  "libc",
  "nix",
  "notify 9.0.0",

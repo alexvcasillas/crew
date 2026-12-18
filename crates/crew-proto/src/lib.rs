@@ -599,6 +599,14 @@ pub enum Request {
         #[serde(default)]
         package: Option<String>,
     },
+    /// From crew-mcp: the agent of `run` looks at the picture at `path`, at
+    /// its agent's size. Answered with a [`ViewedImage`].
+    ViewImage {
+        run: RunId,
+        path: String,
+        #[serde(default)]
+        crop: Option<ImageCrop>,
+    },
     /// From crew-mcp: the agent of `run` attaches the picture at `path`.
     AttachImage {
         run: RunId,
@@ -1625,6 +1633,27 @@ pub struct BuildFolders {
     pub detected: Vec<String>,
     /// `None` while the project clones what Crew detects.
     pub chosen: Option<Vec<String>>,
+}
+
+/// An area of a picture, in pixels of the original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageCrop {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewedImage {
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    /// Base64.
+    pub data: String,
+    pub width: u32,
+    pub height: u32,
+    pub original_width: u32,
+    pub original_height: u32,
 }
 
 /// A project's checks: the stored ones, or what detection finds until the

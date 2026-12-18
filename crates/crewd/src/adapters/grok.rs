@@ -97,7 +97,10 @@ impl RuntimeAdapter for GrokAdapter {
         }
         args.extend(session);
         let rules = [
-            req.context.render_codex(spec, req.mcp.is_some()),
+            crew_core::claude::command::with_checks(
+                req.context.render_codex(spec, req.mcp.is_some()),
+                req.mcp.as_ref(),
+            ),
             spec.instructions.clone(),
         ]
         .into_iter()
@@ -636,6 +639,7 @@ mod tests {
             report: false,
             review: false,
             approve_drafts: false,
+            checks: None,
         });
         let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
             agent: &agent,
@@ -697,5 +701,33 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("s3cret")));
         let (args, _) = prepare(tmp.path(), &[], false);
         assert!(servers(&args).is_empty(), "no file without servers");
+    }
+
+    #[test]
+    fn mcp_config_carries_checks_without_a_timeout() {
+        let mcp = McpWiring {
+            crew_mcp_bin: "/bin/crew-mcp".into(),
+            run: crew_core::ids::RunId::new(),
+            crew_home: "/h".into(),
+            report: false,
+            review: false,
+            approve_drafts: false,
+            checks: Some(630),
+        };
+        let tools = AgentTools {
+            mcp_servers: Vec::new(),
+            user_plugins: false,
+            migrated: true,
+        };
+        let homes = CliHomes {
+            claude: None,
+            codex: None,
+        };
+        let servers = agent_servers(Some(&mcp), &tools, Path::new("/w"), Path::new("/w"), &homes);
+        let (name, def) = &servers[0];
+        assert_eq!(name, CREW_SERVER);
+        assert!(def["args"].to_string().contains("checks"), "{def}");
+        // Neither Grok nor agy has a tool timeout setting; crewd answers within 50 s instead.
+        assert!(!def.to_string().contains("timeout"), "{def}");
     }
 }

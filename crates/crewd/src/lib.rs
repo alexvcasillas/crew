@@ -39,6 +39,7 @@ mod titles;
 mod usage;
 mod usage_index;
 mod usage_limits;
+mod view_image;
 
 pub use library::{
     CurlFetcher, FetchError, Fetcher, LibraryOptions, LibrarySource, NowMs, SkillRoots, local_url,

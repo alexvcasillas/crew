@@ -634,6 +634,24 @@ impl Store {
         }
     }
 
+    pub fn agent_checks(&self, agent: AgentId) -> Result<crate::checks::AgentChecks> {
+        match self.setting(&format!("agent_checks:{agent}"))? {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(Default::default()),
+        }
+    }
+
+    pub fn set_agent_checks(
+        &self,
+        agent: AgentId,
+        checks: &crate::checks::AgentChecks,
+    ) -> Result<()> {
+        self.set_setting(
+            &format!("agent_checks:{agent}"),
+            &serde_json::to_string(checks)?,
+        )
+    }
+
     pub fn dismissed_suggestions(&self, project: ProjectId) -> Result<Vec<String>> {
         match self.setting(&format!("checks_dismissed:{project}"))? {
             Some(json) => Ok(serde_json::from_str(&json)?),

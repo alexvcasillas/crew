@@ -672,6 +672,9 @@ impl Service {
                 package,
             } => json(self.run_check(run, &tool, name, filter, package).await?),
             Request::TryCheck { project, check } => json(self.try_check(project, check).await?),
+            Request::ViewImage { run, path, crop } => {
+                json(self.view_image(run, &path, crop).await?)
+            }
             Request::UndoRestore { thread } => self.undo_restore(thread).await,
             Request::InspectFolder { path } => self.inspect_folder(path).await,
             Request::CreateProject {
@@ -1103,6 +1106,7 @@ impl Service {
             | Request::RestoreRun { .. }
             | Request::RunCheck { .. }
             | Request::TryCheck { .. }
+            | Request::ViewImage { .. }
             | Request::UndoRestore { .. }
             | Request::ChannelOverview { .. }
             | Request::ThreadSummaries { .. }
@@ -2971,6 +2975,7 @@ impl Service {
             self.add_message(db, job.thread, Author::System, NO_CREW_MCP, Some(job.run))?;
         }
         let reviewing = db.store.thread_review(job.thread)?;
+        let checks = self.checks_wiring(db, job.agent, project.id, &project.root);
         let wiring = self.0.crew_mcp.as_ref().map(|(bin, home)| McpWiring {
             crew_mcp_bin: bin.clone(),
             run: job.run,
@@ -2978,6 +2983,7 @@ impl Service {
             report: job_run,
             review: reviewing.is_some(),
             approve_drafts: db.store.ai_approval().unwrap_or(false),
+            checks,
         });
         let context = CrewContext {
             review: reviewing.map(|r| crew_core::claude::command::Reviewing {
@@ -3267,18 +3273,18 @@ impl Service {
         Ok(())
     }
 
-    fn attach_image(
+    /// The picture at `path`, read with the checks attach_image has always
+    /// made: a regular file, 10 MB at most, PNG or JPEG.
+    pub(crate) fn read_picture(
         &self,
         run: RunId,
         path: &str,
-        caption: String,
-    ) -> Result<&'static str, String> {
+        verb: &str,
+    ) -> Result<(ThreadId, Vec<u8>, &'static str), String> {
         const MAX_BYTES: u64 = 10 * 1024 * 1024;
-        const MAX_PER_RUN: usize = 20;
-        static ATTACHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         use std::io::Read as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let not_picture = || "Only PNG and JPEG pictures can be attached.".to_string();
+        let not_picture = || format!("Only PNG and JPEG pictures can be {verb}.");
         let unread = |e: std::io::Error| format!("Couldn't read {path}: {e}");
         let thread = self.db().store.run(run).map_err(|e| e.to_string())?.thread;
         let mut src = PathBuf::from(path);
@@ -3317,6 +3323,18 @@ impl Service {
         } else {
             return Err(not_picture());
         };
+        Ok((thread, bytes, ext))
+    }
+
+    fn attach_image(
+        &self,
+        run: RunId,
+        path: &str,
+        caption: String,
+    ) -> Result<&'static str, String> {
+        const MAX_PER_RUN: usize = 20;
+        static ATTACHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let (thread, bytes, ext) = self.read_picture(run, path, "attached")?;
         let dir = self.images_dir().join(run.to_string());
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't keep the picture: {e}"))?;
         // Each tool call comes on its own connection, so attaches can race.

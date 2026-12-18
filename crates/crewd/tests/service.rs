@@ -1057,7 +1057,7 @@ async fn read_only_runs_get_handoff_but_no_prompt_tool() {
     assert!(arg_after(args, "--mcp-config").is_some());
     assert_eq!(
         arg_after(args, "--allowedTools").as_deref(),
-        Some("mcp__crew_run__handoff,mcp__crew_run__attach_image")
+        Some("mcp__crew_run__handoff,mcp__crew_run__attach_image,mcp__crew_run__view_image")
     );
     assert_eq!(
         arg_after(args, "--permission-mode").as_deref(),

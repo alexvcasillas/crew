@@ -18,6 +18,23 @@ pub const ATTACH_TOOL: &str = "mcp__crew_run__attach_image";
 const ATTACH_NOTE: &str = "After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.";
 
 pub const REPORT_TOOL: &str = "mcp__crew_run__report";
+pub const VIEW_TOOL: &str = "mcp__crew_run__view_image";
+pub const CHECK_TOOLS: [&str; 3] = [
+    "mcp__crew_run__run_tests",
+    "mcp__crew_run__run_build",
+    "mcp__crew_run__run_check",
+];
+/// Added to an agent's Crew instructions when its checks are on.
+pub const CHECKS_LINE: &str = "Run tests, builds and lint with run_tests, run_build and run_check, not in the shell. To look at a screenshot, use view_image.";
+
+/// `text` with [`CHECKS_LINE`] after it when the run has the check tools.
+pub fn with_checks(text: String, mcp: Option<&McpWiring>) -> String {
+    match mcp.and_then(|m| m.checks) {
+        Some(_) if text.is_empty() => CHECKS_LINE.to_string(),
+        Some(_) => format!("{text}\n{CHECKS_LINE}"),
+        None => text,
+    }
+}
 
 /// Edits an `EditFiles` agent may make without asking when crew-mcp is
 /// wired: only under its working folder. Edits anywhere else ask.
@@ -144,6 +161,9 @@ pub struct McpWiring {
     pub review: bool,
     /// It may approve drafts too: you let AI approve.
     pub approve_drafts: bool,
+    /// The agent's checks are on: the check tools, and how long in seconds the
+    /// CLI should wait for one of them.
+    pub checks: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -177,9 +197,10 @@ struct CrewEnv {
 impl McpWiring {
     pub fn config_json(&self) -> String {
         let mut args = vec!["--run".into(), self.run.to_string()];
-        if self.report || self.review {
+        if self.report || self.review || self.checks.is_some() {
             let mut tools = vec!["handoff", "approve"];
             tools.extend(self.report.then_some("report"));
+            tools.extend(self.checks.map(|_| "checks"));
             tools.extend(self.review.then_some("review"));
             tools.extend((self.review && self.approve_drafts).then_some("approve_draft"));
             args.extend(["--tools".into(), tools.join(",")]);
@@ -551,6 +572,7 @@ pub fn build_claude(
     let system = [
         context.map(|c| c.render(agent, mcp.is_some())),
         Some(agent.instructions.clone()),
+        Some(with_checks(String::new(), mcp.as_ref())),
     ]
     .into_iter()
     .flatten()
@@ -572,7 +594,8 @@ pub fn build_claude(
             .iter()
             .map(|t| scoped_edit(t))
             .chain(extra.iter().copied())
-            .chain([HANDOFF_TOOL, ATTACH_TOOL])
+            .chain([HANDOFF_TOOL, ATTACH_TOOL, VIEW_TOOL])
+            .chain(CHECK_TOOLS.iter().copied().filter(|_| mcp.checks.is_some()))
             .chain(mcp.report.then_some(REPORT_TOOL))
             .chain(REVIEW_TOOLS.iter().copied().filter(|_| mcp.review))
             .chain((mcp.review && mcp.approve_drafts).then_some("mcp__crew_run__approve_draft"))
@@ -608,11 +631,18 @@ pub fn build_claude(
     // Last, after `--`, so a prompt that starts with `-` is never a flag.
     args.push("--".into());
     args.push(prompt.to_string());
+    // Claude Code reads its MCP tool timeout in milliseconds.
+    let env = mcp
+        .as_ref()
+        .and_then(|m| m.checks)
+        .map(|secs| ("MCP_TOOL_TIMEOUT".to_string(), (secs * 1000).to_string()))
+        .into_iter()
+        .collect();
     ClaudeInvocation {
         bin: claude_bin_from(std::env::var_os("CREW_CLAUDE_BIN")),
         args,
         cwd: cwd.to_path_buf(),
-        env: Vec::new(),
+        env,
     }
 }
 
@@ -777,6 +807,7 @@ mod tests {
         McpWiring {
             review: false,
             approve_drafts: false,
+            checks: None,
             crew_mcp_bin: PathBuf::from("/work/bin/crew-mcp"),
             run,
             crew_home: PathBuf::from("/work/crew \"home\""),
@@ -828,7 +859,7 @@ mod tests {
                 "--append-system-prompt",
                 "Be brief.",
                 "--allowedTools",
-                "Read,Write(./**),Grep,Edit(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image",
+                "Read,Write(./**),Grep,Edit(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image,mcp__crew_run__view_image",
                 "--mcp-config",
                 &config,
                 "--permission-prompt-tool",
@@ -875,7 +906,7 @@ mod tests {
                 "--append-system-prompt",
                 "Be brief.",
                 "--allowedTools",
-                "mcp__crew_run__handoff,mcp__crew_run__attach_image",
+                "mcp__crew_run__handoff,mcp__crew_run__attach_image,mcp__crew_run__view_image",
                 "--mcp-config",
                 &config,
                 "--",
@@ -914,7 +945,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             allowed,
-            "Read,Edit(./**),Write(src/**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image"
+            "Read,Edit(./**),Write(src/**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image,mcp__crew_run__view_image"
         );
 
         // Without wiring the agent's list is passed as it is.
@@ -971,6 +1002,7 @@ mod tests {
             report: false,
             review: true,
             approve_drafts,
+            checks: None,
         };
         let context = CrewContext {
             review: Some(Reviewing {
@@ -1137,7 +1169,7 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
                 "--resume",
                 "abc",
                 "--allowedTools",
-                "Read,Bash(npm test),Edit(./**),Write(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image",
+                "Read,Bash(npm test),Edit(./**),Write(./**),MultiEdit(./**),NotebookEdit(./**),mcp__crew_run__handoff,mcp__crew_run__attach_image,mcp__crew_run__view_image",
                 "--settings",
                 r#"{"permissions":{"allow":["Bash(rm -rf build)"]}}"#,
                 "--mcp-config",
@@ -1335,6 +1367,7 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             report: false,
             review: false,
             approve_drafts: false,
+            checks: None,
         }
     }
 
@@ -1463,5 +1496,57 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             ]
         );
         assert_eq!(settings["disableAllHooks"], true);
+    }
+
+    fn checks_inv(checks: Option<u64>) -> ClaudeInvocation {
+        let mut w = wired();
+        w.checks = checks;
+        build_claude(
+            &agent(PermissionMode::EditFiles),
+            "hi",
+            Path::new("/work/demo"),
+            SessionArg::New(Uuid::nil()),
+            Some(w),
+            None,
+            &[],
+        )
+    }
+
+    #[test]
+    fn mcp_config_sets_tool_timeout() {
+        let inv = checks_inv(Some(630));
+        assert!(
+            inv.env
+                .contains(&("MCP_TOOL_TIMEOUT".into(), "630000".into()))
+        );
+        let config: serde_json::Value =
+            serde_json::from_str(after(&inv.args, "--mcp-config")[0]).unwrap();
+        let tools = config["mcpServers"]["crew_run"]["args"].to_string();
+        assert!(tools.contains("checks"), "{tools}");
+        let allowed = after(&inv.args, "--allowedTools")[0];
+        for tool in CHECK_TOOLS.iter().chain([&VIEW_TOOL]) {
+            assert!(allowed.contains(tool), "{tool} not allowed: {allowed}");
+        }
+
+        let off = checks_inv(None);
+        assert!(off.env.iter().all(|(k, _)| k != "MCP_TOOL_TIMEOUT"));
+        assert!(!after(&off.args, "--allowedTools")[0].contains("run_tests"));
+        assert!(!after(&off.args, "--mcp-config")[0].contains("checks"));
+    }
+
+    #[test]
+    fn guidance_line_added_once() {
+        let on = checks_inv(Some(630));
+        let prompts = after(&on.args, "--append-system-prompt");
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].matches(CHECKS_LINE).count(), 1);
+        let off = checks_inv(None);
+        assert!(off.args.iter().all(|a| !a.contains(CHECKS_LINE)));
+        // Under 40 tokens at four characters a token.
+        assert!(CHECKS_LINE.len().div_ceil(4) < 40);
+        let mut w = wired();
+        w.checks = Some(1);
+        assert_eq!(with_checks(String::new(), Some(&w)), CHECKS_LINE);
+        assert_eq!(with_checks("x".into(), None), "x");
     }
 }
