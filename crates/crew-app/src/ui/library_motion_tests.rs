@@ -373,7 +373,7 @@ fn keep_mine_collapses_the_notice_smoothly(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn picking_a_template_lifts_its_card_and_fans_in_its_avatars(cx: &mut TestAppContext) {
     use super::library_tests::new_channel;
-    let l = settings_agents(cx, &["Forge"]);
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
     new_channel(cx, &l);
     let slug = l.ws.read_with(cx, |ws, _| {
         ws.team_templates

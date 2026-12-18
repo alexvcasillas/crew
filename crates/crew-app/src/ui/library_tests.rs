@@ -758,6 +758,7 @@ fn a_deleted_member_is_dropped_quietly(cx: &mut TestAppContext) {
     });
     wait_until(cx, "the delete", |cx| agent_count(cx, &l) == 1);
     new_channel(cx, &l);
+    click(cx, l.window, "template-ship-a-feature");
     assert_eq!(
         label_of(cx, l.window, "template-status").as_deref(),
         Some("Adds Sentinel from the library")
@@ -1037,4 +1038,29 @@ fn an_edit_made_elsewhere_turns_the_notice_to_its_edited_state(cx: &mut TestAppC
     wait_until(cx, "the edited state", |cx| {
         has(cx, l.window, "update-apply-replace")
     });
+}
+
+#[gpui_kit::test]
+fn the_dialog_starts_from_a_template_only_when_its_whole_team_is_in_the_crew(
+    cx: &mut TestAppContext,
+) {
+    let l = settings_agents(cx, &["Echo"]);
+    new_channel(cx, &l);
+    assert_eq!(
+        label_of(cx, l.window, "dialog-confirm").as_deref(),
+        Some("Create channel"),
+        "nothing to download for a plain channel"
+    );
+    assert!(
+        !label_of(cx, l.window, "template-ship-a-feature")
+            .unwrap()
+            .contains("(selected)")
+    );
+    let l = settings_agents(cx, &["Scout"]);
+    new_channel(cx, &l);
+    assert!(
+        label_of(cx, l.window, "template-explore-a-codebase")
+            .unwrap()
+            .contains("(selected)")
+    );
 }

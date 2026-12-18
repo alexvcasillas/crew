@@ -143,7 +143,10 @@ impl Workspace {
 
     pub(crate) fn picked_template(&self, pick: &TemplatePick) -> Option<&TeamTemplateInfo> {
         match pick {
-            TemplatePick::Default => self.team_templates.first(),
+            TemplatePick::Default => self
+                .team_templates
+                .iter()
+                .find(|t| self.template_plan(t).missing.is_empty()),
             TemplatePick::Empty => None,
             TemplatePick::Team(slug) => self.team_templates.iter().find(|t| t.slug == *slug),
         }
