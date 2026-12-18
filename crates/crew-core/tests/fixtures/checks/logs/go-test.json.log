@@ -1,0 +1,21 @@
+{"Time":"2026-12-18T12:00:00Z","Action":"start","Package":"example.com/app/auth"}
+{"Time":"2026-12-18T12:00:00Z","Action":"run","Package":"example.com/app/auth","Test":"TestLogin"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Test":"TestLogin","Output":"=== RUN   TestLogin\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Test":"TestLogin","Output":"--- PASS: TestLogin (0.00s)\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"pass","Package":"example.com/app/auth","Test":"TestLogin","Elapsed":0}
+{"Time":"2026-12-18T12:00:00Z","Action":"run","Package":"example.com/app/auth","Test":"TestRefresh"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Test":"TestRefresh","Output":"=== RUN   TestRefresh\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Test":"TestRefresh","Output":"    session_test.go:21: got 401, want 200\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Test":"TestRefresh","Output":"--- FAIL: TestRefresh (0.00s)\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"fail","Package":"example.com/app/auth","Test":"TestRefresh","Elapsed":0}
+{"Time":"2026-12-18T12:00:00Z","Action":"run","Package":"example.com/app/auth","Test":"TestSlow"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Test":"TestSlow","Output":"    session_test.go:30: slow\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"skip","Package":"example.com/app/auth","Test":"TestSlow","Elapsed":0}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/auth","Output":"FAIL\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"fail","Package":"example.com/app/auth","Elapsed":0.01}
+{"ImportPath":"example.com/app/cart","Action":"build-output","Output":"# example.com/app/cart\n"}
+{"ImportPath":"example.com/app/cart","Action":"build-output","Output":"cart/total.go:14:9: undefined: taxRate\n"}
+{"ImportPath":"example.com/app/cart","Action":"build-fail"}
+{"Time":"2026-12-18T12:00:00Z","Action":"start","Package":"example.com/app/cart"}
+{"Time":"2026-12-18T12:00:00Z","Action":"output","Package":"example.com/app/cart","Output":"FAIL\texample.com/app/cart [build failed]\n"}
+{"Time":"2026-12-18T12:00:00Z","Action":"fail","Package":"example.com/app/cart","Elapsed":0,"FailedBuild":"example.com/app/cart"}

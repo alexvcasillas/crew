@@ -148,10 +148,16 @@ impl RuntimeAdapter for GeminiAdapter {
         if let Some(root) = req.read_only_root {
             deny.push(format!("write_file({})", root.display()));
         }
+        for command in req.mcp.iter().flat_map(|m| &m.block) {
+            deny.push(format!("command({command})"));
+        }
         let settings = json!({ "permissions": { "allow": allow, "deny": deny } });
 
         let rules = [
-            req.context.render_codex(spec, req.mcp.is_some()),
+            crew_core::claude::command::with_checks(
+                req.context.render_codex(spec, req.mcp.is_some()),
+                req.mcp.as_ref(),
+            ),
             spec.instructions.clone(),
         ]
         .into_iter()
@@ -164,6 +170,7 @@ impl RuntimeAdapter for GeminiAdapter {
             &req.cwd,
             req.project_root.unwrap_or(&req.cwd),
             req.homes,
+            "timeoutSeconds",
         )
         .into_iter()
         .map(|(name, def)| agy_server(name, def))

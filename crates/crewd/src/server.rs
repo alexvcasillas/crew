@@ -67,6 +67,11 @@ pub struct ServeOptions {
     pub gh_timeout: Option<Duration>,
     pub usage: crate::UsageOptions,
     pub library: crate::LibraryOptions,
+    /// For tests only: how long a check tool waits before answering "still
+    /// running". `None` follows the run's CLI.
+    pub check_reply_deadline: Option<Duration>,
+    /// For tests only: the PATH checks and installs run with.
+    pub check_path: Option<std::ffi::OsString>,
 }
 
 /// Claude Code's home: `CREW_CLAUDE_HOME`, else `CLAUDE_CONFIG_DIR` (where
@@ -106,6 +111,8 @@ impl Default for ServeOptions {
             gh_timeout: None,
             usage: crate::UsageOptions::off(),
             library: crate::LibraryOptions::default(),
+            check_reply_deadline: None,
+            check_path: None,
         }
     }
 }
@@ -210,6 +217,9 @@ pub async fn serve_until(
     );
     service.set_count_delay(opts.count_delay);
     service.set_gh(opts.gh_bin, opts.gh_timeout);
+    service.set_check_reply_deadline(opts.check_reply_deadline);
+    service.checks().set_path(opts.check_path);
+    service.sweep_check_groups();
     // Folders may have gained or lost repos while crewd was off. Walking
     // them can take a while, so it runs beside serving; clients hear of
     // each change.
@@ -339,6 +349,8 @@ fn agent_may(req: &Request, own: Option<RunId>) -> bool {
         Request::Hello { .. } => true,
         Request::Handoff { run, .. }
         | Request::AttachImage { run, .. }
+        | Request::RunCheck { run, .. }
+        | Request::ViewImage { run, .. }
         | Request::PermissionAsk { run, .. }
         | Request::Report { run, .. }
         | Request::ReviewTool { run, .. } => own == Some(*run),
@@ -724,7 +736,10 @@ async fn requests_and_notices(
                     | Request::LibraryItem { .. }
                     | Request::AddLibraryAgent { .. }
                     | Request::ApplyLibraryUpdate { .. }
-                    | Request::AddLibraryTeam { .. }) => {
+                    | Request::AddLibraryTeam { .. }
+                    // These run a project's commands for minutes.
+                    | Request::TryCheck { .. }
+                    | Request::InstallSuggestion { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

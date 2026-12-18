@@ -120,6 +120,11 @@ pub enum Event {
         path: String,
         caption: String,
     },
+    /// A check Crew ran for the agent, or a test run it did in its shell.
+    /// A later one with the same `key` replaces the one before.
+    Check {
+        check: Box<crate::checks::CheckRun>,
+    },
     Raw {
         line: String,
     },

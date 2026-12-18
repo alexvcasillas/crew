@@ -140,8 +140,17 @@ struct ProjectSave {
     form: EntityId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectTab {
+    #[default]
+    General,
+    Checks,
+}
+
 pub struct ProjectForm {
     pub project: ProjectId,
+    pub tab: ProjectTab,
+    pub checks: super::checks::ChecksPanel,
     pub setup: Entity<InputState>,
     pub copy_files: Entity<TextareaState>,
     /// `None` until crewd says what it detected.
@@ -268,6 +277,8 @@ impl Workspace {
             page.selected = Some(project);
             page.form = Some(ProjectForm {
                 project,
+                tab: ProjectTab::General,
+                checks: Default::default(),
                 setup,
                 copy_files,
                 build_folders: None,
@@ -284,6 +295,18 @@ impl Workspace {
                 _build_edits: None,
                 _build_load: Some(build_load),
             });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn show_project_tab(&mut self, tab: ProjectTab, cx: &mut Context<Self>) {
+        let Some(form) = self.projects_page().and_then(|p| p.form.as_mut()) else {
+            return;
+        };
+        form.tab = tab;
+        let project = form.project;
+        if tab == ProjectTab::Checks && form.checks.loaded.is_none() {
+            self.load_checks(project, cx);
         }
         cx.notify();
     }
@@ -771,6 +794,27 @@ impl Workspace {
                                     })),
                             )
                     )
+                    .child(segmented(
+                        [(ProjectTab::General, "General"), (ProjectTab::Checks, "Checks")]
+                            .into_iter()
+                            .map(|(tab, label)| {
+                                segment(
+                                    format!("project-tab-{}", label.to_lowercase()),
+                                    label,
+                                    form.tab == tab,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.show_project_tab(tab, cx);
+                                }))
+                                .test_support()
+                                .into_any_element()
+                            })
+                            .collect(),
+                    ).mb(scale::row(16.)))
+                    .when(form.tab == ProjectTab::Checks, |col| {
+                        col.child(self.render_checks_tab(form.project, &form.checks, cx))
+                    })
+                    .when(form.tab == ProjectTab::General, |col| col
                     .when_some(form.error.clone(), |col, e| {
                         col.child(form_error("project-error", e))
                     })
@@ -835,7 +879,7 @@ impl Workspace {
                                 .into_any_element(),
                             None => help("Looking for build folders…").into_any_element(),
                         },
-                    )),
+                    ))),
             )
             .test_support()
             .into_any_element()

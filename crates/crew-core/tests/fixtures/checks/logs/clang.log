@@ -1,0 +1,9 @@
+cc -Wall -c src/main.c -o build/main.o
+src/main.c:12:5: error: use of undeclared identifier 'count'
+   12 |     count++;
+      |     ^
+src/main.c:20:9: warning: unused variable 'x' [-Wunused-variable]
+   20 |     int x;
+      |         ^
+1 warning and 1 error generated.
+make: *** [build/main.o] Error 1

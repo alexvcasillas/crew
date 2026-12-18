@@ -877,8 +877,8 @@ fn usage_options_from_env_follow_the_folder_rules() {
 }
 
 #[test]
-fn the_protocol_version_is_25() {
-    assert_eq!(PROTO_VERSION, 25);
+fn the_protocol_version_is_26() {
+    assert_eq!(PROTO_VERSION, 26);
 }
 
 /// A `security` that never answers, as when macOS waits on a Keychain
@@ -981,5 +981,128 @@ async fn with_the_scan_off_no_log_is_read() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let first: Option<i64> = c.ok(Request::UsageFirst).await;
     assert_eq!(first, None);
+    d.stop().await;
+}
+
+fn check_row(
+    project: ProjectId,
+    name: &str,
+    kind: crew_core::checks::CheckRunKind,
+    at: i64,
+    full: u64,
+    summary: u64,
+) -> crew_core::checks::CheckRun {
+    use crew_core::checks::{CheckRun, CheckState, Reading};
+    CheckRun {
+        key: format!("{name}-{at}"),
+        run: crew_core::ids::RunId::new(),
+        thread: ThreadId::new(),
+        project,
+        check_id: name.to_lowercase(),
+        name: name.into(),
+        tool: "run_tests".into(),
+        kind,
+        started_at_ms: at,
+        secs: 1,
+        state: CheckState::Passed,
+        cached: false,
+        timed_out: false,
+        reading: Reading::Structured,
+        tokens_full: full,
+        tokens_summary: summary,
+        log: None,
+        summary: String::new(),
+        failures: 0,
+        total: 0,
+        cant_start: None,
+        reminded: false,
+        command: String::new(),
+        filter: None,
+        log_lines: 0,
+        warnings: 0,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_savings_totals_match_check_runs() {
+    use crew_core::checks::CheckRunKind::{Check, Image, Shell};
+    let s = Setup::new();
+    let d = Daemon::start(&s.path("crew"), s.options()).await;
+    let mut c = d.client().await;
+    let mut projects = Vec::new();
+    for name in ["web", "api"] {
+        let root = s.path(name);
+        git_repo(&root);
+        let id: ProjectId = c
+            .ok(Request::CreateProject {
+                name: name.into(),
+                root: root.to_string_lossy().into_owned(),
+                main_branch: "main".into(),
+                work_mode: None,
+                copy_files: vec![],
+                setup_command: None,
+            })
+            .await;
+        projects.push(id);
+    }
+    let (web, api) = (projects[0], projects[1]);
+    let now = now_ms();
+    let week = now - 7 * DAY;
+    let rows = [
+        check_row(web, "Tests", Check, now - 1000, 20_000, 300),
+        check_row(web, "Tests", Check, now - 2000, 10_000, 200),
+        check_row(web, "Build", Check, now - 3000, 5_000, 100),
+        check_row(api, "Tests", Check, now - 4000, 4_000, 150),
+        check_row(api, "Screenshot", Image, now - 5000, 2_049, 1_365),
+        check_row(web, "Tests", Shell, now - 6000, 18_000, 0),
+        // Out of range: last month.
+        check_row(web, "Tests", Check, week - DAY, 99_999, 1),
+    ];
+    {
+        let store = crew_core::store::Store::open(&s.path("crew").join("crew.db")).unwrap();
+        for r in &rows {
+            store.add_check_run(r).unwrap();
+        }
+    }
+    let got: crew_proto::Savings = c
+        .ok(Request::Savings {
+            from_ms: week,
+            to_ms: now + 1,
+        })
+        .await;
+    let in_range: Vec<_> = rows.iter().filter(|r| r.started_at_ms >= week).collect();
+    let kept: u64 = in_range
+        .iter()
+        .filter(|r| r.kind != Shell)
+        .map(|r| r.tokens_full - r.tokens_summary)
+        .sum();
+    assert_eq!(got.totals.kept, kept);
+    assert_eq!(got.totals.checks, 4);
+    assert_eq!(got.totals.images, 1);
+    assert_eq!(got.totals.image_tokens_saved, 2_049 - 1_365);
+    assert_eq!(got.totals.shell_runs, 1);
+    assert_eq!(got.totals.shell_tokens, 18_000);
+    let by_project: Vec<(ProjectId, u64)> = got
+        .by_project
+        .iter()
+        .map(|p| (p.project, p.saved))
+        .collect();
+    assert_eq!(
+        by_project,
+        vec![(web, 19_700 + 9_800 + 4_900), (api, 3_850 + 684)]
+    );
+    assert_eq!(by_project.iter().map(|p| p.1).sum::<u64>(), kept);
+    let by_check: Vec<(String, u64, u64)> = got
+        .by_check
+        .iter()
+        .map(|c| (c.name.clone(), c.runs, c.saved))
+        .collect();
+    assert_eq!(
+        by_check,
+        vec![
+            ("Tests".into(), 3, 19_700 + 9_800 + 3_850),
+            ("Build".into(), 1, 4_900)
+        ]
+    );
     d.stop().await;
 }

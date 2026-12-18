@@ -663,7 +663,7 @@ async fn edit_agents_write_in_the_worktree_and_file_changes_ask() {
     );
     assert!(
         line.contains(&format!(
-            "-c mcp_servers.crew_run.args=[\"--run\",\"{run}\",\"--tools\",\"handoff\"]"
+            "-c mcp_servers.crew_run.args=[\"--run\",\"{run}\",\"--tools\",\"handoff,no_view_image\"]"
         )),
         "{line}"
     );

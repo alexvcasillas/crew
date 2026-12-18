@@ -1,0 +1,46 @@
+
+ RUN  v5.1.2 /work/web
+
+ ❯ vt/total.test.js (4 tests | 2 failed | 1 skipped) 5ms
+   ❯ cart (3)
+     × adds tax 4ms
+   × throws 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  vt/total.test.js > cart > adds tax
+AssertionError: expected 100 to be 108 // Object.is equality
+
+- Expected
++ Received
+
+- 108
++ 100
+
+ ❯ vt/total.test.js:3:40
+      1| import { test, expect, describe } from 'vitest';
+      2| describe('cart', () => {
+      3|   test('adds tax', () => { expect(100).toBe(108); });
+       |                                        ^
+      4|   test('sums lines', () => { expect(1).toBe(1); });
+      5|   test.skip('rounds', () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  vt/total.test.js > throws
+TypeError: Cannot read properties of undefined (reading 'id')
+ ❯ vt/total.test.js:7:30
+      5|   test.skip('rounds', () => {});
+      6| });
+      7| test('throws', () => { throw new TypeError("Cannot read properties of …
+       |                              ^
+      8|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed | 1 skipped (4)
+   Start at  12:56:40
+   Duration  81ms (tests 36%, import 34%, transform 16%, worker 14%, environment 1%)
+

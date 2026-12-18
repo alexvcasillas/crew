@@ -18,6 +18,8 @@ nix = { workspace = true }
 notify = { workspace = true }
 shlex = { workspace = true }
 libc = { workspace = true }
+sha2 = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tempfile = { workspace = true }
 
 [dev-dependencies]

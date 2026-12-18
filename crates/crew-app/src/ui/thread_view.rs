@@ -150,6 +150,12 @@ impl Workspace {
                     items
                         .push(indented(self.render_pictures(run, pictures, cx)).into_any_element());
                 }
+                let chips = super::check_rows::chips_of(events, run);
+                if !chips.is_empty() {
+                    items.push(
+                        indented(super::check_rows::render_chips(run, chips)).into_any_element(),
+                    );
+                }
             }
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run)
                 && state.run(run).is_some_and(|r| r.status == RunStatus::Done)

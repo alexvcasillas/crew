@@ -1,13 +1,14 @@
 #!/bin/bash
 # Compares the context of a lean Crew turn with a bare CLI turn, for each agent named.
 #
-#   scripts/context-check.sh [--dry-run] [--db <copy>] [--project <path>] [--runs <n>] [--json <file>] <agent>...
+#   scripts/context-check.sh [--dry-run] [--db <copy>] [--project <path>] [--runs <n>] [--bare <tokens>] [--json <file>] <agent>...
 #
 # Each agent runs "Reply with just the word hi." through its own CLI and model in its project
 # folder: bare, then as Crew would start it (from `crewd debug-argv`), each --runs times (3).
 # It compares the medians of input + cache read + cache write tokens and exits 1 when a Crew
 # turn is over the bare one by more than 2%. Without --db it reads a backup of ~/.crew/crew.db.
 # --dry-run prints the commands without running them. It costs real usage otherwise.
+# --bare reuses a bare median measured earlier, so only the Crew turns run.
 # --json keeps each runtime's numbers in that file (crates/crew-app/assets/context-check.json is
 # what the agent editor's context meter shows), replacing that runtime's earlier ones.
 set -u
@@ -19,6 +20,7 @@ DB=
 PROJECT=
 RUNS=3
 JSON=
+BARE=
 AGENTS=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -27,6 +29,7 @@ while [ $# -gt 0 ]; do
     --project) PROJECT=$2; shift ;;
     --runs) RUNS=$2; shift ;;
     --json) JSON=$2; shift ;;
+    --bare) BARE=$2; shift ;;
     -*) echo "context-check: unknown option $1" >&2; exit 2 ;;
     *) AGENTS+=("$1") ;;
   esac
@@ -159,7 +162,7 @@ for agent in "${AGENTS[@]}"; do
     [ -n "$CREW_STDIN" ] && echo "crew stdin: $CREW_STDIN"
     continue
   fi
-  b=$(STDIN= measure "${bare[@]}") || { status=1; continue; }
+  b=${BARE:-$(STDIN= measure "${bare[@]}")} || { status=1; continue; }
   c=$(STDIN=$CREW_STDIN measure "${crew[@]}") || { status=1; continue; }
   delta=$(awk -v b="$b" -v c="$c" 'BEGIN { printf "%+.1f%%", (c - b) * 100 / b }')
   verdict=ok

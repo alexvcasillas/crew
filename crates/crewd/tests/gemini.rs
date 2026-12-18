@@ -924,3 +924,63 @@ async fn a_turn_after_a_skill_still_has_crews_tools() {
     );
     d.run_folders_gone().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn block_denies_matching_commands() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let projects: Vec<crew_core::store::StoredProject> = c.ok(Request::ListProjects).await;
+    let agents: Vec<crew_core::store::StoredAgent> = c
+        .ok(Request::ListAgents {
+            include_deleted: false,
+        })
+        .await;
+    let forge = agents.iter().find(|a| a.spec.name == "Forge").unwrap().id;
+    let check = crew_core::checks::Check {
+        id: "tests".into(),
+        name: "Tests".into(),
+        kind: crew_core::checks::CheckKind::Tests,
+        command: vec!["pnpm".into(), "run".into(), "test".into()],
+        package: None,
+        runner: None,
+        report_flags: Vec::new(),
+        reading: crew_core::checks::Reading::Basic,
+        allow_filter: false,
+        timeout_secs: 600,
+        cache: true,
+        on: true,
+    };
+    c.call(Request::SetProjectChecks {
+        project: projects[0].id,
+        checks: Some(vec![check]),
+    })
+    .await
+    .unwrap();
+    c.call(Request::SetAgentChecks {
+        agent: forge,
+        checks: crew_core::checks::AgentChecks {
+            shell: crew_core::checks::ShellChecks::Block,
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.dir().join("settings-1.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["permissions"]["deny"],
+        serde_json::json!(["command(pnpm run test)", "command(pnpm test)"])
+    );
+    let (front, body) = agent_file(d.dir(), 1);
+    assert_eq!(front["mcpServers"][0]["timeoutSeconds"], 630, "{front}");
+    assert_eq!(
+        body.matches(crew_core::claude::command::CHECKS_LINE)
+            .count(),
+        1,
+        "{body}"
+    );
+}

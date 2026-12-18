@@ -11,7 +11,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::agents::{AUTOSAVE_PAUSE, AgentForm};
 use super::test_ui::{
-    click, has, label_of, open_tall, press, saved, shows, type_text, wait_saved, wait_until,
+    click, has, label_of, press, saved, shows, type_text, wait_saved, wait_until,
 };
 use super::thread_tests::{World, agent, ask, world};
 use super::workspace::Workspace;
@@ -37,7 +37,7 @@ fn agents_page(
     let home = short_home();
     let daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
     let w = world(home.path(), &tmp.path().join("repo"), names);
-    let (window, ws) = open_tall(cx, home.path());
+    let (window, ws) = super::test_ui::open_sized_tall(cx, home.path(), 1440., 2600.);
     let count = names.len();
     wait_until(cx, "the runtimes and agents", |cx| {
         ws.read_with(cx, |ws, _| {

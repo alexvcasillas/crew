@@ -104,16 +104,22 @@ impl CodexInvocation {
         if let Some(mcp) = &self.mcp {
             // JSON strings and arrays of strings are valid TOML values.
             let text = |v: &str| serde_json::to_string(v).expect("a string serializes");
+            let mut tools = String::from(if mcp.report {
+                CODEX_JOB_TOOLS
+            } else {
+                CODEX_CREW_TOOLS
+            });
+            if !mcp.view_image {
+                tools.push_str(",no_view_image");
+            }
+            if mcp.checks.is_some() {
+                tools.push_str(",checks");
+            }
             let run_args = [
                 String::from("--run"),
                 mcp.run.to_string(),
                 "--tools".into(),
-                if mcp.report {
-                    CODEX_JOB_TOOLS
-                } else {
-                    CODEX_CREW_TOOLS
-                }
-                .into(),
+                tools,
             ];
             for setting in [
                 format!(
@@ -128,7 +134,13 @@ impl CodexInvocation {
                     "mcp_servers.{CREW_SERVER}.env.CREW_HOME={}",
                     text(&mcp.crew_home.to_string_lossy())
                 ),
-            ] {
+            ]
+            .into_iter()
+            // Codex waits 60 s for a tool unless told otherwise.
+            .chain(
+                mcp.checks
+                    .map(|secs| format!("mcp_servers.{CREW_SERVER}.tool_timeout_sec={secs}")),
+            ) {
                 args.push("-c".into());
                 args.push(setting);
             }
@@ -824,6 +836,9 @@ mod tests {
             report: false,
             review: false,
             approve_drafts: false,
+            checks: None,
+            block: Vec::new(),
+            view_image: true,
         });
         assert_eq!(
             i.args(),
@@ -850,6 +865,9 @@ mod tests {
             report: true,
             review: false,
             approve_drafts: false,
+            checks: None,
+            block: Vec::new(),
+            view_image: true,
         });
         let tools =
             format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,report"]"#);
@@ -875,5 +893,31 @@ mod tests {
             plain("\u{1b}[2m2026\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m boom"),
             "2026 ERROR boom"
         );
+    }
+
+    #[test]
+    fn mcp_config_sets_tool_timeout() {
+        let run = RunId::new();
+        let mut i = inv(PermissionMode::EditFiles);
+        i.mcp = Some(McpWiring {
+            crew_mcp_bin: "/work/bin/crew-mcp".into(),
+            run,
+            crew_home: "/work/home".into(),
+            report: false,
+            review: false,
+            approve_drafts: false,
+            checks: Some(630),
+            block: Vec::new(),
+            view_image: false,
+        });
+        let args = i.args();
+        assert!(
+            args.contains(&"mcp_servers.crew_run.tool_timeout_sec=630".to_string()),
+            "{args:?}"
+        );
+        let tools = format!(
+            r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,no_view_image,checks"]"#
+        );
+        assert!(args.contains(&tools), "{args:?}");
     }
 }

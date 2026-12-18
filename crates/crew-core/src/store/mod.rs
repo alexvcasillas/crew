@@ -1,4 +1,5 @@
 mod approval;
+mod check_run;
 mod draft;
 mod job;
 mod library;
@@ -29,6 +30,7 @@ pub use approval::{
     blocked_text_for, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
     stopped_text, stopper, stopper_name,
 };
+pub use check_run::{CheckSaved, CheckSavings, ProjectSaved};
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use library::{LibraryItem, StoredTeam};
@@ -38,7 +40,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -65,6 +67,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v23.sql"),
     include_str!("migrate_v24.sql"),
     include_str!("migrate_v25.sql"),
+    include_str!("migrate_v26.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -609,6 +612,84 @@ impl Store {
                 Ok(())
             }
         }
+    }
+
+    /// `None` until the person accepts or edits the detected checks.
+    pub fn checks(&self, project: ProjectId) -> Result<Option<Vec<crate::checks::Check>>> {
+        match self.setting(&format!("checks:{project}"))? {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_checks(
+        &self,
+        project: ProjectId,
+        checks: Option<&[crate::checks::Check]>,
+    ) -> Result<()> {
+        let key = format!("checks:{project}");
+        match checks {
+            Some(checks) => self.set_setting(&key, &serde_json::to_string(checks)?),
+            None => self.delete_setting(&key),
+        }
+    }
+
+    pub fn agent_checks(&self, agent: AgentId) -> Result<crate::checks::AgentChecks> {
+        match self.setting(&format!("agent_checks:{agent}"))? {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(Default::default()),
+        }
+    }
+
+    pub fn set_agent_checks(
+        &self,
+        agent: AgentId,
+        checks: &crate::checks::AgentChecks,
+    ) -> Result<()> {
+        self.set_setting(
+            &format!("agent_checks:{agent}"),
+            &serde_json::to_string(checks)?,
+        )
+    }
+
+    pub fn dismissed_suggestions(&self, project: ProjectId) -> Result<Vec<String>> {
+        match self.setting(&format!("checks_dismissed:{project}"))? {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn dismiss_suggestion(&self, project: ProjectId, id: &str) -> Result<()> {
+        let mut ids = self.dismissed_suggestions(project)?;
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_string());
+        }
+        self.set_setting(
+            &format!("checks_dismissed:{project}"),
+            &serde_json::to_string(&ids)?,
+        )
+    }
+
+    pub fn undismiss_suggestion(&self, project: ProjectId, id: &str) -> Result<()> {
+        let ids: Vec<String> = self
+            .dismissed_suggestions(project)?
+            .into_iter()
+            .filter(|i| i != id)
+            .collect();
+        self.set_setting(
+            &format!("checks_dismissed:{project}"),
+            &serde_json::to_string(&ids)?,
+        )
+    }
+
+    pub fn clear_dismissed(&self, project: ProjectId) -> Result<()> {
+        self.delete_setting(&format!("checks_dismissed:{project}"))
+    }
+
+    fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
     }
 
     pub fn skill_shown(&self, key: &str) -> Result<bool> {

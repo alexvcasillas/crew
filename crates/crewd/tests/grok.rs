@@ -611,6 +611,57 @@ async fn grok_gets_crew_mcp_in_a_private_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn grok_block_denies_short_forms_and_waits_for_checks() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let projects: Vec<crew_core::store::StoredProject> = c.ok(Request::ListProjects).await;
+    let agents: Vec<crew_core::store::StoredAgent> = c
+        .ok(Request::ListAgents {
+            include_deleted: false,
+        })
+        .await;
+    let forge = agents.iter().find(|a| a.spec.name == "Forge").unwrap().id;
+    let check = crew_core::checks::Check {
+        id: "tests".into(),
+        name: "Tests".into(),
+        kind: crew_core::checks::CheckKind::Tests,
+        command: vec!["pnpm".into(), "run".into(), "test".into()],
+        package: None,
+        runner: None,
+        report_flags: Vec::new(),
+        reading: crew_core::checks::Reading::Basic,
+        allow_filter: false,
+        timeout_secs: 600,
+        cache: true,
+        on: true,
+    };
+    c.call(Request::SetProjectChecks {
+        project: projects[0].id,
+        checks: Some(vec![check]),
+    })
+    .await
+    .unwrap();
+    c.call(Request::SetAgentChecks {
+        agent: forge,
+        checks: crew_core::checks::AgentChecks {
+            shell: crew_core::checks::ShellChecks::Block,
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let denies = std::fs::read_to_string(d.dir().join("denies-1")).unwrap();
+    assert!(denies.lines().any(|l| l == "pnpm run test*"), "{denies}");
+    assert!(denies.lines().any(|l| l == "pnpm test*"), "{denies}");
+    let text = std::fs::read_to_string(d.dir().join("agent-1.md")).unwrap();
+    let front: Value = serde_json::from_str(text.trim().trim_matches('-').trim()).unwrap();
+    assert_eq!(front["mcpServers"][0]["tool_timeout_sec"], 630, "{front}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn grok_permission_modes_map() {
     for (mode, want, auto_off) in [
         (PermissionMode::ReadOnly, "plan", true),

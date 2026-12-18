@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 25;
+pub const PROTO_VERSION: u32 = 26;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -518,6 +518,70 @@ pub enum Request {
         project: ProjectId,
         folders: Option<Vec<String>>,
     },
+    /// Answered with [`ProjectChecks`].
+    ProjectChecks {
+        project: ProjectId,
+    },
+    /// `None` goes back to what Crew detects.
+    SetProjectChecks {
+        project: ProjectId,
+        checks: Option<Vec<crew_core::checks::Check>>,
+    },
+    /// Runs `check` once on the project folder, as an agent would. Answered
+    /// with a [`TriedCheck`].
+    TryCheck {
+        project: ProjectId,
+        check: crew_core::checks::Check,
+    },
+    /// Stops a check while it runs, from Activity.
+    StopCheck {
+        thread: ThreadId,
+        check: String,
+    },
+    /// Answered with [`Savings`]: what checks and smaller pictures kept out
+    /// of agents' context between the two times.
+    Savings {
+        from_ms: i64,
+        to_ms: i64,
+    },
+    /// Runs a suggestion's command in the project folder, after the person's
+    /// click. Lines come as [`ServerMsg::InstallProgress`]; answered with an
+    /// [`Installed`], also sent as [`ServerMsg::InstallDone`].
+    InstallSuggestion {
+        project: ProjectId,
+        id: String,
+        /// The command the person saw; crewd refuses if it would run another.
+        command: Vec<String>,
+    },
+    /// Stops the project's install while it runs.
+    StopInstall {
+        project: ProjectId,
+    },
+    /// Puts back the files an install changed, and the check as it was.
+    UndoInstall {
+        project: ProjectId,
+        id: String,
+    },
+    DismissSuggestion {
+        project: ProjectId,
+        id: String,
+    },
+    UndismissSuggestion {
+        project: ProjectId,
+        id: String,
+    },
+    /// Answered with the agent's [`crew_core::checks::AgentChecks`].
+    AgentChecks {
+        agent: AgentId,
+    },
+    SetAgentChecks {
+        agent: AgentId,
+        checks: crew_core::checks::AgentChecks,
+    },
+    /// Brings every dismissed suggestion of the project back.
+    ClearDismissed {
+        project: ProjectId,
+    },
     /// Answered with [`ThreadChanges`]: the uncommitted changes of the
     /// thread, per repo. Empty if it has none.
     ThreadDiff {
@@ -571,6 +635,26 @@ pub enum Request {
         run: RunId,
         agent: String,
         brief: String,
+    },
+    /// From crew-mcp: the agent of `run` calls `run_tests`, `run_build` or
+    /// `run_check`. Answered with the text for the agent, a refusal included.
+    RunCheck {
+        run: RunId,
+        tool: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        filter: Option<String>,
+        #[serde(default)]
+        package: Option<String>,
+    },
+    /// From crew-mcp: the agent of `run` looks at the picture at `path`, at
+    /// its agent's size. Answered with a [`ViewedImage`].
+    ViewImage {
+        run: RunId,
+        path: String,
+        #[serde(default)]
+        crop: Option<ImageCrop>,
     },
     /// From crew-mcp: the agent of `run` attaches the picture at `path`.
     AttachImage {
@@ -1600,6 +1684,125 @@ pub struct BuildFolders {
     pub chosen: Option<Vec<String>>,
 }
 
+/// An area of a picture, in pixels of the original.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageCrop {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewedImage {
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    /// Base64.
+    pub data: String,
+    pub width: u32,
+    pub height: u32,
+    pub original_width: u32,
+    pub original_height: u32,
+}
+
+/// A project's checks: the stored ones, or what detection finds until the
+/// person accepts or edits them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectChecks {
+    pub checks: Vec<crew_core::checks::Check>,
+    /// The person accepted or edited them.
+    pub stored: bool,
+    /// Suggestions not dismissed.
+    pub suggestions: Vec<crew_core::checks::Suggestion>,
+    #[serde(default)]
+    pub dismissed: Vec<String>,
+    /// What changed since the stored checks, when the manifests did.
+    #[serde(default)]
+    pub changes: Vec<CheckChange>,
+    /// The newest run of each check.
+    #[serde(default)]
+    pub last_runs: Vec<crew_core::checks::CheckRun>,
+    /// The last seven days.
+    #[serde(default)]
+    pub week: crew_core::store::CheckSavings,
+    /// What detection finds now, for applying `changes`.
+    #[serde(default)]
+    pub detected: Vec<crew_core::checks::Check>,
+    /// Scripts that look like servers, which stay off.
+    #[serde(default)]
+    pub servers: Vec<crew_core::checks::Server>,
+    /// The manifest the checks came from, such as `package.json`.
+    #[serde(default)]
+    pub manifest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckChange {
+    Added {
+        check: crew_core::checks::Check,
+    },
+    Removed {
+        id: String,
+    },
+    RunnerChanged {
+        id: String,
+        from: crew_core::checks::Runner,
+        to: crew_core::checks::Runner,
+    },
+}
+
+impl From<crew_core::checks::Change> for CheckChange {
+    fn from(c: crew_core::checks::Change) -> Self {
+        use crew_core::checks::Change;
+        match c {
+            Change::Added(check) => CheckChange::Added { check },
+            Change::Removed(id) => CheckChange::Removed { id },
+            Change::RunnerChanged { id, from, to } => CheckChange::RunnerChanged { id, from, to },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriedCheck {
+    /// What an agent would get back.
+    pub text: String,
+    pub passed: bool,
+    pub secs: u64,
+    pub log_lines: u64,
+    pub reading: crew_core::checks::Reading,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Savings {
+    pub totals: crew_core::store::CheckSavings,
+    pub by_project: Vec<crew_core::store::ProjectSaved>,
+    pub by_check: Vec<crew_core::store::CheckSaved>,
+    /// A suggestion that would save more, for the project that saves most.
+    #[serde(default)]
+    pub hint: Option<SavingsHint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavingsHint {
+    pub project: ProjectId,
+    pub text: String,
+}
+
+/// How an install went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installed {
+    pub ok: bool,
+    /// Files it changed that were clean before, relative to the project.
+    pub changed: Vec<String>,
+    /// How the check reads now; `None` when the install failed.
+    pub reading_after: Option<crew_core::checks::Reading>,
+    /// The check's one try after a good install.
+    pub tried: Option<TriedCheck>,
+    /// Why it failed, such as "pnpm exited with code 1".
+    pub error: Option<String>,
+}
+
 /// One folder in [`Request::DiskUsage`]'s answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskEntry {
@@ -2079,6 +2282,17 @@ pub enum ServerMsg {
     },
     TestBuildGone {
         project: ProjectId,
+    },
+    /// A line of a suggestion's install, as it prints it.
+    InstallProgress {
+        project: ProjectId,
+        id: String,
+        line: String,
+    },
+    InstallDone {
+        project: ProjectId,
+        id: String,
+        installed: Box<Installed>,
     },
     TitleSettingsChanged {
         titles: TitleSettings,
@@ -3071,6 +3285,13 @@ mod tests {
                 run: RunId::new(),
                 found: true,
                 summary: Some("two new".into()),
+            },
+            Request::RunCheck {
+                run: RunId::new(),
+                tool: "run_tests".into(),
+                name: None,
+                filter: Some("auth; rm -rf ~".into()),
+                package: Some("apps/web".into()),
             },
         ];
         for req in reqs {

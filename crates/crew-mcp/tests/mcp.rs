@@ -169,7 +169,7 @@ async fn handshake_and_tools_list() {
     let tools = reply["result"]["tools"].as_array().unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["approve", "attach_image", "handoff"]);
+    assert_eq!(names, ["approve", "attach_image", "handoff", "view_image"]);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(!tool["description"].as_str().unwrap().is_empty());
@@ -480,7 +480,7 @@ async fn tools_flag_limits_the_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["handoff", "attach_image"]);
+    assert_eq!(names, ["handoff", "view_image", "attach_image"]);
     let reply = mcp
         .request(
             2,
@@ -498,7 +498,7 @@ async fn report_is_served_only_when_named() {
     let reply = mcp.request(1, "tools/list", json!({})).await;
     let tools = reply["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["handoff", "report", "attach_image"]);
+    assert_eq!(names, ["handoff", "report", "view_image", "attach_image"]);
     let report = tools.iter().find(|t| t["name"] == "report").unwrap();
     assert_eq!(
         report["description"],
@@ -599,6 +599,7 @@ async fn a_review_run_gets_the_draft_tools() {
     let got = names(mcp.request(1, "tools/list", json!({})).await);
     let mut want = vec!["handoff".to_string(), "approve".to_string()];
     want.extend(REVIEW_TOOLS.iter().map(|t| t.to_string()));
+    want.push("view_image".to_string());
     want.push("attach_image".to_string());
     assert_eq!(got, want);
     // Approving drafts only when crewd let AI do that.
@@ -606,6 +607,10 @@ async fn a_review_run_gets_the_draft_tools() {
     let got = names(may.request(1, "tools/list", json!({})).await);
     assert!(got.contains(&"approve_draft".to_string()));
     assert!(!got.contains(&"approve".to_string()));
+    // Codex has its own image viewer.
+    let mut codex = Mcp::start_with(&home, &["--tools", "handoff,approve,no_view_image"]);
+    let got = names(codex.request(1, "tools/list", json!({})).await);
+    assert_eq!(got, ["handoff", "approve", "attach_image"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -634,6 +639,117 @@ async fn draft_tools_go_to_crewd_as_the_run() {
             run: mcp.run,
             tool: "draft_comment".into(),
             args,
+        }
+    );
+}
+
+async fn tool_names(mcp: &mut Mcp) -> Vec<String> {
+    let reply = mcp.request(1, "tools/list", json!({})).await;
+    reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_listed_when_checks_on() {
+    let (_tmp, home) = home();
+    let mut mcp = Mcp::start_with(&home, &["--tools", "handoff,approve,checks"]);
+    let names = tool_names(&mut mcp).await;
+    for tool in ["run_tests", "run_build", "run_check", "view_image"] {
+        assert!(names.iter().any(|n| n == tool), "{tool} missing: {names:?}");
+    }
+    let reply = mcp.request(2, "tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let check = tools.iter().find(|t| t["name"] == "run_check").unwrap();
+    assert_eq!(check["inputSchema"]["required"], json!(["name"]));
+    let tests = tools.iter().find(|t| t["name"] == "run_tests").unwrap();
+    assert!(tests["inputSchema"]["properties"]["filter"].is_object());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_hidden_when_scope_off() {
+    let (_tmp, home) = home();
+    let mut mcp = Mcp::start_with(&home, &["--tools", "handoff,approve"]);
+    let names = tool_names(&mut mcp).await;
+    assert!(!names.iter().any(|n| n.starts_with("run_")), "{names:?}");
+    let reply = mcp
+        .request(
+            2,
+            "tools/call",
+            json!({"name": "run_tests", "arguments": {}}),
+        )
+        .await;
+    assert_eq!(reply["error"]["code"], -32602);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_tests_forwards_filter_and_returns_text() {
+    let (_tmp, home) = home();
+    let mut seen = fake_crewd(
+        &home,
+        Duration::ZERO,
+        answer(|_| Ok(json!("Tests passed in 38s: 314 passed, 4 skipped."))),
+    );
+    let mut mcp = Mcp::start_with(&home, &["--tools", "handoff,checks"]);
+    let (text, is_error) = mcp.call(1, "run_tests", json!({"filter": "auth"})).await;
+    assert_eq!(text, "Tests passed in 38s: 314 passed, 4 skipped.");
+    assert!(!is_error);
+    assert_eq!(
+        seen.recv().await.unwrap(),
+        Request::RunCheck {
+            run: mcp.run,
+            tool: "run_tests".into(),
+            name: None,
+            filter: Some("auth".into()),
+            package: None,
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn view_image_returns_image_content() {
+    let (_tmp, home) = home();
+    let mut seen = fake_crewd(
+        &home,
+        Duration::ZERO,
+        answer(|_| {
+            Ok(json!({
+                "mime": "image/jpeg",
+                "data": "/9j/AAAA",
+                "width": 1280,
+                "height": 800,
+                "original_width": 2880,
+                "original_height": 1800,
+            }))
+        }),
+    );
+    let mut mcp = Mcp::start(&home);
+    let reply = mcp
+        .request(
+            1,
+            "tools/call",
+            json!({"name": "view_image", "arguments": {"path": "shot.png", "crop": {"x": 0, "y": 0, "w": 100, "h": 50}}}),
+        )
+        .await;
+    let content = reply["result"]["content"].as_array().unwrap();
+    assert_eq!(content[0]["text"], "Showing 1280×800 of 2880×1800.");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/jpeg");
+    assert_eq!(content[1]["data"], "/9j/AAAA");
+    assert_eq!(
+        seen.recv().await.unwrap(),
+        Request::ViewImage {
+            run: mcp.run,
+            path: "shot.png".into(),
+            crop: Some(crew_proto::ImageCrop {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 50
+            }),
         }
     );
 }

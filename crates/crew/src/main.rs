@@ -455,6 +455,7 @@ fn event_line(event: &Event) -> Option<String> {
         Event::SessionStarted { model, .. } => Some(format!("started ({model})")),
         Event::SkillsListed { .. } | Event::Spend { .. } | Event::PlanLimits { .. } => None,
         Event::Image { caption, .. } => Some(format!("attached a picture: {caption}")),
+        Event::Check { check } => Some(format!("ran {}", check.name)),
         Event::Thinking { .. } => Some("thinking…".into()),
         Event::Message { text } => Some(format!("says: {}", first_line(text))),
         Event::PermissionDenied {
@@ -742,6 +743,8 @@ async fn watch(
             | ServerMsg::UsageChanged { .. }
             | ServerMsg::TestBuildChanged { .. }
             | ServerMsg::TestBuildGone { .. }
+            | ServerMsg::InstallProgress { .. }
+            | ServerMsg::InstallDone { .. }
             | ServerMsg::JobChanged { .. }
             | ServerMsg::JobRemoved { .. }
             | ServerMsg::TitleSettingsChanged { .. }

@@ -45,7 +45,10 @@ impl RuntimeAdapter for CodexAdapter {
             )
         });
         let developer_instructions = [
-            req.context.render_codex(spec, req.mcp.is_some()),
+            crew_core::claude::command::with_checks(
+                req.context.render_codex(spec, req.mcp.is_some()),
+                req.mcp.as_ref(),
+            ),
             original.unwrap_or_default(),
             spec.instructions.clone(),
         ]

@@ -149,6 +149,7 @@ struct Inner {
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
     test_builds: crate::test_builds::TestBuilds,
+    checks: crate::checks::Checks,
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
     clock: crate::jobs::Clock,
@@ -267,6 +268,7 @@ impl Service {
             usage: Default::default(),
             prs: crate::prs::Prs::default(),
             test_builds: crate::test_builds::TestBuilds::default(),
+            checks: crate::checks::Checks::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
             library: OnceLock::new(),
@@ -434,6 +436,14 @@ impl Service {
                 .count_delay_ms
                 .load(std::sync::atomic::Ordering::Relaxed),
         )
+    }
+
+    pub(crate) fn checks_state(&self) -> &crate::checks::Checks {
+        &self.0.checks
+    }
+
+    pub fn set_check_reply_deadline(&self, deadline: Option<Duration>) {
+        self.0.checks.set_reply_deadline(deadline);
     }
 
     pub(crate) fn test_builds_state(&self) -> &crate::test_builds::TestBuilds {
@@ -654,6 +664,22 @@ impl Service {
             } => self.discard_in(thread, repos, delete_branch).await,
             Request::RestorePreview { run } => self.restore_preview(run).await,
             Request::RestoreRun { run } => self.restore_run(run).await,
+            Request::RunCheck {
+                run,
+                tool,
+                name,
+                filter,
+                package,
+            } => json(self.run_check(run, &tool, name, filter, package).await?),
+            Request::TryCheck { project, check } => json(self.try_check(project, check).await?),
+            Request::InstallSuggestion {
+                project,
+                id,
+                command,
+            } => json(self.install_suggestion(project, id, command).await?),
+            Request::ViewImage { run, path, crop } => {
+                json(self.view_image(run, &path, crop).await?)
+            }
             Request::UndoRestore { thread } => self.undo_restore(thread).await,
             Request::InspectFolder { path } => self.inspect_folder(path).await,
             Request::CreateProject {
@@ -1083,6 +1109,10 @@ impl Service {
             | Request::Discard { .. }
             | Request::RestorePreview { .. }
             | Request::RestoreRun { .. }
+            | Request::RunCheck { .. }
+            | Request::TryCheck { .. }
+            | Request::InstallSuggestion { .. }
+            | Request::ViewImage { .. }
             | Request::UndoRestore { .. }
             | Request::ChannelOverview { .. }
             | Request::ThreadSummaries { .. }
@@ -1150,6 +1180,55 @@ impl Service {
             Request::Handoff { run, agent, brief } => json(self.handoff(run, &agent, brief)?),
             Request::AttachImage { run, path, caption } => {
                 json(self.attach_image(run, &path, caption)?)
+            }
+            Request::ProjectChecks { project } => json(self.project_checks(project)?),
+            Request::StopCheck { thread, check } => {
+                self.checks().stop_check(thread, &check);
+                Ok(serde_json::Value::Null)
+            }
+            Request::Savings { from_ms, to_ms } => json(self.savings(from_ms, to_ms)?),
+            Request::StopInstall { project } => {
+                self.stop_install(project);
+                Ok(serde_json::Value::Null)
+            }
+            Request::UndoInstall { project, id } => {
+                self.undo_install(project, &id)?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::DismissSuggestion { project, id } => {
+                self.dismiss_suggestion(project, &id, true)?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::UndismissSuggestion { project, id } => {
+                self.dismiss_suggestion(project, &id, false)?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::AgentChecks { agent } => json(
+                self.db()
+                    .store
+                    .agent_checks(agent)
+                    .map_err(|e| e.to_string())?,
+            ),
+            Request::SetAgentChecks { agent, checks } => {
+                self.db()
+                    .store
+                    .set_agent_checks(agent, &checks)
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::ClearDismissed { project } => {
+                self.db()
+                    .store
+                    .clear_dismissed(project)
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
+            }
+            Request::SetProjectChecks { project, checks } => {
+                self.db()
+                    .store
+                    .set_checks(project, checks.as_deref())
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
             }
             Request::ListApprovals { thread } => json(
                 self.db()
@@ -2293,6 +2372,7 @@ impl Service {
         if let Some((_, handle)) = state.live.get(&run) {
             handle.stop();
         }
+        self.0.checks.stop_run(run);
         let mut db = self.db();
         self.cancel_permissions(state, &mut db, run);
     }
@@ -2521,6 +2601,18 @@ impl Service {
                 None
             }
         };
+        // Detects before the database is locked, for a project without saved checks.
+        let unsaved = {
+            let db = self.db();
+            db.store
+                .project_of_thread(job.thread)
+                .ok()
+                .filter(|p| matches!(db.store.checks(p.id), Ok(None)))
+                .map(|p| p.root)
+        };
+        if let Some(root) = unsaved {
+            self.checks().detect(&root);
+        }
         let mut db = self.db();
         match self.prepare(&mut db, &job, pending, announce, &extra, scratch.as_deref()) {
             Ok((name, mut inv)) => {
@@ -2914,6 +3006,13 @@ impl Service {
             }
             None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
         };
+        // After a shell test run, the agent's next prompt says to use the tool.
+        let reminder = self.0.checks.take_reminder(job.thread, job.agent);
+        let remind = |prompt: String| match &reminder {
+            Some(line) => format!("{line}\n\n{prompt}"),
+            None => prompt,
+        };
+        let fresh = remind(fresh);
         let resume = match previous {
             Some(run) => {
                 let messages = db.store.messages(job.thread)?;
@@ -2923,7 +3022,10 @@ impl Service {
                     pending.as_ref().map(|p| p.message),
                     job.agent,
                 );
-                Some((run.session_id, with_context(&missed, &agents, &job.prompt)))
+                Some((
+                    run.session_id,
+                    remind(with_context(&missed, &agents, &job.prompt)),
+                ))
             }
             None => None,
         };
@@ -2942,6 +3044,11 @@ impl Service {
             self.add_message(db, job.thread, Author::System, NO_CREW_MCP, Some(job.run))?;
         }
         let reviewing = db.store.thread_review(job.thread)?;
+        let (checks, block) =
+            match self.checks_wiring(db, job.agent, &spec.runtime, project.id, &project.root) {
+                Some((secs, block)) => (Some(secs), block),
+                None => (None, Vec::new()),
+            };
         let wiring = self.0.crew_mcp.as_ref().map(|(bin, home)| McpWiring {
             crew_mcp_bin: bin.clone(),
             run: job.run,
@@ -2949,6 +3056,9 @@ impl Service {
             report: job_run,
             review: reviewing.is_some(),
             approve_drafts: db.store.ai_approval().unwrap_or(false),
+            checks,
+            block,
+            view_image: spec.runtime != Runtime::Codex,
         });
         let context = CrewContext {
             review: reviewing.map(|r| crew_core::claude::command::Reviewing {
@@ -3238,18 +3348,18 @@ impl Service {
         Ok(())
     }
 
-    fn attach_image(
+    /// The picture at `path`, read with the checks attach_image has always
+    /// made: a regular file, 10 MB at most, PNG or JPEG.
+    pub(crate) fn read_picture(
         &self,
         run: RunId,
         path: &str,
-        caption: String,
-    ) -> Result<&'static str, String> {
+        verb: &str,
+    ) -> Result<(ThreadId, Vec<u8>, &'static str), String> {
         const MAX_BYTES: u64 = 10 * 1024 * 1024;
-        const MAX_PER_RUN: usize = 20;
-        static ATTACHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         use std::io::Read as _;
         use std::os::unix::fs::OpenOptionsExt as _;
-        let not_picture = || "Only PNG and JPEG pictures can be attached.".to_string();
+        let not_picture = || format!("Only PNG and JPEG pictures can be {verb}.");
         let unread = |e: std::io::Error| format!("Couldn't read {path}: {e}");
         let thread = self.db().store.run(run).map_err(|e| e.to_string())?.thread;
         let mut src = PathBuf::from(path);
@@ -3288,6 +3398,18 @@ impl Service {
         } else {
             return Err(not_picture());
         };
+        Ok((thread, bytes, ext))
+    }
+
+    fn attach_image(
+        &self,
+        run: RunId,
+        path: &str,
+        caption: String,
+    ) -> Result<&'static str, String> {
+        const MAX_PER_RUN: usize = 20;
+        static ATTACHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let (thread, bytes, ext) = self.read_picture(run, path, "attached")?;
         let dir = self.images_dir().join(run.to_string());
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't keep the picture: {e}"))?;
         // Each tool call comes on its own connection, so attaches can race.
@@ -3317,21 +3439,27 @@ impl Service {
         )
     }
 
-    fn record_event(&self, thread: ThreadId, run: RunId, event: Event) {
+    pub(crate) fn record_event(&self, thread: ThreadId, run: RunId, event: Event) {
         self.note_edit(thread, &event);
-        let mut db = self.db();
-        match db.store.append_event(run, &event) {
-            Ok(seq) => self.publish(
-                &mut db,
-                thread,
-                ServerMsg::Event {
+        let shell = self.note_shell(run, &event);
+        {
+            let mut db = self.db();
+            match db.store.append_event(run, &event) {
+                Ok(seq) => self.publish(
+                    &mut db,
                     thread,
-                    run,
-                    seq,
-                    event,
-                },
-            ),
-            Err(e) => log(format!("couldn't save an event of run {run}: {e}")),
+                    ServerMsg::Event {
+                        thread,
+                        run,
+                        seq,
+                        event,
+                    },
+                ),
+                Err(e) => log(format!("couldn't save an event of run {run}: {e}")),
+            }
+        }
+        if let Some(record) = shell {
+            self.keep_shell_run(&record);
         }
     }
 

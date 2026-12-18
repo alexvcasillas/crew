@@ -1,0 +1,33 @@
+   Compiling fx v0.1.0 (/work/fx)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running unittests src/lib.rs (target/debug/deps/fx-b1b0b49969bc92fb)
+
+running 4 tests
+test tests::slow ... ignored
+test tests::sums ... ok
+test tests::adds_tax ... FAILED
+test tests::panics ... FAILED
+
+failures:
+
+---- tests::adds_tax stdout ----
+
+thread 'tests::adds_tax' (1233491265) panicked at src/lib.rs:4:29:
+assertion `left == right` failed
+  left: 100
+ right: 108
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::panics stdout ----
+
+thread 'tests::panics' (1233491266) panicked at src/lib.rs:7:61:
+index out of bounds: the len is 0 but the index is 3
+
+
+failures:
+    tests::adds_tax
+    tests::panics
+
+test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

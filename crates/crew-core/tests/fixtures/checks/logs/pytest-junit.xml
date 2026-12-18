@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="1" tests="4" time="0.031" timestamp="2026-12-18T12:00:00.000000+01:00" hostname="host"><testcase classname="tests.test_auth" name="test_login_ok" time="0.001" /><testcase classname="tests.test_auth" name="test_refresh" time="0.002"><failure message="assert 401 == 200">def test_refresh():
+        resp = refresh("expired")
+&gt;       assert resp.status == 200
+E       assert 401 == 200
+E        +  where 401 = &lt;Response&gt;.status
+
+tests/test_auth.py:12: AssertionError</failure></testcase><testcase classname="tests.test_auth" name="test_slow" time="0.000"><skipped type="pytest.skip" message="slow">tests/test_auth.py:15: slow</skipped></testcase><testcase classname="tests.test_cart" name="test_total" time="0.001" /></testsuite></testsuites>

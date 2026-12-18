@@ -163,6 +163,7 @@ pub struct AgentForm {
     pub tools: Option<AgentTools>,
     pub servers: Vec<McpServerInfo>,
     tools_task: Option<Task<()>>,
+    pub checks: Option<crew_core::checks::AgentChecks>,
 }
 
 pub const NOT_FOUND: &str = "Not found on this Mac";
@@ -574,6 +575,7 @@ impl AgentForm {
             tools: None,
             servers: Vec::new(),
             tools_task: None,
+            checks: None,
         }
     }
 
@@ -642,7 +644,7 @@ impl Workspace {
         }
     }
 
-    fn agent_form_mut(&mut self) -> Option<&mut AgentForm> {
+    pub(super) fn agent_form_mut(&mut self) -> Option<&mut AgentForm> {
         self.settings.as_mut()?.agents.form.as_mut()
     }
 
@@ -748,13 +750,15 @@ impl Workspace {
             runtime,
             project: None,
         });
+        let checks = self.client.request(Request::AgentChecks { agent });
         let task = cx.spawn(async move |this, cx| {
-            let (tools, servers) = (tools.await, servers.await);
+            let (tools, servers, checks) = (tools.await, servers.await, checks.await);
             this.update(cx, |this, cx| {
                 let Some(form) = this.agent_form_mut().filter(|f| f.editing == Some(agent)) else {
                     return;
                 };
                 form.tools = tools.ok().and_then(|v| serde_json::from_value(v).ok());
+                form.checks = checks.ok().and_then(|v| serde_json::from_value(v).ok());
                 form.servers = servers
                     .ok()
                     .and_then(|v| serde_json::from_value(v).ok())
@@ -1515,6 +1519,22 @@ impl Workspace {
                             "Always allow these tools",
                             Some("A comma list, passed as --allowedTools."),
                             control("agent-tools", Input::new(&form.allowed_tools)),
+                        ))
+                    })
+                    .when(form.editing.is_some(), |col| {
+                        col.child(editor_field(
+                            &jump,
+                            "field-agent-checks",
+                            "Checks",
+                            Some("Crew's tools for tests, builds and lint"),
+                            self.render_agent_checks(form, cx),
+                        ))
+                        .child(editor_field(
+                            &jump,
+                            "field-agent-screenshots",
+                            "Screenshots",
+                            Some("Pictures the agent attaches or reads through Crew"),
+                            self.render_agent_screenshots(form, cx),
                         ))
                     })
                     .when(form.editing.is_some(), |col| {

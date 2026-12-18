@@ -1,0 +1,9 @@
+
+/work/web/src/a.js
+  1:7   error    'unused' is assigned a value but never used  no-unused-vars
+  2:1   error    'console' is not defined                     no-undef
+  2:1   warning  Unexpected console statement                 no-console
+  2:13  error    'undefinedThing' is not defined              no-undef
+
+✖ 4 problems (3 errors, 1 warning)
+

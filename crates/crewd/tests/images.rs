@@ -394,3 +394,159 @@ async fn a_relative_path_is_read_from_the_agents_folder() {
     let said = attach(&mut c, thread, Path::new("shot.png"), "x").await;
     assert_eq!(said, Ok(serde_json::json!("Attached.")));
 }
+
+fn real_png(path: &Path, w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+    });
+    img.save_with_format(path, image::ImageFormat::Png).unwrap();
+    std::fs::read(path).unwrap()
+}
+
+async fn view(
+    c: &mut Client,
+    thread: ThreadId,
+    path: &Path,
+    crop: Option<crew_proto::ImageCrop>,
+) -> Result<crew_proto::ViewedImage, String> {
+    let run = c.runs(thread).await[0].id;
+    c.call(Request::ViewImage {
+        run,
+        path: path.to_string_lossy().into_owned(),
+        crop,
+    })
+    .await
+    .map(|v| serde_json::from_value(v).unwrap())
+}
+
+#[tokio::test]
+async fn view_image_downscales_to_agent_size() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("big.png");
+    real_png(&shot, 2880, 1800);
+
+    let img = view(&mut c, thread, &shot, None).await.unwrap();
+    assert_eq!((img.width, img.height), (1280, 800));
+    assert_eq!((img.original_width, img.original_height), (2880, 1800));
+    assert_eq!(img.mime, "image/jpeg");
+    assert!(img.data.starts_with("/9j/"), "{}", &img.data[..8]);
+}
+
+#[tokio::test]
+async fn view_image_crops_then_scales() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("big.png");
+    real_png(&shot, 2880, 1800);
+
+    let crop = crew_proto::ImageCrop {
+        x: 100,
+        y: 100,
+        w: 2000,
+        h: 1000,
+    };
+    let img = view(&mut c, thread, &shot, Some(crop)).await.unwrap();
+    assert_eq!((img.width, img.height), (1280, 640));
+    let outside = crew_proto::ImageCrop {
+        x: 5000,
+        y: 5000,
+        w: 10,
+        h: 10,
+    };
+    let err = view(&mut c, thread, &shot, Some(outside))
+        .await
+        .unwrap_err();
+    assert_eq!(err, "That crop is outside the picture, which is 2880×1800.");
+}
+
+#[tokio::test]
+async fn view_image_refuses_non_pictures() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let text = d.dir().join("notes.png");
+    std::fs::write(&text, "not a picture").unwrap();
+
+    let err = view(&mut c, thread, &text, None).await.unwrap_err();
+    assert_eq!(err, "Only PNG and JPEG pictures can be viewed.");
+}
+
+#[tokio::test]
+async fn attach_image_still_full_size() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("big.png");
+    let bytes = real_png(&shot, 2880, 1800);
+
+    attach(&mut c, thread, &shot, "big").await.unwrap();
+    let kept = timeout(WAIT, async {
+        loop {
+            if let Some(p) = c.pending.iter().find_map(|m| match m {
+                ServerMsg::Event {
+                    event: Event::Image { path, .. },
+                    ..
+                } => Some(PathBuf::from(path)),
+                _ => None,
+            }) {
+                return p;
+            }
+            let m = c.read().await;
+            c.pending.push(m);
+        }
+    })
+    .await
+    .expect("no image event");
+    assert_eq!(std::fs::read(kept).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn view_image_keeps_its_saving_and_follows_agent_settings() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+    post(&mut c, thread, "@Forge hello", 1).await;
+    let shot = d.dir().join("big.png");
+    real_png(&shot, 2880, 1800);
+    view(&mut c, thread, &shot, None).await.unwrap();
+    {
+        let store = crew_core::store::Store::open(&d.home.join("crew.db")).unwrap();
+        let savings = store.check_savings(None, 0, i64::MAX).unwrap();
+        assert_eq!(savings.images, 1);
+        assert_eq!(
+            savings.image_tokens_saved,
+            crew_core::checks::image_tokens(2880, 1800)
+                - crew_core::checks::image_tokens(1280, 800)
+        );
+    }
+
+    let agent = c.runs(thread).await[0].agent;
+    let settings = crew_core::checks::AgentChecks {
+        screenshot_px: 0,
+        crop: false,
+        ..Default::default()
+    };
+    c.call(Request::SetAgentChecks {
+        agent,
+        checks: settings,
+    })
+    .await
+    .unwrap();
+    let full = view(&mut c, thread, &shot, None).await.unwrap();
+    assert_eq!((full.width, full.height), (2880, 1800));
+    let crop = crew_proto::ImageCrop {
+        x: 0,
+        y: 0,
+        w: 10,
+        h: 10,
+    };
+    let err = view(&mut c, thread, &shot, Some(crop)).await.unwrap_err();
+    assert_eq!(err, "Cropping is off for this agent; ask without a crop.");
+}

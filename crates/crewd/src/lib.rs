@@ -3,6 +3,7 @@ mod approvals;
 mod background;
 mod build_folders;
 mod checkpoints;
+mod checks;
 pub mod cli_connect;
 pub mod cli_updates;
 mod codex_asks;
@@ -10,6 +11,7 @@ pub mod codex_runner;
 pub mod debug_argv;
 mod disk;
 mod folders;
+mod install;
 mod jobs;
 pub mod lean_migration;
 mod library;
@@ -38,6 +40,7 @@ mod titles;
 mod usage;
 mod usage_index;
 mod usage_limits;
+mod view_image;
 
 pub use library::{
     CurlFetcher, FetchError, Fetcher, LibraryOptions, LibrarySource, NowMs, SkillRoots, local_url,

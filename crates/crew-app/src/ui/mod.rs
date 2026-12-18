@@ -3,6 +3,7 @@ mod agent_view;
 mod approval_card;
 mod changes;
 mod channel_view;
+mod check_rows;
 mod common;
 pub mod composer;
 mod connect;
@@ -57,6 +58,8 @@ mod appearance_tests;
 mod auto_tests;
 #[cfg(test)]
 mod channel_tests;
+#[cfg(test)]
+mod checks_tests;
 #[cfg(test)]
 mod codex_tests;
 #[cfg(test)]

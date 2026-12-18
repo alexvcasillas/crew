@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="4" failures="2" errors="0" time="0.00495175">
+    <testsuite name="vt/total.test.js" timestamp="2026-12-18T11:56:40.379Z" hostname="host" tests="4" failures="2" errors="0" skipped="1" time="0.00495175">
+        <testcase classname="vt/total.test.js" name="cart &gt; adds tax" time="0.003469708">
+            <failure message="expected 100 to be 108 // Object.is equality" type="AssertionError">
+AssertionError: expected 100 to be 108 // Object.is equality
+
+- Expected
++ Received
+
+- 108
++ 100
+
+ ❯ vt/total.test.js:3:40
+            </failure>
+        </testcase>
+        <testcase classname="vt/total.test.js" name="cart &gt; sums lines" time="0.0001835">
+        </testcase>
+        <testcase classname="vt/total.test.js" name="cart &gt; rounds" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="vt/total.test.js" name="throws" time="0.000417708">
+            <failure message="Cannot read properties of undefined (reading &apos;id&apos;)" type="TypeError">
+TypeError: Cannot read properties of undefined (reading &apos;id&apos;)
+ ❯ vt/total.test.js:7:30
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>
