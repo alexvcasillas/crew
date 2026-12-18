@@ -253,6 +253,7 @@ impl Daemon {
             grok_bin: Some(fake_grok(d)),
             agy_bin: Some(fake_agy(d)),
             crew_mcp_bin: crew_mcp,
+            claude_home: Some(d.join("claude-home")),
             runtimes_wait: Some(WAIT),
             ..Default::default()
         };
@@ -737,6 +738,13 @@ async fn parity_skills() {
         "---\nname: tidy\ndescription: Tidies up.\n---\nTidy the code.\n",
     )
     .unwrap();
+    let global = d.dir().join("claude-home/skills/neat");
+    std::fs::create_dir_all(&global).unwrap();
+    std::fs::write(
+        global.join("SKILL.md"),
+        "---\nname: neat\ndescription: Neatens.\n---\nNeaten the code.\n",
+    )
+    .unwrap();
     let mut c = d.client().await;
     let w = world(&d, &mut c, PermissionMode::EditFiles).await;
     let listed: Vec<SkillInfo> = c
@@ -745,17 +753,23 @@ async fn parity_skills() {
             force_reload: true,
         })
         .await;
+    // Grok runs in folders it doesn't trust, so it loads only your own skills.
+    assert!(
+        !listed.iter().any(|s| s.runtime == Runtime::Grok && s.name == "tidy"),
+        "{listed:?}"
+    );
     let file = skill.join("SKILL.md").to_string_lossy().into_owned();
     for (runtime, agent) in &w.agents {
         let name = name_of(runtime);
+        let skill_name = if *runtime == Runtime::Grok { "neat" } else { "tidy" };
         let path = match runtime {
             // Codex lists its own skills; a fake Codex lists none, so its file is given.
             Runtime::Codex => file.clone(),
             _ => {
                 let found = listed
                     .iter()
-                    .find(|s| s.runtime == *runtime && s.name == "tidy")
-                    .unwrap_or_else(|| panic!("tidy for {runtime:?} in {listed:?}"));
+                    .find(|s| s.runtime == *runtime && s.name == skill_name)
+                    .unwrap_or_else(|| panic!("{skill_name} for {runtime:?} in {listed:?}"));
                 found.path.clone()
             }
         };
@@ -765,7 +779,7 @@ async fn parity_skills() {
             body: "go".into(),
             skill: Some(crew_proto::SkillRef {
                 runtime: runtime.clone(),
-                name: "tidy".into(),
+                name: skill_name.into(),
                 path,
                 agent: Some(*agent),
             }),
@@ -779,7 +793,7 @@ async fn parity_skills() {
         let prompt = nth_prompt(d.dir(), runtime, 0);
         let picked = match runtime {
             Runtime::Codex => prompt.contains("\"skill\"") && prompt.contains("tidy"),
-            _ => prompt.contains("/tidy"),
+            _ => prompt.contains(&format!("/{skill_name}")),
         };
         assert!(picked, "{runtime:?}: {prompt}");
     }
