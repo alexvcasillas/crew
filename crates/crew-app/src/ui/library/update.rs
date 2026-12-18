@@ -41,6 +41,8 @@ pub(crate) struct UpdateDiff {
     of: LibraryUpdate,
     theirs: Vec<Line>,
     mine: Vec<Line>,
+    theirs_shown: Vec<bool>,
+    mine_shown: Vec<bool>,
     counts: (usize, usize),
 }
 
@@ -55,6 +57,8 @@ impl UpdateDiff {
         Self {
             of: u.clone(),
             counts: diff_counts(&theirs),
+            theirs_shown: shown(&theirs),
+            mine_shown: shown(&mine),
             theirs,
             mine,
         }
@@ -66,6 +70,8 @@ const CONTEXT: usize = 3;
 
 /// Which diff lines show: each change with `CONTEXT` lines around it.
 pub fn shown(lines: &[Line]) -> Vec<bool> {
+    #[cfg(test)]
+    DIFFS_MADE.with(|n| n.set(n.get() + 1));
     let changed: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -268,8 +274,13 @@ impl Workspace {
     }
 
     /// `prefix` names the rows; `added` marks what the right side added.
-    fn diff_rows(&self, lines: &[Line], prefix: &str, added: &'static str) -> Vec<AnyElement> {
-        let keep = shown(lines);
+    fn diff_rows(
+        &self,
+        lines: &[Line],
+        keep: &[bool],
+        prefix: &str,
+        added: &'static str,
+    ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let mut folded = 0;
         for (i, line) in lines.iter().enumerate() {
@@ -389,7 +400,7 @@ impl Workspace {
                     .py(scale::row(8.))
                     .font_family(code_family())
                     .text_size(scale::mono(12.))
-                    .children(self.diff_rows(&d.theirs, "update-line", "+")),
+                    .children(self.diff_rows(&d.theirs, &d.theirs_shown, "update-line", "+")),
             )
             .test_support();
         let body: AnyElement = if u.edited {
@@ -417,7 +428,12 @@ impl Workspace {
                                 .py(scale::row(8.))
                                 .font_family(code_family())
                                 .text_size(scale::mono(12.))
-                                .children(self.diff_rows(&d.mine, "update-mine-line", "~")),
+                                .children(self.diff_rows(
+                                    &d.mine,
+                                    &d.mine_shown,
+                                    "update-mine-line",
+                                    "~",
+                                )),
                         )
                         .test_support(),
                 )
