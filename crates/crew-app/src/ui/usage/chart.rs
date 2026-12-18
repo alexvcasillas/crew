@@ -506,7 +506,7 @@ mod tests {
             ..plain
         };
         assert_eq!(
-            shown_tools(&[all.clone()]),
+            shown_tools(std::slice::from_ref(&all)),
             [Tool::Claude, Tool::Codex, Tool::Gemini]
         );
         let line = day_line(&all, UsageUnit::Tokens, true);

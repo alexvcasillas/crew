@@ -264,10 +264,22 @@ mod tests {
             Cell::FallsBack("messages wait".into()).text(),
             "Falls back: messages wait"
         );
-        assert_eq!(m.column(&Runtime::Gemini).as_deref(), Some("agy 1.5.22 · Dec 18"));
-        assert_eq!(m.column(&Runtime::Codex), None, "never claims what it didn't test");
+        assert_eq!(
+            m.column(&Runtime::Gemini).as_deref(),
+            Some("agy 1.5.22 · Dec 18")
+        );
+        assert_eq!(
+            m.column(&Runtime::Codex),
+            None,
+            "never claims what it didn't test"
+        );
         assert!(Matrix::from_json("[]").features.is_empty());
         assert!(Matrix::from_json("not json").features.is_empty());
-        assert!(Matrix::bundled().rows.iter().all(|r| !r.cli_version.is_empty()));
+        assert!(
+            Matrix::bundled()
+                .rows
+                .iter()
+                .all(|r| !r.cli_version.is_empty())
+        );
     }
 }

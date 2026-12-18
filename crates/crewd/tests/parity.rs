@@ -755,13 +755,19 @@ async fn parity_skills() {
         .await;
     // Grok runs in folders it doesn't trust, so it loads only your own skills.
     assert!(
-        !listed.iter().any(|s| s.runtime == Runtime::Grok && s.name == "tidy"),
+        !listed
+            .iter()
+            .any(|s| s.runtime == Runtime::Grok && s.name == "tidy"),
         "{listed:?}"
     );
     let file = skill.join("SKILL.md").to_string_lossy().into_owned();
     for (runtime, agent) in &w.agents {
         let name = name_of(runtime);
-        let skill_name = if *runtime == Runtime::Grok { "neat" } else { "tidy" };
+        let skill_name = if *runtime == Runtime::Grok {
+            "neat"
+        } else {
+            "tidy"
+        };
         let path = match runtime {
             // Codex lists its own skills; a fake Codex lists none, so its file is given.
             Runtime::Codex => file.clone(),

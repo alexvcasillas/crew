@@ -388,8 +388,8 @@ static SETTINGS: &[SettingEntry] = &[
         Scope::Agent,
         "field-agent-runtime",
         "Runtime",
-        &["cli", "claude", "codex", "provider"],
-        &["Claude Code", "Codex"],
+        &["cli", "claude", "codex", "grok", "gemini", "agy", "provider"],
+        &["Claude Code", "Codex", "Grok", "Gemini"],
     ),
     entry(
         Page::Agents,
@@ -398,6 +398,22 @@ static SETTINGS: &[SettingEntry] = &[
         "Model",
         &["opus", "sonnet", "haiku", "gpt", "--model"],
         &["Opus", "Sonnet", "Haiku"],
+    ),
+    entry(
+        Page::Agents,
+        Scope::Agent,
+        "field-agent-effort",
+        "Effort",
+        &["effort", "reasoning", "thinking", "--effort"],
+        &["Low", "Medium", "High"],
+    ),
+    entry(
+        Page::Agents,
+        Scope::Agent,
+        "field-agent-context",
+        "Context per turn",
+        &["context", "tokens", "per turn", "bare", "window"],
+        &[],
     ),
     entry(
         Page::Agents,
@@ -710,6 +726,13 @@ pub fn current_value(
                 .iter()
                 .find(|(id, _)| *id == a.model)
                 .map_or_else(|| a.model.clone(), |(_, label)| (*label).to_string())
+        }),
+        "field-agent-effort" => agent.map(|a| {
+            let mut level = a.effort.clone().unwrap_or_else(|| "Default".into());
+            if let Some(first) = level.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            level
         }),
         "field-agent-permission" => agent.map(|a| {
             match a.permission_mode {
