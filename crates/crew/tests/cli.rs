@@ -770,6 +770,37 @@ fn thread_and_channel_handoff_settings_are_saved() {
 }
 
 #[test]
+fn agent_add_makes_a_gemini_agent() {
+    let s = setup();
+    let add = |extra: &[&str]| {
+        let mut cmd = s.crew();
+        cmd.args([
+            "agent",
+            "add",
+            "Nova",
+            "--runtime",
+            "gemini",
+            "--role",
+            "Builds",
+        ])
+        .args(extra);
+        cmd
+    };
+    let out = add(&[]).assert().failure().get_output().stderr.clone();
+    assert!(String::from_utf8(out).unwrap().contains("needs --model"));
+    stdout_of(&mut add(&["--model", "gemini-4-hydrogen-low"]));
+    let agents: Vec<crew_core::store::StoredAgent> = ask(
+        &s.home,
+        crew_proto::Request::ListAgents {
+            include_deleted: false,
+        },
+    );
+    let nova = &agents.iter().find(|a| a.spec.name == "Nova").unwrap().spec;
+    assert_eq!(nova.runtime, crew_core::agent::Runtime::Gemini);
+    assert_eq!(nova.model, "gemini-4-hydrogen-low");
+}
+
+#[test]
 fn agent_add_checks_budget_and_minutes() {
     let s = setup();
     let add = |extra: &[&str]| {

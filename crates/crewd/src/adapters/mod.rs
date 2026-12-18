@@ -2,6 +2,7 @@
 
 mod claude;
 mod codex;
+pub(crate) mod gemini;
 pub(crate) mod grok;
 
 use std::path::{Path, PathBuf};
@@ -17,11 +18,12 @@ use uuid::Uuid;
 
 use crate::codex_runner::{CodexInvocation, Hooks, spawn_codex_run_with};
 use crate::mcp_sources::CliHomes;
-use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_stream_run};
+use crate::runner::{RunHandle, RunOutcome, spawn_run_at, spawn_stream_run, spawn_stream_run_with};
 use crate::service::CliBins;
 
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
+pub use gemini::GeminiAdapter;
 pub use grok::GrokAdapter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,43 +91,12 @@ impl std::fmt::Display for PrepareError {
     }
 }
 
-/// For runtimes Crew detects but can't run yet.
-pub struct UnsupportedAdapter(pub Runtime);
-
-impl RuntimeAdapter for UnsupportedAdapter {
-    fn runtime(&self) -> Runtime {
-        self.0.clone()
-    }
-
-    fn caps(&self) -> Caps {
-        Caps {
-            steer_mid_turn: false,
-            effort: false,
-            plan_limits: false,
-            lean: Lean::None("Not supported yet"),
-        }
-    }
-
-    fn session_id(&self, _resume: Option<&str>, _new_session: Uuid) -> String {
-        String::new()
-    }
-
-    fn asks_through_crew_mcp(&self) -> bool {
-        false
-    }
-
-    fn prepare(&self, _req: RunRequest<'_>) -> Result<Invocation, PrepareError> {
-        Err(PrepareError::NotYetSupported(self.0.clone()))
-    }
-}
-
 pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
-    static GEMINI: UnsupportedAdapter = UnsupportedAdapter(Runtime::Gemini);
     match r {
         Runtime::ClaudeCode => &ClaudeAdapter,
         Runtime::Codex => &CodexAdapter,
         Runtime::Grok => &GrokAdapter,
-        Runtime::Gemini => &GEMINI,
+        Runtime::Gemini => &GeminiAdapter,
     }
 }
 
@@ -135,12 +106,16 @@ pub enum Invocation {
     Codex(Box<CodexInvocation>, Vec<String>),
     /// With the files it was given in its scratch folder.
     Grok(ClaudeInvocation, Vec<PathBuf>),
+    /// With its folder in its scratch folder, and the prompt for its stdin.
+    Gemini(ClaudeInvocation, Vec<PathBuf>, String),
 }
 
 impl Invocation {
     pub fn push_env(&mut self, k: &str, v: String) {
         let env = match self {
-            Invocation::Claude(inv) | Invocation::Grok(inv, _) => &mut inv.env,
+            Invocation::Claude(inv) | Invocation::Grok(inv, _) | Invocation::Gemini(inv, _, _) => {
+                &mut inv.env
+            }
             Invocation::Codex(inv, _) => &mut inv.env,
         };
         env.push((k.to_string(), v));
@@ -150,7 +125,7 @@ impl Invocation {
     pub fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
         let inv = match self {
             Invocation::Claude(inv) => inv,
-            Invocation::Grok(_, files) => {
+            Invocation::Grok(_, files) | Invocation::Gemini(_, files, _) => {
                 return files
                     .iter()
                     .filter(|f| f.starts_with(dir))
@@ -188,6 +163,20 @@ impl Invocation {
                 });
                 (handle, rx, join)
             }
+            Invocation::Gemini(inv, _, input) => {
+                let (handle, rx, join) =
+                    spawn_stream_run_with(inv, priority, &gemini::GEMINI, Some(input));
+                let join = tokio::spawn(async move {
+                    match join.await {
+                        Ok(RunOutcome::Failed(why)) if gemini::signed_out(&why) => {
+                            RunOutcome::Failed(gemini::GEMINI_SIGNED_OUT.to_string())
+                        }
+                        Ok(outcome) => outcome,
+                        Err(e) => RunOutcome::Failed(format!("The run task ended: {e}")),
+                    }
+                });
+                (handle, rx, join)
+            }
         }
     }
 }
@@ -206,53 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_runtime_refuses_runs() {
-        let agent = AgentSpec {
-            name: "Nova".into(),
-            role: "Engineer".into(),
-            runtime: Runtime::Gemini,
-            model: "gemini".into(),
-            instructions: String::new(),
-            permission_mode: crew_core::agent::PermissionMode::EditFiles,
-            allowed_tools: Vec::new(),
-            handoff_policy: None,
-            handoff_budget: None,
-            max_run_minutes: 0,
-        };
-        let context = CrewContext {
-            project: "demo".into(),
-            team: Vec::new(),
-            in_place: false,
-            review: None,
-        };
-        let (bins, tools, homes) = (
-            CliBins::default(),
-            AgentTools::default(),
-            CliHomes::default(),
-        );
-        let req = RunRequest {
-            agent: &agent,
-            prompt: "hi".into(),
-            cwd: PathBuf::from("/tmp"),
-            resume: None,
-            new_session: Uuid::new_v4(),
-            skill: None,
-            mcp: None,
-            context: &context,
-            extra_allowed: &[],
-            read_only_root: None,
-            project_root: None,
-            bins: &bins,
-            tools: &tools,
-            scratch: None,
-            homes: &homes,
-        };
-        let err = adapter_for(&Runtime::Gemini).prepare(req).err().unwrap();
-        assert_eq!(err, PrepareError::NotYetSupported(Runtime::Gemini));
-        assert_eq!(
-            err.to_string(),
-            "Gemini agents arrive in a later Crew update."
-        );
+    fn gemini_has_its_adapter() {
+        assert_eq!(adapter_for(&Runtime::Gemini).runtime(), Runtime::Gemini);
         assert_eq!(adapter_for(&Runtime::Grok).runtime(), Runtime::Grok);
     }
 

@@ -47,7 +47,10 @@ impl Runtime {
 
     /// Whether Crew can run agents with it yet.
     pub fn runs(&self) -> bool {
-        matches!(self, Runtime::ClaudeCode | Runtime::Codex | Runtime::Grok)
+        matches!(
+            self,
+            Runtime::ClaudeCode | Runtime::Codex | Runtime::Grok | Runtime::Gemini
+        )
     }
 }
 

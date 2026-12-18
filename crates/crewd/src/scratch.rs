@@ -71,7 +71,8 @@ impl Service {
         }
     }
 
-    /// Run files a crash left (kept servers, Grok's prompt and agent files), open threads included. Only at startup, before any run.
+    /// Run files a crash left (kept servers, Grok's prompt and agent files, agy's run folders), open
+    /// threads included. Only at startup, before any run.
     pub(crate) fn sweep_server_files(&self) {
         let Ok(read) = std::fs::read_dir(self.scratch_root()) else {
             return;
@@ -91,6 +92,8 @@ impl Service {
                     || (name.starts_with("grok-agent-") && name.ends_with(".md"));
                 if run_file {
                     let _ = std::fs::remove_file(file.path());
+                } else if let Some(dir) = crate::adapters::gemini::run_dir(&file.path()) {
+                    let _ = std::fs::remove_dir_all(dir);
                 }
             }
         }

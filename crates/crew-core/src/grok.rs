@@ -33,6 +33,9 @@ pub fn cant_retry(
     tool: &str,
     input: &serde_json::Value,
 ) -> Option<&'static str> {
+    if *runtime == Runtime::Gemini {
+        return crate::gemini::cant_retry(tool, input);
+    }
     if *runtime == Runtime::Grok && tool == "Bash" {
         let command = input.get("command").and_then(serde_json::Value::as_str);
         return exact_command(command.unwrap_or("")).err();
@@ -430,5 +433,20 @@ mod tests {
             None
         );
         assert!(cant_retry(&Runtime::Grok, "WebFetch", &json!({})).is_some());
+        assert_eq!(
+            cant_retry(&Runtime::Gemini, "Bash", &bash("ls")),
+            Some(crate::gemini::CANT_APPROVE)
+        );
+        assert_eq!(
+            cant_retry(&Runtime::Gemini, "Edit", &json!({"file_path": "/w/a.rs"})),
+            None
+        );
+        for path in ["../a.rs", "~/a.rs", "src/*.rs"] {
+            assert_eq!(
+                cant_retry(&Runtime::Gemini, "Edit", &json!({"file_path": path})),
+                Some(crate::gemini::CANT_APPROVE_CALL),
+                "{path}"
+            );
+        }
     }
 }

@@ -15,7 +15,7 @@ use crew_core::ids::{AgentId, ApprovalId, ChannelId, ProjectId, RunId, ThreadId}
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, StoredAgent, StoredApproval, StoredChannel,
-    StoredProject, StoredRun, StoredThread, blocked_text, handoff_ask_text, paused_text,
+    StoredProject, StoredRun, StoredThread, blocked_text_for, handoff_ask_text, paused_text,
     permission_text,
 };
 use crew_core::worktree::Diff;
@@ -152,7 +152,7 @@ struct HandoffSetting {
 
 #[derive(Subcommand)]
 enum AgentCommand {
-    /// Add an agent that runs the installed `claude` or `codex`.
+    /// Add an agent that runs the installed `claude`, `codex` or `agy`.
     Add(AgentAdd),
 }
 
@@ -160,6 +160,7 @@ enum AgentCommand {
 enum RuntimeArg {
     Claude,
     Codex,
+    Gemini,
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
@@ -185,8 +186,8 @@ struct AgentAdd {
     /// The CLI that runs the agent.
     #[arg(long, value_enum, default_value = "claude")]
     runtime: RuntimeArg,
-    /// The model. Needed for Claude Code; for Codex, defaults to the one
-    /// Codex lists first, preferring Luna.
+    /// The model. Needed for Claude Code and Gemini; for Codex, defaults to
+    /// the one Codex lists first, preferring Luna.
     #[arg(long)]
     model: Option<String>,
     #[arg(long)]
@@ -487,7 +488,7 @@ fn status_line(status: &RunStatus) -> Option<String> {
 
 struct Names {
     agents: HashMap<AgentId, String>,
-    runs: HashMap<RunId, AgentId>,
+    runs: HashMap<RunId, (AgentId, Runtime)>,
 }
 
 impl Names {
@@ -495,7 +496,10 @@ impl Names {
         let runs: Vec<StoredRun> = c.ask(Request::ListRuns { status: None }).await?;
         Ok(Names {
             agents: agent_names(c, true).await?,
-            runs: runs.into_iter().map(|r| (r.id, r.agent)).collect(),
+            runs: runs
+                .into_iter()
+                .map(|r| (r.id, (r.agent, r.runtime)))
+                .collect(),
         })
     }
 
@@ -506,7 +510,7 @@ impl Names {
         Ok(self
             .runs
             .get(&run)
-            .and_then(|a| self.agents.get(a))
+            .and_then(|(a, _)| self.agents.get(a))
             .cloned()
             .unwrap_or_else(|| "?".into()))
     }
@@ -556,7 +560,8 @@ async fn approval_text(
         }
         ApprovalKind::Blocked { tool, input, .. } => {
             let name = names.of_run(ctl, approval.run).await?;
-            blocked_text(&name, tool, input)
+            let runtime = names.runs.get(&approval.run).map(|(_, r)| r);
+            blocked_text_for(runtime.unwrap_or(&Runtime::ClaudeCode), &name, tool, input)
         }
         ApprovalKind::Handoff {
             from, to, paused, ..
@@ -921,6 +926,10 @@ async fn run(cli: Cli) -> Result<()> {
                 (RuntimeArg::Claude, Some(model)) => (Runtime::ClaudeCode, model),
                 (RuntimeArg::Claude, None) => {
                     bail!("A Claude Code agent needs --model, such as --model sonnet.")
+                }
+                (RuntimeArg::Gemini, Some(model)) => (Runtime::Gemini, model),
+                (RuntimeArg::Gemini, None) => {
+                    bail!("A Gemini agent needs --model, such as --model gemini-4-hydrogen-low.")
                 }
                 (RuntimeArg::Codex, Some(model)) => (Runtime::Codex, model),
                 (RuntimeArg::Codex, None) => {

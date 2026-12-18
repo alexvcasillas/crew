@@ -2,7 +2,7 @@
 
 ## lobe-icons
 
-The Claude and OpenAI marks in `crates/crew-app/assets/icons/` come from
+The Claude, OpenAI, Grok (xAI) and Gemini (color) marks in `crates/crew-app/assets/icons/` come from
 lobe-icons (`@lobehub/icons-static-svg` 1.106.0).
 
 MIT License

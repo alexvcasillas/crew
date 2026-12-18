@@ -3,9 +3,10 @@
 
 use std::str::FromStr as _;
 
+use crew_core::agent::Runtime;
 use crew_core::event::{RunStatus, tool_label};
 use crew_core::ids::{ApprovalId, RunId, ThreadId};
-use crew_core::store::{ApprovalKind, Author, StoredApproval, short_input};
+use crew_core::store::{ApprovalKind, Author, StoredApproval, short_input, stopper_name};
 use gpui_kit::*;
 
 use super::workspace::Workspace;
@@ -35,6 +36,7 @@ fn first_line(text: &str) -> &str {
 /// What the ask wants, as its card says it.
 pub fn ask_body(
     kind: &ApprovalKind,
+    runtime: &Runtime,
     name_of: impl Fn(crew_core::ids::AgentId) -> String,
 ) -> String {
     match kind {
@@ -42,7 +44,8 @@ pub fn ask_body(
             format!("{}: {}", tool_label(tool), short_input(input))
         }
         ApprovalKind::Blocked { tool, input, .. } => format!(
-            "Claude's safety check stopped {}: {}",
+            "{} stopped {}: {}",
+            stopper_name(runtime),
             tool_label(tool),
             short_input(input)
         ),
@@ -98,7 +101,9 @@ impl Workspace {
             if !self.notified.insert((a.id, a.thread)) || !tell || !self.notify_prefs.asks {
                 continue;
             }
-            let asker = self.state().run(a.run).map(|r| r.agent);
+            let run = self.state().run(a.run);
+            let asker = run.map(|r| r.agent);
+            let runtime = run.map_or(Runtime::ClaudeCode, |r| r.runtime.clone());
             let name = |agent| {
                 self.state()
                     .agent(agent)
@@ -108,7 +113,7 @@ impl Workspace {
             cx.show_system_notification(SystemNotification {
                 tag: ask_tag(a.id, a.thread),
                 title: format!("{who} needs you · {}", self.thread_title(a.thread)).into(),
-                body: ask_body(&a.kind, name).into(),
+                body: ask_body(&a.kind, &runtime, name).into(),
                 actions: Vec::new(),
             });
         }
@@ -220,6 +225,7 @@ pub fn listen_to_notifications(
 
 #[cfg(test)]
 mod tests {
+    use crew_core::agent::Runtime;
     use crew_core::ids::{AgentId, RunId, ThreadId};
     use crew_core::store::ApprovalKind;
 
@@ -256,7 +262,24 @@ mod tests {
             input: serde_json::json!({"command": "cargo test"}),
             tool_use_id: None,
         };
-        assert_eq!(ask_body(&bash, name), "Bash: cargo test");
+        assert_eq!(
+            ask_body(&bash, &Runtime::ClaudeCode, name),
+            "Bash: cargo test"
+        );
+        let blocked = ApprovalKind::Blocked {
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "ls -la"}),
+            reason: String::new(),
+            another_way: false,
+        };
+        assert_eq!(
+            ask_body(&blocked, &Runtime::ClaudeCode, name),
+            "Claude's safety check stopped Bash: ls -la"
+        );
+        assert_eq!(
+            ask_body(&blocked, &Runtime::Gemini, name),
+            "Gemini stopped Bash: ls -la"
+        );
         let handoff = ApprovalKind::Handoff {
             from: AgentId(uuid::Uuid::nil()),
             to: AgentId(uuid::Uuid::nil()),
@@ -264,7 +287,7 @@ mod tests {
             paused: false,
         };
         assert_eq!(
-            ask_body(&handoff, name),
+            ask_body(&handoff, &Runtime::ClaudeCode, name),
             "Wants to bring in Sentinel: Review the diff"
         );
     }

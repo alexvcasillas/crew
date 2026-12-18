@@ -320,9 +320,9 @@ impl Store {
         let id = RunId::new();
         self.conn.execute(
             "INSERT INTO runs (id, thread_id, agent_id, session_id, status, started_at, ord,
-                               job_id, missed)
+                               job_id, missed, runtime)
              VALUES (?1, ?2, ?3, '', ?4, ?5, (SELECT COALESCE(MAX(ord) + 1, 0) FROM runs),
-                     ?6, ?7)",
+                     ?6, ?7, ?8)",
             params![
                 id.to_string(),
                 thread.to_string(),
@@ -330,7 +330,8 @@ impl Store {
                 status_text(&RunStatus::Queued)?,
                 now_ms(),
                 job.to_string(),
-                missed
+                missed,
+                super::runtime_text(&self.agent_runtime(agent)?)?
             ],
         )?;
         Ok(id)

@@ -26,7 +26,8 @@ use crate::project_kind::{ProjectKind, WorkMode};
 
 pub use approval::{
     ApprovalKind, ApprovalStatus, OUTSIDE_SANDBOX, StoredApproval, another_way_text, blocked_text,
-    grok_blocked_text, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
+    blocked_text_for, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
+    stopped_text, stopper, stopper_name,
 };
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
@@ -424,7 +425,7 @@ fn parse_status(s: &str) -> Result<RunStatus> {
     parse_enum(s)
 }
 
-fn runtime_text(r: &Runtime) -> Result<String> {
+pub(crate) fn runtime_text(r: &Runtime) -> Result<String> {
     enum_text(r)
 }
 
@@ -1514,17 +1515,27 @@ impl Store {
         Ok(())
     }
 
+    /// What a new run of `a` will run on, so it reads right before it starts.
+    pub(crate) fn agent_runtime(&self, a: AgentId) -> Result<Runtime> {
+        match self.agent(a) {
+            Ok(agent) => Ok(agent.spec.runtime),
+            Err(StoreError::NotFound(_)) => Ok(Runtime::ClaudeCode),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn create_run(&self, t: ThreadId, a: AgentId) -> Result<RunId> {
         let id = RunId::new();
         self.conn.execute(
-            "INSERT INTO runs (id, thread_id, agent_id, session_id, status, started_at, ord)
-             VALUES (?1, ?2, ?3, '', ?4, ?5, (SELECT COALESCE(MAX(ord) + 1, 0) FROM runs))",
+            "INSERT INTO runs (id, thread_id, agent_id, session_id, status, started_at, ord, runtime)
+             VALUES (?1, ?2, ?3, '', ?4, ?5, (SELECT COALESCE(MAX(ord) + 1, 0) FROM runs), ?6)",
             params![
                 id.to_string(),
                 t.to_string(),
                 a.to_string(),
                 status_text(&RunStatus::Queued)?,
-                now_ms()
+                now_ms(),
+                runtime_text(&self.agent_runtime(a)?)?
             ],
         )?;
         Ok(id)

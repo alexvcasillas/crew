@@ -56,17 +56,20 @@ for line in sys.stdin:
         total = sum(u.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     elif e.get("type") == "turn.completed":
         total = e.get("usage", {}).get("input_tokens", 0)
+    elif e.get("event") == "result":
+        u = e.get("result", {}).get("usage", {})
+        total = sum(u.get(k, 0) or 0 for k in ("input_tokens", "cache_read_tokens"))
 print(total if total is not None else "")
 '
 }
 
 median() { printf '%s\n' "$@" | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}'; }
 
-# Runs a command in $CWD $RUNS times and prints the median.
+# Runs a command in $CWD $RUNS times, with $STDIN as its input, and prints the median.
 measure() {
   local seen=() n i
   for i in $(seq "$RUNS"); do
-    n=$(cd "$CWD" && "$@" < /dev/null 2> "$W/stderr" | tokens)
+    n=$(cd "$CWD" && printf '%s' "$STDIN" | "$@" 2> "$W/stderr" | tokens)
     [ -n "$n" ] || { echo "context-check: no usage from $1: $(tail -3 "$W/stderr")" >&2; return 1; }
     seen+=("$n")
   done
@@ -82,7 +85,7 @@ for agent in "${AGENTS[@]}"; do
   [ -n "$PROJECT" ] && args+=(--project "$PROJECT")
   # A Crew home of its own, so crew-mcp can't reach the running Crew.
   vars=$(CREW_HOME=$W "$CREWD" "${args[@]}") || { status=1; continue; }
-  RUNTIME= MODEL= CWD= DEV_INSTRUCTIONS= CREW_CMD=() CREW_ENV=()
+  RUNTIME= MODEL= CWD= DEV_INSTRUCTIONS= CREW_STDIN= CREW_CMD=() CREW_ENV=()
   eval "$vars"
   case $RUNTIME in
     claude_code)
@@ -108,16 +111,21 @@ for agent in "${AGENTS[@]}"; do
         crew+=("$a")
       done
       ;;
+    gemini)
+      bare=(agy -p "$PROMPT" --output-format stream-json --model "$MODEL")
+      crew=("${CREW_CMD[@]}")
+      ;;
     *) echo "context-check: $agent has runtime '$RUNTIME'" >&2; status=1; continue ;;
   esac
   if [ $DRY = 1 ]; then
     echo "== $agent ($RUNTIME) in $CWD"
     echo "bare: $(show "${bare[@]}")"
     echo "crew: $(show "${crew[@]}")"
+    [ -n "$CREW_STDIN" ] && echo "crew stdin: $CREW_STDIN"
     continue
   fi
-  b=$(measure "${bare[@]}") || { status=1; continue; }
-  c=$(measure "${crew[@]}") || { status=1; continue; }
+  b=$(STDIN= measure "${bare[@]}") || { status=1; continue; }
+  c=$(STDIN=$CREW_STDIN measure "${crew[@]}") || { status=1; continue; }
   delta=$(awk -v b="$b" -v c="$c" 'BEGIN { printf "%+.1f%%", (c - b) * 100 / b }')
   verdict=ok
   awk -v b="$b" -v c="$c" 'BEGIN { exit !(c > b * 1.02) }' && { verdict=OVER; status=1; }

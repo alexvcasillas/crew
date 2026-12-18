@@ -86,17 +86,46 @@ pub fn runtime_chip(spec: &AgentSpec) -> String {
 const CLAUDE_SVG: &[u8] = include_bytes!("../../assets/icons/claude.svg");
 /// The OpenAI mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
 const OPENAI_SVG: &[u8] = include_bytes!("../../assets/icons/openai.svg");
+/// The Grok (xAI) mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
+const GROK_SVG: &[u8] = include_bytes!("../../assets/icons/grok.svg");
+/// The Gemini mark in its own colors, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
+/// Drawn as an image, because an icon is tinted as a one-color mask.
+const GEMINI_SVG: &[u8] = include_bytes!("../../assets/icons/gemini.svg");
+
+fn gemini_image() -> std::sync::Arc<Image> {
+    static IMAGE: std::sync::LazyLock<std::sync::Arc<Image>> = std::sync::LazyLock::new(|| {
+        std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, GEMINI_SVG.to_vec()))
+    });
+    IMAGE.clone()
+}
 
 pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
-    let (id, label, svg, token) = match runtime {
-        Runtime::ClaudeCode => ("provider-claude", "Claude mark", CLAUDE_SVG, "brand-claude"),
-        Runtime::Codex => ("provider-openai", "OpenAI mark", OPENAI_SVG, "text-primary"),
-        Runtime::Grok => ("provider-grok", "Grok mark", &[][..], "brand-grok"),
-        Runtime::Gemini => ("provider-gemini", "Gemini mark", &[][..], "brand-gemini"),
+    let (id, label, mark) = match runtime {
+        Runtime::ClaudeCode => (
+            "provider-claude",
+            "Claude mark",
+            Some((CLAUDE_SVG, "brand-claude")),
+        ),
+        Runtime::Codex => (
+            "provider-openai",
+            "OpenAI mark",
+            Some((OPENAI_SVG, "text-primary")),
+        ),
+        Runtime::Grok => (
+            "provider-grok",
+            "Grok mark",
+            Some((GROK_SVG, "text-primary")),
+        ),
+        Runtime::Gemini => ("provider-gemini", "Gemini mark", None),
     };
-    if let Some(letters) = mark_letters(runtime) {
-        return letter_mark(id, label, letters, token, size);
-    }
+    let child = match mark {
+        Some((svg, token)) => Icon::default()
+            .data(svg)
+            .size(ui_px(size))
+            .text_color(color(token))
+            .into_any_element(),
+        None => img(gemini_image()).size(ui_px(size)).into_any_element(),
+    };
     div()
         .id(id)
         .flex()
@@ -105,46 +134,7 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
         .justify_center()
         .size(ui_px(size))
         .aria_label(label)
-        .child(
-            Icon::default()
-                .data(svg)
-                .size(ui_px(size))
-                .text_color(color(token)),
-        )
-        .test_support()
-        .into_any_element()
-}
-
-/// Until the vendors' own marks are in.
-/// No vendor icon is bundled for these, so they get the boards' letters.
-fn mark_letters(runtime: &Runtime) -> Option<&'static str> {
-    match runtime {
-        Runtime::Grok => Some("G"),
-        Runtime::Gemini => Some("Ge"),
-        Runtime::ClaudeCode | Runtime::Codex => None,
-    }
-}
-
-fn letter_mark(
-    id: &'static str,
-    label: &'static str,
-    letter: &'static str,
-    token: &str,
-    size: f32,
-) -> AnyElement {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(ui_px(size))
-        .aria_label(label)
-        .text_size(ui_px(size * if letter.len() > 1 { 0.6 } else { 0.8 }))
-        .line_height(ui_px(size))
-        .font_weight(weight(FontWeight::BOLD))
-        .text_color(color(token))
-        .child(letter)
+        .child(child)
         .test_support()
         .into_any_element()
 }
@@ -153,13 +143,17 @@ pub fn runtime_badge(spec: &AgentSpec) -> Div {
     runtime_badge_for(&spec.runtime, runtime_chip(spec))
 }
 
+/// A long model id, such as agy's, is cut to fit rather than spilling over its neighbors.
 pub fn runtime_badge_for(runtime: &Runtime, text: String) -> Div {
     chip_frame()
+        .flex_shrink(1.)
+        .min_w_0()
+        .max_w_full()
         .flex()
         .items_center()
         .gap(ui_px(4.))
         .child(provider_icon(runtime, 12.))
-        .child(text)
+        .child(div().min_w_0().truncate().child(text))
 }
 
 const CODEX_FAMILIES: [&str; 4] = ["luna", "sol", "terra", "astra"];
@@ -779,15 +773,19 @@ mod tests {
     use crew_core::agent::{AgentSpec, Runtime};
 
     #[test]
-    fn grok_and_gemini_marks_dont_clash_with_codex() {
-        assert_eq!(super::mark_letters(&Runtime::Grok), Some("G"));
-        assert_eq!(super::mark_letters(&Runtime::Gemini), Some("Ge"));
-        assert_eq!(
-            super::mark_letters(&Runtime::ClaudeCode),
-            None,
-            "its own icon"
-        );
-        assert_eq!(super::mark_letters(&Runtime::Codex), None, "its own icon");
+    fn every_runtime_has_its_vendors_mark() {
+        for svg in [super::GROK_SVG, super::OPENAI_SVG] {
+            let text = std::str::from_utf8(svg).unwrap();
+            assert!(
+                text.starts_with("<svg fill=\"currentColor\""),
+                "follows the theme"
+            );
+            assert!(text.contains("<path d="));
+        }
+        assert!(!super::CLAUDE_SVG.is_empty());
+        let gemini = std::str::from_utf8(super::GEMINI_SVG).unwrap();
+        assert!(gemini.contains("#3186FF") && gemini.contains("linearGradient"));
+        assert!(!gemini.contains("currentColor"), "keeps its own colors");
     }
 
     #[test]

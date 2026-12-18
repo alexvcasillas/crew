@@ -105,6 +105,11 @@ fn allow_settings(rules: &[String]) -> String {
 
 /// Names the call exactly and says the user approved it, so the safety check can see the user wants it.
 pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
+    retry_prompt_by("The safety check", tool, input)
+}
+
+/// Like [`retry_prompt`], for a call `who` stopped.
+pub fn retry_prompt_by(who: &str, tool: &str, input: &serde_json::Value) -> String {
     let what = match input.get("command").and_then(serde_json::Value::as_str) {
         Some(command) if tool == "Bash" => command.to_string(),
         _ => match call_path(input) {
@@ -114,7 +119,7 @@ pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
     };
     if !what.contains(['`', '\n', '\r']) {
         return format!(
-            "The safety check stopped `{what}`. The user approved it: run exactly that now if you still need it, then carry on."
+            "{who} stopped `{what}`. The user approved it: run exactly that now if you still need it, then carry on."
         );
     }
     let mut longest = 0;
@@ -125,7 +130,7 @@ pub fn retry_prompt(tool: &str, input: &serde_json::Value) -> String {
     }
     let fence = "`".repeat((longest + 1).max(3));
     format!(
-        "The safety check stopped this command. The user approved it: run exactly this now if you still need it, then carry on.\n\n{fence}\n{what}\n{fence}"
+        "{who} stopped this command. The user approved it: run exactly this now if you still need it, then carry on.\n\n{fence}\n{what}\n{fence}"
     )
 }
 
@@ -1286,6 +1291,10 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             retry_prompt("Bash", &json!({"command": "echo ```"})),
             "The safety check stopped this command. The user approved it: run exactly this now if you still need it, then carry on.\n\n````\necho ```\n````",
             "the fence is longer than any run of backticks in the command"
+        );
+        assert_eq!(
+            retry_prompt_by("Gemini", "Bash", &json!({"command": "ls -la"})),
+            "Gemini stopped `ls -la`. The user approved it: run exactly that now if you still need it, then carry on."
         );
     }
 

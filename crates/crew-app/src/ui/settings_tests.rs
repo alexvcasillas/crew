@@ -280,7 +280,11 @@ fn coming_soon_runtimes_are_disabled(cx: &mut TestAppContext) {
         !shows(cx, window, "Grok Coming soon"),
         "Grok agents run now"
     );
-    for (key, name) in [("agy", "Gemini")].into_iter().chain(COMING_RUNTIMES) {
+    assert!(
+        !shows(cx, window, "Gemini Coming soon"),
+        "Gemini agents run now"
+    );
+    for (key, name) in COMING_RUNTIMES {
         let id = format!("runtime-{key}");
         assert!(has(cx, window, id.clone()), "{name}");
         assert!(shows(cx, window, &format!("{name} Coming soon")));
