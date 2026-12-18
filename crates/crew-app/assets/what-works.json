@@ -1,0 +1,254 @@
+[
+  {
+    "runtime": "claude_code",
+    "feature": "Runs and resume",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Runs and resume",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Runs and resume",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Runs and resume",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Model choice",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Model choice",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Model choice",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Model choice",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Effort",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Effort",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Effort",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Effort",
+    "result": "falls back: the effort is part of the model name",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Permission modes, asks and blocked calls",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Permission modes, asks and blocked calls",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Permission modes, asks and blocked calls",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Permission modes, asks and blocked calls",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "The agent's skills",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "The agent's skills",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "The agent's skills",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "The agent's skills",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Crew MCP handoffs",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Crew MCP handoffs",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Crew MCP handoffs",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Crew MCP handoffs",
+    "result": "falls back: Crew's tools were missing on the turn after a skill",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Token usage per run",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Token usage per run",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Token usage per run",
+    "result": "not checked: no balance",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Token usage per run",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Steering a running turn",
+    "result": "not checked: needs a turn long enough to steer",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Steering a running turn",
+    "result": "not checked: needs a turn long enough to steer",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Steering a running turn",
+    "result": "falls back: messages wait for the run to end",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Steering a running turn",
+    "result": "falls back: messages wait for the run to end",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  },
+  {
+    "runtime": "claude_code",
+    "feature": "Plan limits",
+    "result": "not checked: Crew reads them with your sign-in, which the matrix never does",
+    "checked_at": "2026-12-18",
+    "cli_version": "2.1.348"
+  },
+  {
+    "runtime": "codex",
+    "feature": "Plan limits",
+    "result": "not checked: Crew reads them with your sign-in, which the matrix never does",
+    "checked_at": "2026-12-18",
+    "cli_version": "0.175.0"
+  },
+  {
+    "runtime": "grok",
+    "feature": "Plan limits",
+    "result": "falls back: not available from Grok yet",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.0.112"
+  },
+  {
+    "runtime": "gemini",
+    "feature": "Plan limits",
+    "result": "works",
+    "checked_at": "2026-12-18",
+    "cli_version": "1.6.0"
+  }
+]

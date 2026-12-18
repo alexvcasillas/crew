@@ -165,6 +165,9 @@ impl Workspace {
                     })
                     .test_support(),
             )
+            .child(super::what_works::render_what_works(
+                super::what_works::Matrix::bundled(),
+            ))
             .into_any_element()
     }
 
