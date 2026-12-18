@@ -37,7 +37,6 @@ $2"; shift ;;
   shift
 done
 if [ "$MODE" = run ]; then
-  # One fixed folder, so Codex's own trust entry for it is only ever one line in its config.
   E=${E:-${TMPDIR:-/tmp}/crew-matrix}
   # Only a folder this script made before is cleared, never anything else.
   if [ -e "$E" ] && [ ! -e "$E/.crew-matrix" ] && [ -n "$(ls -A "$E")" ]; then
@@ -115,16 +114,27 @@ CONFIG = [
     ".codex/config.toml", ".codex/AGENTS.md", ".codex/skills/",
     ".grok/config.toml", ".grok/trusted_folders.toml", ".grok/installed-plugins/",
     ".gemini/GEMINI.md", ".gemini/config/", ".gemini/skills/", ".gemini/antigravity/mcp_config.json",
-    ".gemini/antigravity/global_skills/",
+    ".gemini/antigravity/global_skills/", ".gemini/antigravity/user_settings.pb",
+    ".gemini/antigravity-cli/settings.json", ".gemini/antigravity-cli/mcp/",
+    ".claude.json",
     ".cursor/mcp.json", ".cursor/skills/",
 ]
-# Codex itself trusts each new folder it works in, so its entries for this run's folders don't count.
-OWN_TRUST = re.compile(r'\n*\[projects\."' + re.escape(work) + r'[^"]*"\]\ntrust_level = "[^"]*"\n?')
+# Claude Code rewrites ~/.claude.json's counters and caches all the time, in every session. What
+# configures it, its servers and each folder's servers and tools, is what must stay the same.
+CLAUDE_JSON = ("mcpServers", "enabledMcpjsonServers", "disabledMcpjsonServers", "allowedTools")
 
 def digest(rel, path):
     data = open(path, "rb").read()
-    if rel == ".codex/config.toml":
-        data = OWN_TRUST.sub("\n", data.decode(errors="replace")).encode()
+    if rel == ".claude.json":
+        try:
+            config = json.loads(data)
+        except ValueError:
+            return "not json"
+        kept = {"mcpServers": config.get("mcpServers"),
+                "projects": {k: {f: v[f] for f in CLAUDE_JSON if v.get(f)}
+                             for k, v in (config.get("projects") or {}).items() if isinstance(v, dict)}}
+        kept["projects"] = {k: v for k, v in kept["projects"].items() if v}
+        data = json.dumps(kept, sort_keys=True).encode()
     return hashlib.sha256(data).hexdigest()
 
 def fingerprint():
@@ -188,6 +198,7 @@ class Person:
         self.s.connect(sock)
         self.s.settimeout(120)
         self.n = 0
+        self.seen = []
         self.ask({"type": "hello", "version": 25})
     def read(self):
         def take(n):
@@ -209,6 +220,7 @@ class Person:
                 if "Err" in msg["result"]:
                     fail(f"crewd refused {req['type']}: {msg['result']['Err']}")
                 return msg["result"].get("Ok")
+            self.seen.append(msg)
     def runtimes(self):
         infos = self.ask({"type": "runtimes"})
         if any(i.get("installed") and i.get("version") is None for i in infos):
@@ -368,8 +380,20 @@ def carded(thread, card, run=None):
 def handed_in(thread):
     return carded(thread, HANDOFF_CARD)
 
-def broke(thread):
-    return any(m["author"] == "System" and NO_BALANCE.search(m["body"]) for m in messages(thread))
+def started_model(thread, run):
+    """The model the run's own stream named as it started, if it did."""
+    p = Person()
+    p.ask({"type": "subscribe", "thread": thread})
+    # Answered after the backlog, so every event of the thread is in by then.
+    p.ask({"type": "list_runs", "status": None})
+    p.s.close()
+    return next((m["event"]["model"] for m in p.seen if m.get("type") == "event" and m.get("run") == run
+                 and m["event"].get("type") == "session_started"), None)
+
+def broke(thread, run=None):
+    """Whether Crew said a run of the thread (or `run`) failed for want of balance."""
+    return any(m["author"] == "System" and NO_BALANCE.search(m["body"]) and run in (None, m.get("run"))
+               for m in messages(thread))
 
 def note_limits():
     seen = json.load(open(limits_file)) if os.path.exists(limits_file) else []
@@ -459,18 +483,33 @@ for runtime in ORDER:
     thread = t[name]
     runs = thread_runs(thread)
     said = messages(thread)
-    if broke(thread):
-        rest("not checked: " + reasons.get(CLI[runtime], "no balance"))
-        continue
+    # Only a run that itself hit the limit gets the reason; one whose retry worked is judged as seen.
+    no_balance = "not checked: " + reasons.get(CLI[runtime], "no balance")
     first = runs[0] if runs else None
+    if first and broke(thread, first["id"]):
+        rest(no_balance)
+        continue
     if not first or first["status"] != "done" or tokens(first) == 0:
+        # Nothing worked, and the runs after it hit the limit: that's why it wasn't checked.
+        if first and broke(thread) and not any(r["status"] == "done" and tokens(r) for r in runs):
+            rest(no_balance)
+            continue
         why = f"the first run ended {first['status']}" if first else "the run cap was reached"
         if first and first["status"] == "done":
             why = "the first run used no tokens"
         rest(f"not checked: {why}")
         continue
-    row(MODEL, "works")
-    row(EFFORT_ROW, "works" if runtime in EFFORT else "falls back: the effort is part of the model name")
+    chosen = first.get("model_override") or agents[name]["spec"]["model"]
+    named = started_model(thread, first["id"])
+    if not named:
+        row(MODEL, "not checked: the run didn't name its model")
+    elif chosen.lower() in named.lower():
+        row(MODEL, "works")
+    else:
+        row(MODEL, f"not checked: chose {chosen}, the run named {named}")
+    # No CLI's stream says which effort it used.
+    row(EFFORT_ROW, "set, can't be confirmed" if runtime in EFFORT
+        else "falls back: the effort is part of the model name")
     row(USAGE, "works")
     replies = " ".join(m["body"] for m in said if m["run"] == first["id"] and m["author"].startswith("agent"))
     if not first.get("skill"):
@@ -482,16 +521,20 @@ for runtime in ORDER:
         rest("not checked: the run cap was reached", skip=(LIMITS,))
     else:
         resumed = second["status"] == "done" and second["session_id"] == first["session_id"]
-        row(RUNS, "works" if resumed else f"not checked: the second run ended {second['status']}")
+        row(RUNS, "works" if resumed else no_balance if broke(thread, second["id"])
+            else f"not checked: the second run ended {second['status']}")
         if handed_in(thread):
             row(HANDOFF, "works")
         elif f"{name} handoff" in t and handed_in(t[f"{name} handoff"]):
-            row(HANDOFF, "falls back: Crew's tools were missing on the turn after a skill")
+            row(HANDOFF, "not checked: no handoff when resumed, one in a new conversation")
+        elif broke(thread, second["id"]):
+            row(HANDOFF, no_balance)
         else:
             row(HANDOFF, "not checked: the agent didn't call handoff")
         third = runs[2] if len(runs) > 2 else None
         asked = third and carded(thread, ASK_CARD, third["id"])
-        row(ASKS, "works" if asked else "not checked: the agent didn't try the command" if third
+        row(ASKS, "works" if asked else no_balance if third and broke(thread, third["id"])
+            else "not checked: the agent didn't try the command" if third
             else "not checked: the run cap was reached")
     if runtime == "gemini":
         has = any(l["runtime"] == runtime and l.get("windows") for l in limits)
