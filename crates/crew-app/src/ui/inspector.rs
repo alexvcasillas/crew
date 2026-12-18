@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use crew_core::agent::Runtime;
 use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{ProjectId, RunId, ThreadId};
 use crew_core::store::StoredRun;
@@ -719,7 +720,13 @@ impl Workspace {
             .and_then(|t| t.worktree.as_ref())
             .map(|wt| wt.branch.clone());
         let shown = self.shown_run(thread);
-        let cli = shown.map_or("claude", |run| run.runtime.cli());
+        let agent_runtime = shown
+            .and_then(|run| self.state().agent(run.agent))
+            .map(|a| a.spec.runtime.clone());
+        let cli = footer_cli(
+            shown.map(|run| (run.status.clone(), &run.runtime)),
+            agent_runtime.as_ref(),
+        );
         let context = shown.and_then(|run| context_label(self.state().events(thread), run.id));
         div()
             .flex()
@@ -1086,5 +1093,37 @@ mod tests {
                 format!("Scout · {at}")
             ]
         );
+    }
+}
+
+/// The CLI the footer names. A queued run hasn't started its CLI yet, so its agent's counts.
+fn footer_cli(run: Option<(RunStatus, &Runtime)>, agent: Option<&Runtime>) -> &'static str {
+    match (run, agent) {
+        (Some((RunStatus::Queued, _)), Some(agent)) => agent.cli(),
+        (Some((_, runtime)), _) => runtime.cli(),
+        (None, Some(agent)) => agent.cli(),
+        (None, None) => "claude",
+    }
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use crew_core::agent::Runtime;
+    use crew_core::event::RunStatus;
+
+    use super::footer_cli;
+
+    #[test]
+    fn inspector_footer_names_queued_runs_cli() {
+        let queued = (RunStatus::Queued, &Runtime::ClaudeCode);
+        assert_eq!(
+            footer_cli(Some(queued.clone()), Some(&Runtime::Gemini)),
+            "agy"
+        );
+        assert_eq!(footer_cli(Some(queued), None), "claude");
+        let working = (RunStatus::Working, &Runtime::Grok);
+        assert_eq!(footer_cli(Some(working), Some(&Runtime::Gemini)), "grok");
+        assert_eq!(footer_cli(None, Some(&Runtime::Codex)), "codex");
+        assert_eq!(footer_cli(None, None), "claude");
     }
 }

@@ -14,13 +14,13 @@ use crate::usage::{
 
 const TOP_THREADS: usize = 10;
 
-/// `None` for runtimes whose usage Crew doesn't count yet.
 fn run_tool(r: &StoredRun) -> Option<Tool> {
-    match r.runtime {
-        Runtime::ClaudeCode => Some(Tool::Claude),
-        Runtime::Codex => Some(Tool::Codex),
-        Runtime::Grok | Runtime::Gemini => None,
-    }
+    Some(match r.runtime {
+        Runtime::ClaudeCode => Tool::Claude,
+        Runtime::Codex => Tool::Codex,
+        Runtime::Grok => Tool::Grok,
+        Runtime::Gemini => Tool::Gemini,
+    })
 }
 
 /// Part of a bucket row that belongs to one run.

@@ -25,6 +25,8 @@ pub enum LimitProblem {
     SignInNeeded,
     Unreachable,
     RateLimited,
+    /// The CLI said the plan's limit is used up, with no date it resets.
+    UsedUp,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -233,6 +233,7 @@ fn agent(name: &str, mode: PermissionMode) -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 0,
+        effort: None,
     }
 }
 

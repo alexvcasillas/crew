@@ -323,6 +323,8 @@ impl LimitsPoller {
             return None;
         }
         match tool {
+            // agy's limits come from `agy usage`, and Grok doesn't report any.
+            Tool::Grok | Tool::Gemini => None,
             Tool::Claude => {
                 let secret =
                     self.note_denied(tool, self.credentials.keychain(CLAUDE_KEYCHAIN_SERVICE))?;
@@ -395,6 +397,7 @@ impl LimitsPoller {
         let url = match tool {
             Tool::Claude => CLAUDE_URL,
             Tool::Codex => CODEX_URL,
+            Tool::Grok | Tool::Gemini => return local(None),
         };
         let mut headers = login.headers;
         headers.push(("User-Agent".into(), "Crew".into()));
@@ -407,6 +410,7 @@ impl LimitsPoller {
                 let parsed = match tool {
                     Tool::Claude => parse_claude_usage(&reply.body).map(|w| (login.plan, w)),
                     Tool::Codex => parse_codex_usage(&reply.body),
+                    Tool::Grok | Tool::Gemini => None,
                 };
                 match parsed {
                     Some((plan, windows)) => Fetched {

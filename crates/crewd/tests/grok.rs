@@ -25,7 +25,8 @@ fn fixtures() -> PathBuf {
 /// `agent-<n>.md` and `agent-<n>.mode`, and its environment to `env-<n>`. Then it replays a
 /// recorded stream with its session id swapped for the one it was given: `tool.jsonl` for a
 /// prompt with TOOL in it, `blocked.jsonl` for BLOCK, else `hi.jsonl`. With SIGNEDOUT it fails as
-/// a signed-out grok does; with WAIT it prints the first line and waits to be stopped.
+/// a signed-out grok does, and with NOBALANCE as grok did with its weekly limit used (recorded
+/// in `no_balance.stderr`); with WAIT it prints the first line and waits to be stopped.
 fn fake_grok(dir: &Path) -> PathBuf {
     let path = dir.join("grok-fake.sh");
     let script = format!(
@@ -60,6 +61,15 @@ case "$text" in
     echo "Error: Not signed in. To authenticate without a browser, run:" >&2
     echo "  grok login --device-code" >&2
     exit 1 ;;
+  *NOBALANCE*)
+    head -1 '{fixtures}/hi.jsonl'
+    cat '{fixtures}/no_balance.stderr' >&2
+    exit 1 ;;
+  *LOCALONLY*)
+    head -1 '{fixtures}/hi.jsonl'
+    echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"Unknown command: /x"}}]}}}}'
+    echo '{{"type":"result","subtype":"success","is_error":false,"result":"Unknown command: /x","num_turns":0,"usage":{{"input_tokens":0,"output_tokens":0}}}}'
+    exit 0 ;;
 esac
 f=hi
 case "$text" in
@@ -315,6 +325,7 @@ fn spec(name: &str, runtime: Runtime, mode: PermissionMode) -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 20,
+        effort: None,
     }
 }
 
@@ -418,6 +429,42 @@ async fn ask(c: &mut Client, thread: ThreadId, body: &str) -> (RunId, Vec<Server
     c.post(thread, body).await;
     let run = c.until_working().await;
     (run, c.until_ended(run).await)
+}
+
+async fn grok_limits(c: &mut Client) -> crew_core::usage::ProviderLimits {
+    let view: crew_proto::UsageLimitsView = c.ok(Request::UsageLimits).await;
+    view.providers
+        .into_iter()
+        .find(|p| p.tool == crew_core::usage::Tool::Grok)
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_402_says_groks_limit_is_used_until_a_run_works() {
+    use crew_core::usage::LimitProblem;
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    assert_eq!(grok_limits(&mut c).await.problem, None);
+    let (_, seen) = ask(&mut c, thread, "@Forge NOBALANCE").await;
+    assert_eq!(status_of(&seen), RunStatus::Failed, "{seen:#?}");
+    let said = texts(&seen, true).join("\n");
+    assert!(said.contains("Grok's usage limit is used up"), "{said}");
+    assert!(!said.contains("Internal error"), "{said}");
+    assert_eq!(
+        grok_limits(&mut c).await.problem,
+        Some(LimitProblem::UsedUp)
+    );
+    // Grok answers some prompts itself, without xAI: that says nothing about the limit.
+    let (_, seen) = ask(&mut c, thread, "@Forge LOCALONLY").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert_eq!(
+        grok_limits(&mut c).await.problem,
+        Some(LimitProblem::UsedUp)
+    );
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert_eq!(grok_limits(&mut c).await.problem, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -10,6 +10,7 @@ pub mod skills;
 pub mod theme_editor;
 pub mod theme_preview;
 pub mod themes;
+pub mod what_works;
 
 use std::cell::Cell;
 use std::rc::Rc;

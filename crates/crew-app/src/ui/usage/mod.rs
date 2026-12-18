@@ -10,8 +10,10 @@ mod motion;
 mod scan;
 mod split;
 
+pub(super) use chart::short_tokens;
 #[cfg(test)]
-pub(super) use chart::{day_label, day_line, hours_today, short_tokens};
+pub(super) use chart::{day_label, day_line, hours_today};
+pub(crate) use limits::used_up_line;
 #[cfg(test)]
 pub(super) use motion::{progress, slide_offset};
 
@@ -102,6 +104,27 @@ fn runtime_key(runtime: &Runtime) -> &'static str {
         Runtime::Codex => "codex",
         Runtime::Grok => "grok",
         Runtime::Gemini => "gemini",
+    }
+}
+
+pub(super) fn runtime_of(tool: crew_core::usage::Tool) -> Runtime {
+    use crew_core::usage::Tool;
+    match tool {
+        Tool::Claude => Runtime::ClaudeCode,
+        Tool::Codex => Runtime::Codex,
+        Tool::Grok => Runtime::Grok,
+        Tool::Gemini => Runtime::Gemini,
+    }
+}
+
+/// Each CLI's series takes its mark's color.
+pub(super) fn tool_color(tool: crew_core::usage::Tool) -> &'static str {
+    use crew_core::usage::Tool;
+    match tool {
+        Tool::Claude => chart::CLAUDE,
+        Tool::Codex => chart::CODEX,
+        Tool::Grok => "text-primary",
+        Tool::Gemini => "brand-gemini",
     }
 }
 

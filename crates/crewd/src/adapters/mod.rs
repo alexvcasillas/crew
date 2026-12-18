@@ -206,7 +206,7 @@ mod tests {
             ClaudeAdapter.caps(),
             Caps {
                 steer_mid_turn: true,
-                effort: false,
+                effort: true,
                 plan_limits: true,
                 lean: Lean::Full,
             }
@@ -217,5 +217,22 @@ mod tests {
     fn codex_caps() {
         let caps = CodexAdapter.caps();
         assert!(caps.steer_mid_turn && caps.effort && caps.plan_limits);
+    }
+
+    #[test]
+    fn steering_line_matches_caps_for_all_four() {
+        for runtime in Runtime::ALL {
+            let caps = adapter_for(&runtime).caps();
+            assert_eq!(
+                caps.steer_mid_turn,
+                runtime.steers_mid_turn(),
+                "{runtime:?}"
+            );
+            assert_eq!(
+                caps.effort,
+                !crew_core::agent::effort_levels(&runtime).is_empty(),
+                "{runtime:?}"
+            );
+        }
     }
 }

@@ -331,6 +331,7 @@ fn spec(name: &str, runtime: Runtime, mode: PermissionMode) -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 20,
+        effort: None,
     }
 }
 
@@ -810,4 +811,116 @@ async fn gemini_usage_limit_parses() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let asked = std::fs::read_to_string(d.dir().join("usage.log")).unwrap();
     assert_eq!(asked.lines().count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_limits_include_gemini_weekly() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let gemini = timeout(WAIT, async {
+        loop {
+            let view: crew_proto::UsageLimitsView = c.ok(Request::UsageLimits).await;
+            if let Some(p) = view
+                .providers
+                .into_iter()
+                .find(|p| p.tool == crew_core::usage::Tool::Gemini && !p.windows.is_empty())
+            {
+                return p;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Gemini in Plan limits");
+    assert_eq!(gemini.source, crew_core::usage::LimitSource::Runs);
+    assert_eq!(gemini.windows[0].id, "weekly");
+    assert_eq!(gemini.windows[0].used_percent, 2.0);
+    assert_eq!(gemini.windows[0].resets_at_ms, Some(1_798_101_775_000));
+}
+
+/// An open Usage tab learns Gemini's limits from the event, without asking again.
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_limits_reach_an_open_usage_tab() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    // As the app does: global notices reach it.
+    c.call(Request::SubscribeAll).await.unwrap();
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let seen = c
+        .until(|m| {
+            matches!(m, ServerMsg::UsageLimitsChanged { limits } if limits.providers.iter().any(|p|
+                p.tool == crew_core::usage::Tool::Gemini && !p.windows.is_empty()))
+        })
+        .await;
+    let Some(ServerMsg::UsageLimitsChanged { limits }) = seen.last() else {
+        unreachable!()
+    };
+    let gemini = limits
+        .providers
+        .iter()
+        .find(|p| p.tool == crew_core::usage::Tool::Gemini)
+        .unwrap();
+    assert_eq!(gemini.windows[0].id, "weekly");
+    assert_eq!(gemini.windows[0].used_percent, 2.0);
+}
+
+/// A conversation a skill began runs on agy's own setup, and resuming it keeps that setup, not
+/// `--agent`. So the next turn brings Crew's plugin too, or it would have no Crew tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_after_a_skill_still_has_crews_tools() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let skill = d.dir().join("skills/tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy\ndescription: t\n---\nTidy up.\n",
+    )
+    .unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: "@Forge the readme".into(),
+        skill: Some(crew_proto::SkillRef {
+            runtime: Runtime::Gemini,
+            name: "tidy".into(),
+            path: skill.join("SKILL.md").to_string_lossy().into_owned(),
+            agent: None,
+        }),
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let run = c.until_working().await;
+    assert_eq!(status_of(&c.until_ended(run).await), RunStatus::Done);
+    let (_, seen) = ask(&mut c, thread, "@Forge hand this to Scout").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let resumed = &calls(d.dir())[1];
+    assert_eq!(flag(resumed, "--conversation"), Some(CONVERSATION));
+    let plugin = d.dir().join("add-2/.agents/plugins/crew");
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("mcp_config.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["mcpServers"]["run"]["command"], "/bin/echo");
+    assert!(
+        std::fs::read_to_string(plugin.join("rules/AGENTS.md"))
+            .unwrap()
+            .contains("You are Forge")
+    );
+    // A conversation Crew's agent began still has it.
+    assert_eq!(flag(resumed, "--agent"), Some("crew-run"));
+    assert!(d.dir().join("add-2/.agents/agents/crew-run.md").exists());
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.dir().join("settings-2.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        serde_json::json!(["mcp(crew_run/*)"])
+    );
+    d.run_folders_gone().await;
 }

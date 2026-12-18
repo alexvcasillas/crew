@@ -16,7 +16,7 @@ impl RuntimeAdapter for CodexAdapter {
 
     fn caps(&self) -> Caps {
         Caps {
-            steer_mid_turn: true,
+            steer_mid_turn: Runtime::Codex.steers_mid_turn(),
             effort: true,
             plan_limits: true,
             lean: Lean::Partial("Codex still loads your own hooks and plugins"),
@@ -58,12 +58,14 @@ impl RuntimeAdapter for CodexAdapter {
             codex_notifies(req.homes),
             req.tools,
         );
+        let trusted = req.project_root.unwrap_or(&req.cwd).to_path_buf();
         Ok(Invocation::Codex(
             Box::new(CodexInvocation {
                 bin: crate::runtimes::codex_bin(req.bins),
                 agent: spec.name.clone(),
                 cwd: req.cwd,
                 model: spec.model.clone(),
+                effort: crew_core::agent::effort_for(spec).map(str::to_string),
                 permission_mode: spec.permission_mode.clone(),
                 developer_instructions,
                 prompt: req.prompt,
@@ -71,6 +73,7 @@ impl RuntimeAdapter for CodexAdapter {
                 resume: req.resume.map(|(thread, prompt)| Resume { thread, prompt }),
                 mcp: req.mcp,
                 env: Vec::new(),
+                trusted: Some(trusted),
             }),
             lean,
         ))
@@ -131,6 +134,7 @@ mod tests {
             handoff_policy: None,
             handoff_budget: None,
             max_run_minutes: 0,
+            effort: None,
         };
         let context = CrewContext {
             project: "demo".into(),

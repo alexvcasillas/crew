@@ -539,14 +539,34 @@ fn signed_in(ran: Ran) -> Option<bool> {
     (json.get("loggedIn")? == false).then_some(false)
 }
 
-/// The first word that starts with a digit, as in `2.1.0 (Claude Code)`
-/// or `codex-cli 0.1.0`. Else the whole first line.
+/// The first version number in the output, such as `2.1.0` in `2.1.0 (Claude Code)`, `codex-cli
+/// 0.1.0` or `{"version":"1.0.104"}`, with any `-beta.1` after it. A CLI that prints none has no
+/// version shown, rather than its raw output.
+/// A version printed as its own word, or as a JSON line's `version`. Numbers inside other
+/// output, like a turn's `"total_cost_usd":0.12`, are not versions.
 fn parse_version(stdout: &str) -> Option<String> {
-    let line = stdout.lines().next()?.trim();
-    let word = line
-        .split_whitespace()
-        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()));
-    Some(word.unwrap_or(line).to_string()).filter(|v| !v.is_empty())
+    stdout.lines().map(str::trim).find_map(|line| {
+        if line.starts_with('{') {
+            let json: serde_json::Value = serde_json::from_str(line).ok()?;
+            return json["version"].as_str().and_then(version_word);
+        }
+        line.split_whitespace()
+            .map(|w| w.trim_matches(|c| matches!(c, '(' | ')' | ',' | ';')))
+            .find_map(version_word)
+    })
+}
+
+fn version_word(w: &str) -> Option<String> {
+    let w = w.strip_prefix('v').unwrap_or(w);
+    let core = w.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    let ok = parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    ok.then(|| w.trim_end_matches(['.', '-', '+']).to_string())
 }
 
 fn find(bin: &Path) -> Option<PathBuf> {
@@ -583,8 +603,31 @@ mod tests {
             parse_version("codex-cli 0.165.0\n").as_deref(),
             Some("0.165.0")
         );
-        assert_eq!(parse_version("dev build\n").as_deref(), Some("dev build"));
+        assert_eq!(parse_version("dev build\n").as_deref(), None);
         assert_eq!(parse_version(""), None);
+    }
+
+    #[test]
+    fn version_line_never_shows_raw_json() {
+        assert_eq!(
+            parse_version("{\"version\":\"1.0.104\",\"commit\":\"abc\"}\n").as_deref(),
+            Some("1.0.104")
+        );
+        assert_eq!(
+            parse_version("Antigravity CLI\nversion: 1.5.22-beta.1\n").as_deref(),
+            Some("1.5.22-beta.1")
+        );
+        assert_eq!(parse_version("{\"ok\":true}\n"), None);
+        assert_eq!(parse_version("grok v1.0.104\n").as_deref(), Some("1.0.104"));
+    }
+
+    /// A CLI that ignores `--version` and runs a turn has no version, not its cost.
+    #[test]
+    fn a_number_inside_other_output_is_no_version() {
+        let turn = "{\"type\":\"result\",\"total_cost_usd\":0.12,\"usage\":{}}\n";
+        assert_eq!(parse_version(turn), None);
+        assert_eq!(parse_version("cost=0.12\n"), None);
+        assert_eq!(parse_version("took 1.5s\n"), None);
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::chart::{CLAUDE, CODEX, day_label, hour_label, short_tokens};
+use super::chart::{day_label, hour_label, short_tokens};
 use super::controls::selected_label;
 use super::{money, share, value_of};
 use crate::prefs::{Breakdown, UsageRange, UsageUnit};
@@ -206,7 +206,7 @@ fn agent_name(state: &crate::model::State, agent: crew_core::ids::AgentId) -> St
 }
 
 fn tool_token(tool: Tool) -> &'static str {
-    if tool == Tool::Claude { CLAUDE } else { CODEX }
+    super::tool_color(tool)
 }
 
 fn note(id: &'static str, text: &'static str) -> impl IntoElement {
@@ -462,13 +462,8 @@ impl Workspace {
     }
 
     fn day_rows(&self, shown: UsageRange, s: &UsageSummary, unit: UsageUnit) -> Vec<AnyElement> {
-        let value = |d: &crew_core::usage::DayUsage| {
-            value_of(
-                d.claude.cost_micros + d.codex.cost_micros,
-                d.claude.tokens + d.codex.tokens,
-                unit,
-            )
-        };
+        let value =
+            |d: &crew_core::usage::DayUsage| value_of(d.all().cost_micros, d.all().tokens, unit);
         let whole: u64 = s.days.iter().map(value).sum();
         s.days
             .iter()

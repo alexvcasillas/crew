@@ -106,12 +106,7 @@ pub(super) fn cards(
         info: !tokens,
         warn: false,
         trend: Trend::Columns(
-            day_values(&|d| {
-                (
-                    d.claude.cost_micros + d.codex.cost_micros,
-                    d.claude.tokens + d.codex.tokens,
-                )
-            }),
+            day_values(&|d| (d.all().cost_micros, d.all().tokens)),
             "accent-blue",
         ),
     };

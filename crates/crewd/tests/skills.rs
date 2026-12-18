@@ -107,6 +107,8 @@ impl Daemon {
                 no_title_runs: true,
                 claude_bin: Some(claude_bin),
                 codex_bin: Some(codex_bin),
+                grok_bin: Some(PathBuf::from("/nonexistent/grok")),
+                agy_bin: Some(PathBuf::from("/nonexistent/agy")),
                 crew_mcp_bin: None,
                 runtimes_wait: Some(WAIT),
                 claude_home: Some(claude_home),
@@ -283,6 +285,7 @@ fn spec(name: &str, runtime: Runtime, model: &str) -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 20,
+        effort: None,
     }
 }
 

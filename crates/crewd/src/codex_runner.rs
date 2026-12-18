@@ -74,6 +74,8 @@ pub struct CodexInvocation {
     /// agent may write only here.
     pub cwd: PathBuf,
     pub model: String,
+    /// The reasoning effort of each turn; `None` keeps Codex's own.
+    pub effort: Option<String>,
     pub permission_mode: PermissionMode,
     pub developer_instructions: String,
     pub prompt: String,
@@ -83,11 +85,22 @@ pub struct CodexInvocation {
     pub resume: Option<Resume>,
     pub mcp: Option<McpWiring>,
     pub env: Vec<(String, String)>,
+    /// The folder Codex trusts for this run: the project's own, as Codex trusts a worktree's repo.
+    /// Passed as a setting, so Codex doesn't write a trust entry into `~/.codex/config.toml`.
+    pub trusted: Option<PathBuf>,
 }
 
 impl CodexInvocation {
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["app-server".to_string()];
+        if let Some(root) = &self.trusted {
+            // A dotted key would split the path at its dots; an inline table keeps it whole.
+            let key = serde_json::to_string(&root.to_string_lossy()).expect("a string serializes");
+            args.extend([
+                "-c".into(),
+                format!("projects={{{key}={{trust_level=\"trusted\"}}}}"),
+            ]);
+        }
         if let Some(mcp) = &self.mcp {
             // JSON strings and arrays of strings are valid TOML values.
             let text = |v: &str| serde_json::to_string(v).expect("a string serializes");
@@ -216,7 +229,7 @@ impl CodexInvocation {
         TurnStartParams {
             thread_id: thread.to_string(),
             input: self.turn_input(prompt),
-            effort: None,
+            effort: self.effort.clone(),
             sandbox_policy: Some(self.sandbox_policy()),
         }
     }
@@ -717,13 +730,30 @@ mod tests {
             cwd: "/work/demo".into(),
             model: "gpt-test".into(),
             permission_mode: mode,
+            effort: None,
             developer_instructions: "Be brief.".into(),
             prompt: "go".into(),
             skill: None,
             resume: None,
             mcp: None,
             env: Vec::new(),
+            trusted: None,
         }
+    }
+
+    /// Trusted for this app-server only, so Codex never writes the folder into its config.
+    #[test]
+    fn the_project_is_trusted_for_the_run_only() {
+        let mut i = inv(PermissionMode::EditFiles);
+        i.trusted = Some("/work/my.repo \"x\"".into());
+        assert_eq!(
+            i.args(),
+            [
+                "app-server",
+                "-c",
+                r#"projects={"/work/my.repo \"x\""={trust_level="trusted"}}"#
+            ]
+        );
     }
 
     #[test]

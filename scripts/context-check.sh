@@ -1,13 +1,15 @@
 #!/bin/bash
 # Compares the context of a lean Crew turn with a bare CLI turn, for each agent named.
 #
-#   scripts/context-check.sh [--dry-run] [--db <copy>] [--project <path>] [--runs <n>] <agent>...
+#   scripts/context-check.sh [--dry-run] [--db <copy>] [--project <path>] [--runs <n>] [--json <file>] <agent>...
 #
 # Each agent runs "Reply with just the word hi." through its own CLI and model in its project
 # folder: bare, then as Crew would start it (from `crewd debug-argv`), each --runs times (3).
 # It compares the medians of input + cache read + cache write tokens and exits 1 when a Crew
 # turn is over the bare one by more than 2%. Without --db it reads a backup of ~/.crew/crew.db.
 # --dry-run prints the commands without running them. It costs real usage otherwise.
+# --json keeps each runtime's numbers in that file (crates/crew-app/assets/context-check.json is
+# what the agent editor's context meter shows), replacing that runtime's earlier ones.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 CREWD=${CREWD_BIN:-$ROOT/target/debug/crewd}
@@ -16,6 +18,7 @@ DRY=0
 DB=
 PROJECT=
 RUNS=3
+JSON=
 AGENTS=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -23,6 +26,7 @@ while [ $# -gt 0 ]; do
     --db) DB=$2; shift ;;
     --project) PROJECT=$2; shift ;;
     --runs) RUNS=$2; shift ;;
+    --json) JSON=$2; shift ;;
     -*) echo "context-check: unknown option $1" >&2; exit 2 ;;
     *) AGENTS+=("$1") ;;
   esac
@@ -74,6 +78,37 @@ measure() {
     seen+=("$n")
   done
   median "${seen[@]}"
+}
+
+# Replaces the runtime's row in $JSON with this measurement.
+keep() {
+  local version
+  version=$("$2" --version 2>/dev/null | head -5)
+  python3 -I - "$JSON" "$1" "$version" "$MODEL" "$3" "$4" <<'PY'
+import datetime, json, os, re, sys
+path, runtime, version, model, bare, crew = sys.argv[1:]
+rows = json.load(open(path)) if os.path.exists(path) else []
+# A version is its own word (or a JSON line's "version"), never a number inside a turn's output.
+WORD = re.compile(r"v?(\d+(?:\.\d+)+(?:[-+][\w.+-]*)?)")
+def version_of(line):
+    line = line.strip()
+    if line.startswith("{"):
+        try:
+            v = json.loads(line).get("version")
+        except (ValueError, AttributeError):
+            return None
+        m = WORD.fullmatch(v) if isinstance(v, str) else None
+        return m and m.group(1)
+    for w in line.split():
+        m = WORD.fullmatch(w.strip("(),;"))
+        if m:
+            return m.group(1)
+found = next(filter(None, map(version_of, version.splitlines())), None)
+rows = [r for r in rows if r["runtime"] != runtime] + [{
+    "runtime": runtime, "cli_version": found or "unknown", "model": model,
+    "bare": int(bare), "crew": int(crew), "measured_at": datetime.date.today().isoformat()}]
+open(path, "w").write(json.dumps(rows, indent=2) + "\n")
+PY
 }
 
 status=0
@@ -130,6 +165,7 @@ for agent in "${AGENTS[@]}"; do
   verdict=ok
   awk -v b="$b" -v c="$c" 'BEGIN { exit !(c > b * 1.02) }' && { verdict=OVER; status=1; }
   rows+=("| $agent | $RUNTIME | $b | $c | $delta | $verdict |")
+  [ -n "$JSON" ] && keep "$RUNTIME" "${bare[0]}" "$b" "$c"
 done
 if [ ${#rows[@]} -gt 0 ]; then
   echo "| agent | runtime | bare | crew | delta | |"

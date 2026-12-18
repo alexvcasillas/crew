@@ -32,6 +32,11 @@ pub struct DayUsage {
     pub start_ms: i64,
     pub claude: Part,
     pub codex: Part,
+    /// Grok and Gemini count only the runs Crew started.
+    #[serde(default)]
+    pub grok: Part,
+    #[serde(default)]
+    pub gemini: Part,
     pub crew: Part,
     pub sessions: u32,
     /// What cached input saved, and the cached input tokens.
@@ -40,6 +45,34 @@ pub struct DayUsage {
     /// Crew runs with any usage that day.
     #[serde(default)]
     pub crew_runs: u32,
+}
+
+impl DayUsage {
+    pub fn part(&self, tool: Tool) -> &Part {
+        match tool {
+            Tool::Claude => &self.claude,
+            Tool::Codex => &self.codex,
+            Tool::Grok => &self.grok,
+            Tool::Gemini => &self.gemini,
+        }
+    }
+
+    pub fn part_mut(&mut self, tool: Tool) -> &mut Part {
+        match tool {
+            Tool::Claude => &mut self.claude,
+            Tool::Codex => &mut self.codex,
+            Tool::Grok => &mut self.grok,
+            Tool::Gemini => &mut self.gemini,
+        }
+    }
+
+    /// Every CLI's part added up.
+    pub fn all(&self) -> Part {
+        Tool::ALL.iter().fold(Part::default(), |acc, t| Part {
+            cost_micros: acc.cost_micros + self.part(*t).cost_micros,
+            tokens: acc.tokens + self.part(*t).tokens,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]

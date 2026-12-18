@@ -1,5 +1,6 @@
 use crew_core::agent::{
     AgentSpec, AgentTools, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
+    effort_levels,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -26,7 +27,7 @@ use crate::ui::workspace::Workspace;
 pub const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 const INSTRUCTIONS_HELP: &str =
     "Added on top of the project's own CLAUDE.md or AGENTS.md, which still load.";
-pub const CREDENTIALS: &str = "Your sign-ins stay with each CLI. Crew never reads, stores or sends a login token, and never calls a provider's API itself. It starts `claude` or `codex` and reads what the CLI prints.";
+pub const CREDENTIALS: &str = "Your sign-ins stay with each CLI. Crew never reads, stores or sends a login token, and never calls a provider's API itself. It starts the CLI and reads what it prints.";
 pub const INSTALL_CLAUDE: &str = "Install Claude Code and run `claude auth login`.";
 pub const CODEX_LOGIN: &str = "Run `codex login` in a terminal.";
 pub const INSTALL_CODEX: &str = "Install Codex to run agents with it.";
@@ -38,6 +39,7 @@ pub const AGY_LOGIN: &str = "Run `agy login` in a terminal.";
 pub const INSTALL_AGY: &str = "Install Antigravity's `agy` to run agents with Gemini.";
 pub const GEMINI_MID_RUN: &str =
     "Gemini can't take new messages mid-run. They wait for the run to end.";
+pub const GEMINI_EFFORT: &str = "Gemini's effort is part of its model, so pick it under Model.";
 const COMING_SOON: &str = "Coming soon.";
 const MODEL_SEGMENTS: usize = 4;
 /// Longer labels than this, all told, don't fit in one row of segments.
@@ -150,6 +152,7 @@ pub struct AgentForm {
     pub budget: Entity<InputState>,
     /// In minutes. 0 is no limit.
     pub max_minutes: u32,
+    pub effort: Option<String>,
     pub error: Option<String>,
     pub saving: bool,
     pub saved: bool,
@@ -175,6 +178,99 @@ pub fn auto_allowed(runtime: &Runtime, model: &str) -> bool {
     matches!(runtime, Runtime::Codex | Runtime::Grok | Runtime::Gemini) || auto_supported(model)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffortChoice {
+    Levels(&'static [&'static str]),
+    /// No control of its own, and why.
+    Reason(&'static str),
+}
+
+pub fn effort_choice(runtime: &Runtime) -> EffortChoice {
+    match effort_levels(runtime) {
+        [] => EffortChoice::Reason(GEMINI_EFFORT),
+        levels => EffortChoice::Levels(levels),
+    }
+}
+
+fn effort_label(level: &str) -> String {
+    match level {
+        "xhigh" => "XHigh".into(),
+        _ => {
+            let mut c = level.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn effort_help(runtime: &Runtime) -> &'static str {
+    match runtime {
+        Runtime::ClaudeCode => "Passed to claude as --effort.",
+        Runtime::Codex => "Sets Codex's model_reasoning_effort for each turn.",
+        Runtime::Grok => "Passed to grok as --reasoning-effort.",
+        Runtime::Gemini => "",
+    }
+}
+
+/// What a message sent mid-run does, for a CLI that can't take it then.
+pub fn steering_line(runtime: &Runtime) -> Option<&'static str> {
+    match runtime {
+        _ if runtime.steers_mid_turn() => None,
+        Runtime::Grok => Some(GROK_MID_RUN),
+        _ => Some(GEMINI_MID_RUN),
+    }
+}
+
+/// One row of `scripts/context-check.sh`: a lean Crew turn against a bare CLI turn.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct ContextRecord {
+    pub runtime: Runtime,
+    pub cli_version: String,
+    pub model: String,
+    pub bare: u64,
+    pub crew: u64,
+    /// `YYYY-MM-DD`.
+    pub measured_at: String,
+}
+
+impl ContextRecord {
+    /// What the script last wrote to `assets/context-check.json`.
+    pub fn bundled() -> &'static [ContextRecord] {
+        static RECORDS: std::sync::LazyLock<Vec<ContextRecord>> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../assets/context-check.json"))
+                .unwrap_or_default()
+        });
+        &RECORDS
+    }
+}
+
+/// The agent's context per turn, from the last measured lean turn, next to a bare one. `kept` is
+/// how many of the user's servers and plugins it keeps, which nobody measured.
+pub fn context_meter(runtime: &Runtime, records: &[ContextRecord], kept: usize) -> String {
+    let cli = runtime.cli();
+    let Some(r) = records.iter().find(|r| r.runtime == *runtime) else {
+        return format!("Not measured yet for {cli}. scripts/context-check.sh measures it.");
+    };
+    let k = |n: u64| crate::ui::usage::short_tokens(n);
+    let day = chrono::NaiveDate::parse_from_str(&r.measured_at, "%Y-%m-%d").map_or_else(
+        |_| r.measured_at.clone(),
+        |d| d.format("%b %-d").to_string(),
+    );
+    let mut text = format!(
+        "About {} tokens a turn, against {} for a bare {cli} turn. Measured {day} with {cli} {}.",
+        k(r.crew),
+        k(r.bare),
+        r.cli_version
+    );
+    if kept > 0 {
+        text.push_str(&format!(
+            " The {kept} servers and plugins it keeps add more, not measured."
+        ));
+    }
+    text
+}
+
 pub fn blank_spec() -> AgentSpec {
     AgentSpec {
         name: String::new(),
@@ -187,6 +283,7 @@ pub fn blank_spec() -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: DEFAULT_MAX_RUN_MINUTES,
+        effort: None,
     }
 }
 
@@ -202,6 +299,7 @@ pub struct Draft<'a> {
     pub policy: Option<HandoffPolicy>,
     pub budget: &'a str,
     pub max_minutes: u32,
+    pub effort: Option<&'a str>,
 }
 
 pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
@@ -235,6 +333,10 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
         handoff_policy: d.policy,
         handoff_budget: budget,
         max_run_minutes,
+        effort: d
+            .effort
+            .filter(|e| effort_levels(&d.runtime).contains(e))
+            .map(str::to_string),
     })
 }
 
@@ -363,6 +465,7 @@ struct Fields {
     policy: Option<HandoffPolicy>,
     budget: String,
     max_minutes: u32,
+    effort: Option<String>,
 }
 
 impl Fields {
@@ -401,6 +504,7 @@ impl Fields {
                 .map(|b| b.to_string())
                 .unwrap_or_default(),
             max_minutes: spec.max_run_minutes,
+            effort: spec.effort.clone(),
         }
     }
 }
@@ -421,7 +525,7 @@ impl AgentForm {
         };
         let name = input(f.name, "Forge", cx);
         let role = input(f.role, "Engineer", cx);
-        let other_model = input(f.other_model, "Other model, such as claude-sonnet-4-5", cx);
+        let other_model = input(f.other_model, "Other model, as the CLI names it", cx);
         let allowed_tools = input(
             f.allowed_tools,
             "e.g. Bash(cargo test:*), Bash(git diff:*)",
@@ -460,6 +564,7 @@ impl AgentForm {
             policy: f.policy,
             budget,
             max_minutes: f.max_minutes,
+            effort: f.effort,
             error: None,
             saving: false,
             saved: editing.is_some(),
@@ -486,6 +591,7 @@ impl AgentForm {
             policy: self.policy,
             budget: text(&self.budget),
             max_minutes: self.max_minutes,
+            effort: self.effort.clone(),
         }
     }
 
@@ -514,6 +620,7 @@ impl AgentForm {
                 policy: f.policy,
                 budget: &f.budget,
                 max_minutes: f.max_minutes,
+                effort: f.effort.as_deref(),
             },
             taken,
         )
@@ -723,11 +830,25 @@ impl Workspace {
             return;
         };
         form.runtime = runtime.clone();
+        if form
+            .effort
+            .as_deref()
+            .is_some_and(|e| !effort_levels(&runtime).contains(&e))
+        {
+            form.effort = None;
+        }
         let editing = form.editing;
         self.set_model(model, window, cx);
         if let Some(agent) = editing {
             self.load_agent_tools(agent, runtime, cx);
         }
+    }
+
+    fn set_effort(&mut self, effort: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some(form) = self.agent_form_mut() {
+            form.effort = effort.map(str::to_string);
+        }
+        self.agent_changed(false, cx);
     }
 
     fn set_permission(&mut self, mode: PermissionMode, cx: &mut Context<Self>) {
@@ -1351,6 +1472,13 @@ impl Workspace {
                     ))
                     .child(editor_field(
                         &jump,
+                        "field-agent-effort",
+                        "Effort",
+                        Some(effort_help(&form.runtime)).filter(|h| !h.is_empty()),
+                        self.render_effort(form, cx),
+                    ))
+                    .child(editor_field(
+                        &jump,
                         "field-agent-instructions",
                         "Instructions",
                         Some(INSTRUCTIONS_HELP),
@@ -1398,6 +1526,24 @@ impl Workspace {
                             self.render_agent_tools(form, &name, cx),
                         ))
                     })
+                    .child(editor_field(
+                        &jump,
+                        "field-agent-context",
+                        "Context per turn",
+                        None,
+                        {
+                            let kept = form
+                                .tools
+                                .as_ref()
+                                .map_or(0, |t| t.mcp_servers.len() + usize::from(t.user_plugins));
+                            let text = context_meter(&form.runtime, ContextRecord::bundled(), kept);
+                            div()
+                                .id("agent-context-meter")
+                                .aria_label(text.clone())
+                                .child(help(text))
+                                .test_support()
+                        },
+                    ))
                     .child(editor_field(
                         &jump,
                         "field-agent-handoffs",
@@ -1555,6 +1701,38 @@ impl Workspace {
         )
     }
 
+    fn render_effort(&self, form: &AgentForm, cx: &mut Context<Self>) -> AnyElement {
+        let levels = match effort_choice(&form.runtime) {
+            EffortChoice::Reason(why) => {
+                return div()
+                    .id("agent-effort-reason")
+                    .aria_label(why)
+                    .child(help(why))
+                    .test_support()
+                    .into_any_element();
+            }
+            EffortChoice::Levels(levels) => levels,
+        };
+        let picked = form.effort.as_deref();
+        let mut segments = vec![
+            segment("agent-effort-default", "Default", picked.is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.set_effort(None, cx)))
+                .test_support()
+                .into_any_element(),
+        ];
+        segments.extend(levels.iter().map(|level| {
+            segment(
+                format!("agent-effort-{level}"),
+                &effort_label(level),
+                picked == Some(*level),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.set_effort(Some(level), cx)))
+            .test_support()
+            .into_any_element()
+        }));
+        segmented(segments).into_any_element()
+    }
+
     fn render_model_picker(
         &self,
         form: &AgentForm,
@@ -1659,22 +1837,13 @@ impl Workspace {
             .child(claude)
             .child(codex)
             .child(grok)
-            .when(*picked == Runtime::Grok, |col| {
-                col.child(
-                    div()
-                        .id("agent-grok-mid-run")
-                        .aria_label(GROK_MID_RUN)
-                        .child(help(GROK_MID_RUN))
-                        .test_support(),
-                )
-            })
             .child(gemini)
-            .when(*picked == Runtime::Gemini, |col| {
+            .when_some(steering_line(picked), |col, line| {
                 col.child(
                     div()
-                        .id("agent-gemini-mid-run")
-                        .aria_label(GEMINI_MID_RUN)
-                        .child(help(GEMINI_MID_RUN))
+                        .id("agent-mid-run")
+                        .aria_label(line)
+                        .child(help(line))
                         .test_support(),
                 )
             })
@@ -1701,7 +1870,7 @@ impl Workspace {
                 let detail = match login.filter(|_| info.signed_in == Some(false)) {
                     Some(login) => login.to_string(),
                     None => {
-                        let version = info.version.as_deref().unwrap_or("(version unknown)");
+                        let version = info.version.as_deref().unwrap_or("version unknown");
                         [Some(format!("{bin} {version}")), info.path.clone()]
                             .into_iter()
                             .flatten()
@@ -1815,8 +1984,9 @@ fn runtime_card(id: impl Into<SharedString>, selected: bool, enabled: bool) -> S
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTO_NEEDS, ClaudeCheck, Draft, build_spec, check_name, claude_check, default_codex_model,
-        runtime_usable, split_tools,
+        AUTO_NEEDS, ClaudeCheck, ContextRecord, Draft, EffortChoice, GEMINI_EFFORT, GEMINI_MID_RUN,
+        GROK_MID_RUN, build_spec, check_name, claude_check, context_meter, default_codex_model,
+        effort_choice, runtime_usable, split_tools, steering_line,
     };
     use crew_core::agent::{PermissionMode, Runtime};
     use crew_proto::{ModelInfo, RuntimeInfo};
@@ -1834,6 +2004,7 @@ mod tests {
             policy: None,
             budget: "",
             max_minutes: 0,
+            effort: None,
         }
     }
 
@@ -2019,5 +2190,89 @@ mod tests {
             &Runtime::ClaudeCode,
             &[codex(true, Some(true))]
         ));
+    }
+
+    #[test]
+    fn effort_shows_for_each_cli_or_says_why() {
+        assert_eq!(
+            effort_choice(&Runtime::ClaudeCode),
+            EffortChoice::Levels(&["low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(
+            effort_choice(&Runtime::Codex),
+            EffortChoice::Levels(&["low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(
+            effort_choice(&Runtime::Grok),
+            EffortChoice::Levels(&["low", "medium", "high"])
+        );
+        assert_eq!(
+            effort_choice(&Runtime::Gemini),
+            EffortChoice::Reason(GEMINI_EFFORT)
+        );
+        let spec = build_spec(
+            &Draft {
+                runtime: Runtime::Grok,
+                model: "grok-4.7",
+                effort: Some("high"),
+                ..draft("Forge")
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(spec.effort.as_deref(), Some("high"));
+        let spec = build_spec(
+            &Draft {
+                runtime: Runtime::Gemini,
+                model: "gemini-4-hydrogen-low",
+                effort: Some("high"),
+                ..draft("Forge")
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(spec.effort, None, "agy's effort is in its model");
+    }
+
+    #[test]
+    fn steering_line_matches_caps_for_all_four() {
+        for runtime in Runtime::ALL {
+            assert_eq!(
+                steering_line(&runtime).is_some(),
+                !runtime.steers_mid_turn(),
+                "{runtime:?}"
+            );
+        }
+        assert_eq!(steering_line(&Runtime::Grok), Some(GROK_MID_RUN));
+        assert_eq!(steering_line(&Runtime::Gemini), Some(GEMINI_MID_RUN));
+    }
+
+    #[test]
+    fn context_meter_compares_with_bare_turn() {
+        let records = vec![ContextRecord {
+            runtime: Runtime::Gemini,
+            cli_version: "1.5.22".into(),
+            model: "gemini-4-hydrogen-low".into(),
+            bare: 10_600,
+            crew: 6_400,
+            measured_at: "2026-12-18".into(),
+        }];
+        assert_eq!(
+            context_meter(&Runtime::Gemini, &records, 0),
+            "About 6.4k tokens a turn, against 10.6k for a bare agy turn. Measured Dec 18 with agy 1.5.22."
+        );
+        assert_eq!(
+            context_meter(&Runtime::Gemini, &records, 2),
+            "About 6.4k tokens a turn, against 10.6k for a bare agy turn. Measured Dec 18 with agy 1.5.22. The 2 servers and plugins it keeps add more, not measured."
+        );
+        assert_eq!(
+            context_meter(&Runtime::Grok, &records, 0),
+            "Not measured yet for grok. scripts/context-check.sh measures it."
+        );
+        assert!(
+            ContextRecord::bundled()
+                .iter()
+                .all(|r| r.bare > 0 && r.crew > 0)
+        );
     }
 }

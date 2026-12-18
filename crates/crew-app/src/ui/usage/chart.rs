@@ -1,8 +1,8 @@
-use crew_core::usage::DayUsage;
+use crew_core::usage::{DayUsage, Part, Tool};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{money, value_of};
+use super::{money, tool_color, value_of};
 use crate::prefs::UsageUnit;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
@@ -13,6 +13,8 @@ const AXIS_WIDTH: f32 = 52.;
 pub(super) const CLAUDE: &str = "brand-claude";
 pub(super) const CODEX: &str = "brand-cyan";
 const HOUR: i64 = 3_600_000;
+pub(in crate::ui) const CREW_ONLY: &str =
+    "Grok and Gemini count only the runs Crew started, not their own terminal sessions.";
 
 /// "600k", "1.2M", "3.4B": short, for axes.
 pub(in crate::ui) fn short_tokens(n: u64) -> String {
@@ -75,33 +77,40 @@ pub(in crate::ui) fn hours_today(now: i64) -> usize {
     ((next - midnight) / HOUR) as usize
 }
 
+/// The CLIs a chart shows: Claude Code and Codex always, Grok and Gemini once they have usage.
+pub(in crate::ui) fn shown_tools(days: &[DayUsage]) -> Vec<Tool> {
+    Tool::ALL
+        .into_iter()
+        .filter(|t| {
+            matches!(t, Tool::Claude | Tool::Codex)
+                || days.iter().any(|d| *d.part(*t) != Part::default())
+        })
+        .collect()
+}
+
 /// What hovering a column says: "Dec 16 · $4.20 · Claude Code $3.10 · Codex $1.10 · Crew $2.40".
+/// Grok and Gemini join in on days they have usage.
 pub(in crate::ui) fn day_line(day: &DayUsage, unit: UsageUnit, hourly: bool) -> String {
-    let show = |p: &crew_core::usage::Part| match unit {
+    let show = |p: &Part| match unit {
         UsageUnit::Cost => money(p.cost_micros),
         UsageUnit::Tokens => short_tokens(p.tokens),
-    };
-    let total = crew_core::usage::Part {
-        cost_micros: day.claude.cost_micros + day.codex.cost_micros,
-        tokens: day.claude.tokens + day.codex.tokens,
     };
     let when = if hourly {
         hour_label(day.start_ms)
     } else {
         day_label(day.start_ms)
     };
-    format!(
-        "{when} · {} · Claude Code {} · Codex {} · Crew {}",
-        show(&total),
-        show(&day.claude),
-        show(&day.codex),
-        show(&day.crew)
-    )
+    let mut parts = vec![when, show(&day.all())];
+    for tool in shown_tools(std::slice::from_ref(day)) {
+        parts.push(format!("{} {}", tool.name(), show(day.part(tool))));
+    }
+    parts.push(format!("Crew {}", show(&day.crew)));
+    parts.join(" · ")
 }
 
 fn day_total(day: &DayUsage, unit: UsageUnit) -> u64 {
-    value_of(day.claude.cost_micros, day.claude.tokens, unit)
-        + value_of(day.codex.cost_micros, day.codex.tokens, unit)
+    let all = day.all();
+    value_of(all.cost_micros, all.tokens, unit)
 }
 
 /// Thin columns, one per value, scaled to the largest.
@@ -129,7 +138,12 @@ pub(super) fn columns(
         .test_support()
 }
 
-fn hover_card(day: &DayUsage, unit: UsageUnit, hourly: bool) -> impl IntoElement + use<> {
+fn hover_card(
+    day: &DayUsage,
+    tools: &[Tool],
+    unit: UsageUnit,
+    hourly: bool,
+) -> impl IntoElement + use<> {
     let show = |c: u64, t: u64| match unit {
         UsageUnit::Cost => money(c),
         UsageUnit::Tokens => short_tokens(t),
@@ -156,16 +170,14 @@ fn hover_card(day: &DayUsage, unit: UsageUnit, hourly: bool) -> impl IntoElement
         .gap(ui_px(3.))
         .text_size(scale::text(12.))
         .child(div().font_weight(weight(FontWeight::SEMIBOLD)).child(when))
-        .child(row(
-            Some(CLAUDE),
-            "Claude Code",
-            show(day.claude.cost_micros, day.claude.tokens),
-        ))
-        .child(row(
-            Some(CODEX),
-            "Codex",
-            show(day.codex.cost_micros, day.codex.tokens),
-        ))
+        .children(tools.iter().map(|t| {
+            let p = day.part(*t);
+            row(
+                Some(tool_color(*t)),
+                t.name(),
+                show(p.cost_micros, p.tokens),
+            )
+        }))
         .child(row(
             Some("accent-purple"),
             "Crew",
@@ -180,10 +192,7 @@ fn hover_card(day: &DayUsage, unit: UsageUnit, hourly: bool) -> impl IntoElement
                 .child(row(
                     None,
                     "Total",
-                    show(
-                        day.claude.cost_micros + day.codex.cost_micros,
-                        day.claude.tokens + day.codex.tokens,
-                    ),
+                    show(day.all().cost_micros, day.all().tokens),
                 )),
         )
 }
@@ -202,7 +211,8 @@ fn labelled(count: usize, hourly: bool) -> Vec<usize> {
     vec![0, (count - 1) / 2, count - 1]
 }
 
-/// One column per day, Claude Code under Codex, with a hover card each.
+/// One column per day, Claude Code at the bottom and each other CLI stacked above, with a hover
+/// card each.
 /// `slots` pads with empty columns, as for the hours left today.
 pub(super) fn render_chart(
     days: &[DayUsage],
@@ -213,6 +223,7 @@ pub(super) fn render_chart(
     m: &mut super::motion::Motion,
 ) -> AnyElement {
     let count = slots.max(days.len());
+    let tools = shown_tools(days);
     let empty = DayUsage::default();
     let most = days.iter().map(|d| day_total(d, unit)).max().unwrap_or(0);
     let scale_to = most.max(1) as f32;
@@ -236,13 +247,20 @@ pub(super) fn render_chart(
     };
     let bars = (0..count).map(|i| {
         let day = days.get(i).unwrap_or(&empty);
-        let (claude, codex) = (
-            value_of(day.claude.cost_micros, day.claude.tokens, unit),
-            value_of(day.codex.cost_micros, day.codex.tokens, unit),
-        );
-        let height = CHART_HEIGHT * (claude + codex) as f32 / scale_to;
+        let values: Vec<(Tool, u64)> = tools
+            .iter()
+            .map(|t| {
+                (
+                    *t,
+                    value_of(day.part(*t).cost_micros, day.part(*t).tokens, unit),
+                )
+            })
+            .collect();
+        let total = values.iter().map(|(_, v)| v).sum::<u64>();
+        let height = CHART_HEIGHT * total as f32 / scale_to;
         let line = day_line(day, unit, hourly);
         let card_day = day.clone();
+        let card_tools = tools.clone();
         div()
             .id(SharedString::from(format!("usage-day-{i}")))
             .flex()
@@ -259,9 +277,9 @@ pub(super) fn render_chart(
             .aria_description(line)
             .when(i < days.len(), |c| {
                 c.tooltip(move |window, cx| {
-                    let d = card_day.clone();
+                    let (d, t) = (card_day.clone(), card_tools.clone());
                     gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-                        hover_card(&d, unit, hourly)
+                        hover_card(&d, &t, unit, hourly)
                     })
                     .build(window, cx)
                 })
@@ -281,12 +299,14 @@ pub(super) fn render_chart(
                         .overflow_hidden()
                         .opacity(0.88)
                         .hover(|b| b.opacity(1.))
-                        .child(
+                        .children(values[1..].iter().rev().map(|(t, v)| {
                             div()
+                                .id(SharedString::from(format!("usage-day-{i}-{}", t.as_str())))
                                 .w_full()
-                                .h(relative(codex as f32 / (claude + codex).max(1) as f32))
-                                .bg(color(CODEX)),
-                        )
+                                .h(relative(*v as f32 / total.max(1) as f32))
+                                .bg(color(tool_color(*t)))
+                                .test_support()
+                        }))
                         .child(div().w_full().flex_1().bg(color(CLAUDE)))
                         .test_support(),
                     ui_px(height).as_f32(),
@@ -373,8 +393,7 @@ pub(super) fn render_chart(
                         .test_support(),
                 )
                 .child(div().flex_1())
-                .child(legend(CLAUDE, "Claude Code"))
-                .child(legend(CODEX, "Codex")),
+                .children(tools.iter().map(|t| legend(tool_color(*t), t.name()))),
         )
         .child(
             div()
@@ -407,14 +426,25 @@ pub(super) fn render_chart(
                 .text_color(color("text-tertiary"))
                 .children(x_labels),
         )
+        .when(tools.len() > 2, |c| {
+            c.child(
+                div()
+                    .id("usage-chart-crew-only")
+                    .text_size(scale::text(11.))
+                    .text_color(color("text-tertiary"))
+                    .child(CREW_ONLY)
+                    .test_support(),
+            )
+        })
         .test_support()
         .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{axis_ticks, day_label, short_tokens};
+    use super::{axis_ticks, day_label, day_line, short_tokens, shown_tools};
     use crate::prefs::UsageUnit;
+    use crew_core::usage::{DayUsage, Part, Tool};
 
     #[test]
     fn axis_ticks_for_cost_and_tokens() {
@@ -449,5 +479,40 @@ mod tests {
             .unwrap()
             .timestamp_millis();
         assert_eq!(day_label(ms), "Mar 1");
+    }
+
+    #[test]
+    fn tokens_per_day_has_a_series_per_runtime() {
+        let part = |tokens| Part {
+            cost_micros: 0,
+            tokens,
+        };
+        let plain = DayUsage {
+            claude: part(1000),
+            codex: part(2000),
+            ..DayUsage::default()
+        };
+        assert_eq!(
+            shown_tools(std::slice::from_ref(&plain)),
+            [Tool::Claude, Tool::Codex]
+        );
+        let line = day_line(&plain, UsageUnit::Tokens, true);
+        assert!(
+            line.ends_with(" · 3k · Claude Code 1k · Codex 2k · Crew 0"),
+            "{line}"
+        );
+        let all = DayUsage {
+            gemini: part(4000),
+            ..plain
+        };
+        assert_eq!(
+            shown_tools(std::slice::from_ref(&all)),
+            [Tool::Claude, Tool::Codex, Tool::Gemini]
+        );
+        let line = day_line(&all, UsageUnit::Tokens, true);
+        assert!(
+            line.contains(" · 7k · Claude Code 1k · Codex 2k · Gemini 4k · Crew 0"),
+            "{line}"
+        );
     }
 }

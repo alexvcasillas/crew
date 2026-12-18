@@ -31,6 +31,7 @@ fn spec(name: &str) -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 20,
+        effort: None,
     }
 }
 
@@ -537,4 +538,81 @@ fn a_log_older_than_every_run_still_comes_first() {
     w.put(Tool::Codex, "terminal", "gpt-5.6-sol", T0, input(1_000));
     w.run(w.ada, "s", T0 + DAY_MS, Some(T0 + DAY_MS + HOUR_MS));
     assert_eq!(w.store.usage_first_ms().unwrap(), Some(T0));
+}
+
+fn spent(w: &World, runtime: Runtime, session: &str, at: i64, tokens: u64) -> RunId {
+    let r = w.run_in(w.thread, w.ada, runtime, session, at, Some(at + HOUR_MS));
+    w.store
+        .set_run_spend(
+            r,
+            &Spend {
+                input_tokens: tokens,
+                output_tokens: tokens / 10,
+                ..Spend::default()
+            },
+        )
+        .unwrap();
+    r
+}
+
+#[test]
+fn cost_per_crew_run_counts_gemini_runs() {
+    let w = World::new();
+    for i in 0..4 {
+        spent(
+            &w,
+            Runtime::Gemini,
+            &format!("g{i}"),
+            T0 + i * HOUR_MS,
+            10_000,
+        );
+    }
+    let s = w.summary(1);
+    assert_eq!(s.crew.runs, 4);
+    assert_eq!(s.crew.tokens, 44_000);
+    assert_eq!(s.days[0].crew_runs, 4);
+    let gemini = s.tools.iter().find(|t| t.tool == Tool::Gemini).unwrap();
+    assert_eq!(gemini.tokens, 44_000);
+    assert_eq!(gemini.sessions, 4);
+    assert_eq!(s.totals.tokens.input, 40_000);
+}
+
+#[test]
+fn tokens_per_day_has_a_series_per_runtime() {
+    let mut w = World::new();
+    w.put(Tool::Claude, "c", "claude-opus-5", T0, input(1000));
+    w.put(Tool::Codex, "x", "gpt-5.6-sol", T0, input(2000));
+    spent(&w, Runtime::Grok, "k", T0 + HOUR_MS, 3000);
+    spent(&w, Runtime::Gemini, "g", T0 + 2 * HOUR_MS, 4000);
+    let s = w.summary(1);
+    let d = &s.days[0];
+    assert_eq!(d.part(Tool::Claude).tokens, 1000);
+    assert_eq!(d.part(Tool::Codex).tokens, 2000);
+    assert_eq!(d.part(Tool::Grok).tokens, 3300);
+    assert_eq!(d.part(Tool::Gemini).tokens, 4400);
+    assert_eq!(d.all().tokens, 10_700);
+    assert_eq!(
+        s.tools.iter().map(|t| t.tool).collect::<Vec<_>>(),
+        [Tool::Claude, Tool::Codex, Tool::Grok, Tool::Gemini]
+    );
+}
+
+#[test]
+fn claude_and_codex_usage_unchanged() {
+    let mut w = World::new();
+    w.run(w.ada, "s1", T0, Some(T0 + 2 * HOUR_MS));
+    w.put(Tool::Claude, "s1", "claude-opus-5", T0, mixed(1000));
+    w.put(Tool::Codex, "x", "gpt-5.6-sol", T0, input(2000));
+    let s = w.summary(1);
+    assert_eq!(
+        s.tools.iter().map(|t| t.tool).collect::<Vec<_>>(),
+        [Tool::Claude, Tool::Codex]
+    );
+    assert_eq!(s.days[0].grok, Default::default());
+    assert_eq!(s.days[0].gemini, Default::default());
+    let c = w.cost("claude-opus-5", mixed(1000));
+    let x = w.cost("gpt-5.6-sol", input(2000));
+    assert_eq!(s.totals.cost_micros, c + x);
+    assert_eq!(s.crew.cost_micros, c);
+    assert_eq!(s.days[0].all().cost_micros, c + x);
 }
