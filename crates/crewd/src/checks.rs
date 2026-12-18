@@ -46,7 +46,9 @@ pub(crate) struct Checks {
     inflight: Mutex<HashMap<Key, Inflight>>,
     cache: Mutex<HashMap<Key, Cached>>,
     /// Results whose callers had already been told "still running".
-    undelivered: Mutex<HashMap<Key, (Instant, Arc<String>)>>,
+    /// Results a caller was told to come back for, with the run that asked and
+    /// the tree they were made on.
+    undelivered: Mutex<HashMap<Key, Held>>,
     /// For tests: how long a call waits before saying "still running".
     reply_deadline: Mutex<Option<Duration>>,
     /// Shell commands that run a check, by run and tool call, until their result.
@@ -77,6 +79,13 @@ struct Cached {
     text: String,
     at: Instant,
     passed: bool,
+}
+
+struct Held {
+    at: Instant,
+    text: Arc<String>,
+    run: RunId,
+    tree: Option<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -301,9 +310,10 @@ pub(crate) fn cached_text(name: &str, text: &str, ago: &str) -> String {
     out
 }
 
-/// sha256 of the check, its filter, `HEAD`, `git status` and every changed
-/// file. `None` outside git, where nothing is cached.
-pub(crate) fn tree_hash(cwd: &Path, id: &str, filter: Option<&str>) -> Option<String> {
+/// sha256 of the check as configured (its command and flags), its filter,
+/// `HEAD`, `git status` and every changed file. `None` outside git, where
+/// nothing is cached.
+pub(crate) fn tree_hash(cwd: &Path, check: &str, filter: Option<&str>) -> Option<String> {
     let git = |args: &[&str]| {
         std::process::Command::new("git")
             .arg("-C")
@@ -320,9 +330,12 @@ pub(crate) fn tree_hash(cwd: &Path, id: &str, filter: Option<&str>) -> Option<St
     if !status.status.success() {
         return None;
     }
+    // Status paths are from the repo's top, which may be above `cwd`.
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
     let mut h = Sha256::new();
     for part in [
-        id.as_bytes(),
+        check.as_bytes(),
         filter.unwrap_or("").as_bytes(),
         &head.stdout,
         &status.stdout,
@@ -340,7 +353,7 @@ pub(crate) fn tree_hash(cwd: &Path, id: &str, filter: Option<&str>) -> Option<St
         if xy[0] == b'R' || xy[0] == b'C' {
             entries.next();
         }
-        let path = cwd.join(String::from_utf8_lossy(path).as_ref());
+        let path = top.join(String::from_utf8_lossy(path).as_ref());
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
@@ -806,10 +819,17 @@ impl Service {
         let deadline = self.reply_deadline(ctx.runtime.clone(), &check);
         let checks = self.checks();
         {
-            let mut undelivered = lock(&checks.undelivered);
-            undelivered.retain(|_, (at, _)| at.elapsed() < UNDELIVERED_FOR);
-            if let Some((_, text)) = undelivered.remove(&key) {
-                return Ok(text.as_ref().clone());
+            let held = {
+                let mut undelivered = lock(&checks.undelivered);
+                undelivered.retain(|_, h| h.at.elapsed() < UNDELIVERED_FOR);
+                undelivered.remove(&key)
+            };
+            // Only for the run that was told to come back, on the same tree.
+            if let Some(held) = held.filter(|h| h.run == run) {
+                let now = self.held_tree(&ctx, &check, filter.as_deref()).await;
+                if held.tree == now {
+                    return Ok(held.text.as_ref().clone());
+                }
             }
         }
         let (mut rx, started) = {
@@ -836,11 +856,22 @@ impl Service {
                         let text = svc
                             .drive(&ctx, &check, &tool, filter.as_deref(), stop_rx)
                             .await;
+                        let stopped = text.starts_with(&format!("{} stopped", check.name));
+                        let tree = svc.held_tree(&ctx, &check, filter.as_deref()).await;
                         let text = Arc::new(text);
                         let checks = svc.checks();
                         lock(&checks.inflight).remove(&key);
-                        lock(&checks.undelivered)
-                            .insert(key.clone(), (Instant::now(), text.clone()));
+                        if !stopped {
+                            lock(&checks.undelivered).insert(
+                                key.clone(),
+                                Held {
+                                    at: Instant::now(),
+                                    text: text.clone(),
+                                    run,
+                                    tree,
+                                },
+                            );
+                        }
                         let _ = tx.send(Some(text));
                     });
                     (rx, started)
@@ -855,7 +886,7 @@ impl Service {
                 let mut undelivered = lock(&checks.undelivered);
                 if undelivered
                     .get(&key)
-                    .is_some_and(|(_, t)| Arc::ptr_eq(t, &text))
+                    .is_some_and(|h| Arc::ptr_eq(&h.text, &text))
                 {
                     undelivered.remove(&key);
                 }
@@ -878,6 +909,24 @@ impl Service {
         }
     }
 
+    /// The tree a held result must still match to be handed over.
+    async fn held_tree(
+        &self,
+        ctx: &Context,
+        check: &Check,
+        filter: Option<&str>,
+    ) -> Option<String> {
+        let (cwd, id, f) = (
+            ctx.cwd.clone(),
+            serde_json::to_string(check).unwrap_or_default(),
+            filter.map(str::to_string),
+        );
+        tokio::task::spawn_blocking(move || tree_hash(&cwd, &id, f.as_deref()))
+            .await
+            .ok()
+            .flatten()
+    }
+
     pub(crate) fn checks(&self) -> &Checks {
         self.checks_state()
     }
@@ -898,10 +947,12 @@ impl Service {
             Some(pkg) => ctx.cwd.join(pkg),
             None => ctx.cwd.clone(),
         };
+        let fitted = fit_to(check, &cwd);
+        let check = &fitted;
         let hash = if check.cache {
             let (cwd, id, f) = (
                 ctx.cwd.clone(),
-                check.id.clone(),
+                serde_json::to_string(check).unwrap_or_default(),
                 filter.map(str::to_string),
             );
             tokio::task::spawn_blocking(move || tree_hash(&cwd, &id, f.as_deref()))
@@ -1430,8 +1481,92 @@ fn remember(checks: &Checks, key: Key, hash: String, summary: &Summary) {
     );
 }
 
+/// A worktree cut before jest-junit was installed would crash on its
+/// reporter flag, so there the check reads the log as text instead.
+fn fit_to(check: &Check, cwd: &Path) -> Check {
+    let mut check = check.clone();
+    let wants = check.report_flags.iter().any(|f| f.contains("jest-junit"));
+    if wants
+        && !cwd
+            .ancestors()
+            .any(|d| d.join("node_modules/jest-junit").is_dir())
+    {
+        check.report_flags.clear();
+        check.reading = Reading::Text;
+    }
+    check
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn jest_junit_flags_drop_where_jest_junit_isnt_installed() {
+        use crew_core::checks::{Check, CheckKind, Reading, Runner};
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let check = Check {
+            runner: Some(Runner::Jest),
+            reading: Reading::Structured,
+            report_flags: vec![
+                "--reporters=default".into(),
+                "--reporters=jest-junit".into(),
+            ],
+            id: "tests".into(),
+            name: "Tests".into(),
+            kind: CheckKind::Tests,
+            command: vec!["pnpm".into(), "run".into(), "test".into()],
+            package: None,
+            allow_filter: true,
+            timeout_secs: 600,
+            cache: true,
+            on: true,
+        };
+        let fitted = super::fit_to(&check, &app);
+        assert!(fitted.report_flags.is_empty());
+        assert_eq!(fitted.reading, Reading::Text);
+        assert!(!fitted.writes_report());
+
+        std::fs::create_dir_all(tmp.path().join("node_modules/jest-junit")).unwrap();
+        assert_eq!(super::fit_to(&check, &app), check);
+    }
+
+    #[test]
+    fn tree_hash_reads_files_in_a_subfolder_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let run = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .args([
+                        "-c",
+                        "user.name=T",
+                        "-c",
+                        "user.email=t@e",
+                        "-c",
+                        "commit.gpgsign=false"
+                    ])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(repo.join("app/src")).unwrap();
+        std::fs::write(repo.join("app/src/a.ts"), "one").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "init"]);
+        let app = repo.join("app");
+        std::fs::write(app.join("src/a.ts"), "two").unwrap();
+        let first = super::tree_hash(&app, "tests", None).unwrap();
+        std::fs::write(app.join("src/a.ts"), "three").unwrap();
+        let second = super::tree_hash(&app, "tests", None).unwrap();
+        assert_ne!(first, second, "an edit to an already changed file counts");
+    }
+
     use super::*;
 
     #[test]

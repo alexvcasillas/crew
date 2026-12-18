@@ -11,7 +11,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::agents::{AUTOSAVE_PAUSE, AgentForm};
 use super::test_ui::{
-    click, has, label_of, open_tall, press, saved, shows, type_text, wait_saved, wait_until,
+    click, has, label_of, press, saved, shows, type_text, wait_saved, wait_until,
 };
 use super::thread_tests::{World, agent, ask, world};
 use super::workspace::Workspace;

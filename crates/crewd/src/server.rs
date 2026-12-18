@@ -736,7 +736,10 @@ async fn requests_and_notices(
                     | Request::LibraryItem { .. }
                     | Request::AddLibraryAgent { .. }
                     | Request::ApplyLibraryUpdate { .. }
-                    | Request::AddLibraryTeam { .. }) => {
+                    | Request::AddLibraryTeam { .. }
+                    // These run a project's commands for minutes.
+                    | Request::TryCheck { .. }
+                    | Request::InstallSuggestion { .. }) => {
                         let (svc, tx) = (service.clone(), answer_tx.clone());
                         tokio::spawn(async move {
                             let result = svc.handle(req).await;

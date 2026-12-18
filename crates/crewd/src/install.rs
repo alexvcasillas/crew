@@ -38,12 +38,27 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Paths `git status` shows as changed, each with whether git tracks it.
+/// Paths under `root` that `git status` shows as changed, relative to `root`,
+/// each with whether git tracks it.
 fn dirty(root: &Path) -> Result<HashMap<String, bool>, String> {
+    let prefix = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--show-prefix"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let prefix = String::from_utf8_lossy(&prefix.stdout).trim().to_string();
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .map_err(|e| e.to_string())?;
@@ -61,13 +76,16 @@ fn dirty(root: &Path) -> Result<HashMap<String, bool>, String> {
         if matches!(status.as_bytes()[0], b'R' | b'C') {
             entries.next();
         }
-        paths.insert(path.to_string(), !status.starts_with("??"));
+        if let Some(path) = path.strip_prefix(prefix.as_str()) {
+            paths.insert(path.to_string(), !status.starts_with("??"));
+        }
     }
     Ok(paths)
 }
 
 /// Puts `files` back as git has them, and removes the untracked ones.
-fn put_back(root: &Path, files: &[(String, bool)]) {
+/// False when git couldn't.
+fn put_back(root: &Path, files: &[(String, bool)]) -> bool {
     let tracked: Vec<&str> = files
         .iter()
         .filter(|(_, t)| *t)
@@ -83,11 +101,13 @@ fn put_back(root: &Path, files: &[(String, bool)]) {
             .is_ok_and(|s| s.success());
         if !ok {
             log(format!("couldn't put back {}", tracked.join(", ")));
+            return false;
         }
     }
     for (path, _) in files.iter().filter(|(_, t)| !*t) {
         let _ = std::fs::remove_file(root.join(path));
     }
+    true
 }
 
 fn names(files: &[&str]) -> String {
@@ -259,14 +279,16 @@ impl Service {
             self.progress(project, id, line);
         }
         let after = dirty(root)?;
+        // Only the files the suggestion says it changes: anything else that
+        // changed meanwhile is the person's.
         let changed: Vec<(String, bool)> = after
             .iter()
-            .filter(|(p, _)| !before.contains_key(*p))
+            .filter(|(p, _)| !before.contains_key(*p) && suggestion.changes.contains(*p))
             .map(|(p, t)| (p.clone(), *t))
             .collect();
         let code = status.and_then(|s| s.code());
         if stopped.is_some() || code != Some(0) {
-            put_back(root, &changed);
+            let _ = put_back(root, &changed);
             let why = stopped.unwrap_or_else(|| match code {
                 Some(c) => format!("{program} exited with code {c}"),
                 None => format!("{program} was stopped by a signal"),
@@ -366,7 +388,13 @@ impl Service {
                 .map_err(|e| e.to_string())?;
         }
         drop(db);
-        put_back(&root, &undo.files);
+        if !put_back(&root, &undo.files) {
+            let files: Vec<&str> = undo.files.iter().map(|(p, _)| p.as_str()).collect();
+            return Err(format!(
+                "Crew couldn't put {} back. Check them with git status.",
+                names(&files)
+            ));
+        }
         Ok(())
     }
 

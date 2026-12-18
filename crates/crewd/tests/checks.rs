@@ -133,6 +133,33 @@ impl Client {
         }
     }
 
+    /// Sends `req` without waiting for its answer.
+    async fn send(&mut self, req: Request) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        write_frame(&mut self.stream, &ClientMsg::Request { id, req })
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn answer(&mut self, id: u64) -> Result<serde_json::Value, String> {
+        if let Some(ix) = self
+            .pending
+            .iter()
+            .position(|m| matches!(m, ServerMsg::Response { id: got, .. } if *got == id))
+            && let ServerMsg::Response { result, .. } = self.pending.remove(ix)
+        {
+            return result;
+        }
+        loop {
+            match self.read().await {
+                ServerMsg::Response { id: got, result } if got == id => return result,
+                other => self.pending.push(other),
+            }
+        }
+    }
+
     async fn ok<T: serde::de::DeserializeOwned>(&mut self, req: Request) -> T {
         serde_json::from_value(self.call(req).await.unwrap()).unwrap()
     }
@@ -579,6 +606,20 @@ async fn unchanged_tree_answers_from_cache() {
 
     run_check(&mut c, s.run, "run_tests", None, Some("auth")).await;
     assert_eq!(count(&runs), 5, "another filter is another key");
+
+    // The person fixes the check's command: it runs again on the same tree.
+    let mut edited = check(
+        "tests",
+        "Tests",
+        CheckKind::Tests,
+        Runner::Jest,
+        Reading::Text,
+        &t,
+    );
+    edited.command.push("--ci".into());
+    set_checks(&mut c, s.project, vec![edited]).await;
+    run_check(&mut c, s.run, "run_tests", None, None).await;
+    assert_eq!(count(&runs), 6, "a changed command runs it again");
 }
 
 #[tokio::test]
@@ -792,6 +833,47 @@ async fn tool_waits_on_a_running_check_instead_of_starting_another() {
     }
     assert_eq!(second, "Tests passed in 3s: 2 passed.");
     assert_eq!(count(&runs), 1);
+}
+
+#[tokio::test]
+async fn a_held_result_is_dropped_once_the_tree_changes() {
+    let d = Daemon::start_with(CLAUDE_OK, Some(Duration::from_secs(1))).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let runs = d.dir().join("runs.txt");
+    let cwd_file = d.dir().join("cwd.txt");
+    let t = script(
+        &d.dir().join("t.sh"),
+        &format!(
+            "echo run >> '{}'\npwd > '{}'\nsleep 2\necho 'Tests:       2 passed, 2 total'",
+            runs.display(),
+            cwd_file.display()
+        ),
+    );
+    set_checks(
+        &mut c,
+        s.project,
+        vec![check(
+            "tests",
+            "Tests",
+            CheckKind::Tests,
+            Runner::Jest,
+            Reading::Text,
+            &t,
+        )],
+    )
+    .await;
+    let first = run_check(&mut c, s.run, "run_tests", None, None).await;
+    assert!(first.starts_with("Still running"), "{first}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The agent kept editing while it ran: the old result is not handed over.
+    let cwd = PathBuf::from(std::fs::read_to_string(&cwd_file).unwrap().trim());
+    std::fs::write(cwd.join("app.txt"), "edited\n").unwrap();
+    let mut second = run_check(&mut c, s.run, "run_tests", None, None).await;
+    while second.starts_with("Still running") {
+        second = run_check(&mut c, s.run, "run_tests", None, None).await;
+    }
+    assert_eq!(count(&runs), 2, "{second}");
 }
 
 #[tokio::test]
@@ -1293,4 +1375,128 @@ async fn dismissed_suggestion_stays_hidden_until_cleared() {
         .unwrap();
     let back: crew_proto::ProjectChecks = c.ok(Request::ProjectChecks { project: s.project }).await;
     assert_eq!(ids(&back), ["tests:jest-junit"]);
+}
+
+/// A fake pnpm whose `add` changes package.json, then runs `then`.
+fn slow_pnpm(d: &Daemon, then: &str) {
+    script(
+        &d.dir().join("bin/pnpm"),
+        &format!(
+            r#"case "$1" in
+  add)
+    printf '{{"scripts":{{"test":"jest"}},"devDependencies":{{"jest":"30.0.0","jest-junit":"16.0.0"}}}}' > package.json
+    {then} ;;
+  run)
+    echo "Tests:       3 passed, 3 total" ;;
+esac"#
+        ),
+    );
+}
+
+#[tokio::test]
+async fn an_install_can_be_stopped_while_it_runs() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap();
+    slow_pnpm(&d, "sleep 60");
+    let install = c
+        .send(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The same connection still answers while the install runs.
+    c.call(Request::StopInstall { project: s.project })
+        .await
+        .unwrap();
+    let installed: crew_proto::Installed =
+        serde_json::from_value(c.answer(install).await.unwrap()).unwrap();
+    assert!(!installed.ok);
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        package
+    );
+}
+
+#[tokio::test]
+async fn a_failed_install_keeps_what_the_person_changed_meanwhile() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    // The person saves a file and starts notes while pnpm runs.
+    slow_pnpm(&d, "echo theirs > other.txt; echo note > notes.md; exit 1");
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+        })
+        .await;
+    assert!(!installed.ok);
+    assert_eq!(
+        std::fs::read_to_string(root.join("other.txt")).unwrap(),
+        "theirs\n"
+    );
+    assert!(root.join("notes.md").exists());
+}
+
+#[tokio::test]
+async fn a_subfolder_project_refuses_dirty_files_and_undoes() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let top = repo(&d).await;
+    let app = top.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    jest_project(&app);
+    let project: ProjectId = c
+        .ok(Request::CreateProject {
+            name: "app".into(),
+            root: app.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        })
+        .await;
+    let _ = s;
+    fake_pnpm(&d, 0);
+    let package = std::fs::read_to_string(app.join("package.json")).unwrap();
+    std::fs::write(
+        app.join("package.json"),
+        r#"{"scripts":{"test":"jest --ci"},"devDependencies":{"jest":"30.0.0"}}"#,
+    )
+    .unwrap();
+    let err = c
+        .call(Request::InstallSuggestion {
+            project,
+            id: "tests:jest-junit".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("Commit or stash package.json"), "{err}");
+
+    std::fs::write(app.join("package.json"), &package).unwrap();
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project,
+            id: "tests:jest-junit".into(),
+        })
+        .await;
+    assert!(installed.ok, "{installed:?}");
+    c.call(Request::UndoInstall {
+        project,
+        id: "tests:jest-junit".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(app.join("package.json")).unwrap(),
+        package
+    );
 }

@@ -141,6 +141,24 @@ fn jest_without_junit_suggests_it() {
 }
 
 #[test]
+fn a_compound_jest_script_gets_no_reporter_flags() {
+    for deps in [
+        r#""jest":"30.0.0","jest-junit":"16.0.0""#,
+        r#""jest":"30.0.0""#,
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        node(tmp.path(), r#""test":"jest --ci && node after.js""#, deps);
+        write(tmp.path(), "pnpm-lock.yaml", "");
+        let found = detect(tmp.path());
+        let tests = by_id(&found.checks, "tests");
+        assert_eq!(tests.runner, Some(Runner::Jest));
+        assert_eq!(tests.reading, Reading::Text);
+        assert!(tests.report_flags.is_empty(), "{:?}", tests.report_flags);
+        assert!(found.suggestions.is_empty(), "{:?}", found.suggestions);
+    }
+}
+
+#[test]
 fn vitest_uses_its_junit_reporter() {
     let tmp = tempfile::tempdir().unwrap();
     node(tmp.path(), r#""test":"vitest run""#, r#""vitest":"3.0.0""#);

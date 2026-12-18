@@ -252,7 +252,9 @@ fn scripts(
         match runner {
             Runner::Jest => {
                 c.allow_filter = true;
-                if has_dep("jest-junit") {
+                if !single {
+                    c.reading = Reading::Text;
+                } else if has_dep("jest-junit") {
                     c.reading = Reading::Structured;
                     c.report_flags = strings(&["--reporters=default", "--reporters=jest-junit"]);
                 } else {
