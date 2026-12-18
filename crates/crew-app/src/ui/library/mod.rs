@@ -98,6 +98,10 @@ pub struct LibraryState {
     /// Skills installed while the library was open.
     pub installed: HashMap<String, Vec<crew_proto::InstalledSkill>>,
     pub team_state: teams::TeamState,
+    /// The row the selection highlight slides from.
+    pub select_from: Option<usize>,
+    /// Agents added while the library is open, whose badge fades in.
+    pub just_added: std::collections::HashSet<String>,
     index_task: Option<Task<()>>,
     item_tasks: HashMap<(Kind, String), Task<()>>,
     _searched: Subscription,
@@ -170,6 +174,14 @@ impl LibraryState {
             .find(|e| e.kind == kind && e.slug == slug)
     }
 
+    /// The selected item's row in the list as shown.
+    pub fn selected_row(&self) -> Option<usize> {
+        let (kind, slug) = self.selected.as_ref()?;
+        self.visible_items()
+            .iter()
+            .position(|e| e.kind == *kind && e.slug == *slug)
+    }
+
     pub fn selected_entry(&self) -> Option<&IndexEntry> {
         let (kind, slug) = self.selected.as_ref()?;
         self.entry(*kind, slug)
@@ -209,6 +221,24 @@ fn decode<T: serde::de::DeserializeOwned>(
 }
 
 impl Workspace {
+    /// Text whose changed characters roll, or that shows at once under Reduce Motion.
+    pub(crate) fn roll_text(
+        &self,
+        id: impl Into<SharedString>,
+        cur: &str,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let id: SharedString = id.into();
+        let prev = if cx.reduce_motion() {
+            cur.to_string()
+        } else {
+            self.rolled
+                .borrow_mut()
+                .from(&id, cur, crate::ui::common::now_ms())
+        };
+        crate::ui::common::rolling_text(ElementId::Name(id), &prev, cur)
+    }
+
     pub(crate) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.is_none() {
             let search = cx
@@ -235,6 +265,8 @@ impl Workspace {
                 skill: None,
                 installed: HashMap::new(),
                 team_state: teams::TeamState::Idle,
+                select_from: None,
+                just_added: Default::default(),
                 index_task: None,
                 item_tasks: HashMap::new(),
                 _searched: searched,
@@ -354,6 +386,7 @@ impl Workspace {
         let Some(lib) = self.library.as_mut() else {
             return;
         };
+        lib.select_from = lib.selected_row();
         lib.selected = Some((kind, slug.clone()));
         lib.team_state = teams::TeamState::Idle;
         self.ensure_add_form(window, cx);

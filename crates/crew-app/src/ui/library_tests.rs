@@ -74,7 +74,7 @@ pub(super) fn rows(cx: &mut TestAppContext, l: &Lib) -> Vec<String> {
     })
 }
 
-fn search(cx: &mut TestAppContext, l: &Lib, text: &str) {
+pub(super) fn search(cx: &mut TestAppContext, l: &Lib, text: &str) {
     click(cx, l.window, "library-search");
     press(cx, l.window, "cmd-a");
     press(cx, l.window, "backspace");
@@ -209,7 +209,7 @@ pub(super) fn select(cx: &mut TestAppContext, l: &Lib, slug: &str) {
     });
 }
 
-fn agent_named(
+pub(super) fn agent_named(
     cx: &mut TestAppContext,
     l: &Lib,
     name: &str,

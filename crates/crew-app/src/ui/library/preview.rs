@@ -6,7 +6,7 @@ use crew_library::{IndexEntry, Kind, SuggestedRuntime, format_tokens};
 use crew_proto::{LIBRARY_NAME_TAKEN, Request, RuntimeInfo};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -294,6 +294,7 @@ impl Workspace {
                 };
                 if let Ok(agent) = &result {
                     lib.added.insert(slug.clone(), *agent);
+                    lib.just_added.insert(slug.clone());
                 }
                 if let Some(form) = lib.add.as_mut().filter(|f| f.slug == slug) {
                     match result {
@@ -371,8 +372,15 @@ impl Workspace {
             .aria_label(cost.clone())
             .child(
                 div()
+                    .flex()
                     .font_weight(weight(FontWeight::MEDIUM))
-                    .child(cost),
+                    .child("Adds about ")
+                    .child(self.roll_text(
+                        "library-preview-tokens",
+                        &format_tokens(entry.tokens),
+                        cx,
+                    ))
+                    .child(" tokens to every run"),
             )
             .child(help(
                 "Its instructions load each time this agent works. The starter agents use about 300 to 500.",
@@ -525,6 +533,11 @@ impl Workspace {
             _ => None,
         };
         let label = if added { "Added" } else { "Add to my crew" };
+        let phase = match form.state {
+            AddState::Added(_) => "added",
+            AddState::Adding => "adding",
+            _ => "idle",
+        };
         let column = |title: &'static str, child: AnyElement| {
             div()
                 .flex()
@@ -648,15 +661,37 @@ impl Workspace {
                                 .test_support(),
                         )
                     })
-                    .when(adding, |row| {
-                        row.child(spinner("library-add-spinner", 14., "text-secondary"))
-                    })
                     .child(
-                        Button::new("library-add")
-                            .primary()
-                            .label(label)
-                            .disabled(adding || added)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_library_agent(cx))),
+                        div()
+                            .id("library-add-state")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(ui_px(6.))
+                            .aria_label(phase)
+                            .when(adding, |row| {
+                                row.child(spinner("library-add-spinner", 14., "text-secondary"))
+                            })
+                            .when(added, |row| {
+                                row.child(
+                                    div()
+                                        .id("library-add-check")
+                                        .text_color(color("success"))
+                                        .child(Icon::new(IconName::Check).size(ui_px(14.)))
+                                        .test_support(),
+                                )
+                            })
+                            .child(
+                                Button::new("library-add")
+                                    .primary()
+                                    .w(ui_px(150.))
+                                    .label(label)
+                                    .disabled(adding || added)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.add_library_agent(cx)),
+                                    ),
+                            )
+                            .test_support(),
                     ),
             )
     }

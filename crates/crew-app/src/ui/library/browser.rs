@@ -12,11 +12,16 @@ use super::{LibraryState, Load, Tab};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 use crate::ui::common::{link, monogram, now_ms};
+use crate::ui::motion::{fade_slide, slide_between};
 use crate::ui::workspace::Workspace;
 
 pub const LIST_WIDTH: f32 = 400.;
 pub const CANT_REACH: &str = "Can't reach the library";
 pub const NOTHING_MATCHES: &str = "Nothing matches";
+pub const PREVIEW_FADE: std::time::Duration = std::time::Duration::from_millis(160);
+pub const HIGHLIGHT: std::time::Duration = std::time::Duration::from_millis(140);
+pub const BADGE_FADE: std::time::Duration = std::time::Duration::from_millis(180);
+const ROW_GAP: f32 = 2.;
 pub const PICK_ONE: &str = "Pick an item to see everything in it before you add it.";
 
 /// The item's emoji on a 32 px tile, or its monogram.
@@ -81,15 +86,25 @@ impl Workspace {
             .flex()
             .size_full()
             .child(self.render_library_list(lib, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_library_preview(lib, cx)),
-            )
+            .child(div().flex().flex_col().flex_1().min_w_0().h_full().child({
+                let run = lib
+                    .selected
+                    .as_ref()
+                    .map_or_else(|| "none".to_string(), |(_, s)| s.clone());
+                fade_slide(
+                    SharedString::from(format!("library-preview-run-{run}")),
+                    "library-preview-fade",
+                    div()
+                        .id("library-preview-fade")
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .child(self.render_library_preview(lib, cx))
+                        .test_support(),
+                    8.,
+                    PREVIEW_FADE,
+                )
+            }))
             .into_any_element()
     }
 
@@ -132,7 +147,11 @@ impl Workspace {
                             .bg(color("surface-200"))
                             .text_size(scale::text(11.))
                             .text_color(color("text-secondary"))
-                            .child(n.to_string()),
+                            .child(self.roll_text(
+                                format!("library-tab-count-{}", tab.key()),
+                                &n.to_string(),
+                                cx,
+                            )),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.library_tab(tab, cx)))
                     .test_support()
@@ -219,16 +238,41 @@ impl Workspace {
                         .test_support()
                         .into_any_element()
                 } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(ui_px(2.))
-                        .children(
-                            items
-                                .into_iter()
-                                .map(|e| self.render_library_row(lib, e, cx)),
-                        )
-                        .into_any_element()
+                    {
+                        let row = scale::row(48.).as_f32() + ui_px(ROW_GAP).as_f32();
+                        let bar = lib.selected_row().map(|to| {
+                            let from = lib.select_from.unwrap_or(to);
+                            let run = lib.selected.as_ref().map_or("", |(_, s)| s.as_str());
+                            slide_between(
+                                SharedString::from(format!("library-select-run-{run}")),
+                                "library-select-bar",
+                                div()
+                                    .id("library-select-bar")
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .h(scale::row(48.))
+                                    .rounded(ui_px(6.))
+                                    .bg(color("surface-300"))
+                                    .test_support(),
+                                from as f32 * row,
+                                to as f32 * row,
+                                HIGHLIGHT,
+                            )
+                        });
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .gap(ui_px(ROW_GAP))
+                            .children(bar)
+                            .children(
+                                items
+                                    .into_iter()
+                                    .map(|e| self.render_library_row(lib, e, cx)),
+                            )
+                    }
+                    .into_any_element()
                 }
             }
         };
@@ -352,14 +396,23 @@ impl Workspace {
     ) -> AnyElement {
         let slug = e.slug.clone();
         let kind = e.kind;
-        let selected = lib.selected.as_ref() == Some(&(kind, slug.clone()));
+
         let added = match kind {
             Kind::Agent => lib.added.contains_key(&slug),
             Kind::Team => lib.team_added(e),
             Kind::Skill => false,
         };
         let installed = lib.installed.get(&slug);
-        let right: AnyElement = if let Some(done) = installed {
+        let right: AnyElement = if added && lib.just_added.contains(&slug) {
+            fade_slide(
+                SharedString::from(format!("library-badge-run-{slug}")),
+                format!("library-badge-fade-{slug}"),
+                added_badge(format!("library-row-{slug}-added"), "Added").test_support(),
+                0.,
+                BADGE_FADE,
+            )
+            .into_any_element()
+        } else if let Some(done) = installed {
             added_badge(format!("library-row-{slug}-installed"), "Installed")
                 .aria_label(super::skill::installed_label(done))
                 .test_support()
@@ -383,7 +436,11 @@ impl Workspace {
             div()
                 .text_size(scale::text(11.))
                 .text_color(color("text-tertiary"))
-                .child(format_tokens(e.tokens))
+                .child(self.roll_text(
+                    format!("library-row-tokens-{slug}"),
+                    &format_tokens(e.tokens),
+                    cx,
+                ))
                 .into_any_element()
         };
         div()
@@ -395,7 +452,7 @@ impl Workspace {
             .h(scale::row(48.))
             .rounded(ui_px(6.))
             .cursor_pointer()
-            .when(selected, |r| r.bg(color("surface-300")))
+            .relative()
             .hover(|r| r.bg(color("surface-200")))
             .aria_label(e.name.clone())
             .child(tile(e, 32.))
