@@ -112,6 +112,7 @@ impl RuntimeAdapter for GeminiAdapter {
         if !spec.model.trim().is_empty() {
             args.extend(["--model".into(), spec.model.trim().into()]);
         }
+        let resumed = conversation.is_some();
         if let Some(id) = conversation {
             args.extend(["--conversation".into(), id]);
         }
@@ -133,6 +134,14 @@ impl RuntimeAdapter for GeminiAdapter {
             match agy_rule_for(rule, &req.cwd, route) {
                 Some(rule) => allow.push(rule),
                 None => log(format!("Gemini has no rule like {rule}, so it's left out")),
+            }
+            // A resumed conversation may be on either; see `write_run_dir`.
+            if resumed
+                && route == Route::Agent
+                && let Some(rule) = agy_rule_for(rule, &req.cwd, Route::Plugin)
+                && !allow.contains(&rule)
+            {
+                allow.push(rule);
             }
         }
         let mut deny = Vec::new();
@@ -164,7 +173,7 @@ impl RuntimeAdapter for GeminiAdapter {
         match req.scratch {
             Some(scratch) => {
                 let dir = scratch.join(format!("agy-{}", req.new_session));
-                match write_run_dir(&dir, &settings, &rules, &servers, skill) {
+                match write_run_dir(&dir, &settings, &rules, &servers, skill, resumed) {
                     Ok(()) => {
                         args.extend([
                             "--settings".into(),
@@ -271,16 +280,24 @@ fn agy_server(name: String, def: Value) -> (String, Value) {
 
 /// The run's settings, and what agy loads from the folder it's given with `--add-dir`. Every file
 /// Crew writes is 0600, as a server's env can hold secrets.
+///
+/// A resumed conversation keeps the agent it began with and ignores `--agent`. One a skill began
+/// is on agy's own setup, which loads plugins, so a resumed run brings the plugin too.
 fn write_run_dir(
     dir: &Path,
     settings: &Value,
     rules: &str,
     servers: &[(String, Value)],
     skill: Option<(&str, &Path)>,
+    resumed: bool,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     write_private(&dir.join("settings.json"), settings.to_string().as_bytes())?;
     match skill {
+        None if resumed => {
+            write_agent(dir, rules, servers)?;
+            write_plugin(dir, rules, servers)
+        }
         None => write_agent(dir, rules, servers),
         Some((name, from)) => {
             write_plugin(dir, rules, servers)?;

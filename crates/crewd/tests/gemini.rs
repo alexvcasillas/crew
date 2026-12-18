@@ -868,3 +868,59 @@ async fn gemini_limits_reach_an_open_usage_tab() {
     assert_eq!(gemini.windows[0].id, "weekly");
     assert_eq!(gemini.windows[0].used_percent, 2.0);
 }
+
+/// A conversation a skill began runs on agy's own setup, and resuming it keeps that setup, not
+/// `--agent`. So the next turn brings Crew's plugin too, or it would have no Crew tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_after_a_skill_still_has_crews_tools() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let skill = d.dir().join("skills/tidy");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy\ndescription: t\n---\nTidy up.\n",
+    )
+    .unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: "@Forge the readme".into(),
+        skill: Some(crew_proto::SkillRef {
+            runtime: Runtime::Gemini,
+            name: "tidy".into(),
+            path: skill.join("SKILL.md").to_string_lossy().into_owned(),
+            agent: None,
+        }),
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    let run = c.until_working().await;
+    assert_eq!(status_of(&c.until_ended(run).await), RunStatus::Done);
+    let (_, seen) = ask(&mut c, thread, "@Forge hand this to Scout").await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    let resumed = &calls(d.dir())[1];
+    assert_eq!(flag(resumed, "--conversation"), Some(CONVERSATION));
+    let plugin = d.dir().join("add-2/.agents/plugins/crew");
+    let config: Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("mcp_config.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["mcpServers"]["run"]["command"], "/bin/echo");
+    assert!(
+        std::fs::read_to_string(plugin.join("rules/AGENTS.md"))
+            .unwrap()
+            .contains("You are Forge")
+    );
+    // A conversation Crew's agent began still has it.
+    assert_eq!(flag(resumed, "--agent"), Some("crew-run"));
+    assert!(d.dir().join("add-2/.agents/agents/crew-run.md").exists());
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.dir().join("settings-2.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["permissions"]["allow"],
+        serde_json::json!(["mcp(crew_run/*)"])
+    );
+    d.run_folders_gone().await;
+}
