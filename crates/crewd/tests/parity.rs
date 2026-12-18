@@ -849,7 +849,8 @@ async fn parity_handoff_and_report() {
                 None
             }
             Runtime::Codex => {
-                assert!(first.join(" ").contains("crew_run"), "{first:?}");
+                let args = calls(d.dir(), "codex").concat().join(" ");
+                assert!(args.contains("mcp_servers.crew_run.command="), "{args}");
                 None
             }
             Runtime::Grok => Some(agent_front(Path::new(flag(&first, "--agent").unwrap()))),
