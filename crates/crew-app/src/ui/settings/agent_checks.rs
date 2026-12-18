@@ -13,7 +13,8 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::switch;
 use crate::ui::workspace::Workspace;
 
-pub const SHELL_HELP: &str = "A reminder costs nothing if the agent listens. Block refuses commands that match a check's command, like";
+pub const SHELL_HELP: &str = "A reminder costs nothing if the agent listens. Block refuses each check's command and its short form, like";
+pub const SHELL_HELP_END: &str = "Other commands still run.";
 pub const UPLOADS_KEPT: &str =
     "Your own uploads aren't changed. The full-size picture stays in Crew, so you see it sharp.";
 pub const SIZES: [(u32, &str); 4] = [
@@ -195,7 +196,9 @@ impl Workspace {
                     .gap(ui_px(4.))
                     .text_size(scale::text(12.))
                     .text_color(color("text-tertiary"))
-                    .aria_label(format!("{SHELL_HELP} pnpm run test."))
+                    .aria_label(format!(
+                        "{SHELL_HELP} pnpm run test and pnpm test. {SHELL_HELP_END}"
+                    ))
                     .child(SHELL_HELP)
                     .child(
                         div()
@@ -203,7 +206,14 @@ impl Workspace {
                             .text_size(scale::mono(11.5))
                             .child("pnpm run test"),
                     )
-                    .child(".")
+                    .child("and")
+                    .child(
+                        div()
+                            .font_family(code_family())
+                            .text_size(scale::mono(11.5))
+                            .child("pnpm test"),
+                    )
+                    .child(format!(". {SHELL_HELP_END}"))
                     .test_support(),
             )
             .when(form.runtime == Runtime::Codex, |col| {

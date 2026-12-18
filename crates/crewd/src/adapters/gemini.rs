@@ -170,6 +170,7 @@ impl RuntimeAdapter for GeminiAdapter {
             &req.cwd,
             req.project_root.unwrap_or(&req.cwd),
             req.homes,
+            "timeoutSeconds",
         )
         .into_iter()
         .map(|(name, def)| agy_server(name, def))

@@ -754,7 +754,7 @@ pub(crate) fn wiring(
     let on: Vec<&Check> = checks.iter().filter(|c| c.on).collect();
     let longest = on.iter().map(|c| c.timeout_secs).max()?;
     let block = if settings.shell.on(runtime) == checks::ShellChecks::Block {
-        on.iter().map(|c| c.command.join(" ")).collect()
+        on.iter().flat_map(|c| c.block_forms()).collect()
     } else {
         Vec::new()
     };
@@ -793,8 +793,11 @@ impl Service {
         }
         match runtime {
             // Crew raises their MCP timeout to the check's limit plus a margin.
-            Runtime::ClaudeCode | Runtime::Codex => Duration::from_secs(check.timeout_secs + 15),
-            _ => PLAIN_REPLY,
+            Runtime::ClaudeCode | Runtime::Codex | Runtime::Grok => {
+                Duration::from_secs(check.timeout_secs + 15)
+            }
+            // agy's `timeoutSeconds` is set too, but no doc says it covers tool calls.
+            Runtime::Gemini => PLAIN_REPLY,
         }
     }
 

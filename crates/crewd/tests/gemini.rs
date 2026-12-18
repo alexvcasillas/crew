@@ -973,9 +973,10 @@ async fn block_denies_matching_commands() {
             .unwrap();
     assert_eq!(
         settings["permissions"]["deny"],
-        serde_json::json!(["command(pnpm run test)"])
+        serde_json::json!(["command(pnpm run test)", "command(pnpm test)"])
     );
-    let (_, body) = agent_file(d.dir(), 1);
+    let (front, body) = agent_file(d.dir(), 1);
+    assert_eq!(front["mcpServers"][0]["timeoutSeconds"], 630, "{front}");
     assert_eq!(
         body.matches(crew_core::claude::command::CHECKS_LINE)
             .count(),

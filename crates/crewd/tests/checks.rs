@@ -1157,7 +1157,7 @@ async fn block_denies_matching_commands_for_claude() {
         .iter()
         .position(|a| a == "--disallowedTools")
         .expect("no deny");
-    assert_eq!(argv[at + 1], "Bash(pnpm run test*)");
+    assert_eq!(argv[at + 1], "Bash(pnpm run test*),Bash(pnpm test*)");
     let rules = argv
         .iter()
         .position(|a| a == "--append-system-prompt")

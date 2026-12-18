@@ -588,3 +588,27 @@ fn check_runs_are_kept_and_totalled_in_one_query() {
     assert_eq!(last.len(), 1);
     assert_eq!(last[0].started_at_ms, 5_000);
 }
+
+#[test]
+fn block_covers_each_package_managers_short_form() {
+    let tmp = tempfile::tempdir().unwrap();
+    node(tmp.path(), WEB_SCRIPTS, r#""jest":"30.0.0""#);
+    let found = detect(tmp.path());
+    let mut tests = by_id(&found.checks, "tests").clone();
+    for (pm, short) in [
+        ("pnpm", Some("pnpm test")),
+        ("npm", Some("npm test")),
+        ("yarn", Some("yarn test")),
+        ("bun", Some("bun test")),
+        ("make", None),
+    ] {
+        tests.command = argv(&[pm, "run", "test"]);
+        let mut want = vec![format!("{pm} run test")];
+        want.extend(short.map(str::to_string));
+        assert_eq!(tests.block_forms(), want);
+    }
+    tests.command = argv(&["npm", "run", "lint"]);
+    assert_eq!(tests.block_forms(), argv(&["npm run lint"]));
+    tests.command = argv(&["pnpm", "run", "lint"]);
+    assert_eq!(tests.block_forms(), argv(&["pnpm run lint", "pnpm lint"]));
+}

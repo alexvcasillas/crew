@@ -195,6 +195,22 @@ impl Check {
         argv
     }
 
+    /// The commands Block denies: the check's own, and for a package
+    /// manager's `run <script>` the short form too, like `pnpm test`.
+    pub fn block_forms(&self) -> Vec<String> {
+        let mut forms = vec![self.command.join(" ")];
+        if let [pm, run, script, rest @ ..] = self.command.as_slice()
+            && run == "run"
+            && matches!(pm.as_str(), "pnpm" | "npm" | "yarn" | "bun")
+            && (pm != "npm" || matches!(script.as_str(), "test" | "start" | "stop" | "restart"))
+        {
+            let mut short = vec![pm.as_str(), script.as_str()];
+            short.extend(rest.iter().map(String::as_str));
+            forms.push(short.join(" "));
+        }
+        forms
+    }
+
     /// Whether the check writes a report file Crew should read.
     pub fn writes_report(&self) -> bool {
         self.report_flags.iter().any(|f| f.contains(REPORT))

@@ -149,6 +149,7 @@ impl RuntimeAdapter for GrokAdapter {
             &req.cwd,
             req.project_root.unwrap_or(&req.cwd),
             req.homes,
+            TOOL_TIMEOUT,
         );
         if !servers.is_empty() {
             match req.scratch {
@@ -224,6 +225,9 @@ fn grok_rule(rule: &str, cwd: &Path) -> String {
     rule.to_string()
 }
 
+/// Grok's per-server MCP tool timeout, in seconds.
+const TOOL_TIMEOUT: &str = "tool_timeout_sec";
+
 /// Crew's server plus the agent's kept ones Grok can't load itself: its Claude servers are off
 /// in a lean run. Plugin servers come with the plugins, and connectors can't be reached.
 pub(crate) fn agent_servers(
@@ -232,12 +236,17 @@ pub(crate) fn agent_servers(
     cwd: &Path,
     main: &Path,
     homes: &CliHomes,
+    timeout_key: &str,
 ) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     if let Some(mcp) = mcp {
         let config: Value = serde_json::from_str(&mcp.config_json()).unwrap_or(Value::Null);
         if let Some(server) = config.pointer(&format!("/mcpServers/{CREW_SERVER}")) {
-            out.push((CREW_SERVER.to_string(), server.clone()));
+            let mut server = server.clone();
+            if let (Some(secs), Some(def)) = (mcp.checks, server.as_object_mut()) {
+                def.insert(timeout_key.into(), secs.into());
+            }
+            out.push((CREW_SERVER.to_string(), server));
         }
     }
     let kept: Vec<String> = tools
@@ -740,12 +749,18 @@ mod tests {
             claude: None,
             codex: None,
         };
-        let servers = agent_servers(Some(&mcp), &tools, Path::new("/w"), Path::new("/w"), &homes);
+        let servers = agent_servers(
+            Some(&mcp),
+            &tools,
+            Path::new("/w"),
+            Path::new("/w"),
+            &homes,
+            TOOL_TIMEOUT,
+        );
         let (name, def) = &servers[0];
         assert_eq!(name, CREW_SERVER);
         assert!(def["args"].to_string().contains("checks"), "{def}");
-        // Neither Grok nor agy has a tool timeout setting; crewd answers within 50 s instead.
-        assert!(!def.to_string().contains("timeout"), "{def}");
+        assert_eq!(def["tool_timeout_sec"], 630, "{def}");
     }
 
     #[test]

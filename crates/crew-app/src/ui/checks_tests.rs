@@ -985,6 +985,12 @@ fn agent_editor_checks_toggle_and_shell_choice(cx: &mut TestAppContext) {
         label_of(cx, window, "agent-shell-block").as_deref(),
         Some("Block it (selected)")
     );
+    assert_eq!(
+        label_of(cx, window, "agent-shell-help").as_deref(),
+        Some(
+            "A reminder costs nothing if the agent listens. Block refuses each check's command and its short form, like pnpm run test and pnpm test. Other commands still run."
+        )
+    );
 
     let (_w, window, _agent, _tmp2, _daemon2, _home2) =
         open_agent(cx, crew_core::agent::Runtime::Codex);
