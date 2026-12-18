@@ -823,3 +823,199 @@ fn user_added_templates_appear_after_the_built_in_ones(cx: &mut TestAppContext) 
     assert_eq!(order.len(), 4);
     assert!(has(cx, l.window, "template-review-pair"));
 }
+
+/// Adds Security Engineer from the library, optionally edits its instructions, then publishes a
+/// newer library version of it and refreshes. Returns its id, with the library closed.
+fn updated_agent(cx: &mut TestAppContext, l: &Lib, edit: bool) -> crew_core::ids::AgentId {
+    open_library(cx, l);
+    select(cx, l, "security-engineer");
+    click(cx, l.window, "library-permission-edit");
+    click(cx, l.window, "library-add");
+    wait_until(cx, "the agent", |cx| {
+        agent_named(cx, l, "Security Engineer").is_some()
+    });
+    let agent = l.ws.read_with(cx, |ws, _| {
+        ws.state()
+            .agents()
+            .iter()
+            .find(|a| a.spec.name == "Security Engineer")
+            .unwrap()
+            .id
+    });
+    if edit {
+        let mut spec = agent_named(cx, l, "Security Engineer").unwrap();
+        spec.instructions
+            .push_str("\n- Also check our Terraform files.\n");
+        let _: serde_json::Value = l.w.ask(crew_proto::Request::UpdateAgent { agent, spec });
+    }
+    l.site.edit("agents/security-engineer.md", |t| {
+        format!("{t}- Also check the lockfile.\n")
+    });
+    click(cx, l.window, "library-refresh");
+    wait_until(cx, "the update", |cx| {
+        l.ws.read_with(cx, |ws, _| ws.library_update(agent).is_some())
+    });
+    click(cx, l.window, "library-back");
+    click(cx, l.window, format!("settings-agent-{agent}"));
+    wait_until(cx, "the notice", |cx| has(cx, l.window, "update-notice"));
+    agent
+}
+
+#[gpui_kit::test]
+fn an_agent_with_an_update_shows_a_dot_and_the_notice(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let agent = updated_agent(cx, &l, false);
+    assert_eq!(
+        label_of(cx, l.window, format!("update-dot-{agent}")).as_deref(),
+        Some("Update available")
+    );
+    assert!(has(cx, l.window, "update-badge"));
+    assert!(shows(cx, l.window, super::library::update::TITLE));
+    assert!(shows(cx, l.window, super::library::update::STAYS));
+    assert!(has(cx, l.window, "update-apply"));
+    assert!(!has(cx, l.window, "update-apply-replace"));
+    assert_eq!(
+        label_of(cx, l.window, "update-help").as_deref(),
+        Some(super::library::update::HELP)
+    );
+}
+
+#[gpui_kit::test]
+fn the_diff_shows_its_counts_and_sizes(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    updated_agent(cx, &l, false);
+    assert_eq!(
+        label_of(cx, l.window, "update-added-count").as_deref(),
+        Some("+1")
+    );
+    assert_eq!(
+        label_of(cx, l.window, "update-removed-count").as_deref(),
+        Some("−0")
+    );
+    let sizes = label_of(cx, l.window, "update-sizes").unwrap();
+    assert!(
+        sizes.ends_with(" tokens") && sizes.contains(" → "),
+        "{sizes}"
+    );
+    let rows = (1..400)
+        .filter_map(|n| label_of(cx, l.window, format!("update-line-{n}")))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("+- Also check the lockfile.")
+    );
+}
+
+#[gpui_kit::test]
+fn update_replaces_the_instructions_and_keeps_the_rest(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let agent = updated_agent(cx, &l, false);
+    let before = agent_named(cx, &l, "Security Engineer").unwrap();
+    click(cx, l.window, "update-apply");
+    wait_until(cx, "the new text", |cx| {
+        agent_named(cx, &l, "Security Engineer")
+            .is_some_and(|s| s.instructions.contains("Also check the lockfile."))
+    });
+    let after = agent_named(cx, &l, "Security Engineer").unwrap();
+    assert_eq!(
+        (
+            &after.name,
+            &after.runtime,
+            &after.model,
+            &after.permission_mode
+        ),
+        (
+            &before.name,
+            &before.runtime,
+            &before.model,
+            &before.permission_mode
+        )
+    );
+    wait_until(cx, "the notice to go", |cx| {
+        !has(cx, l.window, "update-notice")
+    });
+    assert!(!has(cx, l.window, format!("update-dot-{agent}")));
+}
+
+#[gpui_kit::test]
+fn keep_mine_hides_the_notice_and_it_returns_after_another_library_change(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let agent = updated_agent(cx, &l, false);
+    click(cx, l.window, "update-keep");
+    wait_until(cx, "the notice to go", |cx| {
+        !has(cx, l.window, "update-notice")
+    });
+    let kept = agent_named(cx, &l, "Security Engineer").unwrap();
+    assert!(!kept.instructions.contains("lockfile"), "nothing changed");
+    open_library(cx, &l);
+    click(cx, l.window, "library-refresh");
+    cx.run_until_parked();
+    assert!(l.ws.read_with(cx, |ws, _| ws.library_update(agent).is_none()));
+    l.site.edit("agents/security-engineer.md", |t| {
+        format!("{t}- And the CI config.\n")
+    });
+    click(cx, l.window, "library-refresh");
+    wait_until(cx, "the update again", |cx| {
+        l.ws.read_with(cx, |ws, _| ws.library_update(agent).is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn an_edited_agent_shows_both_texts_and_has_no_plain_update(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    updated_agent(cx, &l, true);
+    assert_eq!(
+        label_of(cx, l.window, "update-edited-note").as_deref(),
+        Some(super::library::update::EDITED_BODY)
+    );
+    assert!(
+        label_of(cx, l.window, "update-mine")
+            .unwrap()
+            .contains("Terraform")
+    );
+    assert!(has(cx, l.window, "update-theirs"));
+    assert!(!has(cx, l.window, "update-apply"));
+    assert!(has(cx, l.window, "update-apply-replace"));
+}
+
+#[gpui_kit::test]
+fn replace_my_edits_replaces_them(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    updated_agent(cx, &l, true);
+    click(cx, l.window, "update-apply-replace");
+    wait_until(cx, "the library text", |cx| {
+        agent_named(cx, &l, "Security Engineer").is_some_and(|s| {
+            s.instructions.contains("lockfile") && !s.instructions.contains("Terraform")
+        })
+    });
+    wait_until(cx, "the notice to go", |cx| {
+        !has(cx, l.window, "update-notice")
+    });
+}
+
+#[gpui_kit::test]
+fn an_agent_deleted_while_the_notice_is_open_closes_it_without_error(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let agent = updated_agent(cx, &l, false);
+    let _: serde_json::Value = l.w.ask(crew_proto::Request::DeleteAgent { agent });
+    wait_until(cx, "the notice to go", |cx| {
+        !has(cx, l.window, "update-notice")
+    });
+    assert!(!has(cx, l.window, "update-error"));
+}
+
+#[gpui_kit::test]
+fn an_agent_not_from_the_library_never_shows_a_notice(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let forge = l.w.agents[0];
+    updated_agent(cx, &l, false);
+    l.site
+        .edit("agents/forge.md", |t| format!("{t}- One more rule.\n"));
+    open_library(cx, &l);
+    click(cx, l.window, "library-refresh");
+    cx.run_until_parked();
+    click(cx, l.window, "library-back");
+    click(cx, l.window, format!("settings-agent-{forge}"));
+    assert!(!has(cx, l.window, format!("update-dot-{forge}")));
+    assert!(!has(cx, l.window, "update-notice"));
+}

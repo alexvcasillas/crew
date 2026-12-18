@@ -679,6 +679,7 @@ impl AgentForm {
 
 impl Workspace {
     pub(super) fn agents_page_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_library_updates(cx);
         let has_form = self
             .settings
             .as_ref()
@@ -732,6 +733,24 @@ impl Workspace {
         let mut form = AgentForm::new(Some(agent), Fields::of(&spec, &self.runtimes), window, cx);
         form.sent = pending;
         self.set_agent_form(form, window, cx);
+    }
+
+    /// Shows `agent` as crewd has it now, once crewd's copy arrived.
+    pub(crate) fn reopen_agent_form(
+        &mut self,
+        agent: AgentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.agents.form.as_ref())
+            .is_some_and(|f| f.editing == Some(agent));
+        if open && let Some(settings) = self.settings.as_mut() {
+            settings.agents.form = None;
+            self.edit_agent(agent, window, cx);
+        }
     }
 
     /// Runtime, Model and What it can do keep focus where it was: typing in Model's "Other
@@ -1265,6 +1284,7 @@ impl Workspace {
                                     .child(a.spec.role.clone()),
                             ),
                     )
+                    .children(self.render_update_dot(id))
                     .child({
                         let text = runtime_chip(&a.spec);
                         runtime_badge(&a.spec)
@@ -1459,7 +1479,17 @@ impl Workspace {
                                             .child(title.clone())
                                             .test_support(),
                                     )
-                                    .child(div().flex().child(sub)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(ui_px(8.))
+                                            .child(sub)
+                                            .children(
+                                                form.editing
+                                                    .and_then(|a| self.render_update_badge(a)),
+                                            ),
+                                    ),
                             )
                             .when(form.editing.is_some(), |row| {
                                 row.child(
@@ -1485,6 +1515,7 @@ impl Workspace {
                                 )
                             }),
                     )
+                    .children(form.editing.and_then(|a| self.render_update_notice(a, cx)))
                     .when_some(form.error.clone(), |col, error| {
                         col.child(
                             div()

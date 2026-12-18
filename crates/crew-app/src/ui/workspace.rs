@@ -167,6 +167,9 @@ pub struct Workspace {
     pub(crate) team_templates: Vec<crew_proto::TeamTemplateInfo>,
     pub(crate) team_members: HashMap<String, crew_proto::TeamMember>,
     channel_agents_asked: HashSet<ChannelId>,
+    pub(crate) library_updates: Vec<crew_proto::LibraryUpdate>,
+    pub(crate) update_busy: Option<AgentId>,
+    pub(crate) update_error: Option<String>,
     snapshot_seen: bool,
     pub(super) pick_folder: PickFolder,
     pub(super) pick_file: PickFolder,
@@ -391,6 +394,9 @@ impl Workspace {
             team_templates: Vec::new(),
             team_members: HashMap::new(),
             channel_agents_asked: HashSet::new(),
+            library_updates: Vec::new(),
+            update_busy: None,
+            update_error: None,
             snapshot_seen: false,
             pick_folder: native_picker(),
             pick_file: native_file_picker(),
@@ -639,6 +645,9 @@ impl Workspace {
             }) = &event
             {
                 self.library_skill_file(slug, path, cx);
+            }
+            if let ClientEvent::Msg(crew_proto::ServerMsg::LibraryUpdatesReady) = &event {
+                self.load_library_updates(cx);
             }
             if let ClientEvent::Msg(crew_proto::ServerMsg::RuntimesChanged { runtimes }) = &event {
                 self.runtimes = runtimes.clone();

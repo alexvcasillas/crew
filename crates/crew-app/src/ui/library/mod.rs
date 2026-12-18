@@ -6,6 +6,7 @@ pub mod preview;
 pub mod skill;
 pub mod teams;
 pub mod templates;
+pub mod update;
 
 use std::collections::HashMap;
 
@@ -280,6 +281,7 @@ impl Workspace {
             },
         };
         self.resolve_added(cx);
+        self.load_library_updates(cx);
         cx.notify();
     }
 

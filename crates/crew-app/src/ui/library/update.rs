@@ -1,0 +1,505 @@
+//! Board 6: "Update available" on an agent added from the library, and the edited state.
+
+use crew_core::ids::AgentId;
+use crew_library::{Line, diff_counts, format_tokens, line_diff};
+use crew_proto::{LibraryUpdate, Request};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::decode;
+use crate::theme::color;
+use crate::theme::scale::{self, code_family, ui_px, weight};
+use crate::ui::workspace::Workspace;
+
+pub const TITLE: &str = "The library has a newer version";
+pub const UNEDITED_BODY: &str = "Nothing changes in your copy until you update.";
+pub const EDITED_BODY: &str =
+    "You've changed this agent's instructions since you added it. Updating replaces your changes.";
+pub const STAYS: &str = "Your name, runtime, model and permissions stay as they are.";
+pub const HELP: &str = "Keep mine hides this notice until the library changes again.";
+
+/// Unchanged lines kept around each change.
+const CONTEXT: usize = 3;
+
+/// Which diff lines show: each change with `CONTEXT` lines around it.
+pub fn shown(lines: &[Line]) -> Vec<bool> {
+    let changed: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !matches!(l, Line::Same(_)))
+        .map(|(i, _)| i)
+        .collect();
+    (0..lines.len())
+        .map(|i| changed.iter().any(|&c| c.abs_diff(i) <= CONTEXT))
+        .collect()
+}
+
+pub fn sizes(u: &LibraryUpdate) -> String {
+    format!(
+        "{} → {} tokens",
+        format_tokens(u.old_tokens),
+        format_tokens(u.new_tokens)
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub fn added_on(ms: i64) -> String {
+    use chrono::TimeZone as _;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or_else(String::new, |d| d.format("%b %-d").to_string())
+}
+
+impl Workspace {
+    pub(crate) fn load_library_updates(&mut self, cx: &mut Context<Self>) {
+        let answer = self.client.request(Request::LibraryUpdates);
+        cx.spawn(async move |this, cx| {
+            let Ok(updates) = decode::<Vec<LibraryUpdate>>(answer.await) else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.library_updates = updates;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The update for `agent`, while it is still in the crew.
+    pub(crate) fn library_update(&self, agent: AgentId) -> Option<&LibraryUpdate> {
+        self.state()
+            .agent(agent)
+            .filter(|a| a.deleted_at.is_none())?;
+        self.library_updates.iter().find(|u| u.agent == agent)
+    }
+
+    fn answer_update(
+        &mut self,
+        agent: AgentId,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(u) = self.library_update(agent).cloned() else {
+            return;
+        };
+        let request = if keep {
+            Request::KeepLibraryVersion {
+                agent,
+                hash: u.hash.clone(),
+            }
+        } else {
+            Request::ApplyLibraryUpdate {
+                agent,
+                replace_edits: u.edited,
+                hash: u.hash.clone(),
+            }
+        };
+        self.update_busy = Some(agent);
+        self.update_error = None;
+        let answer = self.client.request(request);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.await;
+            this.update_in(cx, |this, window, cx| {
+                this.update_busy = None;
+                match result {
+                    Ok(_) => {
+                        this.library_updates.retain(|x| x.agent != agent);
+                        if !keep {
+                            this.reopen_agent_form(agent, window, cx);
+                        }
+                    }
+                    Err(e) => this.update_error = Some(e),
+                }
+                this.load_library_updates(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn render_update_dot(&self, agent: AgentId) -> Option<AnyElement> {
+        self.library_update(agent)?;
+        Some(
+            div()
+                .id(SharedString::from(format!("update-dot-{agent}")))
+                .flex_none()
+                .size(ui_px(6.))
+                .rounded_full()
+                .bg(color("accent-blue"))
+                .aria_label("Update available")
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn render_update_badge(&self, agent: AgentId) -> Option<AnyElement> {
+        let u = self.library_update(agent)?;
+        let edited = u.edited.then(|| {
+            div()
+                .px(ui_px(6.))
+                .rounded(ui_px(3.))
+                .border_1()
+                .border_color(color("warning-border"))
+                .text_color(color("warning"))
+                .text_size(scale::text(11.))
+                .child("You edited it")
+        });
+        Some(
+            div()
+                .flex()
+                .gap(ui_px(6.))
+                .child(
+                    div()
+                        .id("update-badge")
+                        .px(ui_px(6.))
+                        .rounded(ui_px(3.))
+                        .border_1()
+                        .border_color(color("info-border"))
+                        .text_color(color("accent-blue"))
+                        .text_size(scale::text(11.))
+                        .aria_label("Update available")
+                        .child("Update available")
+                        .test_support(),
+                )
+                .children(edited)
+                .into_any_element(),
+        )
+    }
+
+    /// `prefix` names the rows; `added` marks what the right side added.
+    fn diff_rows(&self, lines: &[Line], prefix: &str, added: &'static str) -> Vec<AnyElement> {
+        let keep = shown(lines);
+        let mut rows = Vec::new();
+        let mut folded = 0;
+        for (i, line) in lines.iter().enumerate() {
+            if !keep[i] {
+                folded += 1;
+                continue;
+            }
+            if folded > 0 {
+                rows.push(fold_row(folded));
+                folded = 0;
+            }
+            let (mark, text, token) = match line {
+                Line::Same(t) => (" ", t, None),
+                Line::Added(t) => (added, t, Some(("success", "success-subtle"))),
+                Line::Removed(t) => ("−", t, Some(("danger", "danger-border"))),
+            };
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("{prefix}-{}", i + 1)))
+                    .flex()
+                    .gap(ui_px(8.))
+                    .px(ui_px(10.))
+                    .when_some(token, |row, (fg, bg)| {
+                        row.text_color(color(fg)).bg(color(bg).opacity(0.25))
+                    })
+                    .aria_label(format!("{mark}{text}"))
+                    .child(div().w(ui_px(10.)).flex_none().child(mark))
+                    .child(div().flex_1().min_w_0().child(text.clone()))
+                    .test_support()
+                    .into_any_element(),
+            );
+        }
+        if folded > 0 {
+            rows.push(fold_row(folded));
+        }
+        rows
+    }
+
+    pub(crate) fn render_update_notice(
+        &self,
+        agent: AgentId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let u = self.library_update(agent)?;
+        let lines = line_diff(&u.old_text, &u.new_text);
+        let (plus, minus) = diff_counts(&lines);
+        let busy = self.update_busy == Some(agent);
+        let panel_head = |title: &'static str, sub: &'static str, right: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(ui_px(8.))
+                .px(ui_px(14.))
+                .py(scale::row(8.))
+                .border_b_1()
+                .border_color(color("border-100"))
+                .text_size(scale::text(11.))
+                .child(
+                    div()
+                        .font_weight(weight(FontWeight::SEMIBOLD))
+                        .text_color(color("text-secondary"))
+                        .child(title),
+                )
+                .child(div().flex_1().text_color(color("text-tertiary")).child(sub))
+                .child(right)
+        };
+        let counts = div()
+            .flex()
+            .gap(ui_px(6.))
+            .font_family(code_family())
+            .child(
+                div()
+                    .id("update-added-count")
+                    .text_color(color("success"))
+                    .aria_label(format!("+{plus}"))
+                    .child(format!("+{plus}"))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("update-removed-count")
+                    .text_color(color("danger"))
+                    .aria_label(format!("−{minus}"))
+                    .child(format!("−{minus}"))
+                    .test_support(),
+            )
+            .into_any_element();
+        let theirs = div()
+            .id("update-theirs")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .aria_label(u.new_text.clone())
+            .child(panel_head("LIBRARY TEXT, NEW", "", counts))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .py(scale::row(8.))
+                    .font_family(code_family())
+                    .text_size(scale::mono(12.))
+                    .children(self.diff_rows(&lines, "update-line", "+")),
+            )
+            .test_support();
+        let body: AnyElement = if u.edited {
+            div()
+                .flex()
+                .child(
+                    div()
+                        .id("update-mine")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .border_r_1()
+                        .border_color(color("border-100"))
+                        .aria_label(u.mine_text.clone())
+                        .child(panel_head(
+                            "YOUR TEXT",
+                            "Replaced if you update",
+                            div().into_any_element(),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .py(scale::row(8.))
+                                .font_family(code_family())
+                                .text_size(scale::mono(12.))
+                                .children(self.diff_rows(
+                                    &line_diff(&u.old_text, &u.mine_text),
+                                    "update-mine-line",
+                                    "~",
+                                )),
+                        )
+                        .test_support(),
+                )
+                .child(theirs)
+                .into_any_element()
+        } else {
+            theirs.into_any_element()
+        };
+        let keep = Button::new("update-keep")
+            .outline()
+            .small()
+            .label("Keep mine")
+            .disabled(busy)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.answer_update(agent, true, window, cx);
+            }));
+        let apply = if u.edited {
+            Button::new("update-apply-replace")
+                .primary()
+                .small()
+                .label("Update and replace my edits")
+        } else {
+            Button::new("update-apply")
+                .primary()
+                .small()
+                .label("Update")
+        }
+        .disabled(busy)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.answer_update(agent, false, window, cx);
+        }));
+        #[cfg(target_os = "macos")]
+        let added = format!("Added from the library on {}", added_on(u.added_at_ms));
+        #[cfg(not(target_os = "macos"))]
+        let added = String::from("Added from the library");
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui_px(8.))
+                .pb(scale::row(16.))
+                .child(
+                    div()
+                        .id("update-added-on")
+                        .text_size(scale::text(12.))
+                        .text_color(color("text-secondary"))
+                        .aria_label(added.clone())
+                        .child(added)
+                        .test_support(),
+                )
+                .child(
+                    div()
+                        .id("update-notice")
+                        .flex()
+                        .flex_col()
+                        .rounded(ui_px(8.))
+                        .border_1()
+                        .border_color(color("accent-blue"))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex()
+                                .gap(ui_px(12.))
+                                .px(ui_px(16.))
+                                .py(scale::row(12.))
+                                .bg(color("info-subtle"))
+                                .border_b_1()
+                                .border_color(color("border-100"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .gap(ui_px(2.))
+                                        .child(
+                                            div()
+                                                .id("update-title")
+                                                .font_weight(weight(FontWeight::SEMIBOLD))
+                                                .aria_label(TITLE)
+                                                .child(TITLE)
+                                                .test_support(),
+                                        )
+                                        .child({
+                                            let body =
+                                                if u.edited { EDITED_BODY } else { UNEDITED_BODY };
+                                            div()
+                                                .id(if u.edited {
+                                                    "update-edited-note"
+                                                } else {
+                                                    "update-body"
+                                                })
+                                                .text_size(scale::text(12.))
+                                                .text_color(color("text-secondary"))
+                                                .aria_label(body)
+                                                .child(body)
+                                                .test_support()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_end()
+                                        .text_size(scale::text(11.))
+                                        .child(
+                                            div().text_color(color("text-secondary")).child("Size"),
+                                        )
+                                        .child({
+                                            let text = sizes(u);
+                                            div()
+                                                .id("update-sizes")
+                                                .font_family(code_family())
+                                                .aria_label(text.clone())
+                                                .child(text)
+                                                .test_support()
+                                        }),
+                                ),
+                        )
+                        .child(body)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(ui_px(8.))
+                                .px(ui_px(16.))
+                                .py(scale::row(10.))
+                                .border_t_1()
+                                .border_color(color("border-100"))
+                                .child(
+                                    div()
+                                        .id("update-stays")
+                                        .flex_1()
+                                        .text_size(scale::text(12.))
+                                        .text_color(color("text-secondary"))
+                                        .aria_label(STAYS)
+                                        .child(STAYS)
+                                        .test_support(),
+                                )
+                                .child(keep)
+                                .child(apply),
+                        )
+                        .test_support(),
+                )
+                .when_some(self.update_error.clone(), |col, e| {
+                    col.child(
+                        div()
+                            .id("update-error")
+                            .text_size(scale::text(12.))
+                            .text_color(color("danger"))
+                            .aria_label(e.clone())
+                            .child(e)
+                            .test_support(),
+                    )
+                })
+                .child(
+                    div()
+                        .id("update-help")
+                        .text_size(scale::text(12.))
+                        .text_color(color("text-tertiary"))
+                        .aria_label(HELP)
+                        .child(HELP)
+                        .test_support(),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn fold_row(n: usize) -> AnyElement {
+    div()
+        .px(ui_px(10.))
+        .text_color(color("text-tertiary"))
+        .child(match n {
+            1 => "⋯ 1 unchanged line".to_string(),
+            n => format!("⋯ {n} unchanged lines"),
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use crew_library::line_diff;
+
+    #[test]
+    fn only_changes_and_their_context_show() {
+        let old = (1..=20).map(|i| format!("l{i}\n")).collect::<String>();
+        let new = old.replace("l10\n", "ten\n");
+        let shown = super::shown(&line_diff(&old, &new));
+        let at: Vec<usize> = (0..shown.len()).filter(|&i| shown[i]).collect();
+        assert_eq!(at, (6..=13).collect::<Vec<_>>());
+    }
+}
