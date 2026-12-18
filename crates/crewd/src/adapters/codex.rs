@@ -58,6 +58,7 @@ impl RuntimeAdapter for CodexAdapter {
             codex_notifies(req.homes),
             req.tools,
         );
+        let trusted = req.project_root.unwrap_or(&req.cwd).to_path_buf();
         Ok(Invocation::Codex(
             Box::new(CodexInvocation {
                 bin: crate::runtimes::codex_bin(req.bins),
@@ -72,6 +73,7 @@ impl RuntimeAdapter for CodexAdapter {
                 resume: req.resume.map(|(thread, prompt)| Resume { thread, prompt }),
                 mcp: req.mcp,
                 env: Vec::new(),
+                trusted: Some(trusted),
             }),
             lean,
         ))

@@ -500,7 +500,13 @@ async fn a_codex_run_streams_events_and_ends_done() {
     // No crew-mcp, so no MCP server for it.
     let args = args_log(dir);
     assert!(args.starts_with("login status\n"), "{args}");
-    assert!(args.contains("\napp-server\n"), "{args}");
+    // Only the project's trust, for this run, so Codex writes none into its config.
+    let app = args.lines().nth(1).unwrap_or_default();
+    assert!(
+        app.starts_with("app-server -c projects={\"")
+            && app.ends_with("/repo\"={trust_level=\"trusted\"}}"),
+        "{args}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
