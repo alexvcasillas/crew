@@ -109,6 +109,9 @@ impl CodexInvocation {
             } else {
                 CODEX_CREW_TOOLS
             });
+            if !mcp.view_image {
+                tools.push_str(",no_view_image");
+            }
             if mcp.checks.is_some() {
                 tools.push_str(",checks");
             }
@@ -905,15 +908,16 @@ mod tests {
             approve_drafts: false,
             checks: Some(630),
             block: Vec::new(),
-            view_image: true,
+            view_image: false,
         });
         let args = i.args();
         assert!(
             args.contains(&"mcp_servers.crew_run.tool_timeout_sec=630".to_string()),
             "{args:?}"
         );
-        let tools =
-            format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,checks"]"#);
+        let tools = format!(
+            r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,no_view_image,checks"]"#
+        );
         assert!(args.contains(&tools), "{args:?}");
     }
 }
