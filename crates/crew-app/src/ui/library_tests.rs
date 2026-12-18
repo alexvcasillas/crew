@@ -470,6 +470,33 @@ fn a_skill_with_scripts_shows_every_script_and_the_warning(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_runs_code_tag_and_banner_follow_one_flag(cx: &mut TestAppContext) {
+    let site = LibrarySite::new();
+    site.edit("skills/pr-description/SKILL.md", |t| {
+        format!("{t}\n```bash\ngit log --oneline\n```\n")
+    });
+    let index = site.root().join("index.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    for item in json["items"].as_array_mut().unwrap() {
+        if item["slug"] == "pr-description" {
+            item["runs_code"] = false.into();
+        }
+    }
+    std::fs::write(&index, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    let l = settings_agents_with(cx, &["Forge"], site);
+    open_library(cx, &l);
+    open_skill(cx, &l, "pr-description");
+    assert!(has(cx, l.window, "library-warning"));
+    assert!(
+        has(cx, l.window, "library-runs-code"),
+        "the tag says what the banner says"
+    );
+    click(cx, l.window, "library-crumb-skills");
+    assert!(has(cx, l.window, "library-row-pr-description-runs"));
+}
+
+#[gpui_kit::test]
 fn install_is_not_possible_until_scripts_have_been_shown(cx: &mut TestAppContext) {
     let l = settings_agents(cx, &["Forge"]);
     open_library(cx, &l);

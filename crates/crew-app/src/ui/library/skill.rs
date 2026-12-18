@@ -313,7 +313,7 @@ impl Workspace {
                                     .child(entry.name.clone())
                                     .test_support(),
                             )
-                            .when(entry.runs_code, |row| {
+                            .when(lib.runs_code(entry), |row| {
                                 row.child(runs_code_tag("library-runs-code").test_support())
                             }),
                     )
@@ -534,7 +534,7 @@ impl Workspace {
                     .child(shown),
             )
             .child(files_box);
-        let warning = (scripts > 0).then(|| {
+        let warning = contents.entry.runs_code.then(|| {
             let detail = warning_detail(scripts);
             div()
                 .id("library-warning")

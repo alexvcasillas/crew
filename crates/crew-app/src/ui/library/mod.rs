@@ -123,6 +123,15 @@ fn matches(entry: &IndexEntry, query: &str) -> bool {
 }
 
 impl LibraryState {
+    /// Whether a skill runs code: what crewd found in its files once read, else the index's mark.
+    /// The tag and the banner both follow it.
+    pub fn runs_code(&self, entry: &IndexEntry) -> bool {
+        match self.contents.get(&(entry.kind, entry.slug.clone())) {
+            Some(Load::Ready(c)) => c.entry.runs_code,
+            _ => entry.runs_code,
+        }
+    }
+
     fn items(&self) -> &[IndexEntry] {
         self.index.ready().map_or(&[], |i| i.items.as_slice())
     }

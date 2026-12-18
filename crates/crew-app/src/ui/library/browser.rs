@@ -476,7 +476,7 @@ impl Workspace {
                                     .font_weight(weight(FontWeight::MEDIUM))
                                     .child(e.name.clone()),
                             )
-                            .when(e.runs_code, |r| {
+                            .when(lib.runs_code(e), |r| {
                                 r.child(
                                     runs_code_tag(format!("library-row-{slug}-runs"))
                                         .test_support(),
