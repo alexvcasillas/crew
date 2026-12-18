@@ -272,7 +272,10 @@ CREATE TABLE check_runs (
     reading TEXT NOT NULL,
     tokens_full INTEGER NOT NULL,
     tokens_summary INTEGER NOT NULL,
-    log TEXT
+    log TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    cant_start TEXT
 );
 CREATE INDEX check_runs_by_project ON check_runs(project, started_at);
 CREATE INDEX check_runs_by_thread ON check_runs(thread);

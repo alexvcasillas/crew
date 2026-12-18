@@ -7,7 +7,7 @@ use crate::checks::{CheckRun, CheckRunKind, CheckState, Reading};
 use crate::ids::{ProjectId, RunId, ThreadId};
 
 const COLUMNS: &str = "SELECT id, run, thread, project, check_id, name, kind, started_at, secs, passed, \
-     cached, timed_out, reading, tokens_full, tokens_summary, log FROM check_runs";
+     cached, timed_out, reading, tokens_full, tokens_summary, log, failures, total, cant_start FROM check_runs";
 
 /// Totals over a time range, for Usage › Savings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -70,7 +70,9 @@ fn row_to_run(row: &Row) -> rusqlite::Result<(i64, CheckRun)> {
             tokens_summary: row.get::<_, i64>(14)? as u64,
             log: row.get(15)?,
             summary: String::new(),
-            failures: 0,
+            failures: row.get::<_, i64>(16)? as usize,
+            total: row.get::<_, i64>(17)? as u64,
+            cant_start: row.get(18)?,
             reminded: false,
         },
     ))
@@ -80,8 +82,8 @@ impl Store {
     pub fn add_check_run(&self, c: &CheckRun) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO check_runs (run, thread, project, check_id, name, kind, started_at, secs, \
-             passed, cached, timed_out, reading, tokens_full, tokens_summary, log) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             passed, cached, timed_out, reading, tokens_full, tokens_summary, log, failures, total, cant_start) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 c.run.to_string(),
                 c.thread.to_string(),
@@ -98,6 +100,9 @@ impl Store {
                 c.tokens_full as i64,
                 c.tokens_summary as i64,
                 c.log,
+                c.failures as i64,
+                c.total as i64,
+                c.cant_start,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -109,6 +114,18 @@ impl Store {
             .prepare(&format!("{COLUMNS} WHERE thread = ?1 ORDER BY id"))?;
         let rows = stmt.query_map([thread.to_string()], row_to_run)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest run of each check of the project, not counting shell runs.
+    pub fn last_check_runs(&self, project: ProjectId) -> Result<Vec<CheckRun>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{COLUMNS} WHERE id IN (SELECT MAX(id) FROM check_runs \
+             WHERE project = ?1 AND kind = 'check' GROUP BY check_id)"
+        ))?;
+        let rows = stmt.query_map([project.to_string()], row_to_run)?;
+        Ok(rows
+            .map(|r| r.map(|(_, run)| run))
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn check_runs_of_project(

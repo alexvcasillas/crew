@@ -58,6 +58,8 @@ mod auto_tests;
 #[cfg(test)]
 mod channel_tests;
 #[cfg(test)]
+mod checks_tests;
+#[cfg(test)]
 mod codex_tests;
 #[cfg(test)]
 mod dialog_tests;

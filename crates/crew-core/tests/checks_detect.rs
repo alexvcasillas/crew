@@ -532,6 +532,8 @@ fn check_runs_are_kept_and_totalled_in_one_query() {
         log: Some("/s/test-1.log".into()),
         summary: String::new(),
         failures: 0,
+        total: 0,
+        cant_start: None,
         reminded: false,
     };
     store

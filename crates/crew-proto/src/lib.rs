@@ -1706,6 +1706,21 @@ pub struct ProjectChecks {
     /// What changed since the stored checks, when the manifests did.
     #[serde(default)]
     pub changes: Vec<CheckChange>,
+    /// The newest run of each check.
+    #[serde(default)]
+    pub last_runs: Vec<crew_core::checks::CheckRun>,
+    /// The last seven days.
+    #[serde(default)]
+    pub week: crew_core::store::CheckSavings,
+    /// What detection finds now, for applying `changes`.
+    #[serde(default)]
+    pub detected: Vec<crew_core::checks::Check>,
+    /// Scripts that look like servers, which stay off.
+    #[serde(default)]
+    pub servers: Vec<crew_core::checks::Server>,
+    /// The manifest the checks came from, such as `package.json`.
+    #[serde(default)]
+    pub manifest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

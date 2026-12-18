@@ -35,7 +35,11 @@ pub enum ThreadStatus {
     NeedsYou,
 }
 
+/// How many lines of an install the dialog can show.
+const INSTALL_LINES: usize = 200;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+
 pub struct ProjectFacts {
     pub status: ThreadStatus,
     /// Unix ms; `None` for a project without threads.
@@ -171,6 +175,8 @@ pub struct State {
     /// The newest plan limits each runtime reported.
     plan_limits: Vec<crew_proto::RuntimeLimits>,
     test_builds: Vec<crew_proto::TestBuild>,
+    /// The newest lines of a suggestion's install, by project and suggestion.
+    install_lines: std::collections::HashMap<(ProjectId, String), Vec<String>>,
     /// Counts what crewd sent, so views can tell when to rebuild.
     revision: u64,
     /// Limits sent to crewd and not yet reported back.
@@ -395,8 +401,15 @@ impl State {
             ServerMsg::TestBuildGone { project } => {
                 self.test_builds.retain(|b| b.project != project);
             }
-            // The install dialog follows these itself.
-            ServerMsg::InstallProgress { .. } | ServerMsg::InstallDone { .. } => {}
+            ServerMsg::InstallProgress { project, id, line } => {
+                let lines = self.install_lines.entry((project, id)).or_default();
+                lines.push(line);
+                if lines.len() > INSTALL_LINES {
+                    lines.remove(0);
+                }
+            }
+            // The install dialog takes its answer itself.
+            ServerMsg::InstallDone { .. } => {}
             ServerMsg::TitleSettingsChanged { titles } => self.titles_changed(titles),
             ServerMsg::AgentPriorityChanged { priority } => self.agent_priority_changed(priority),
             ServerMsg::ThreadPrChanged { pr } => self.pr_changed(*pr),
@@ -729,6 +742,17 @@ impl State {
 
     pub fn test_builds(&self) -> &[crew_proto::TestBuild] {
         &self.test_builds
+    }
+
+    pub fn install_lines(&self, project: ProjectId, id: &str) -> &[String] {
+        self.install_lines
+            .get(&(project, id.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn clear_install_lines(&mut self, project: ProjectId, id: &str) {
+        self.install_lines.remove(&(project, id.to_string()));
     }
 
     pub fn test_build(&self, project: ProjectId) -> Option<&crew_proto::TestBuild> {

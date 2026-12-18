@@ -96,6 +96,14 @@ impl Checks {
         lock(&self.path).clone()
     }
 
+    /// Detection, looking for optional tools on the checks' PATH.
+    pub(crate) fn detect(&self, root: &Path) -> checks::Detected {
+        match self.path() {
+            Some(path) => checks::detect_in(root, &path),
+            None => checks::detect(root),
+        }
+    }
+
     /// Stops the checks `run` started; their groups are killed.
     pub(crate) fn stop_run(&self, run: RunId) {
         for inf in lock(&self.inflight).values() {
@@ -693,14 +701,18 @@ fn next_number(dir: &Path, prefix: &str) -> u64 {
 
 /// "Missing script: typecheck" from a package manager means the check
 /// can't start, which no retry will fix.
-fn missing_script(outcome: &Outcome) -> Option<String> {
+/// The log's "Missing script" line whole, and from those words on.
+fn missing_script(outcome: &Outcome) -> Option<(String, String)> {
     if outcome.exit == Some(0) || outcome.log_lines > 40 {
         return None;
     }
     let text = std::fs::read_to_string(&outcome.log).ok()?;
     let line = text.lines().find(|l| l.contains("Missing script"))?;
     let at = line.find("Missing script")?;
-    Some(line[at..].trim_end_matches('.').trim().to_string())
+    Some((
+        line.trim().to_string(),
+        line[at..].trim_end_matches('.').trim().to_string(),
+    ))
 }
 
 fn cant_start(name: &str, why: &str) -> String {
@@ -721,7 +733,7 @@ impl Service {
             .map_err(|e| e.to_string())?;
         let checks = match db.store.checks(project.id).map_err(|e| e.to_string())? {
             Some(checks) => checks,
-            None => checks::detect(&project.root).checks,
+            None => self.checks().detect(&project.root).checks,
         };
         Ok(Context {
             run,
@@ -899,6 +911,8 @@ impl Service {
             log: None,
             summary: String::new(),
             failures: 0,
+            total: 0,
+            cant_start: None,
             reminded: false,
         };
 
@@ -965,6 +979,7 @@ impl Service {
         if let Some(e) = ran.spawn_error {
             let text = cant_start(&check.name, &e);
             record.state = CheckState::Failed;
+            record.cant_start = Some(e);
             record.summary = text.clone();
             self.finish_check(&record);
             return text;
@@ -980,9 +995,10 @@ impl Service {
         };
         let mut text = summary.text.clone();
         if !summary.passed
-            && let Some(why) = missing_script(&ran.outcome)
+            && let Some((line, why)) = missing_script(&ran.outcome)
         {
             text = cant_start(&check.name, &why);
+            record.cant_start = Some(line);
         }
         record.state = match (ran.stopped || ran.outcome.timed_out, summary.passed) {
             (true, _) => CheckState::Stopped,
@@ -994,6 +1010,11 @@ impl Service {
         record.tokens_full = summary.tokens_full;
         record.tokens_summary = checks::tokens(text.len() as u64);
         record.failures = summary.failures;
+        let c = &summary.counts;
+        record.total = [c.passed, c.failed, c.skipped]
+            .iter()
+            .flatten()
+            .sum::<u64>();
         record.summary = text.clone();
         self.finish_check(&record);
         if let Some(hash) = hash
@@ -1162,6 +1183,8 @@ impl Service {
                     log: None,
                     summary: String::new(),
                     failures: 0,
+                    total: 0,
+                    cant_start: None,
                     reminded: settings.shell.on(&ctx.runtime) == checks::ShellChecks::Remind,
                 };
                 lock(&self.checks().shell).insert(
@@ -1223,7 +1246,7 @@ impl Service {
         }
         let checks = match db.store.checks(project).ok().flatten() {
             Some(checks) => checks,
-            None => checks::detect(root).checks,
+            None => self.checks().detect(root).checks,
         };
         let on: Vec<&Check> = checks.iter().filter(|c| c.on).collect();
         let longest = on.iter().map(|c| c.timeout_secs).max()?;
@@ -1246,8 +1269,27 @@ impl Service {
             .store
             .dismissed_suggestions(project)
             .map_err(|e| e.to_string())?;
+        let last_runs = db
+            .store
+            .last_check_runs(project)
+            .map_err(|e| e.to_string())?;
+        let now = now_ms();
+        let week = db
+            .store
+            .check_savings(Some(project), now - 7 * 24 * 3600 * 1000, now)
+            .map_err(|e| e.to_string())?;
         drop(db);
-        let fresh = checks::detect(&root);
+        let fresh = self.checks().detect(&root);
+        let manifest = [
+            "package.json",
+            "Cargo.toml",
+            "pyproject.toml",
+            "go.mod",
+            "Makefile",
+        ]
+        .into_iter()
+        .find(|m| root.join(m).is_file())
+        .map(str::to_string);
         let changes = match &stored {
             Some(stored) => checks::reconcile(stored, &fresh)
                 .into_iter()
@@ -1263,10 +1305,15 @@ impl Service {
             .collect();
         Ok(crew_proto::ProjectChecks {
             stored: stored.is_some(),
-            checks: stored.unwrap_or(fresh.checks),
+            checks: stored.unwrap_or_else(|| fresh.checks.clone()),
+            detected: fresh.checks,
+            servers: fresh.servers,
+            manifest,
             suggestions,
             dismissed,
             changes,
+            last_runs,
+            week,
         })
     }
 }

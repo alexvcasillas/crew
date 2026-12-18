@@ -14,9 +14,20 @@ use super::{Check, CheckKind, DEFAULT_TIMEOUT_SECS, REPORT, Reading, Runner, Sug
 pub struct Detected {
     pub checks: Vec<Check>,
     pub suggestions: Vec<Suggestion>,
+    /// Scripts that look like servers that keep running, never made checks.
+    pub servers: Vec<Server>,
     /// Files detection read, so a change to one can trigger another look.
     pub manifests: Vec<(PathBuf, SystemTime)>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Server {
+    pub name: String,
+    pub command: String,
+}
+
+/// Scripts that start something that keeps running.
+const SERVER_SCRIPTS: [&str; 5] = ["dev", "start", "serve", "watch", "preview"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
@@ -39,7 +50,7 @@ pub fn detect_in(root: &Path, path: &OsStr) -> Detected {
     let mut found = Detected::default();
     node(root, &mut found);
     cargo(root, path, &mut found);
-    python(root, &mut found);
+    python(root, path, &mut found);
     go(root, &mut found);
     make(root, &mut found);
     found
@@ -214,6 +225,16 @@ fn scripts(
             .iter()
             .any(|k| manifest.get(k).and_then(|d| d.get(dep)).is_some())
     };
+    if package.is_none() {
+        for name in SERVER_SCRIPTS {
+            if scripts.contains_key(name) {
+                found.servers.push(Server {
+                    name: name.to_string(),
+                    command: format!("{} run {name}", pm.bin()),
+                });
+            }
+        }
+    }
     let mut seen = HashSet::new();
     for (script, name, label, kind) in SCRIPTS {
         let Some(body) = scripts.get(script).and_then(Value::as_str) else {
@@ -324,6 +345,7 @@ fn jest_junit(c: &Check, package: Option<&str>, pm: Pm, lock: Option<&str>) -> S
         command: pm.add_dev(package, "jest-junit"),
         changes,
         reading_after: Reading::Structured,
+        missing: None,
     }
 }
 
@@ -420,6 +442,7 @@ fn cargo(root: &Path, path: &OsStr, found: &mut Detected) {
             command: strings(&["cargo", "install", "cargo-nextest", "--locked"]),
             changes: Vec::new(),
             reading_after: Reading::Structured,
+            missing: None,
         });
         c
     };
@@ -455,7 +478,7 @@ fn cargo(root: &Path, path: &OsStr, found: &mut Detected) {
 
 // --- Python ---
 
-fn python(root: &Path, found: &mut Detected) {
+fn python(root: &Path, path: &OsStr, found: &mut Detected) {
     let Some(text) = read(&root.join("pyproject.toml"), found) else {
         return;
     };
@@ -474,6 +497,31 @@ fn python(root: &Path, found: &mut Detected) {
     c.report_flags = vec![format!("--junitxml={REPORT}")];
     c.reading = Reading::Structured;
     c.allow_filter = true;
+    let bare = c.command.len() == 1;
+    if bare && !root.join(".venv/bin/pytest").is_file() && !on_path(path, "pytest") {
+        // Off until pytest is found, so agents aren't handed a check that can't start.
+        c.on = false;
+        let (command, changes) = if on_path(path, "uv") {
+            (
+                strings(&["uv", "add", "--dev", "pytest"]),
+                strings(&["pyproject.toml", "uv.lock"]),
+            )
+        } else {
+            (
+                strings(&["python3", "-m", "pip", "install", "pytest"]),
+                Vec::new(),
+            )
+        };
+        found.suggestions.push(Suggestion {
+            id: "tests:pytest".into(),
+            check_id: c.id.clone(),
+            text: "pytest isn't on this Mac's PATH or in the project's .venv. The check stays off until it's found.".into(),
+            command,
+            changes,
+            reading_after: Reading::Structured,
+            missing: Some("pytest".into()),
+        });
+    }
     found.checks.push(c);
 }
 

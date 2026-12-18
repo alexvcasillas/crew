@@ -1,6 +1,8 @@
 mod add_project;
 mod archive;
 mod channel_settings;
+mod check_edit;
+mod check_install;
 mod clean_up;
 mod cli_connect;
 mod cli_upgrade;
@@ -137,6 +139,8 @@ pub(super) enum DialogKind {
     TryPrs(Box<TryPrs>),
     CliUpgrade(Box<cli_upgrade::CliUpgrade>),
     CliConnect(Box<cli_connect::CliConnect>),
+    CheckEdit(Box<check_edit::CheckEdit>),
+    CheckInstall(Box<check_install::CheckInstall>),
 }
 
 impl Workspace {
@@ -189,7 +193,12 @@ impl Workspace {
             Some(DialogKind::AddProject(_)) => (add_project::WIDTH, None),
             Some(DialogKind::Job(_)) => (job::WIDTH, Some(job::TOP)),
             Some(DialogKind::TryPrs(_)) => (try_prs::WIDTH, None),
-            Some(DialogKind::CliUpgrade(_) | DialogKind::CliConnect(_)) => (CLI_WIDTH, None),
+            Some(
+                DialogKind::CliUpgrade(_)
+                | DialogKind::CliConnect(_)
+                | DialogKind::CheckEdit(_)
+                | DialogKind::CheckInstall(_),
+            ) => (CLI_WIDTH, None),
             _ => (WIDTH, None),
         };
         let this = cx.entity().downgrade();
@@ -307,6 +316,8 @@ impl Workspace {
             DialogKind::TryPrs(form) => self.try_prs_body(form, this.clone(), cx),
             DialogKind::CliUpgrade(u) => self.cli_upgrade_body(u),
             DialogKind::CliConnect(c) => self.cli_connect_body(c, this.clone()),
+            DialogKind::CheckEdit(e) => self.check_edit_body(e, this.clone(), cx),
+            DialogKind::CheckInstall(i) => self.check_install_body(i),
         };
         let (confirm, danger) = match &open.kind {
             DialogKind::AddProject(_) => ("Add project".to_string(), false),
@@ -342,6 +353,8 @@ impl Workspace {
                 c.confirm_label(self.connect_stale(&c.runtime)).to_string(),
                 false,
             ),
+            DialogKind::CheckEdit(_) => ("Save".to_string(), false),
+            DialogKind::CheckInstall(_) => (String::new(), false),
         };
         let busy = open.busy;
         let confirm = match &open.kind {
@@ -369,6 +382,12 @@ impl Workspace {
             || matches!(&open.kind, DialogKind::CliConnect(c) if !c.ready());
         let cancel = this.clone();
         let test_run = this.clone();
+        let remove_check = this.clone();
+        let editing_check = matches!(&open.kind, DialogKind::CheckEdit(e) if e.original.is_some());
+        let install_footer = match &open.kind {
+            DialogKind::CheckInstall(i) => Some(self.check_install_footer(i, this.clone())),
+            _ => None,
+        };
         dialog
             .when(danger, |d| d.border_color(color("danger-border")))
             .child(
@@ -389,13 +408,27 @@ impl Workspace {
                     }))
                     .test_support(),
             )
-            .footer(
+            .footer(install_footer.unwrap_or_else(|| {
                 DialogFooter::new()
                     .mx(ui_px(-PADDING_X))
                     .px(ui_px(PADDING_X))
                     .pt(ui_px(FOOTER_Y))
                     .border_t_1()
                     .border_color(color("border-100"))
+                    .when(editing_check, |footer| {
+                        footer
+                            .child(
+                                Button::new("check-edit-remove")
+                                    .ghost()
+                                    .label("Remove check")
+                                    .on_click(move |_, window, cx| {
+                                        remove_check
+                                            .update(cx, |ws, cx| ws.remove_check_edit(window, cx))
+                                            .ok();
+                                    }),
+                            )
+                            .child(div().flex_1())
+                    })
                     .when_some(job.filter(|(_, new)| *new), |footer, (ready, _)| {
                         footer
                             .child(
@@ -435,8 +468,8 @@ impl Workspace {
                             .on_click(move |_, window, cx| {
                                 this.update(cx, |ws, cx| ws.confirm_dialog(window, cx)).ok();
                             }),
-                    ),
-            )
+                    )
+            }))
     }
 
     pub(super) fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,6 +496,8 @@ impl Workspace {
         let checked = match &open.kind {
             DialogKind::AddProject(_) => return self.confirm_add_project(window, cx),
             DialogKind::CliUpgrade(_) => return self.confirm_cli_upgrade(window, cx),
+            DialogKind::CheckEdit(_) => return self.confirm_check_edit(window, cx),
+            DialogKind::CheckInstall(_) => return self.confirm_check_install(window, cx),
             DialogKind::CliConnect(c) => {
                 if !c.ready() {
                     return;

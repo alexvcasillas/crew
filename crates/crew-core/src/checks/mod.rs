@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{ProjectId, RunId, ThreadId};
 
-pub use detect::{Change, Detected, detect, detect_in, reconcile};
+pub use detect::{Change, Detected, Server, detect, detect_in, reconcile};
 pub use summary::{Counts, MAX_CHARS, Outcome, Summary, duration, group, summarize, tokens};
 
 /// Stands in for the report file's path in `report_flags`. crewd swaps it for
@@ -213,6 +213,9 @@ pub struct Suggestion {
     /// Files the command is expected to change, relative to the project root.
     pub changes: Vec<String>,
     pub reading_after: Reading,
+    /// The runner the check needs and can't find; the check is off until then.
+    #[serde(default)]
+    pub missing: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +273,12 @@ pub struct CheckRun {
     pub summary: String,
     #[serde(default)]
     pub failures: usize,
+    /// Tests or problems counted, when the runner said.
+    #[serde(default)]
+    pub total: u64,
+    /// Why the check couldn't start, such as a missing script.
+    #[serde(default)]
+    pub cant_start: Option<String>,
     /// A shell run the agent was reminded about.
     #[serde(default)]
     pub reminded: bool,

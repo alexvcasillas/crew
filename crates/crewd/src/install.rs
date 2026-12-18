@@ -126,7 +126,7 @@ impl Service {
             .project(project)
             .map_err(|e| e.to_string())?
             .root;
-        let found = crew_core::checks::detect(&root);
+        let found = self.checks().detect(&root);
         let Some(suggestion) = found.suggestions.iter().find(|s| s.id == id).cloned() else {
             return Err("Crew no longer suggests that for this project.".into());
         };
@@ -278,7 +278,7 @@ impl Service {
 
         // The check as detection reads it now, saved over the old one if
         // the person keeps their own list.
-        let fresh = crew_core::checks::detect(root);
+        let fresh = self.checks().detect(root);
         let check = fresh
             .checks
             .iter()
