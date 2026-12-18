@@ -547,7 +547,7 @@ fn runner_missing_offers_copy_command(cx: &mut TestAppContext) {
         cx,
         &[(
             "pyproject.toml",
-            "[project]\nname = \"api\"\n[dependency-groups]\ndev = [\"pytest\"]\n",
+            "[project]\nname = \"api\"\n[dependency-groups]\ndev = [\"pytest\"]\n[tool.uv]\n",
         )],
         true,
     );

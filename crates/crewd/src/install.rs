@@ -32,6 +32,17 @@ struct Undo {
     files: Vec<(String, bool)>,
     /// The project's saved checks before; `None` when it had none saved.
     checks: Option<Option<Vec<Check>>>,
+    /// What the install left in each file, so Undo never loses a later edit.
+    left: Vec<Option<[u8; 32]>>,
+}
+
+/// A file's SHA-256, or `None` when it's gone.
+fn fingerprint(path: &Path) -> Option<[u8; 32]> {
+    use sha2::Digest;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(hasher.finalize().into())
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -147,7 +158,7 @@ impl Service {
             .project(project)
             .map_err(|e| e.to_string())?
             .root;
-        let found = self.checks().detect(&root);
+        let found = self.checks().detect_fresh(&root);
         let Some(suggestion) = found.suggestions.iter().find(|s| s.id == id).cloned() else {
             return Err("Crew no longer suggests that for this project.".into());
         };
@@ -304,7 +315,7 @@ impl Service {
 
         // The check as detection reads it now, saved over the old one if
         // the person keeps their own list.
-        let fresh = self.checks().detect(root);
+        let fresh = self.checks().detect_fresh(root);
         let check = fresh
             .checks
             .iter()
@@ -337,6 +348,10 @@ impl Service {
         lock(&self.installs().undo).insert(
             (project, suggestion.id.clone()),
             Undo {
+                left: changed
+                    .iter()
+                    .map(|(f, _)| fingerprint(&root.join(f)))
+                    .collect(),
                 files: changed,
                 checks: undo_checks,
             },
@@ -381,11 +396,28 @@ impl Service {
     }
 
     pub(crate) fn undo_install(&self, project: ProjectId, id: &str) -> Result<(), String> {
-        let Some(undo) = lock(&self.installs().undo).remove(&(project, id.to_string())) else {
+        let key = (project, id.to_string());
+        let Some(undo) = lock(&self.installs().undo).remove(&key) else {
             return Err("There's no install of that to undo.".into());
         };
         let db = self.db();
         let root = db.store.project(project).map_err(|e| e.to_string())?.root;
+        let edited: Vec<&str> = undo
+            .files
+            .iter()
+            .zip(&undo.left)
+            .filter(|((f, _), left)| fingerprint(&root.join(f)) != **left)
+            .map(|((f, _), _)| f.as_str())
+            .collect();
+        if !edited.is_empty() {
+            let text = format!(
+                "{} changed after the install, so Crew won't undo it. Use git.",
+                names(&edited)
+            );
+            drop(db);
+            lock(&self.installs().undo).insert(key, undo);
+            return Err(text);
+        }
         if let Some(checks) = &undo.checks {
             db.store
                 .set_checks(project, checks.as_deref())

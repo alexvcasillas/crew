@@ -251,6 +251,53 @@ fn pyproject_pytest() {
 }
 
 #[test]
+fn a_missing_pytest_is_added_with_the_projects_own_tool() {
+    let bin = tempfile::tempdir().unwrap();
+    for tool in ["uv", "poetry"] {
+        let p = bin.path().join(tool);
+        fs::write(&p, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = bin.path().as_os_str();
+    let base = "[project]\nname = \"api\"\ndependencies = [\"pytest\"]\n";
+    for (extra, want) in [
+        (
+            "[tool.uv]\n",
+            Some(("uv add --dev pytest", "pyproject.toml uv.lock")),
+        ),
+        (
+            "[tool.poetry]\nname = \"api\"\n",
+            Some((
+                "poetry add --group dev pytest",
+                "pyproject.toml poetry.lock",
+            )),
+        ),
+        ("", None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "pyproject.toml", &format!("{base}{extra}"));
+        let found = detect_in(tmp.path(), path);
+        let tests = by_id(&found.checks, "tests");
+        assert!(!tests.on, "off until pytest is found");
+        let got = found
+            .suggestions
+            .first()
+            .map(|s| (s.command.join(" "), s.changes.join(" ")));
+        assert_eq!(
+            got,
+            want.map(|(c, f)| (c.to_string(), f.to_string())),
+            "{extra:?}"
+        );
+        assert!(
+            found
+                .suggestions
+                .iter()
+                .all(|s| !s.command.contains(&"pip".to_string()))
+        );
+    }
+}
+
+#[test]
 fn go_mod() {
     let tmp = tempfile::tempdir().unwrap();
     write(tmp.path(), "go.mod", "module example.com/app\n");

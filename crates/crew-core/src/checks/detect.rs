@@ -598,18 +598,22 @@ fn python(root: &Path, path: &OsStr, found: &mut Detected) {
     if bare && !root.join(".venv/bin/pytest").is_file() && !on_path(path, "pytest") {
         // Off until pytest is found, so agents aren't handed a check that can't start.
         c.on = false;
-        let (command, changes) = if on_path(path, "uv") {
-            (
+        // Only through the project's own tool, never pip into the Mac's Python.
+        let add = if text.contains("[tool.poetry") && on_path(path, "poetry") {
+            Some((
+                strings(&["poetry", "add", "--group", "dev", "pytest"]),
+                strings(&["pyproject.toml", "poetry.lock"]),
+            ))
+        } else if text.contains("[tool.uv") && on_path(path, "uv") {
+            Some((
                 strings(&["uv", "add", "--dev", "pytest"]),
                 strings(&["pyproject.toml", "uv.lock"]),
-            )
+            ))
         } else {
-            (
-                strings(&["python3", "-m", "pip", "install", "pytest"]),
-                Vec::new(),
-            )
+            None
         };
-        found.suggestions.push(Suggestion {
+        if let Some((command, changes)) = add {
+            found.suggestions.push(Suggestion {
             id: "tests:pytest".into(),
             check_id: c.id.clone(),
             text: "pytest isn't on this Mac's PATH or in the project's .venv. The check stays off until it's found.".into(),
@@ -617,7 +621,8 @@ fn python(root: &Path, path: &OsStr, found: &mut Detected) {
             changes,
             reading_after: Reading::Structured,
             missing: Some("pytest".into()),
-        });
+            });
+        }
     }
     found.checks.push(c);
 }

@@ -877,6 +877,90 @@ async fn a_held_result_is_dropped_once_the_tree_changes() {
 }
 
 #[tokio::test]
+async fn two_runs_told_still_running_both_get_the_result() {
+    let d = Daemon::start_with(CLAUDE_OK, Some(Duration::from_secs(1))).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let thread = thread_of(&mut c, s.run).await;
+    post_and_wait(&mut c, thread, "@Forge again", 2).await;
+    let other = c
+        .runs(thread)
+        .await
+        .into_iter()
+        .map(|r| r.id)
+        .find(|r| *r != s.run)
+        .unwrap();
+    let runs = d.dir().join("runs.txt");
+    let t = script(
+        &d.dir().join("t.sh"),
+        &format!(
+            "echo run >> '{}'\nsleep 2\necho 'Tests:       2 passed, 2 total'",
+            runs.display()
+        ),
+    );
+    set_checks(
+        &mut c,
+        s.project,
+        vec![check(
+            "tests",
+            "Tests",
+            CheckKind::Tests,
+            Runner::Jest,
+            Reading::Text,
+            &t,
+        )],
+    )
+    .await;
+    let a = run_check(&mut c, s.run, "run_tests", None, None).await;
+    assert!(a.starts_with("Still running"), "{a}");
+    let b = run_check(&mut c, other, "run_tests", None, None).await;
+    assert!(b.starts_with("Still running"), "{b}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let b = run_check(&mut c, other, "run_tests", None, None).await;
+    assert!(b.starts_with("Tests passed"), "{b}");
+    let a = run_check(&mut c, s.run, "run_tests", None, None).await;
+    assert_eq!(a, b);
+    assert_eq!(count(&runs), 1);
+}
+
+#[tokio::test]
+async fn two_try_its_at_once_keep_their_own_logs() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let slow = script(
+        &d.dir().join("slow.sh"),
+        "sleep 1\necho 'Tests:       3 passed, 3 total'",
+    );
+    let fast = script(
+        &d.dir().join("fast.sh"),
+        "echo 'FAIL src/b.test.js'\necho '  ● b › breaks'\necho '    Expected: 1'\necho '    Received: 2'\necho 'Tests:       1 failed, 1 total'\nexit 1",
+    );
+    let tried = |cmd: &Path| Request::TryCheck {
+        project: s.project,
+        check: check(
+            "tests",
+            "Tests",
+            CheckKind::Tests,
+            Runner::Jest,
+            Reading::Text,
+            cmd,
+        ),
+    };
+    let a = c.send(tried(&slow)).await;
+    let b = c.send(tried(&fast)).await;
+    let b: crew_proto::TriedCheck = serde_json::from_value(c.answer(b).await.unwrap()).unwrap();
+    let a: crew_proto::TriedCheck = serde_json::from_value(c.answer(a).await.unwrap()).unwrap();
+    assert!(a.passed && a.text.contains("3 passed"), "{}", a.text);
+    assert!(!b.passed && b.text.contains("1 failed"), "{}", b.text);
+    assert!(
+        !a.text.contains("failed") && !a.text.contains("b.test"),
+        "{}",
+        a.text
+    );
+}
+
+#[tokio::test]
 async fn checks_run_at_agent_priority() {
     let d = Daemon::start().await;
     let mut c = d.client().await;
@@ -1326,6 +1410,41 @@ async fn undo_restores_only_files_it_changed() {
         std::fs::read_to_string(root.join("other.txt")).unwrap(),
         "edited\n"
     );
+}
+
+#[tokio::test]
+async fn undo_refuses_once_a_changed_file_was_edited_again() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    fake_pnpm(&d, 0);
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
+        })
+        .await;
+    assert!(installed.ok);
+    let mine = r#"{"scripts":{"test":"jest"},"name":"mine"}"#;
+    std::fs::write(root.join("package.json"), mine).unwrap();
+    let undo = Request::UndoInstall {
+        project: s.project,
+        id: "tests:jest-junit".into(),
+    };
+    let err = c.call(undo.clone()).await.unwrap_err();
+    assert_eq!(
+        err,
+        "package.json changed after the install, so Crew won't undo it. Use git."
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        mine
+    );
+    // Still refused, not forgotten, while the edit stays.
+    assert_eq!(c.call(undo).await.unwrap_err(), err);
 }
 
 #[tokio::test]

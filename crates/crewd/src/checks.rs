@@ -58,6 +58,43 @@ pub(crate) struct Checks {
     pub(crate) installs: crate::install::Installs,
     /// For tests: the PATH checks and installs run with.
     path: Mutex<Option<std::ffi::OsString>>,
+    /// The last detection per project folder, with the files it read.
+    detected: Mutex<HashMap<PathBuf, (Stamp, checks::Detected)>>,
+}
+
+/// Each file detection depends on, with its modified time or `None` if absent.
+type Stamp = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+
+/// Files whose arrival changes what detection finds, besides those it read.
+const ROOT_FILES: [&str; 14] = [
+    "package.json",
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.toml",
+    "pyproject.toml",
+    "uv.lock",
+    "poetry.lock",
+    "go.mod",
+    "Makefile",
+    "makefile",
+];
+
+fn stamp(root: &Path, found: &checks::Detected) -> Stamp {
+    let mut paths: Vec<PathBuf> = found.manifests.iter().map(|(p, _)| p.clone()).collect();
+    paths.extend(ROOT_FILES.iter().map(|f| root.join(f)));
+    paths.sort();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|p| {
+            let at = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, at)
+        })
+        .collect()
 }
 
 struct ShellCall {
@@ -72,6 +109,8 @@ struct Inflight {
     stop: watch::Sender<bool>,
     run: RunId,
     started: Instant,
+    /// Runs told "still running", which the result is kept for.
+    told: std::collections::HashSet<RunId>,
 }
 
 struct Cached {
@@ -84,7 +123,8 @@ struct Cached {
 struct Held {
     at: Instant,
     text: Arc<String>,
-    run: RunId,
+    /// The runs still to be handed it.
+    waiting: std::collections::HashSet<RunId>,
     tree: Option<String>,
 }
 
@@ -105,11 +145,47 @@ impl Checks {
         lock(&self.path).clone()
     }
 
-    /// Detection, looking for optional tools on the checks' PATH.
+    /// Detection, looking for optional tools on the checks' PATH. Reuses the
+    /// last one while none of the files it depends on changed.
     pub(crate) fn detect(&self, root: &Path) -> checks::Detected {
-        match self.path() {
+        let last = lock(&self.detected).get(root).cloned();
+        if let Some((was, found)) = last
+            && stamp(root, &found) == was
+        {
+            return found;
+        }
+        let found = self.detect_fresh(root);
+        let now = stamp(root, &found);
+        lock(&self.detected).insert(root.to_path_buf(), (now, found.clone()));
+        found
+    }
+
+    /// The last detection for `root`, even if stale, without detecting.
+    pub(crate) fn detected(&self, root: &Path) -> Option<checks::Detected> {
+        lock(&self.detected).get(root).map(|(_, f)| f.clone())
+    }
+
+    /// Detection now, for the person's view and installs.
+    pub(crate) fn detect_fresh(&self, root: &Path) -> checks::Detected {
+        let found = match self.path() {
             Some(path) => checks::detect_in(root, &path),
             None => checks::detect(root),
+        };
+        let now = stamp(root, &found);
+        lock(&self.detected).insert(root.to_path_buf(), (now, found.clone()));
+        found
+    }
+
+    /// `run` has `text`, so a held copy of it needn't wait for that run.
+    fn handed(&self, key: &Key, run: RunId, text: &Arc<String>) {
+        let mut undelivered = lock(&self.undelivered);
+        if let Some(held) = undelivered.get_mut(key)
+            && Arc::ptr_eq(&held.text, text)
+        {
+            held.waiting.remove(&run);
+            if held.waiting.is_empty() {
+                undelivered.remove(key);
+            }
         }
     }
 
@@ -731,13 +807,38 @@ fn missing_script(outcome: &Outcome) -> Option<(String, String)> {
     if outcome.exit == Some(0) || outcome.log_lines > 40 {
         return None;
     }
-    let text = std::fs::read_to_string(&outcome.log).ok()?;
+    let text = log_ends(&outcome.log, 64 * 1024).ok()?;
     let line = text.lines().find(|l| l.contains("Missing script"))?;
     let at = line.find("Missing script")?;
     Some((
         line.trim().to_string(),
         line[at..].trim_end_matches('.').trim().to_string(),
     ))
+}
+
+/// A log's first and last `each` bytes, so a huge one isn't read whole.
+fn log_ends(path: &Path, each: u64) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    (&mut file).take(each).read_to_end(&mut bytes)?;
+    if len > 2 * each {
+        bytes.push(b'\n');
+        file.seek(SeekFrom::Start(len - each))?;
+    }
+    file.take(each).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Deletes its files when dropped.
+struct Remove(Vec<PathBuf>);
+
+impl Drop for Remove {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn cant_start(name: &str, why: &str) -> String {
@@ -776,7 +877,9 @@ impl Service {
             .store
             .thread_cwd(stored.thread)
             .map_err(|e| e.to_string())?;
-        let checks = match db.store.checks(project.id).map_err(|e| e.to_string())? {
+        let stored_checks = db.store.checks(project.id).map_err(|e| e.to_string())?;
+        drop(db);
+        let checks = match stored_checks {
             Some(checks) => checks,
             None => self.checks().detect(&project.root).checks,
         };
@@ -824,18 +927,20 @@ impl Service {
         let key: Key = (ctx.thread, check.id.clone(), filter.clone());
         let deadline = self.reply_deadline(ctx.runtime.clone(), &check);
         let checks = self.checks();
-        {
-            let held = {
-                let mut undelivered = lock(&checks.undelivered);
-                undelivered.retain(|_, h| h.at.elapsed() < UNDELIVERED_FOR);
-                undelivered.remove(&key)
-            };
-            // Only for the run that was told to come back, on the same tree.
-            if let Some(held) = held.filter(|h| h.run == run) {
-                let now = self.held_tree(&ctx, &check, filter.as_deref()).await;
-                if held.tree == now {
-                    return Ok(held.text.as_ref().clone());
-                }
+        let held = {
+            let mut undelivered = lock(&checks.undelivered);
+            undelivered.retain(|_, h| h.at.elapsed() < UNDELIVERED_FOR);
+            undelivered
+                .get(&key)
+                .filter(|h| h.waiting.contains(&run))
+                .map(|h| (h.text.clone(), h.tree.clone()))
+        };
+        // Only for a run that was told to come back, on the same tree.
+        if let Some((text, tree)) = held {
+            let now = self.held_tree(&ctx, &check, filter.as_deref()).await;
+            checks.handed(&key, run, &text);
+            if tree == now {
+                return Ok(text.as_ref().clone());
             }
         }
         let (mut rx, started) = {
@@ -853,6 +958,7 @@ impl Service {
                             stop: stop_tx,
                             run,
                             started,
+                            told: Default::default(),
                         },
                     );
                     let svc = self.clone();
@@ -866,40 +972,50 @@ impl Service {
                         let tree = svc.held_tree(&ctx, &check, filter.as_deref()).await;
                         let text = Arc::new(text);
                         let checks = svc.checks();
-                        lock(&checks.inflight).remove(&key);
-                        if !stopped {
+                        // Under the inflight lock, so a caller timing out now
+                        // either joins `told` or finds the result sent.
+                        let mut inflight = lock(&checks.inflight);
+                        let told = inflight.remove(&key).map(|i| i.told).unwrap_or_default();
+                        if !stopped && !told.is_empty() {
                             lock(&checks.undelivered).insert(
                                 key.clone(),
                                 Held {
                                     at: Instant::now(),
                                     text: text.clone(),
-                                    run,
+                                    waiting: told,
                                     tree,
                                 },
                             );
                         }
                         let _ = tx.send(Some(text));
+                        drop(inflight);
                     });
                     (rx, started)
                 }
             }
         };
-        let got = tokio::time::timeout(deadline, rx.wait_for(Option::is_some)).await;
+        let got = tokio::time::timeout(deadline, rx.wait_for(Option::is_some))
+            .await
+            .map(|r| r.map(|t| t.clone().unwrap_or_default()));
         match got {
             Ok(Ok(text)) => {
-                let text = text.clone().unwrap_or_default();
-                let key = key.clone();
-                let mut undelivered = lock(&checks.undelivered);
-                if undelivered
-                    .get(&key)
-                    .is_some_and(|h| Arc::ptr_eq(&h.text, &text))
-                {
-                    undelivered.remove(&key);
-                }
+                checks.handed(&key, run, &text);
                 Ok(text.as_ref().clone())
             }
             Ok(Err(_)) => Err("The check ended without a result.".into()),
             Err(_) => {
+                {
+                    let mut inflight = lock(&checks.inflight);
+                    let done = rx.borrow().clone();
+                    if let Some(text) = done {
+                        drop(inflight);
+                        checks.handed(&key, run, &text);
+                        return Ok(text.as_ref().clone());
+                    }
+                    if let Some(inf) = inflight.get_mut(&key) {
+                        inf.told.insert(run);
+                    }
+                }
                 let call = match tool {
                     "run_check" => format!(
                         "run_check(\"{}\")",
@@ -1192,15 +1308,24 @@ impl Service {
             .root;
         let dir = self.scratch_root().join("try-checks");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let log_path = dir.join(format!("{project}.log"));
+        static TRIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("{project}-{n}");
+        let log_path = dir.join(format!("{name}.log"));
         let report = check.writes_report().then(|| {
             let ext = if check.runner() == Runner::Eslint {
                 "json"
             } else {
                 "xml"
             };
-            dir.join(format!("{project}.{ext}"))
+            dir.join(format!("{name}.{ext}"))
         });
+        // Nothing opens a try's log later, so it goes once it's read.
+        let _gone = Remove(
+            std::iter::once(log_path.clone())
+                .chain(report.clone())
+                .collect(),
+        );
         let argv = check.argv(
             &report
                 .as_ref()
@@ -1355,9 +1480,11 @@ impl Service {
         if !settings.on {
             return None;
         }
+        // The caller holds the database, so this only takes what `launch`
+        // detected before it locked it.
         let checks = match db.store.checks(project).ok().flatten() {
             Some(checks) => checks,
-            None => self.checks().detect(root).checks,
+            None => self.checks().detected(root)?.checks,
         };
         wiring(&settings, &checks, runtime)
     }
@@ -1436,7 +1563,7 @@ impl Service {
             .check_savings(Some(project), now - 7 * 24 * 3600 * 1000, now)
             .map_err(|e| e.to_string())?;
         drop(db);
-        let fresh = self.checks().detect(&root);
+        let fresh = self.checks().detect_fresh(&root);
         let manifest = [
             "package.json",
             "Cargo.toml",
@@ -1505,6 +1632,55 @@ fn fit_to(check: &Check, cwd: &Path) -> Check {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn log_ends_reads_only_the_head_and_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big.log");
+        let mut body = b"head line\n".to_vec();
+        body.extend(std::iter::repeat_n(b'x', 1_000_000));
+        body.extend(b"\nERR Missing script: typecheck\n");
+        std::fs::write(&path, &body).unwrap();
+        let text = super::log_ends(&path, 64 * 1024).unwrap();
+        assert!(text.len() <= 2 * 64 * 1024 + 1, "{}", text.len());
+        assert!(text.starts_with("head line"));
+        assert!(text.contains("Missing script: typecheck"));
+
+        std::fs::write(&path, "short\n").unwrap();
+        assert_eq!(super::log_ends(&path, 64 * 1024).unwrap(), "short\n");
+    }
+
+    #[test]
+    fn detection_is_reused_until_a_manifest_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let manifest = root.join("package.json");
+        let put = |script: &str, at: std::time::SystemTime| {
+            std::fs::write(&manifest, format!(r#"{{"scripts":{{"{script}":"jest"}}}}"#)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&manifest)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        };
+        let then = std::time::SystemTime::now() - Duration::from_secs(60);
+        put("test", then);
+        let checks = super::Checks::default();
+        let ids = |c: &super::Checks| -> Vec<String> {
+            c.detect(root).checks.into_iter().map(|c| c.id).collect()
+        };
+        assert_eq!(ids(&checks), ["tests"]);
+        put("lint", then);
+        assert_eq!(ids(&checks), ["tests"], "same mtime, so no new look");
+        put("lint", then + Duration::from_secs(1));
+        assert_eq!(ids(&checks), ["lint"]);
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        assert!(
+            ids(&checks).contains(&"clippy".to_string()),
+            "a new manifest counts"
+        );
+    }
+
     #[test]
     fn cargo_members_are_picked_by_crate_name() {
         let tmp = tempfile::tempdir().unwrap();

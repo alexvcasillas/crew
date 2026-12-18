@@ -2601,6 +2601,18 @@ impl Service {
                 None
             }
         };
+        // Detects before the database is locked, for a project without saved checks.
+        let unsaved = {
+            let db = self.db();
+            db.store
+                .project_of_thread(job.thread)
+                .ok()
+                .filter(|p| matches!(db.store.checks(p.id), Ok(None)))
+                .map(|p| p.root)
+        };
+        if let Some(root) = unsaved {
+            self.checks().detect(&root);
+        }
         let mut db = self.db();
         match self.prepare(&mut db, &job, pending, announce, &extra, scratch.as_deref()) {
             Ok((name, mut inv)) => {
