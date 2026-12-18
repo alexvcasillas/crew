@@ -1449,11 +1449,20 @@ impl Service {
             None => {
                 let home = self.0.claude_home.get().cloned();
                 let scan_root = root.clone();
-                tokio::task::spawn_blocking(move || {
+                let mut found = tokio::task::spawn_blocking(move || {
                     crate::skills::scan_claude(home.as_deref(), &scan_root)
                 })
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                let others: Vec<Runtime> = [Runtime::Grok, Runtime::Gemini]
+                    .into_iter()
+                    .filter(|r| {
+                        crate::runtimes::find_bin(&crate::runtimes::bin_of(r, &self.0.bins))
+                            .is_some()
+                    })
+                    .collect();
+                found.extend(crate::skills::for_other_clis(&found, &others));
+                found
             }
         };
         let codex = match cached.and_then(|c| c.codex) {

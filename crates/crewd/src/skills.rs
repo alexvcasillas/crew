@@ -240,6 +240,27 @@ pub fn scan_claude(claude_home: Option<&Path>, root: &Path) -> Vec<Found> {
     found
 }
 
+/// Grok and agy run the same `SKILL.md` folders as Claude Code: Grok reads Claude's own, and a
+/// Gemini run gets the folder copied in. Plugin skills and commands stay Claude's.
+pub fn for_other_clis(claude: &[Found], runtimes: &[Runtime]) -> Vec<Found> {
+    runtimes
+        .iter()
+        .flat_map(|runtime| {
+            claude
+                .iter()
+                .filter(|f| {
+                    f.runtime == Runtime::ClaudeCode
+                        && matches!(f.source, SkillSource::Project | SkillSource::Global)
+                        && f.path.ends_with("/SKILL.md")
+                })
+                .map(|f| Found {
+                    runtime: runtime.clone(),
+                    ..f.clone()
+                })
+        })
+        .collect()
+}
+
 #[derive(Deserialize, Default)]
 struct SkillsList {
     #[serde(default)]
