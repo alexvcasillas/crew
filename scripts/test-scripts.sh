@@ -101,6 +101,18 @@ c = rows["claude_code"]
 assert (c["cli_version"], c["model"], c["bare"], c["crew"]) == ("2.1.348", "opus", 1000, 1000), c
 assert c["measured_at"] == datetime.date.today().isoformat(), c
 EOF2
+# A CLI that ignores --version and runs a turn: its cost is no version.
+cat > "$W/bin/claude" <<'EOF2'
+#!/bin/sh
+echo '{"type":"result","total_cost_usd":0.12,"usage":{"input_tokens":100,"cache_read_input_tokens":900}}'
+EOF2
+out=$(CREWD_BIN="$W/crewd" PATH="$W/bin:/usr/bin:/bin" "$ROOT/scripts/context-check.sh" --db /dev/null --runs 1 --json "$W/ctx.json" Forge 2>&1) \
+  || fail "context-check --json failed: $out"
+python3 -I - "$W/ctx.json" <<'EOF2' || fail "context-check read a version from a turn: $(cat "$W/ctx.json")"
+import json, sys
+rows = {r["runtime"]: r for r in json.load(open(sys.argv[1]))}
+assert rows["claude_code"]["cli_version"] == "unknown", rows["claude_code"]
+EOF2
 
 rm -rf "$W"
 echo PASS
