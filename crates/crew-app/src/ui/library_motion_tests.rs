@@ -118,7 +118,7 @@ fn add_to_my_crew_becomes_a_spinner_then_a_check_then_added_then_the_badge_fades
         label_of(cx, l.window, "library-add-state").as_deref() == Some("added")
     });
     assert!(has(cx, l.window, "library-add-check"));
-    assert!(agent_named(cx, &l, "Security Engineer").is_some());
+    assert!(agent_named(cx, &l, "Security-Engineer").is_some());
     let after = bounds_of(cx, l.window, "library-add".to_string())
         .unwrap()
         .size

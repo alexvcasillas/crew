@@ -303,7 +303,7 @@ mcp.wait("library-instructions")
 mcp.shot("3-library-preview.png")
 mcp.click("library-add")
 mcp.wait("library-row-security-engineer-added")
-added = next((a for a in agents() if a["spec"]["name"] == "Security Engineer"), None)
+added = next((a for a in agents() if a["spec"]["name"] == "Security-Engineer"), None)
 if not added or not added["spec"]["instructions"].startswith(first_line("security-engineer")):
     fail("Security Engineer wasn't added")
 ok("Security Engineer added, with the Added badge")
@@ -342,7 +342,7 @@ def made():
 channel = until("the channel", made)
 members = person.ask({"type": "channel_agents", "channel": channel})
 by_id = {a["id"]: a["spec"]["name"] for a in agents()}
-if sorted(by_id.get(m) for m in members) != ["Security Engineer", "Sentinel"]:
+if sorted(by_id.get(m) for m in members) != ["Security-Engineer", "Sentinel"]:
     fail(f"the channel's agents {members}")
 ok("#security with Security Engineer and Sentinel")
 
@@ -391,7 +391,7 @@ stop(app)
 launch()
 mcp.wait(f"project-{project}")
 got = sorted(a["spec"]["name"] for a in agents())
-if got != ["Forge", "Scout", "Security Engineer", "Sentinel"]:
+if got != ["Forge", "Scout", "Security-Engineer", "Sentinel"]:
     fail(f"agents after a relaunch {got}")
 ok("four agents, no duplicates")
 stop(mcp.p)

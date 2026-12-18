@@ -287,9 +287,9 @@ fn adding_creates_the_agent_with_the_chosen_settings(cx: &mut TestAppContext) {
     click(cx, l.window, "library-permission-edit");
     click(cx, l.window, "library-add");
     wait_until(cx, "the agent", |cx| {
-        agent_named(cx, &l, "Security Engineer").is_some()
+        agent_named(cx, &l, "Security-Engineer").is_some()
     });
-    let spec = agent_named(cx, &l, "Security Engineer").unwrap();
+    let spec = agent_named(cx, &l, "Security-Engineer").unwrap();
     assert_eq!(spec.runtime, Runtime::ClaudeCode);
     assert_eq!(spec.model, "sonnet");
     assert_eq!(spec.permission_mode, PermissionMode::EditFiles);
@@ -324,7 +324,7 @@ fn adding_with_a_taken_name_asks_for_another_and_adds_nothing(cx: &mut TestAppCo
             .value()
             .to_string()
     });
-    assert_eq!(proposed, "Forge 2");
+    assert_eq!(proposed, "Forge-2");
     click(cx, l.window, "library-name");
     press(cx, l.window, "cmd-a");
     type_text(cx, l.window, "forge");
@@ -341,8 +341,17 @@ fn adding_with_a_taken_name_asks_for_another_and_adds_nothing(cx: &mut TestAppCo
     press(cx, l.window, "cmd-a");
     type_text(cx, l.window, "Forge 2");
     click(cx, l.window, "library-add");
+    assert_eq!(
+        label_of(cx, l.window, "library-add-error").as_deref(),
+        Some("Use only letters, digits, - and _ in the name, so you can @mention it.")
+    );
+    assert_eq!(agent_count(cx, &l), 1);
+    click(cx, l.window, "library-name");
+    press(cx, l.window, "cmd-a");
+    type_text(cx, l.window, "Forge-2");
+    click(cx, l.window, "library-add");
     wait_until(cx, "the second Forge", |cx| {
-        agent_named(cx, &l, "Forge 2").is_some()
+        agent_named(cx, &l, "Forge-2").is_some()
     });
 }
 
@@ -592,7 +601,7 @@ fn adding_a_team_adds_missing_agents_and_remembers_the_template(cx: &mut TestApp
     open_team(cx, &l, "security-pass");
     click(cx, l.window, "library-team-add");
     wait_until(cx, "Security Engineer", |cx| {
-        agent_named(cx, &l, "Security Engineer").is_some()
+        agent_named(cx, &l, "Security-Engineer").is_some()
     });
     assert_eq!(agent_count(cx, &l), 3);
     wait_until(cx, "the badge", |cx| {
@@ -816,7 +825,7 @@ fn user_added_templates_appear_after_the_built_in_ones(cx: &mut TestAppContext) 
     open_team(cx, &l, "review-pair");
     click(cx, l.window, "library-team-add");
     wait_until(cx, "the team", |cx| {
-        agent_named(cx, &l, "Security Engineer").is_some()
+        agent_named(cx, &l, "Security-Engineer").is_some()
     });
     new_channel(cx, &l);
     let order: Vec<String> = l.ws.read_with(cx, |ws, _| {
@@ -839,18 +848,18 @@ pub(super) fn updated_agent(
     click(cx, l.window, "library-permission-edit");
     click(cx, l.window, "library-add");
     wait_until(cx, "the agent", |cx| {
-        agent_named(cx, l, "Security Engineer").is_some()
+        agent_named(cx, l, "Security-Engineer").is_some()
     });
     let agent = l.ws.read_with(cx, |ws, _| {
         ws.state()
             .agents()
             .iter()
-            .find(|a| a.spec.name == "Security Engineer")
+            .find(|a| a.spec.name == "Security-Engineer")
             .unwrap()
             .id
     });
     if edit {
-        let mut spec = agent_named(cx, l, "Security Engineer").unwrap();
+        let mut spec = agent_named(cx, l, "Security-Engineer").unwrap();
         spec.instructions
             .push_str("\n- Also check our Terraform files.\n");
         let _: serde_json::Value = l.w.ask(crew_proto::Request::UpdateAgent { agent, spec });
@@ -917,13 +926,13 @@ fn the_diff_shows_its_counts_and_sizes(cx: &mut TestAppContext) {
 fn update_replaces_the_instructions_and_keeps_the_rest(cx: &mut TestAppContext) {
     let l = settings_agents(cx, &["Forge"]);
     let agent = updated_agent(cx, &l, false);
-    let before = agent_named(cx, &l, "Security Engineer").unwrap();
+    let before = agent_named(cx, &l, "Security-Engineer").unwrap();
     click(cx, l.window, "update-apply");
     wait_until(cx, "the new text", |cx| {
-        agent_named(cx, &l, "Security Engineer")
+        agent_named(cx, &l, "Security-Engineer")
             .is_some_and(|s| s.instructions.contains("Also check the lockfile."))
     });
-    let after = agent_named(cx, &l, "Security Engineer").unwrap();
+    let after = agent_named(cx, &l, "Security-Engineer").unwrap();
     assert_eq!(
         (
             &after.name,
@@ -954,7 +963,7 @@ fn keep_mine_hides_the_notice_and_it_returns_after_another_library_change(cx: &m
             .advance_clock(super::library::update::COLLAPSE);
         !has(cx, l.window, "update-notice")
     });
-    let kept = agent_named(cx, &l, "Security Engineer").unwrap();
+    let kept = agent_named(cx, &l, "Security-Engineer").unwrap();
     assert!(!kept.instructions.contains("lockfile"), "nothing changed");
     open_library(cx, &l);
     click(cx, l.window, "library-refresh");
@@ -993,7 +1002,7 @@ fn replace_my_edits_replaces_them(cx: &mut TestAppContext) {
     updated_agent(cx, &l, true);
     click(cx, l.window, "update-apply-replace");
     wait_until(cx, "the library text", |cx| {
-        agent_named(cx, &l, "Security Engineer").is_some_and(|s| {
+        agent_named(cx, &l, "Security-Engineer").is_some_and(|s| {
             s.instructions.contains("lockfile") && !s.instructions.contains("Terraform")
         })
     });
@@ -1034,7 +1043,7 @@ fn an_edit_made_elsewhere_turns_the_notice_to_its_edited_state(cx: &mut TestAppC
     let l = settings_agents(cx, &["Forge"]);
     let agent = updated_agent(cx, &l, false);
     assert!(has(cx, l.window, "update-apply"));
-    let mut spec = agent_named(cx, &l, "Security Engineer").unwrap();
+    let mut spec = agent_named(cx, &l, "Security-Engineer").unwrap();
     spec.instructions.push_str("\n- Mine.\n");
     let _: serde_json::Value = l.w.ask(crew_proto::Request::UpdateAgent { agent, spec });
     wait_until(cx, "the edited state", |cx| {

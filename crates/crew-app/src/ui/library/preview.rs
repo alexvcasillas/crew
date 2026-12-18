@@ -17,7 +17,7 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::spinner;
 use crate::ui::first_launch::permission_of;
 use crate::ui::settings::agents::{
-    MODELS, Picker, auto_allowed, default_model, models_of, runtime_usable,
+    MODELS, Picker, auto_allowed, check_name, default_model, models_of, runtime_usable,
 };
 use crate::ui::settings::{help, segment, segmented};
 use crate::ui::workspace::Workspace;
@@ -95,7 +95,7 @@ pub fn free_name(name: &str, taken: &[String]) -> String {
         return name.to_string();
     }
     (2..)
-        .map(|i| format!("{name} {i}"))
+        .map(|i| format!("{name}-{i}"))
         .find(|n| !is_taken(n))
         .unwrap_or_default()
 }
@@ -146,9 +146,10 @@ pub fn choice_for(entry: &IndexEntry, runtimes: &[RuntimeInfo], taken: &[String]
         ));
         permission = PermissionMode::EditFiles;
     }
-    let name = free_name(&entry.name, taken);
+    let wanted = crew_core::mention::mention_name(&entry.name);
+    let name = free_name(&wanted, taken);
     Choice {
-        taken: name != entry.name,
+        taken: name != wanted,
         name,
         runtime,
         model,
@@ -286,6 +287,13 @@ impl Workspace {
             return;
         }
         let typed = form.name.read(cx).value().trim().to_string();
+        if let Err(e) = check_name(&typed, &[]) {
+            if let Some(form) = self.add_form_mut() {
+                form.state = AddState::Failed(e);
+            }
+            cx.notify();
+            return;
+        }
         let name = (typed != entry.name).then_some(typed);
         let request = Request::AddLibraryAgent {
             slug: entry.slug.clone(),
@@ -825,12 +833,21 @@ mod tests {
             &all(),
             &["forge".into()],
         );
-        assert_eq!(c.name, "Forge 2");
+        assert_eq!(c.name, "Forge-2");
         assert!(c.taken);
         assert_eq!(
-            free_name("Forge", &["Forge".into(), "FORGE 2".into()]),
-            "Forge 3"
+            free_name("Forge", &["Forge".into(), "FORGE-2".into()]),
+            "Forge-3"
         );
+    }
+
+    #[test]
+    fn a_name_with_spaces_becomes_one_mentionable_word() {
+        let mut e = entry("sonnet", SuggestedPermission::EditFiles);
+        e.name = "Security Engineer".into();
+        let c = choice_for(&e, &all(), &[]);
+        assert_eq!(c.name, "Security-Engineer");
+        assert!(!c.taken);
     }
 
     #[test]

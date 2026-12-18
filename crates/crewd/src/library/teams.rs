@@ -110,7 +110,12 @@ impl Service {
                     let name = name.as_deref()?;
                     agents
                         .iter()
-                        .find(|(_, spec)| spec.name.trim().eq_ignore_ascii_case(name))
+                        .find(|(_, spec)| {
+                            let have = spec.name.trim();
+                            have.eq_ignore_ascii_case(name)
+                                || have
+                                    .eq_ignore_ascii_case(&crew_core::mention::mention_name(name))
+                        })
                         .map(|(id, _)| *id)
                 };
                 TeamMember {
