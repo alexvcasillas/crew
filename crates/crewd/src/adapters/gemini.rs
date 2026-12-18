@@ -66,9 +66,9 @@ impl RuntimeAdapter for GeminiAdapter {
     fn caps(&self) -> Caps {
         Caps {
             // `--input-format stream-json` runs each message as a turn after the last.
-            steer_mid_turn: false,
-            // Each of agy's models is one effort level.
-            effort: true,
+            steer_mid_turn: Runtime::Gemini.steers_mid_turn(),
+            // Each of agy's models is one effort level, so there's no separate one.
+            effort: false,
             plan_limits: true,
             lean: Lean::Partial("A message that picks a skill runs with your own agy setup"),
         }

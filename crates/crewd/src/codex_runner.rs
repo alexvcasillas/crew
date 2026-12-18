@@ -74,6 +74,8 @@ pub struct CodexInvocation {
     /// agent may write only here.
     pub cwd: PathBuf,
     pub model: String,
+    /// The reasoning effort of each turn; `None` keeps Codex's own.
+    pub effort: Option<String>,
     pub permission_mode: PermissionMode,
     pub developer_instructions: String,
     pub prompt: String,
@@ -216,7 +218,7 @@ impl CodexInvocation {
         TurnStartParams {
             thread_id: thread.to_string(),
             input: self.turn_input(prompt),
-            effort: None,
+            effort: self.effort.clone(),
             sandbox_policy: Some(self.sandbox_policy()),
         }
     }
@@ -717,6 +719,7 @@ mod tests {
             cwd: "/work/demo".into(),
             model: "gpt-test".into(),
             permission_mode: mode,
+            effort: None,
             developer_instructions: "Be brief.".into(),
             prompt: "go".into(),
             skill: None,

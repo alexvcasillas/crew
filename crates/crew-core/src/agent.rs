@@ -45,6 +45,12 @@ impl Runtime {
         }
     }
 
+    /// Whether a message sent mid-run reaches the running turn. Grok and agy take new messages
+    /// only between runs.
+    pub fn steers_mid_turn(&self) -> bool {
+        matches!(self, Runtime::ClaudeCode | Runtime::Codex)
+    }
+
     /// Whether Crew can run agents with it yet.
     pub fn runs(&self) -> bool {
         matches!(
@@ -68,6 +74,23 @@ impl PermissionMode {
     pub fn edits(&self) -> bool {
         *self != PermissionMode::ReadOnly
     }
+}
+
+/// The effort levels an agent can pick for `runtime`, lowest first. Gemini has none of its own:
+/// each of agy's models is one effort level.
+pub fn effort_levels(runtime: &Runtime) -> &'static [&'static str] {
+    match runtime {
+        Runtime::ClaudeCode => &["low", "medium", "high", "xhigh", "max"],
+        Runtime::Codex => &["low", "medium", "high", "xhigh"],
+        Runtime::Grok => &["low", "medium", "high"],
+        Runtime::Gemini => &[],
+    }
+}
+
+/// The effort to pass to the CLI: a level `runtime` knows, else nothing.
+pub fn effort_for(spec: &AgentSpec) -> Option<&str> {
+    let e = spec.effort.as_deref()?.trim();
+    effort_levels(&spec.runtime).contains(&e).then_some(e)
 }
 
 /// Whether Claude Code's auto mode works with `model`: Opus and Sonnet
@@ -122,6 +145,9 @@ pub struct AgentSpec {
     /// 0 means no limit.
     #[serde(default = "default_max_run_minutes")]
     pub max_run_minutes: u32,
+    /// The CLI's reasoning effort; `None` leaves it to the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// What a lean run of the agent loads besides Crew's own MCP server.

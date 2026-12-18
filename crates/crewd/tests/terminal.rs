@@ -338,6 +338,7 @@ async fn crew_run_session(c: &mut Client, project: ProjectId) -> String {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 20,
+        effort: None,
     };
     let _: AgentId = c.ok(Request::CreateAgent { spec }).await;
     let thread: ThreadId = c

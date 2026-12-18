@@ -530,6 +530,10 @@ pub fn build_claude(
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if let Some(effort) = crate::agent::effort_for(agent) {
+        args.push("--effort".into());
+        args.push(effort.into());
+    }
     if mcp.is_none() {
         args.push("--permission-prompts".into());
         args.push("none".into());
@@ -629,6 +633,7 @@ mod tests {
             handoff_policy: None,
             handoff_budget: None,
             max_run_minutes: 20,
+            effort: None,
         }
     }
 

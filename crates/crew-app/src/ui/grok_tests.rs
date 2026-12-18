@@ -59,6 +59,8 @@ fn grok_is_pickable_with_its_models(cx: &mut TestAppContext) {
     assert!(has(cx, window, "agent-model-grok-4.7-build-fast"));
     assert!(has(cx, window, "agent-model-grok-4.6"));
     click(cx, window, "agent-model-grok-4.7-build-fast");
+    assert!(has(cx, window, "agent-effort-default"));
+    click(cx, window, "agent-effort-high");
     click(cx, window, "agent-name");
     type_text(cx, window, "Nova");
     click(cx, window, "agent-save");
@@ -68,6 +70,7 @@ fn grok_is_pickable_with_its_models(cx: &mut TestAppContext) {
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].spec.runtime, Runtime::Grok);
         assert_eq!(agents[0].spec.model, "grok-4.7-build-fast");
+        assert_eq!(agents[0].spec.effort.as_deref(), Some("high"));
     });
 }
 

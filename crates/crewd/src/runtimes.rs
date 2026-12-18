@@ -539,14 +539,22 @@ fn signed_in(ran: Ran) -> Option<bool> {
     (json.get("loggedIn")? == false).then_some(false)
 }
 
-/// The first word that starts with a digit, as in `2.1.0 (Claude Code)`
-/// or `codex-cli 0.1.0`. Else the whole first line.
+/// The first version number in the output, such as `2.1.0` in `2.1.0 (Claude Code)`, `codex-cli
+/// 0.1.0` or `{"version":"1.0.104"}`, with any `-beta.1` after it. A CLI that prints none has no
+/// version shown, rather than its raw output.
 fn parse_version(stdout: &str) -> Option<String> {
-    let line = stdout.lines().next()?.trim();
-    let word = line
-        .split_whitespace()
-        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()));
-    Some(word.unwrap_or(line).to_string()).filter(|v| !v.is_empty())
+    stdout
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
+        .map(|w| w.strip_prefix('v').unwrap_or(w))
+        .find(|w| {
+            let core = w.split(['-', '+']).next().unwrap_or("");
+            let parts: Vec<&str> = core.split('.').collect();
+            parts.len() >= 2
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|w| w.trim_end_matches(['.', '-', '+']).to_string())
 }
 
 fn find(bin: &Path) -> Option<PathBuf> {
@@ -583,8 +591,22 @@ mod tests {
             parse_version("codex-cli 0.165.0\n").as_deref(),
             Some("0.165.0")
         );
-        assert_eq!(parse_version("dev build\n").as_deref(), Some("dev build"));
+        assert_eq!(parse_version("dev build\n").as_deref(), None);
         assert_eq!(parse_version(""), None);
+    }
+
+    #[test]
+    fn version_line_never_shows_raw_json() {
+        assert_eq!(
+            parse_version("{\"version\":\"1.0.104\",\"commit\":\"abc\"}\n").as_deref(),
+            Some("1.0.104")
+        );
+        assert_eq!(
+            parse_version("Antigravity CLI\nversion: 1.5.22-beta.1\n").as_deref(),
+            Some("1.5.22-beta.1")
+        );
+        assert_eq!(parse_version("{\"ok\":true}\n"), None);
+        assert_eq!(parse_version("grok v1.0.104\n").as_deref(), Some("1.0.104"));
     }
 
     #[tokio::test]

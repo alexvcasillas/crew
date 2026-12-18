@@ -398,6 +398,7 @@ async fn one_run(c: &mut Client, root: &Path) -> ThreadId {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 0,
+        effort: None,
     };
     let _: crew_core::ids::AgentId = c.ok(Request::CreateAgent { spec }).await;
     let thread: ThreadId = c

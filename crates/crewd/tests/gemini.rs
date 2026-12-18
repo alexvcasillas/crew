@@ -331,6 +331,7 @@ fn spec(name: &str, runtime: Runtime, mode: PermissionMode) -> AgentSpec {
         handoff_policy: None,
         handoff_budget: None,
         max_run_minutes: 20,
+        effort: None,
     }
 }
 

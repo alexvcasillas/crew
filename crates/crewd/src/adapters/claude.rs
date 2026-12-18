@@ -22,8 +22,8 @@ impl RuntimeAdapter for ClaudeAdapter {
 
     fn caps(&self) -> Caps {
         Caps {
-            steer_mid_turn: true,
-            effort: false,
+            steer_mid_turn: Runtime::ClaudeCode.steers_mid_turn(),
+            effort: true,
             plan_limits: true,
             lean: Lean::Full,
         }
@@ -183,6 +183,7 @@ mod tests {
             handoff_policy: None,
             handoff_budget: None,
             max_run_minutes: 0,
+            effort: None,
         }
     }
 

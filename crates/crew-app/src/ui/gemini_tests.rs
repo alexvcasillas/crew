@@ -70,6 +70,9 @@ fn gemini_is_pickable_with_its_models(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let (_daemon, _home, _world, window, ws) = editor(cx, tmp.path());
     assert!(shows(cx, window, GEMINI_MID_RUN));
+    assert!(shows(cx, window, super::settings::agents::GEMINI_EFFORT));
+    assert!(!has(cx, window, "agent-effort-default"));
+    assert!(has(cx, window, "agent-context-meter"));
     assert!(!has(cx, window, "agent-tools"));
     assert!(
         has(cx, window, "agent-model-menu"),

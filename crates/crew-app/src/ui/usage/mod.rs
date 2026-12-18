@@ -10,8 +10,9 @@ mod motion;
 mod scan;
 mod split;
 
+pub(super) use chart::short_tokens;
 #[cfg(test)]
-pub(super) use chart::{day_label, day_line, hours_today, short_tokens};
+pub(super) use chart::{day_label, day_line, hours_today};
 #[cfg(test)]
 pub(super) use motion::{progress, slide_offset};
 

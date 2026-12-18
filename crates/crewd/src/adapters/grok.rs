@@ -49,8 +49,8 @@ impl RuntimeAdapter for GrokAdapter {
 
     fn caps(&self) -> Caps {
         Caps {
-            steer_mid_turn: false,
-            effort: false,
+            steer_mid_turn: Runtime::Grok.steers_mid_turn(),
+            effort: true,
             // `grok usage` can't print the plan's limit outside Grok's background service.
             plan_limits: false,
             lean: Lean::Partial("Grok loads your Claude Code plugins and allow rules"),
@@ -87,6 +87,9 @@ impl RuntimeAdapter for GrokAdapter {
             permission_mode(&spec.permission_mode).into(),
         ];
         args.extend(model_args(&spec.model));
+        if let Some(effort) = crew_core::agent::effort_for(spec) {
+            args.extend(["--reasoning-effort".into(), effort.into()]);
+        }
         args.extend(session);
         let rules = [
             req.context.render_codex(spec, req.mcp.is_some()),
@@ -608,6 +611,7 @@ mod tests {
             handoff_policy: None,
             handoff_budget: None,
             max_run_minutes: 0,
+            effort: None,
         };
         let context = crew_core::claude::CrewContext {
             project: "demo".into(),

@@ -378,6 +378,7 @@ async fn init_demo(c: &mut Client) -> Result<()> {
                     handoff_policy: None,
                     handoff_budget: None,
                     max_run_minutes: crew_core::agent::DEFAULT_MAX_RUN_MINUTES,
+                    effort: None,
                 },
             })
             .await?;
@@ -953,6 +954,7 @@ async fn run(cli: Cli) -> Result<()> {
                 handoff_policy: a.policy.map(HandoffPolicy::from),
                 handoff_budget: a.budget,
                 max_run_minutes: a.max_minutes,
+                effort: None,
             };
             let _: AgentId = c.ask(Request::CreateAgent { spec }).await?;
             Ok(())
