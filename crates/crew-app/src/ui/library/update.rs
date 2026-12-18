@@ -25,6 +25,42 @@ pub const LINE_FADE: std::time::Duration = std::time::Duration::from_millis(120)
 pub const LINE_STEP: std::time::Duration = std::time::Duration::from_millis(30);
 pub const COLLAPSE: std::time::Duration = std::time::Duration::from_millis(200);
 
+#[cfg(test)]
+thread_local! {
+    pub static DIFFS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn diff(old: &str, new: &str) -> Vec<Line> {
+    #[cfg(test)]
+    DIFFS_MADE.with(|n| n.set(n.get() + 1));
+    line_diff(old, new)
+}
+
+/// A notice's diffs, made when its update arrives rather than on every redraw.
+pub(crate) struct UpdateDiff {
+    of: LibraryUpdate,
+    theirs: Vec<Line>,
+    mine: Vec<Line>,
+    counts: (usize, usize),
+}
+
+impl UpdateDiff {
+    fn of(u: &LibraryUpdate) -> Self {
+        let theirs = diff(&u.old_text, &u.new_text);
+        let mine = if u.edited {
+            diff(&u.old_text, &u.mine_text)
+        } else {
+            Vec::new()
+        };
+        Self {
+            of: u.clone(),
+            counts: diff_counts(&theirs),
+            theirs,
+            mine,
+        }
+    }
+}
+
 /// Unchanged lines kept around each change.
 const CONTEXT: usize = 3;
 
@@ -67,11 +103,28 @@ impl Workspace {
             };
             this.update(cx, |this, cx| {
                 this.library_updates = updates;
+                this.refresh_update_diffs();
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Keeps the diffs whose texts didn't change, including the one collapsing away.
+    fn refresh_update_diffs(&mut self) {
+        let old = std::mem::take(&mut self.update_diffs);
+        self.update_diffs = self
+            .library_updates
+            .iter()
+            .chain(self.update_collapse.as_ref())
+            .map(|u| {
+                old.iter()
+                    .find(|d| d.of == *u)
+                    .cloned()
+                    .unwrap_or_else(|| std::rc::Rc::new(UpdateDiff::of(u)))
+            })
+            .collect();
     }
 
     /// The update for `agent`, while it is still in the crew.
@@ -99,6 +152,7 @@ impl Workspace {
                 x.edited = true;
                 x.mine_text = mine;
             }
+            self.refresh_update_diffs();
             cx.notify();
             return;
         }
@@ -141,6 +195,7 @@ impl Workspace {
                                         .is_some_and(|c| c.agent == agent)
                                     {
                                         this.update_collapse = None;
+                                        this.refresh_update_diffs();
                                         cx.notify();
                                     }
                                 })
@@ -153,6 +208,7 @@ impl Workspace {
                     }
                     Err(e) => this.update_error = Some(e),
                 }
+                this.refresh_update_diffs();
                 this.load_library_updates(cx);
                 cx.notify();
             })
@@ -270,8 +326,13 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let collapsing = self.update_collapse.as_ref().filter(|u| u.agent == agent);
         let u = self.library_update(agent).or(collapsing)?;
-        let lines = line_diff(&u.old_text, &u.new_text);
-        let (plus, minus) = diff_counts(&lines);
+        let d = self
+            .update_diffs
+            .iter()
+            .find(|d| d.of == *u)
+            .cloned()
+            .unwrap_or_else(|| std::rc::Rc::new(UpdateDiff::of(u)));
+        let (plus, minus) = d.counts;
         let busy = self.update_busy == Some(agent);
         let panel_head = |title: &'static str, sub: &'static str, right: AnyElement| {
             div()
@@ -328,7 +389,7 @@ impl Workspace {
                     .py(scale::row(8.))
                     .font_family(code_family())
                     .text_size(scale::mono(12.))
-                    .children(self.diff_rows(&lines, "update-line", "+")),
+                    .children(self.diff_rows(&d.theirs, "update-line", "+")),
             )
             .test_support();
         let body: AnyElement = if u.edited {
@@ -356,11 +417,7 @@ impl Workspace {
                                 .py(scale::row(8.))
                                 .font_family(code_family())
                                 .text_size(scale::mono(12.))
-                                .children(self.diff_rows(
-                                    &line_diff(&u.old_text, &u.mine_text),
-                                    "update-mine-line",
-                                    "~",
-                                )),
+                                .children(self.diff_rows(&d.mine, "update-mine-line", "~")),
                         )
                         .test_support(),
                 )

@@ -1020,6 +1020,19 @@ fn update_right_after_renaming_keeps_the_new_name(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn redrawing_the_notice_reuses_its_diff(cx: &mut TestAppContext) {
+    use super::library::update::DIFFS_MADE;
+    let l = settings_agents(cx, &["Forge"]);
+    updated_agent(cx, &l, true);
+    let made = DIFFS_MADE.with(|n| n.get());
+    for _ in 0..5 {
+        l.ws.update(cx, |_, cx| cx.notify());
+        assert!(has(cx, l.window, "update-notice"));
+    }
+    assert_eq!(DIFFS_MADE.with(|n| n.get()), made);
+}
+
+#[gpui_kit::test]
 fn keep_mine_hides_the_notice_and_it_returns_after_another_library_change(cx: &mut TestAppContext) {
     let l = settings_agents(cx, &["Forge"]);
     let agent = updated_agent(cx, &l, false);
