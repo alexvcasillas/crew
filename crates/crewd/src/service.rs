@@ -3046,6 +3046,7 @@ impl Service {
             approve_drafts: db.store.ai_approval().unwrap_or(false),
             checks,
             block,
+            view_image: spec.runtime != Runtime::Codex,
         });
         let context = CrewContext {
             review: reviewing.map(|r| crew_core::claude::command::Reviewing {

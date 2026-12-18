@@ -607,6 +607,10 @@ async fn a_review_run_gets_the_draft_tools() {
     let got = names(may.request(1, "tools/list", json!({})).await);
     assert!(got.contains(&"approve_draft".to_string()));
     assert!(!got.contains(&"approve".to_string()));
+    // Codex has its own image viewer.
+    let mut codex = Mcp::start_with(&home, &["--tools", "handoff,approve,no_view_image"]);
+    let got = names(codex.request(1, "tools/list", json!({})).await);
+    assert_eq!(got, ["handoff", "approve", "attach_image"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

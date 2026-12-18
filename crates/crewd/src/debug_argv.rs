@@ -82,6 +82,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         approve_drafts: store.ai_approval().unwrap_or(false),
         checks: wired.as_ref().map(|w| w.0),
         block: wired.map(|w| w.1).unwrap_or_default(),
+        view_image: spec.runtime != crew_core::agent::Runtime::Codex,
     });
     let mut inv = adapter_for(&spec.runtime).prepare(RunRequest {
         agent: spec,

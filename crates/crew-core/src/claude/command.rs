@@ -26,13 +26,24 @@ pub const CHECK_TOOLS: [&str; 3] = [
 ];
 /// Added to an agent's Crew instructions when its checks are on.
 pub const CHECKS_LINE: &str = "Use run_tests, run_build and run_check for tests, builds and lint, not the shell; view_image for screenshots.";
+/// Codex's line: it has its own image viewer, so Crew's isn't served there.
+pub const CHECKS_LINE_NO_IMAGES: &str =
+    "Use run_tests, run_build and run_check for tests, builds and lint, not the shell.";
 
-/// `text` with [`CHECKS_LINE`] after it when the run has the check tools.
+/// `text` with the checks line after it when the run has the check tools.
 pub fn with_checks(text: String, mcp: Option<&McpWiring>) -> String {
-    match mcp.and_then(|m| m.checks) {
-        Some(_) if text.is_empty() => CHECKS_LINE.to_string(),
-        Some(_) => format!("{text}\n{CHECKS_LINE}"),
-        None => text,
+    let Some(m) = mcp.filter(|m| m.checks.is_some()) else {
+        return text;
+    };
+    let line = if m.view_image {
+        CHECKS_LINE
+    } else {
+        CHECKS_LINE_NO_IMAGES
+    };
+    if text.is_empty() {
+        line.to_string()
+    } else {
+        format!("{text}\n{line}")
     }
 }
 
@@ -166,6 +177,8 @@ pub struct McpWiring {
     pub checks: Option<u64>,
     /// Check commands the agent may not run in its shell.
     pub block: Vec<String>,
+    /// Serve Crew's `view_image`. Off for Codex, which has its own.
+    pub view_image: bool,
 }
 
 /// The deny rule for a blocked check command, in Claude's and Grok's words.
@@ -204,8 +217,9 @@ struct CrewEnv {
 impl McpWiring {
     pub fn config_json(&self) -> String {
         let mut args = vec!["--run".into(), self.run.to_string()];
-        if self.report || self.review || self.checks.is_some() {
+        if self.report || self.review || self.checks.is_some() || !self.view_image {
             let mut tools = vec!["handoff", "approve"];
+            tools.extend((!self.view_image).then_some("no_view_image"));
             tools.extend(self.report.then_some("report"));
             tools.extend(self.checks.map(|_| "checks"));
             tools.extend(self.review.then_some("review"));
@@ -826,6 +840,7 @@ mod tests {
             approve_drafts: false,
             checks: None,
             block: Vec::new(),
+            view_image: true,
             crew_mcp_bin: PathBuf::from("/work/bin/crew-mcp"),
             run,
             crew_home: PathBuf::from("/work/crew \"home\""),
@@ -1022,6 +1037,7 @@ mod tests {
             approve_drafts,
             checks: None,
             block: Vec::new(),
+            view_image: true,
         };
         let context = CrewContext {
             review: Some(Reviewing {
@@ -1388,6 +1404,7 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             approve_drafts: false,
             checks: None,
             block: Vec::new(),
+            view_image: true,
         }
     }
 
@@ -1568,6 +1585,20 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         w.checks = Some(1);
         assert_eq!(with_checks(String::new(), Some(&w)), CHECKS_LINE);
         assert_eq!(with_checks("x".into(), None), "x");
+        w.view_image = false;
+        assert_eq!(
+            with_checks("x".into(), Some(&w)),
+            format!("x\n{CHECKS_LINE_NO_IMAGES}")
+        );
+        assert!(
+            w.config_json()
+                .contains("handoff,approve,no_view_image,checks")
+        );
+        w.checks = None;
+        assert!(
+            w.config_json()
+                .contains("\"handoff,approve,no_view_image\"")
+        );
     }
 
     #[test]

@@ -665,6 +665,7 @@ mod tests {
             approve_drafts: false,
             checks: None,
             block: block.iter().map(|b| b.to_string()).collect(),
+            view_image: true,
         });
         let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
             agent: &agent,
@@ -739,6 +740,7 @@ mod tests {
             approve_drafts: false,
             checks: Some(630),
             block: Vec::new(),
+            view_image: true,
         };
         let tools = AgentTools {
             mcp_servers: Vec::new(),

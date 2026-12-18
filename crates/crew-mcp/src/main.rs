@@ -80,7 +80,7 @@ struct Args {
     /// Serve only these tools, comma separated. `handoff` and `approve`
     /// by default. With `--control`, the groups `read`, `work` and
     /// `window`, all of them by default.
-    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft", "checks", "read", "work", "window"])]
+    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft", "checks", "no_view_image", "read", "work", "window"])]
     tools: Vec<String>,
 }
 
@@ -100,7 +100,10 @@ impl Ctx {
             let group = control_group(tool);
             return self.tools.is_empty() || self.tools.iter().any(|t| t == group);
         }
-        if tool == "attach_image" || tool == "view_image" {
+        if tool == "view_image" {
+            return !self.tools.iter().any(|t| t == "no_view_image");
+        }
+        if tool == "attach_image" {
             return true;
         }
         if CHECK_TOOLS.contains(&tool) {
