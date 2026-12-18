@@ -16,7 +16,7 @@
   {
     "runtime": "grok",
     "feature": "Runs and resume",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },
@@ -44,7 +44,7 @@
   {
     "runtime": "grok",
     "feature": "Model choice",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },
@@ -72,7 +72,7 @@
   {
     "runtime": "grok",
     "feature": "Effort",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },
@@ -100,7 +100,7 @@
   {
     "runtime": "grok",
     "feature": "Permission modes, asks and blocked calls",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },
@@ -128,7 +128,7 @@
   {
     "runtime": "grok",
     "feature": "The agent's skills",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },
@@ -156,7 +156,7 @@
   {
     "runtime": "grok",
     "feature": "Crew MCP handoffs",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },
@@ -184,7 +184,7 @@
   {
     "runtime": "grok",
     "feature": "Token usage per run",
-    "result": "not checked: no balance",
+    "result": "not checked: weekly limit used, resets Dec 22",
     "checked_at": "2026-12-18",
     "cli_version": "1.0.112"
   },

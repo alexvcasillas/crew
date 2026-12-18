@@ -8,6 +8,7 @@
 #   scripts/e2e-matrix.sh [--max-runs <n>] [--only claude,codex,grok,agy] [--out <file>] [work folder]
 #   scripts/e2e-matrix.sh --continue <work folder>   runs only the steps a stopped run left out
 #   scripts/e2e-matrix.sh --judge <work folder>      writes the table again, with no runs
+#   --reason grok="weekly limit used, resets Dec 22"  says why a CLI out of balance wasn't checked
 #
 # It never reads a CLI's credentials. It fingerprints each CLI's config before and after, and
 # fails, writing nothing, if any changed. ~/.crew is never touched.
@@ -19,6 +20,7 @@ MAX=20
 ONLY=claude,codex,grok,agy
 OUT="$ROOT/crates/crew-app/assets/what-works.json"
 MODE=run
+REASONS=
 E=
 while [ $# -gt 0 ]; do
   case $1 in
@@ -27,6 +29,8 @@ while [ $# -gt 0 ]; do
     --out) OUT=$2; shift ;;
     --continue) MODE=continue ;;
     --judge) MODE=judge ;;
+    --reason) REASONS="$REASONS
+$2"; shift ;;
     -*) echo "e2e-matrix: unknown option $1" >&2; exit 2 ;;
     *) E=$1 ;;
   esac
@@ -51,11 +55,12 @@ for b in crewd crew-mcp; do
 done
 
 export CREW_RUN_ID="matrix-$(date +%s)"
-exec python3 -I - "$BIN" "$E" "$MAX" "$ONLY" "$OUT" "$MODE" <<'PY'
+exec python3 -I - "$BIN" "$E" "$MAX" "$ONLY" "$OUT" "$MODE" "$REASONS" <<'PY'
 import atexit, datetime, hashlib, json, os, re, signal, socket, struct, subprocess, sys, time
 
 bin_dir, work, max_runs, only, out, mode = (sys.argv[1], sys.argv[2], int(sys.argv[3]),
                                             sys.argv[4].split(","), sys.argv[5], sys.argv[6])
+reasons = dict(line.split("=", 1) for line in sys.argv[7].splitlines() if "=" in line)
 home = os.path.expanduser("~")
 crew_home = os.path.join(work, "h")
 limits_file = os.path.join(work, "limits.json")
@@ -455,7 +460,7 @@ for runtime in ORDER:
     runs = thread_runs(thread)
     said = messages(thread)
     if broke(thread):
-        rest("not checked: no balance")
+        rest("not checked: " + reasons.get(CLI[runtime], "no balance"))
         continue
     first = runs[0] if runs else None
     if not first or first["status"] != "done" or tokens(first) == 0:
