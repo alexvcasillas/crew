@@ -107,6 +107,7 @@ pub struct AgentSaves {
     /// The newest spec sent or queued per agent, until crewd's copy matches it.
     latest: HashMap<AgentId, AgentSpec>,
     task: Option<Task<()>>,
+    idle_waiters: Vec<futures::channel::oneshot::Sender<()>>,
 }
 
 impl AgentSaves {
@@ -116,6 +117,16 @@ impl AgentSaves {
 
     pub fn queued(&self) -> usize {
         self.queued.len()
+    }
+
+    /// Answers once every save sent so far has landed; `None` when that's already so.
+    pub fn when_idle(&mut self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if self.idle() {
+            return None;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.idle_waiters.push(tx);
+        Some(rx)
     }
 
     fn queue(&mut self, save: AgentSave) {
@@ -735,24 +746,6 @@ impl Workspace {
         self.set_agent_form(form, window, cx);
     }
 
-    /// Shows `agent` as crewd has it now, once crewd's copy arrived.
-    pub(crate) fn reopen_agent_form(
-        &mut self,
-        agent: AgentId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let open = self
-            .settings
-            .as_ref()
-            .and_then(|s| s.agents.form.as_ref())
-            .is_some_and(|f| f.editing == Some(agent));
-        if open && let Some(settings) = self.settings.as_mut() {
-            settings.agents.form = None;
-            self.edit_agent(agent, window, cx);
-        }
-    }
-
     /// Runtime, Model and What it can do keep focus where it was: typing in Model's "Other
     /// model" box would replace the picked model.
     pub(super) fn focus_agent_field(
@@ -1146,7 +1139,51 @@ impl Workspace {
             let next = self.agent_saves.queued.remove(0);
             self.send_agent_save(next, cx);
         }
+        if self.agent_saves.idle() {
+            for waiter in self.agent_saves.idle_waiters.drain(..) {
+                waiter.send(()).ok();
+            }
+        }
         cx.notify();
+    }
+
+    /// `agent`'s instructions once what was typed lands, including text the form couldn't save yet.
+    pub(crate) fn instructions_to_be(&self, agent: AgentId, cx: &App) -> Option<String> {
+        let form = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.agents.form.as_ref())
+            .filter(|f| f.editing == Some(agent));
+        if let Some(f) = form.filter(|f| f.error.is_some()) {
+            return Some(f.instructions.read(cx).value().to_string());
+        }
+        self.agent_saves
+            .latest
+            .get(&agent)
+            .map(|s| s.instructions.clone())
+            .or_else(|| {
+                self.state()
+                    .agent(agent)
+                    .map(|a| a.spec.instructions.clone())
+            })
+    }
+
+    /// Puts crewd's new instructions in the open form, leaving its other fields as typed.
+    pub(crate) fn show_new_instructions(
+        &mut self,
+        agent: AgentId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.agent_form_mut().filter(|f| f.editing == Some(agent)) else {
+            return;
+        };
+        if let Some(sent) = form.sent.as_mut() {
+            sent.instructions = text.to_string();
+        }
+        let textarea = form.instructions.clone();
+        textarea.update(cx, |t, cx| t.set_value(text.to_string(), window, cx));
     }
 
     fn confirm_delete_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {

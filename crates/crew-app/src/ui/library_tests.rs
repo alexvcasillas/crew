@@ -953,6 +953,72 @@ fn update_replaces_the_instructions_and_keeps_the_rest(cx: &mut TestAppContext) 
     assert!(!has(cx, l.window, format!("update-dot-{agent}")));
 }
 
+fn form_text(
+    cx: &mut TestAppContext,
+    l: &Lib,
+    f: impl Fn(&super::settings::agents::AgentForm, &gpui_kit::App) -> String,
+) -> String {
+    l.ws.read_with(cx, |ws, cx| {
+        f(
+            ws.settings.as_ref().unwrap().agents.form.as_ref().unwrap(),
+            cx,
+        )
+    })
+}
+
+#[gpui_kit::test]
+fn update_right_after_typing_keeps_the_typing_and_asks_to_replace(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let agent = updated_agent(cx, &l, false);
+    click(cx, l.window, "agent-instructions");
+    press(cx, l.window, "cmd-end");
+    type_text(cx, l.window, "- Mine.");
+    click(cx, l.window, "update-apply");
+    wait_until(cx, "the typing saved", |cx| {
+        agent_named(cx, &l, "Security-Engineer").is_some_and(|s| s.instructions.contains("- Mine."))
+    });
+    wait_until(cx, "the edited state", |cx| {
+        has(cx, l.window, "update-apply-replace")
+    });
+    let spec = agent_named(cx, &l, "Security-Engineer").unwrap();
+    assert!(!spec.instructions.contains("lockfile"), "nothing replaced");
+    assert!(l.ws.read_with(cx, |ws, _| ws.library_update(agent).is_some()));
+    assert!(
+        form_text(cx, &l, |f, cx| f.instructions.read(cx).value().to_string()).contains("- Mine.")
+    );
+}
+
+#[gpui_kit::test]
+fn update_right_after_renaming_keeps_the_new_name(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    updated_agent(cx, &l, false);
+    click(cx, l.window, "agent-name");
+    press(cx, l.window, "cmd-a backspace");
+    type_text(cx, l.window, "Sec");
+    click(cx, l.window, "update-apply");
+    wait_until(cx, "the new text", |cx| {
+        agent_named(cx, &l, "Sec").is_some_and(|s| s.instructions.contains("lockfile"))
+    });
+    wait_until(cx, "the notice to go", |cx| {
+        !has(cx, l.window, "update-notice")
+    });
+    assert_eq!(
+        form_text(cx, &l, |f, cx| f.name.read(cx).value().to_string()),
+        "Sec"
+    );
+    assert!(
+        form_text(cx, &l, |f, cx| f.instructions.read(cx).value().to_string()).contains("lockfile")
+    );
+    cx.executor()
+        .advance_clock(super::settings::agents::AUTOSAVE_PAUSE);
+    cx.run_until_parked();
+    let spec = agent_named(cx, &l, "Sec").unwrap();
+    assert!(
+        spec.instructions.contains("lockfile"),
+        "no stale save undid it"
+    );
+}
+
 #[gpui_kit::test]
 fn keep_mine_hides_the_notice_and_it_returns_after_another_library_change(cx: &mut TestAppContext) {
     let l = settings_agents(cx, &["Forge"]);

@@ -89,9 +89,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_agent_save(cx);
         let Some(u) = self.library_update(agent).cloned() else {
             return;
         };
+        let mine = self.instructions_to_be(agent, cx).unwrap_or_default();
+        if !keep && !u.edited && mine != u.old_text {
+            if let Some(x) = self.library_updates.iter_mut().find(|x| x.agent == agent) {
+                x.edited = true;
+                x.mine_text = mine;
+            }
+            cx.notify();
+            return;
+        }
         let request = if keep {
             Request::KeepLibraryVersion {
                 agent,
@@ -106,8 +116,14 @@ impl Workspace {
         };
         self.update_busy = Some(agent);
         self.update_error = None;
-        let answer = self.client.request(request);
+        let saved = self.agent_saves.when_idle();
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(saved) = saved {
+                saved.await.ok();
+            }
+            let Ok(answer) = this.update(cx, |this, _| this.client.request(request)) else {
+                return;
+            };
             let result = answer.await;
             this.update_in(cx, |this, window, cx| {
                 this.update_busy = None;
@@ -131,9 +147,8 @@ impl Workspace {
                                 .ok();
                             })
                             .detach();
-                        }
-                        if !keep {
-                            this.reopen_agent_form(agent, window, cx);
+                        } else {
+                            this.show_new_instructions(agent, &u.new_text, window, cx);
                         }
                     }
                     Err(e) => this.update_error = Some(e),
