@@ -562,4 +562,11 @@ fn check_runs_are_kept_and_totalled_in_one_query() {
     assert_eq!(rows[0].1.state, CheckState::Failed);
     assert_eq!(rows[2].1.kind, CheckRunKind::Shell);
     assert_eq!(store.check_runs_of_project(project, 250).unwrap().len(), 2);
+    // A cache hit made no log, so the table's last run stays the real one.
+    store
+        .add_check_run(&row(6_000, CheckRunKind::Check, true, 0, 40))
+        .unwrap();
+    let last = store.last_check_runs(project).unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].started_at_ms, 5_000);
 }

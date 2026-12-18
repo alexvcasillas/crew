@@ -97,8 +97,8 @@ pub fn check_text(c: &CheckRun, before: Option<i64>, now: i64) -> CheckText {
             token: "accent-blue",
         },
         _ if c.cached => {
-            let mins = before.map(|b| ((c.started_at_ms - b).max(0) / 60_000).max(1));
-            let when = match mins {
+            let when = match before.map(|b| (c.started_at_ms - b).max(0) / 60_000) {
+                Some(0) => "a moment ago".into(),
                 Some(m) => format!("{m} min ago"),
                 None => "last time".into(),
             };

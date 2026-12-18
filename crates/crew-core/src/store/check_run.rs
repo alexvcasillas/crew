@@ -140,11 +140,12 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The newest run of each check of the project, not counting shell runs.
+    /// The newest run of each check of the project, not counting shell runs
+    /// or cache hits.
     pub fn last_check_runs(&self, project: ProjectId) -> Result<Vec<CheckRun>> {
         let mut stmt = self.conn.prepare(&format!(
             "{COLUMNS} WHERE id IN (SELECT MAX(id) FROM check_runs \
-             WHERE project = ?1 AND kind = 'check' GROUP BY check_id)"
+             WHERE project = ?1 AND kind = 'check' AND NOT cached GROUP BY check_id)"
         ))?;
         let rows = stmt.query_map([project.to_string()], row_to_run)?;
         Ok(rows
