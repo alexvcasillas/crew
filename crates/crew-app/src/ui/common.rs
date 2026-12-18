@@ -86,17 +86,18 @@ pub fn runtime_chip(spec: &AgentSpec) -> String {
 const CLAUDE_SVG: &[u8] = include_bytes!("../../assets/icons/claude.svg");
 /// The OpenAI mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
 const OPENAI_SVG: &[u8] = include_bytes!("../../assets/icons/openai.svg");
+/// The Grok (xAI) mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
+const GROK_SVG: &[u8] = include_bytes!("../../assets/icons/grok.svg");
+/// The Gemini mark, from lobe-icons (MIT, see THIRD_PARTY_NOTICES.md).
+const GEMINI_SVG: &[u8] = include_bytes!("../../assets/icons/gemini.svg");
 
 pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
     let (id, label, svg, token) = match runtime {
         Runtime::ClaudeCode => ("provider-claude", "Claude mark", CLAUDE_SVG, "brand-claude"),
         Runtime::Codex => ("provider-openai", "OpenAI mark", OPENAI_SVG, "text-primary"),
-        Runtime::Grok => ("provider-grok", "Grok mark", &[][..], "brand-grok"),
-        Runtime::Gemini => ("provider-gemini", "Gemini mark", &[][..], "brand-gemini"),
+        Runtime::Grok => ("provider-grok", "Grok mark", GROK_SVG, "text-primary"),
+        Runtime::Gemini => ("provider-gemini", "Gemini mark", GEMINI_SVG, "text-primary"),
     };
-    if let Some(letters) = mark_letters(runtime) {
-        return letter_mark(id, label, letters, token, size);
-    }
     div()
         .id(id)
         .flex()
@@ -111,40 +112,6 @@ pub fn provider_icon(runtime: &Runtime, size: f32) -> AnyElement {
                 .size(ui_px(size))
                 .text_color(color(token)),
         )
-        .test_support()
-        .into_any_element()
-}
-
-/// Until the vendors' own marks are in.
-/// No vendor icon is bundled for these, so they get the boards' letters.
-fn mark_letters(runtime: &Runtime) -> Option<&'static str> {
-    match runtime {
-        Runtime::Grok => Some("G"),
-        Runtime::Gemini => Some("Ge"),
-        Runtime::ClaudeCode | Runtime::Codex => None,
-    }
-}
-
-fn letter_mark(
-    id: &'static str,
-    label: &'static str,
-    letter: &'static str,
-    token: &str,
-    size: f32,
-) -> AnyElement {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(ui_px(size))
-        .aria_label(label)
-        .text_size(ui_px(size * if letter.len() > 1 { 0.6 } else { 0.8 }))
-        .line_height(ui_px(size))
-        .font_weight(weight(FontWeight::BOLD))
-        .text_color(color(token))
-        .child(letter)
         .test_support()
         .into_any_element()
 }
@@ -783,15 +750,16 @@ mod tests {
     use crew_core::agent::{AgentSpec, Runtime};
 
     #[test]
-    fn grok_and_gemini_marks_dont_clash_with_codex() {
-        assert_eq!(super::mark_letters(&Runtime::Grok), Some("G"));
-        assert_eq!(super::mark_letters(&Runtime::Gemini), Some("Ge"));
-        assert_eq!(
-            super::mark_letters(&Runtime::ClaudeCode),
-            None,
-            "its own icon"
-        );
-        assert_eq!(super::mark_letters(&Runtime::Codex), None, "its own icon");
+    fn every_runtime_has_its_vendors_mark() {
+        for svg in [super::GROK_SVG, super::GEMINI_SVG, super::OPENAI_SVG] {
+            let text = std::str::from_utf8(svg).unwrap();
+            assert!(
+                text.starts_with("<svg fill=\"currentColor\""),
+                "follows the theme"
+            );
+            assert!(text.contains("<path d="));
+        }
+        assert!(!super::CLAUDE_SVG.is_empty());
     }
 
     #[test]
