@@ -240,11 +240,7 @@ impl Workspace {
         let Some(i) = self.check_install() else {
             return;
         };
-        let (project, id, command) = (
-            i.project,
-            i.suggestion.id.clone(),
-            i.suggestion.command.clone(),
-        );
+        let (project, id) = (i.project, i.suggestion.id.clone());
         let answer = self.client.request(Request::UndoInstall { project, id });
         cx.spawn_in(window, async move |this, cx| {
             let result = answer.await;

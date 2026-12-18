@@ -209,11 +209,16 @@ impl Workspace {
                     .child("and")
                     .child(
                         div()
-                            .font_family(code_family())
-                            .text_size(scale::mono(11.5))
-                            .child("pnpm test"),
+                            .flex()
+                            .child(
+                                div()
+                                    .font_family(code_family())
+                                    .text_size(scale::mono(11.5))
+                                    .child("pnpm test"),
+                            )
+                            .child("."),
                     )
-                    .child(format!(". {SHELL_HELP_END}"))
+                    .child(SHELL_HELP_END)
                     .test_support(),
             )
             .when(form.runtime == Runtime::Codex, |col| {

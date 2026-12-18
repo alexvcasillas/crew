@@ -293,6 +293,26 @@ try:
     if "~0 tokens" in kept or not images.startswith("Screenshots made smaller 1 "):
         fail(f"savings {kept!r} {images!r}")
     mcp.shot("board-8-savings.png")
+
+    step("8. Block says what it refuses")
+    agents = person.ask({"type": "list_agents", "include_deleted": False})
+    engineer = next(a for a in agents if a["spec"]["name"] == "Engineer")["id"]
+    mcp.ui("ui_press", {"keys": "cmd-,"})
+    mcp.click("settings-nav-agents")
+    mcp.click(f"settings-agent-{engineer}")
+    mcp.wait("agent-checks-on")
+    for _ in range(12):
+        if not mcp.call("ui_click", {"id": "agent-shell-block"}, ok=False)[1]:
+            break
+        mcp.call("ui_scroll", {"id": "agent-form", "dy": -400}, ok=False)
+    else:
+        fail("Block never came on screen")
+    mcp.call("ui_scroll", {"id": "agent-form", "dy": -200}, ok=False)
+    words = mcp.labels("agent-shell-help")[0]
+    print(f"   {words}")
+    if "pnpm run test and pnpm test" not in words:
+        fail(f"block help {words!r}")
+    mcp.shot("block-help.png")
     print("PASS")
 finally:
     for p in reversed(procs):
