@@ -476,10 +476,10 @@ async fn a_codex_run_streams_events_and_ends_done() {
     let instructions = start["developerInstructions"].as_str().unwrap();
     assert!(
         instructions.starts_with(
-            "You are Forge, Builds things, working in Crew with other agents in project demo.\n\
+            "You are Forge, Builds things, working in Crew on project demo.\n\
              You are read-only: review and report, don't change files.\n\
-             Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
-             When you review changes, list each finding on its own line as `path:line: comment`."
+             Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
+             List each review finding on its own line as `path:line: comment`."
         ),
         "{instructions}"
     );
@@ -646,7 +646,7 @@ async fn edit_agents_write_in_the_worktree_and_file_changes_ask() {
         "{instructions}"
     );
     assert!(
-        instructions.contains("call the handoff tool of the crew_run MCP server"),
+        instructions.contains("call mcp__crew_run__handoff with its name"),
         "{instructions}"
     );
 

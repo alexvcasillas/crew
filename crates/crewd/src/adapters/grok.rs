@@ -98,8 +98,13 @@ impl RuntimeAdapter for GrokAdapter {
         args.extend(session);
         let rules = [
             crew_core::claude::command::with_checks(
-                req.context.render_codex(spec, req.mcp.is_some()),
+                req.context.render_codex(
+                    spec,
+                    req.mcp.is_some(),
+                    crew_core::claude::command::ToolNames::Grok,
+                ),
                 req.mcp.as_ref(),
+                crew_core::claude::command::ToolNames::Grok,
             ),
             spec.instructions.clone(),
         ]

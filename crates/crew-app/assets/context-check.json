@@ -11,8 +11,8 @@
     "runtime": "codex",
     "cli_version": "0.175.0",
     "model": "gpt-6-luna",
-    "bare": 18586,
-    "crew": 18823,
+    "bare": 18385,
+    "crew": 18622,
     "measured_at": "2026-12-18"
   },
   {

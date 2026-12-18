@@ -28,7 +28,8 @@ pub struct ArgvOptions {
 }
 
 /// Bash that sets `RUNTIME`, `MODEL`, `CWD`, `MCP_FILE`, `ENV_NAMES` and the array `CREW_CMD`.
-/// A Codex run also sets `DEV_INSTRUCTIONS`, since Codex takes it over its app-server. A Grok run
+/// A Codex run also sets `DEV_INSTRUCTIONS`, since Codex takes it over its app-server, and
+/// `SANDBOX`, its sandbox mode as `codex exec -s` names it. A Grok run
 /// also sets the array `CREW_ENV` with its `GROK_*` switches, which are never secret.
 pub fn argv(opts: &ArgvOptions) -> Result<String> {
     let store = Store::open(&opts.db).context("open the database copy")?;
@@ -127,6 +128,8 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
             let mut args = c.args();
             args.extend(lean);
             let dev = c.developer_instructions.clone();
+            let sandbox = serde_json::to_value(c.sandbox()).expect("a sandbox mode serializes");
+            out.push(format!("SANDBOX={}", sandbox.as_str().unwrap_or_default()));
             ("codex", c.bin, args, c.env, Some(dev))
         }
     };
@@ -198,6 +201,7 @@ mod tests {
         };
         let on = argv(&opts()).unwrap();
         assert!(on.contains("tool_timeout_sec"), "{on}");
+        assert!(on.contains("\nSANDBOX=workspace-write\n"), "{on}");
         let off = crew_core::checks::AgentChecks {
             on: false,
             ..Default::default()

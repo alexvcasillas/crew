@@ -15,7 +15,6 @@ pub const APPROVE_TOOL: &str = "mcp__crew_run__approve";
 /// Every wired agent may use it.
 pub const HANDOFF_TOOL: &str = "mcp__crew_run__handoff";
 pub const ATTACH_TOOL: &str = "mcp__crew_run__attach_image";
-const ATTACH_NOTE: &str = "After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.";
 
 pub const REPORT_TOOL: &str = "mcp__crew_run__report";
 pub const VIEW_TOOL: &str = "mcp__crew_run__view_image";
@@ -24,24 +23,49 @@ pub const CHECK_TOOLS: [&str; 3] = [
     "mcp__crew_run__run_build",
     "mcp__crew_run__run_check",
 ];
-/// Added to an agent's Crew instructions when its checks are on.
+/// Added to a Claude agent's Crew instructions when its checks are on.
 pub const CHECKS_LINE: &str = "Use run_tests, run_build and run_check for tests, builds and lint, not the shell; view_image for screenshots.";
-/// Codex's line: it has its own image viewer, so Crew's isn't served there.
-pub const CHECKS_LINE_NO_IMAGES: &str =
-    "Use run_tests, run_build and run_check for tests, builds and lint, not the shell.";
 
-/// `text` with the checks line after it when the run has the check tools.
-pub fn with_checks(text: String, mcp: Option<&McpWiring>) -> String {
+/// How the instructions name a crew_run tool, as each CLI shows it to the model. A bare name
+/// is enough only for Claude, whose tool search finds it; Codex lists just the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolNames {
+    Claude,
+    Codex,
+    Grok,
+    Gemini,
+}
+
+impl ToolNames {
+    pub fn tool(self, name: &str) -> String {
+        match self {
+            ToolNames::Claude => name.to_string(),
+            ToolNames::Codex => format!("mcp__{MCP_SERVER}__{name}"),
+            ToolNames::Grok => format!("{MCP_SERVER}__{name}"),
+            ToolNames::Gemini => format!("{MCP_SERVER}'s {name}"),
+        }
+    }
+}
+
+/// `text` with the checks line after it when the run has the check tools. Codex has its own image
+/// viewer, so its line leaves out Crew's.
+pub fn with_checks(text: String, mcp: Option<&McpWiring>, names: ToolNames) -> String {
     let Some(m) = mcp.filter(|m| m.checks.is_some()) else {
         return text;
     };
-    let line = if m.view_image {
-        CHECKS_LINE
-    } else {
-        CHECKS_LINE_NO_IMAGES
-    };
+    let t = |name| names.tool(name);
+    let mut line = format!(
+        "Use {}, {} and {} for tests, builds and lint, not the shell",
+        t("run_tests"),
+        t("run_build"),
+        t("run_check")
+    );
+    if m.view_image {
+        line += &format!("; {} for screenshots", t("view_image"));
+    }
+    line.push('.');
     if text.is_empty() {
-        line.to_string()
+        line
     } else {
         format!("{text}\n{line}")
     }
@@ -250,16 +274,23 @@ pub struct Teammate {
 }
 
 /// Read by [`crate::review::parse_findings`].
-const REVIEW_FORMAT: &str =
-    "When you review changes, list each finding on its own line as `path:line: comment`.";
+const REVIEW_FORMAT: &str = "List each review finding on its own line as `path:line: comment`.";
 
 const FOREGROUND: &str = "Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.";
 
-const TESTS: &str = "Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.";
+const TESTS: &str = "Run tests for code you change as you work, and the full suite once, at hand-back (pull request or done): CI reruns it.";
 
 /// Each worktree starts with a clone of the project's build folder (#42), so builds stay there.
 /// Crew sets `TMPDIR` to the thread's scratch folder for every run.
-const SCRATCH: &str = "Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.";
+const SCRATCH: &str = "Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.";
+
+/// How to hand off and attach screenshots, with the tools as the CLI names them.
+fn handoff_lines(handoff: &str, attach: &str) -> String {
+    format!(
+        "To bring in another agent, call {handoff} with its name and a short brief, or write @Name in your final reply.\n\
+         After a change you can see, run it, screenshot what changed, attach each with {attach} and a caption, and say what you checked."
+    )
+}
 
 /// The pull request a review thread's agent reviews.
 #[derive(Debug, Clone, PartialEq)]
@@ -299,19 +330,14 @@ pub struct CrewContext {
 impl CrewContext {
     /// `wired` adds how to hand off.
     pub fn render(&self, agent: &AgentSpec, wired: bool) -> String {
-        let handoff = wired.then(|| {
-            format!(
-                "To bring in another agent, call the {HANDOFF_TOOL} tool with the agent's name and a short brief. Writing @Name in your final reply also works.\n{ATTACH_NOTE}"
-            )
-        });
+        let handoff = wired.then(|| handoff_lines(HANDOFF_TOOL, ATTACH_TOOL));
         self.render_with(agent, handoff, wired, true)
     }
 
-    /// For a Codex agent, which sees crew-mcp's tools by server and tool name.
-    pub fn render_codex(&self, agent: &AgentSpec, wired: bool) -> String {
-        let handoff = wired.then(|| {
-            format!("To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.\n{ATTACH_NOTE}")
-        });
+    /// For a Codex, Grok or Gemini agent, with crew-mcp's tools named as that CLI names them.
+    pub fn render_codex(&self, agent: &AgentSpec, wired: bool, names: ToolNames) -> String {
+        let handoff =
+            wired.then(|| handoff_lines(&names.tool("handoff"), &names.tool("attach_image")));
         // Codex runs get no draft tools.
         self.render_with(agent, handoff, false, false)
     }
@@ -330,7 +356,7 @@ impl CrewContext {
             format!("{}, {}", agent.name, agent.role.trim())
         };
         let mut lines = vec![format!(
-            "You are {who}, working in Crew with other agents in project {}.",
+            "You are {who}, working in Crew on project {}.",
             self.project
         )];
         let place = if self.in_place {
@@ -369,19 +395,26 @@ impl CrewContext {
             None => lines.push(REVIEW_FORMAT.into()),
         }
         if !self.team.is_empty() {
-            lines.push("Other agents here:".into());
-            for mate in &self.team {
-                let access = if mate.edits {
-                    "edits files"
-                } else {
-                    "read-only"
-                };
-                lines.push(if mate.role.trim().is_empty() {
-                    format!("- {} ({access})", mate.name)
-                } else {
-                    format!("- {} ({}, {access})", mate.name, mate.role.trim())
-                });
-            }
+            let mates: Vec<String> = self
+                .team
+                .iter()
+                .map(|mate| {
+                    let notes: Vec<&str> =
+                        [mate.role.trim(), if mate.edits { "" } else { "read-only" }]
+                            .into_iter()
+                            .filter(|n| !n.is_empty())
+                            .collect();
+                    if notes.is_empty() {
+                        mate.name.clone()
+                    } else {
+                        format!("{} ({})", mate.name, notes.join(", "))
+                    }
+                })
+                .collect();
+            lines.push(format!(
+                "Other agents here, who edit files unless read-only: {}.",
+                mates.join("; ")
+            ));
         }
         lines.extend(handoff);
         lines.join("\n")
@@ -593,7 +626,7 @@ pub fn build_claude(
     let system = [
         context.map(|c| c.render(agent, mcp.is_some())),
         Some(agent.instructions.clone()),
-        Some(with_checks(String::new(), mcp.as_ref())),
+        Some(with_checks(String::new(), mcp.as_ref(), ToolNames::Claude)),
     ]
     .into_iter()
     .flatten()
@@ -1100,16 +1133,14 @@ mod tests {
         assert_eq!(
             system_prompt(&inv),
             vec![
-                "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
+                "You are reviewer, Reviews code, working in Crew on project demo.\n\
                  You are read-only: review and report, don't change files.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
-                 Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
-                 When you review changes, list each finding on its own line as `path:line: comment`.\n\
-                 Other agents here:\n\
-                 - Forge (Builds features, edits files)\n\
-                 - Scout (read-only)\n\
-                 To bring in another agent, call the mcp__crew_run__handoff tool with the agent's name and a short brief. Writing @Name in your final reply also works.\n\
-                 After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked.\n\
+                 Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
+                 List each review finding on its own line as `path:line: comment`.\n\
+                 Other agents here, who edit files unless read-only: Forge (Builds features); Scout (read-only).\n\
+                 To bring in another agent, call mcp__crew_run__handoff with its name and a short brief, or write @Name in your final reply.\n\
+                 After a change you can see, run it, screenshot what changed, attach each with mcp__crew_run__attach_image and a caption, and say what you checked.\n\
                  \n\
                  Be brief."
             ]
@@ -1138,12 +1169,12 @@ mod tests {
         assert_eq!(
             system_prompt(&inv),
             vec![
-                "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
+                "You are reviewer, Reviews code, working in Crew on project demo.\n\
                  You can edit files in this thread's worktree.\n\
                  Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
-                 Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
-Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
-                 When you review changes, list each finding on its own line as `path:line: comment`."
+                 Run tests for code you change as you work, and the full suite once, at hand-back (pull request or done): CI reruns it.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
+                 List each review finding on its own line as `path:line: comment`."
             ]
         );
     }
@@ -1152,19 +1183,28 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
     fn codex_context_names_the_handoff_tool_of_the_crew_server() {
         let a = agent(PermissionMode::EditFiles);
         assert_eq!(
-            context().render_codex(&a, true),
-            "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
+            context().render_codex(&a, true, ToolNames::Codex),
+            "You are reviewer, Reviews code, working in Crew on project demo.\n\
              You can edit files in this thread's worktree.\n\
-             Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
-Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
-             When you review changes, list each finding on its own line as `path:line: comment`.\n\
-             Other agents here:\n\
-             - Forge (Builds features, edits files)\n\
-             - Scout (read-only)\n\
-             To bring in another agent, call the handoff tool of the crew_run MCP server with the agent's name and a short brief. Writing @Name in your final reply also works.\n\
-             After a change you can see, run it, take screenshots of what changed and attach each with the attach_image tool of the crew_run MCP server and a short caption. Say in your reply what you checked."
+             Run tests for code you change as you work, and the full suite once, at hand-back (pull request or done): CI reruns it.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
+             List each review finding on its own line as `path:line: comment`.\n\
+             Other agents here, who edit files unless read-only: Forge (Builds features); Scout (read-only).\n\
+             To bring in another agent, call mcp__crew_run__handoff with its name and a short brief, or write @Name in your final reply.\n\
+             After a change you can see, run it, screenshot what changed, attach each with mcp__crew_run__attach_image and a caption, and say what you checked."
         );
-        let plain = context().render_codex(&a, false);
+        // Each CLI gets the names its model sees: Codex lists only the server, so a bare
+        // `handoff` points at nothing there.
+        let grok = context().render_codex(&a, true, ToolNames::Grok);
+        assert!(grok.contains("call crew_run__handoff with"), "{grok}");
+        assert!(grok.contains("with crew_run__attach_image and"), "{grok}");
+        let gemini = context().render_codex(&a, true, ToolNames::Gemini);
+        assert!(gemini.contains("call crew_run's handoff with"), "{gemini}");
+        assert!(
+            gemini.contains("with crew_run's attach_image and"),
+            "{gemini}"
+        );
+        let plain = context().render_codex(&a, false, ToolNames::Codex);
         assert!(!plain.contains("handoff"));
         assert!(!plain.contains("background"));
         assert_eq!(
@@ -1281,12 +1321,12 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         };
         assert_eq!(
             ctx.render(&agent(PermissionMode::Auto), false),
-            "You are reviewer, Reviews code, working in Crew with other agents in project demo.\n\
+            "You are reviewer, Reviews code, working in Crew on project demo.\n\
              You can edit files in this thread's worktree. Commands run without asking unless a safety check stops them.\n\
              Your run ends when your turn does, and anything you left running in the background stops with it. Run builds, tests and checks in the foreground, and don't end your turn to wait for background work.\n\
-             Run the tests for the code you change as you work. Run the full test suite once, when you hand the work back by opening or updating a pull request or saying it's done, not after every small fix: CI runs it again.\n\
-Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Put other throwaway files (screenshots, logs, a scratch Crew home) under $TMPDIR, never /tmp. Before you end your turn, stop any app windows and servers you started.\n\
-             When you review changes, list each finding on its own line as `path:line: comment`."
+             Run tests for code you change as you work, and the full suite once, at hand-back (pull request or done): CI reruns it.\n\
+Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output folder. Other throwaway files (screenshots, logs) go under $TMPDIR, never /tmp. Before your turn ends, stop app windows and servers you started.\n\
+             List each review finding on its own line as `path:line: comment`."
         );
     }
 
@@ -1583,12 +1623,19 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         assert!(CHECKS_LINE.len().div_ceil(4) < 40);
         let mut w = wired();
         w.checks = Some(1);
-        assert_eq!(with_checks(String::new(), Some(&w)), CHECKS_LINE);
-        assert_eq!(with_checks("x".into(), None), "x");
+        assert_eq!(
+            with_checks(String::new(), Some(&w), ToolNames::Claude),
+            CHECKS_LINE
+        );
+        assert_eq!(with_checks("x".into(), None, ToolNames::Codex), "x");
+        assert_eq!(
+            with_checks(String::new(), Some(&w), ToolNames::Grok),
+            "Use crew_run__run_tests, crew_run__run_build and crew_run__run_check for tests, builds and lint, not the shell; crew_run__view_image for screenshots."
+        );
         w.view_image = false;
         assert_eq!(
-            with_checks("x".into(), Some(&w)),
-            format!("x\n{CHECKS_LINE_NO_IMAGES}")
+            with_checks("x".into(), Some(&w), ToolNames::Codex),
+            "x\nUse mcp__crew_run__run_tests, mcp__crew_run__run_build and mcp__crew_run__run_check for tests, builds and lint, not the shell."
         );
         assert!(
             w.config_json()
