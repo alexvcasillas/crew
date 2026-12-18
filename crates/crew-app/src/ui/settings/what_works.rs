@@ -123,6 +123,15 @@ impl Matrix {
             .map_or_else(|_| r.checked_at.clone(), |d| d.format("%b %-d").to_string());
         Some(format!("{} {} · {day}", runtime.cli(), r.cli_version))
     }
+
+    /// The header of a CLI with no version to show.
+    pub fn not_run(&self, runtime: &Runtime) -> &'static str {
+        if self.rows.iter().any(|r| r.runtime == *runtime) {
+            "nothing ran"
+        } else {
+            "not in the last run"
+        }
+    }
 }
 
 const FEATURE_WIDTH: f32 = 180.;
@@ -166,7 +175,7 @@ pub fn render_what_works(m: &Matrix) -> AnyElement {
         .children(Runtime::ALL.iter().map(|runtime| {
             let seen = m
                 .column(runtime)
-                .unwrap_or_else(|| "not in the last run".into());
+                .unwrap_or_else(|| m.not_run(runtime).into());
             cell_frame()
                 .id(SharedString::from(format!("what-works-{}", runtime.cli())))
                 .flex()
@@ -302,6 +311,8 @@ mod tests {
             None,
             "none of its cells ran, so no version or day"
         );
+        assert_eq!(m.not_run(&Runtime::Grok), "nothing ran");
+        assert_eq!(m.not_run(&Runtime::Codex), "not in the last run");
         let set = Matrix::from_json(
             r#"[{"runtime":"claude_code","feature":"Effort","result":"set, can't be confirmed","checked_at":"2026-12-18","cli_version":"2.1.348"}]"#,
         );
