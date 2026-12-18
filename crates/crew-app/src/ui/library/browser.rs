@@ -73,6 +73,9 @@ pub fn runs_code_tag(id: impl Into<SharedString>) -> Stateful<Div> {
 
 impl Workspace {
     pub(crate) fn render_library(&self, lib: &LibraryState, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(e) = lib.selected_entry().filter(|e| e.kind == Kind::Skill) {
+            return self.render_skill_page(lib, e, cx);
+        }
         div()
             .id("library")
             .flex()
@@ -351,7 +354,13 @@ impl Workspace {
         let kind = e.kind;
         let selected = lib.selected.as_ref() == Some(&(kind, slug.clone()));
         let added = kind == Kind::Agent && lib.added.contains_key(&slug);
-        let right: AnyElement = if added {
+        let installed = lib.installed.get(&slug);
+        let right: AnyElement = if let Some(done) = installed {
+            added_badge(format!("library-row-{slug}-installed"), "Installed")
+                .aria_label(super::skill::installed_label(done))
+                .test_support()
+                .into_any_element()
+        } else if added {
             added_badge(format!("library-row-{slug}-added"), "Added")
                 .test_support()
                 .into_any_element()

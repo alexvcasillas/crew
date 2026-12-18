@@ -3,6 +3,7 @@
 
 mod browser;
 pub mod preview;
+pub mod skill;
 
 use std::collections::HashMap;
 
@@ -90,6 +91,9 @@ pub struct LibraryState {
     /// Library agents already in the crew, by slug.
     pub added: HashMap<String, AgentId>,
     pub add: Option<preview::AddForm>,
+    pub skill: Option<skill::SkillForm>,
+    /// Skills installed while the library was open.
+    pub installed: HashMap<String, Vec<crew_proto::InstalledSkill>>,
     index_task: Option<Task<()>>,
     item_tasks: HashMap<(Kind, String), Task<()>>,
     _searched: Subscription,
@@ -224,6 +228,8 @@ impl Workspace {
                 contents: HashMap::new(),
                 added: HashMap::new(),
                 add: None,
+                skill: None,
+                installed: HashMap::new(),
                 index_task: None,
                 item_tasks: HashMap::new(),
                 _searched: searched,
@@ -344,8 +350,16 @@ impl Workspace {
         };
         lib.selected = Some((kind, slug.clone()));
         self.ensure_add_form(window, cx);
+        self.ensure_skill_form();
         self.load_library_item(kind, slug, false, cx);
         cx.notify();
+    }
+
+    pub(crate) fn deselect_library_item(&mut self, cx: &mut Context<Self>) {
+        if let Some(lib) = self.library.as_mut() {
+            lib.selected = None;
+            cx.notify();
+        }
     }
 
     pub(crate) fn load_library_item(

@@ -628,6 +628,12 @@ impl Workspace {
                 event,
                 ClientEvent::Msg(crew_proto::ServerMsg::Snapshot { .. })
             );
+            if let ClientEvent::Msg(crew_proto::ServerMsg::LibrarySkillFile {
+                slug, path, ..
+            }) = &event
+            {
+                self.library_skill_file(slug, path, cx);
+            }
             if let ClientEvent::Msg(crew_proto::ServerMsg::RuntimesChanged { runtimes }) = &event {
                 self.runtimes = runtimes.clone();
             }

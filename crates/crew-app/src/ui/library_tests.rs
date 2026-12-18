@@ -367,3 +367,165 @@ fn a_failed_download_shows_the_reason_and_adds_nothing(cx: &mut TestAppContext) 
     assert_eq!(agent_count(cx, &l), 1);
     assert!(enabled(cx, l.window, "library-add"));
 }
+
+fn open_skill(cx: &mut TestAppContext, l: &Lib, slug: &str) {
+    click(cx, l.window, "library-tab-skills");
+    click(cx, l.window, format!("library-row-{slug}"));
+    wait_until(cx, "the skill", |cx| {
+        has(cx, l.window, "library-skill-install") || has(cx, l.window, "library-item-error")
+    });
+}
+
+fn installed(cx: &mut TestAppContext, l: &Lib) -> bool {
+    has(cx, l.window, "library-skill-installed") || has(cx, l.window, "library-skill-error")
+}
+
+#[gpui_kit::test]
+fn a_skill_with_scripts_shows_every_script_and_the_warning(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    assert!(has(cx, l.window, "library-tab-skills"));
+    click(cx, l.window, "library-tab-skills");
+    assert!(has(cx, l.window, "library-row-release-notes-runs"));
+    open_skill(cx, &l, "release-notes");
+    let sh = label_of(cx, l.window, "library-viewer-scripts/collect-commits.sh").unwrap();
+    assert!(sh.starts_with("#!/usr/bin/env bash"), "{sh}");
+    let py = label_of(cx, l.window, "library-viewer-scripts/format-notes.py").unwrap();
+    assert!(py.starts_with("#!/usr/bin/env python3"), "{py}");
+    let warning = label_of(cx, l.window, "library-warning").unwrap();
+    assert!(warning.starts_with(super::library::skill::WARNING));
+    assert!(warning.contains("It has 2 scripts"), "{warning}");
+    assert!(has(cx, l.window, "library-runs-code"));
+    click(cx, l.window, "library-crumb-skills");
+    click(cx, l.window, "library-row-bug-report");
+    wait_until(cx, "bug-report", |cx| {
+        has(cx, l.window, "library-viewer-SKILL.md")
+    });
+    assert!(!has(cx, l.window, "library-warning"));
+    assert!(!has(cx, l.window, "library-runs-code"));
+}
+
+#[gpui_kit::test]
+fn install_is_not_possible_until_scripts_have_been_shown(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    click(cx, l.window, "library-tab-skills");
+    click(cx, l.window, "library-row-release-notes");
+    // The install button only comes with the files, every script among them.
+    wait_until(cx, "the button", |cx| {
+        has(cx, l.window, "library-skill-install")
+    });
+    assert!(has(
+        cx,
+        l.window,
+        "library-viewer-scripts/collect-commits.sh"
+    ));
+    assert!(has(cx, l.window, "library-viewer-scripts/format-notes.py"));
+    assert!(enabled(cx, l.window, "library-skill-install"));
+    assert!(!shows(cx, l.window, "Skip"));
+}
+
+#[gpui_kit::test]
+fn installing_writes_into_the_chosen_roots(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    open_skill(cx, &l, "release-notes");
+    click(cx, l.window, "library-install-both");
+    assert_eq!(
+        label_of(cx, l.window, "library-skill-install").as_deref(),
+        Some("Install for both")
+    );
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the install", |cx| installed(cx, &l));
+    let root = l.site.dir.path();
+    for cli in ["claude", "codex"] {
+        let dir = root.join(cli).join("skills/release-notes");
+        assert!(dir.join(".crew-library").exists(), "{cli}");
+        assert!(dir.join("scripts/collect-commits.sh").exists(), "{cli}");
+    }
+    assert_eq!(
+        label_of(cx, l.window, "library-skill-installed").as_deref(),
+        Some("Installed for Claude Code and Codex")
+    );
+    assert!(has(
+        cx,
+        l.window,
+        "library-file-scripts/format-notes.py-written"
+    ));
+}
+
+#[gpui_kit::test]
+fn choosing_claude_only_installs_one(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    open_skill(cx, &l, "release-notes");
+    click(cx, l.window, "library-install-claude");
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the install", |cx| installed(cx, &l));
+    let root = l.site.dir.path();
+    assert!(root.join("claude/skills/release-notes/SKILL.md").exists());
+    assert!(!root.join("codex/skills/release-notes").exists());
+}
+
+#[gpui_kit::test]
+fn an_existing_skill_offers_another_name(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let mine = l.site.dir.path().join("claude/skills/release-notes");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("SKILL.md"), "my own").unwrap();
+    open_library(cx, &l);
+    open_skill(cx, &l, "release-notes");
+    click(cx, l.window, "library-install-claude");
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the refusal", |cx| {
+        has(cx, l.window, "library-skill-error")
+    });
+    assert_eq!(
+        label_of(cx, l.window, "library-skill-error").as_deref(),
+        Some(crew_proto::LIBRARY_SKILL_EXISTS)
+    );
+    assert!(has(cx, l.window, "library-skill-name"));
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the install", |cx| {
+        has(cx, l.window, "library-skill-installed")
+    });
+    let other = l.site.dir.path().join("claude/skills/release-notes-2");
+    assert!(other.join(".crew-library").exists());
+    assert_eq!(
+        std::fs::read_to_string(mine.join("SKILL.md")).unwrap(),
+        "my own"
+    );
+    assert!(!mine.join(".crew-library").exists());
+}
+
+#[gpui_kit::test]
+fn a_failed_install_shows_the_reason_and_installs_nothing(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    let root = l.site.dir.path();
+    std::fs::create_dir_all(root.join("codex")).unwrap();
+    std::fs::write(root.join("codex/skills"), "").unwrap();
+    open_library(cx, &l);
+    open_skill(cx, &l, "release-notes");
+    click(cx, l.window, "library-install-both");
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the failure", |cx| {
+        has(cx, l.window, "library-skill-error")
+    });
+    assert!(!root.join("claude/skills/release-notes").exists());
+    assert!(enabled(cx, l.window, "library-skill-install"));
+}
+
+#[gpui_kit::test]
+fn the_installed_row_shows_installed_for_the_chosen_clis(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    open_skill(cx, &l, "release-notes");
+    click(cx, l.window, "library-install-claude");
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the install", |cx| installed(cx, &l));
+    click(cx, l.window, "library-crumb-skills");
+    assert_eq!(
+        label_of(cx, l.window, "library-row-release-notes-installed").as_deref(),
+        Some("Installed for Claude Code")
+    );
+}
