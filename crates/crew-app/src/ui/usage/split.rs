@@ -3,7 +3,7 @@ use crew_proto::UsageSummary;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::chart::{CLAUDE, CODEX, short_tokens};
+use super::chart::short_tokens;
 use super::motion::Motion;
 use super::{money, share, value_of};
 use crate::prefs::UsageUnit;
@@ -138,99 +138,104 @@ pub(super) fn render_tools(
     m: &mut Motion,
 ) -> AnyElement {
     let whole = value_of(totals.cost_micros, totals.tokens.processed(), unit);
-    let rows = [Tool::Claude, Tool::Codex].map(|tool| {
-        let t = tools
-            .iter()
-            .find(|t| t.tool == tool)
-            .cloned()
-            .unwrap_or(ToolUsage {
-                tool,
-                ..ToolUsage::default()
-            });
-        let token = if tool == Tool::Claude { CLAUDE } else { CODEX };
-        let value = value_of(t.cost_micros, t.tokens, unit);
-        let what = match unit {
-            UsageUnit::Cost => "of cost",
-            UsageUnit::Tokens => "of tokens",
-        };
-        div()
-            .id(SharedString::from(format!("usage-tool-{}", tool.as_str())))
-            .flex()
-            .flex_col()
-            .gap(ui_px(6.))
-            .aria_label(tool.name())
-            .aria_description(tool_line(&t, totals, unit))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(ui_px(8.))
-                    .text_size(scale::text(13.))
-                    .child(div().size(ui_px(7.)).rounded_full().bg(color(token)))
-                    .child(
-                        div()
-                            .font_weight(weight(FontWeight::MEDIUM))
-                            .child(tool.name()),
-                    )
-                    .child(
-                        div()
-                            .text_size(scale::text(12.))
-                            .text_color(color("text-tertiary"))
-                            .child(sessions(t.sessions)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex()
-                            .font_weight(weight(FontWeight::SEMIBOLD))
-                            .child(m.roll(
-                                &format!("usage-tool-{}-value", tool.as_str()),
-                                show(t.cost_micros, t.tokens, unit),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(ui_px(12.))
-                    .child(div().flex_1().child(bar(
-                        &format!("usage-tool-{}-fill", tool.as_str()),
-                        fraction(value, whole),
-                        token,
-                        m,
-                    )))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "usage-tool-{}-share",
-                                tool.as_str()
-                            )))
-                            .flex_none()
-                            .min_w(ui_px(230.))
-                            .flex()
-                            .justify_end()
-                            .text_size(scale::text(12.))
-                            .text_color(color("text-tertiary"))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "usage-tool-{}-share-text",
-                                        tool.as_str()
-                                    )))
-                                    .flex_none()
-                                    .child(format!(
-                                        "{} {what} · {}",
-                                        share(value, whole),
-                                        other(t.cost_micros, t.tokens, unit)
-                                    ))
-                                    .test_support(),
-                            )
-                            .test_support(),
-                    ),
-            )
-            .test_support()
+    let shown = Tool::ALL.into_iter().filter(|tool| {
+        matches!(tool, Tool::Claude | Tool::Codex) || tools.iter().any(|t| t.tool == *tool)
     });
+    let rows = shown
+        .map(|tool| {
+            let t = tools
+                .iter()
+                .find(|t| t.tool == tool)
+                .cloned()
+                .unwrap_or(ToolUsage {
+                    tool,
+                    ..ToolUsage::default()
+                });
+            let token = super::tool_color(tool);
+            let value = value_of(t.cost_micros, t.tokens, unit);
+            let what = match unit {
+                UsageUnit::Cost => "of cost",
+                UsageUnit::Tokens => "of tokens",
+            };
+            div()
+                .id(SharedString::from(format!("usage-tool-{}", tool.as_str())))
+                .flex()
+                .flex_col()
+                .gap(ui_px(6.))
+                .aria_label(tool.name())
+                .aria_description(tool_line(&t, totals, unit))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(8.))
+                        .text_size(scale::text(13.))
+                        .child(div().size(ui_px(7.)).rounded_full().bg(color(token)))
+                        .child(
+                            div()
+                                .font_weight(weight(FontWeight::MEDIUM))
+                                .child(tool.name()),
+                        )
+                        .child(
+                            div()
+                                .text_size(scale::text(12.))
+                                .text_color(color("text-tertiary"))
+                                .child(sessions(t.sessions)),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex()
+                                .font_weight(weight(FontWeight::SEMIBOLD))
+                                .child(m.roll(
+                                    &format!("usage-tool-{}-value", tool.as_str()),
+                                    show(t.cost_micros, t.tokens, unit),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_px(12.))
+                        .child(div().flex_1().child(bar(
+                            &format!("usage-tool-{}-fill", tool.as_str()),
+                            fraction(value, whole),
+                            token,
+                            m,
+                        )))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "usage-tool-{}-share",
+                                    tool.as_str()
+                                )))
+                                .flex_none()
+                                .min_w(ui_px(230.))
+                                .flex()
+                                .justify_end()
+                                .text_size(scale::text(12.))
+                                .text_color(color("text-tertiary"))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "usage-tool-{}-share-text",
+                                            tool.as_str()
+                                        )))
+                                        .flex_none()
+                                        .child(format!(
+                                            "{} {what} · {}",
+                                            share(value, whole),
+                                            other(t.cost_micros, t.tokens, unit)
+                                        ))
+                                        .test_support(),
+                                )
+                                .test_support(),
+                        ),
+                )
+                .test_support()
+        })
+        .collect::<Vec<_>>();
     let crew_v = value_of(crew.cost_micros, crew.tokens, unit);
     let terminal = whole.saturating_sub(crew_v);
     let split = div()

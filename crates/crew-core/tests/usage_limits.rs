@@ -240,3 +240,18 @@ fn opening_the_tab_refreshes_only_stale_data() {
         t
     ));
 }
+
+#[test]
+fn plan_limits_include_gemini_weekly() {
+    let windows = crew_core::gemini::plan_windows(
+        "Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-24T08:42:55Z\n",
+    );
+    let w = crew_core::usage::window_from_run(&windows[0], crew_core::usage::Tool::Gemini);
+    assert_eq!(w.id, "weekly");
+    assert_eq!(w.label, "Weekly");
+    assert_eq!(w.used_percent, 17.0);
+    let reset = chrono::DateTime::parse_from_rfc3339("2026-12-24T08:42:55Z").unwrap();
+    assert_eq!(w.resets_at_ms, Some(reset.timestamp_millis()));
+    assert_eq!(crew_core::usage::Tool::Gemini.name(), "Gemini");
+    assert_eq!(crew_core::usage::Tool::Grok.name(), "Grok");
+}

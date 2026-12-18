@@ -21,7 +21,8 @@ use crate::service::{Reply, Service, blocking, json, log, now_ms};
 use crate::usage_index::{IndexOptions, StoreLock, UsageRoots, lower_priority, scan_pass};
 use crate::usage_limits::{Credentials, HttpGet, LimitsPoller, SecurityCli};
 
-const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
+/// The CLIs whose limits Crew asks for itself.
+const POLLED: [Tool; 2] = [Tool::Claude, Tool::Codex];
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 /// A live reading older than this stops showing once fetching fails.
 const LIVE_STALE_MS: i64 = 15 * 60 * 1000;
@@ -139,17 +140,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn index_of(tool: Tool) -> usize {
-    match tool {
-        Tool::Claude => 0,
-        Tool::Codex => 1,
-    }
+fn index_of(tool: Tool) -> Option<usize> {
+    POLLED.iter().position(|t| *t == tool)
 }
 
 fn runtime_of(tool: Tool) -> Runtime {
     match tool {
         Tool::Claude => Runtime::ClaudeCode,
         Tool::Codex => Runtime::Codex,
+        Tool::Grok => Runtime::Grok,
+        Tool::Gemini => Runtime::Gemini,
     }
 }
 
@@ -270,9 +270,9 @@ impl Service {
             let _ = self.usage().open_recheck.set(opts.open_recheck);
             // Without a Codex home there is no auth.json to read.
             let tools = if opts.codex_home.is_some() {
-                &TOOLS[..]
+                &POLLED[..]
             } else {
-                &TOOLS[..1]
+                &POLLED[..1]
             };
             for &tool in tools {
                 let svc = self.clone();
@@ -321,7 +321,7 @@ impl Service {
     }
 
     async fn poll(&self, tool: Tool, poller: Arc<LimitsPoller>) {
-        let i = index_of(tool);
+        let Some(i) = index_of(tool) else { return };
         let mut delay = RefreshPolicy::MIN_SECS;
         let mut last_problem = None;
         loop {
@@ -400,11 +400,13 @@ impl Service {
         let runs = self.plan_limits_now();
         let polled = lock(&self.usage().polled).clone();
         let now = now_ms();
-        let providers = TOOLS
+        let providers = Tool::ALL
             .iter()
             .map(|&tool| {
                 let run = runs.iter().find(|r| r.runtime == runtime_of(tool));
-                merge(tool, polling, &polled[index_of(tool)], run, now)
+                let none = Polled::default();
+                let polled = index_of(tool).map_or(&none, |i| &polled[i]);
+                merge(tool, polling, polled, run, now)
             })
             .collect();
         UsageLimitsView { live, providers }

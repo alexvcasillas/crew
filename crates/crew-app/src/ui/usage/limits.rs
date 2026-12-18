@@ -37,8 +37,8 @@ pub(super) fn window_label(tool: Tool, w: &LimitWindow) -> String {
     }
     let hours = format!("{}h", (w.duration_secs / 3600).max(1));
     match tool {
-        Tool::Claude => format!("Session {hours}"),
         Tool::Codex => hours,
+        _ => format!("Session {hours}"),
     }
 }
 
@@ -93,6 +93,9 @@ fn ago(ms: i64) -> String {
 
 /// Where the numbers come from, or why they aren't live.
 pub(super) fn source_line(p: &ProviderLimits, now_ms: i64) -> String {
+    if p.tool == Tool::Grok && p.windows.is_empty() {
+        return "Not available from Grok yet".into();
+    }
     let tool = p.tool.name();
     let from = match (p.source, p.at_ms) {
         (LimitSource::Live, Some(at)) => Some(format!("updated {}", ago(now_ms - at))),
@@ -314,10 +317,7 @@ fn provider_block(p: &ProviderLimits, now: i64, m: &mut Motion) -> Div {
     let close = windows
         .iter()
         .any(|w| used_now(w, now) >= f32::from(CLOSE_TO_LIMIT));
-    let runtime = match p.tool {
-        Tool::Claude => crew_core::agent::Runtime::ClaudeCode,
-        Tool::Codex => crew_core::agent::Runtime::Codex,
-    };
+    let runtime = super::runtime_of(p.tool);
     div()
         .flex()
         .flex_col()
@@ -403,19 +403,24 @@ fn provider_block(p: &ProviderLimits, now: i64, m: &mut Motion) -> Div {
         })
 }
 
-pub(super) fn render_limits(
-    view: Option<&UsageLimitsView>,
-    now: i64,
-    m: &mut Motion,
-) -> AnyElement {
-    let providers: Vec<ProviderLimits> = [Tool::Claude, Tool::Codex]
+/// Claude Code, Codex, Gemini, then Grok, which has nothing to show yet.
+pub(super) fn providers(view: Option<&UsageLimitsView>) -> Vec<ProviderLimits> {
+    [Tool::Claude, Tool::Codex, Tool::Gemini, Tool::Grok]
         .into_iter()
         .map(|tool| {
             view.and_then(|v| v.providers.iter().find(|p| p.tool == tool))
                 .cloned()
                 .unwrap_or_else(|| ProviderLimits::none(tool))
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn render_limits(
+    view: Option<&UsageLimitsView>,
+    now: i64,
+    m: &mut Motion,
+) -> AnyElement {
+    let providers = providers(view);
     div()
         .id("usage-limits")
         .flex()
@@ -463,7 +468,7 @@ mod tests {
     use chrono::{Local, TimeZone as _};
     use crew_core::usage::{LimitProblem, LimitSource, Pace, PaceInfo, ProviderLimits, Tool};
 
-    use super::{pace_caption, reset_pill, source_line};
+    use super::{pace_caption, providers, reset_pill, source_line};
 
     const NOW: i64 = 1_797_000_000_000;
     const MIN: i64 = 60_000;
@@ -596,6 +601,19 @@ mod tests {
         );
         assert_eq!(
             source_line(&p(LimitSource::None, None, None), NOW),
+            "No limits yet. They show after a run."
+        );
+    }
+
+    #[test]
+    fn grok_limits_say_not_available() {
+        let grok = ProviderLimits::none(Tool::Grok);
+        assert_eq!(source_line(&grok, NOW), "Not available from Grok yet");
+        let shown: Vec<Tool> = providers(None).iter().map(|p| p.tool).collect();
+        assert_eq!(shown, [Tool::Claude, Tool::Codex, Tool::Gemini, Tool::Grok]);
+        let gemini = ProviderLimits::none(Tool::Gemini);
+        assert_eq!(
+            source_line(&gemini, NOW),
             "No limits yet. They show after a run."
         );
     }

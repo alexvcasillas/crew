@@ -811,3 +811,31 @@ async fn gemini_usage_limit_parses() {
     let asked = std::fs::read_to_string(d.dir().join("usage.log")).unwrap();
     assert_eq!(asked.lines().count(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_limits_include_gemini_weekly() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c, PermissionMode::EditFiles).await;
+    let (_, seen) = ask(&mut c, thread, "@Forge hi").await;
+    assert_eq!(status_of(&seen), RunStatus::Done);
+    let gemini = timeout(WAIT, async {
+        loop {
+            let view: crew_proto::UsageLimitsView = c.ok(Request::UsageLimits).await;
+            if let Some(p) = view
+                .providers
+                .into_iter()
+                .find(|p| p.tool == crew_core::usage::Tool::Gemini && !p.windows.is_empty())
+            {
+                return p;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Gemini in Plan limits");
+    assert_eq!(gemini.source, crew_core::usage::LimitSource::Runs);
+    assert_eq!(gemini.windows[0].id, "weekly");
+    assert_eq!(gemini.windows[0].used_percent, 2.0);
+    assert_eq!(gemini.windows[0].resets_at_ms, Some(1_798_101_775_000));
+}

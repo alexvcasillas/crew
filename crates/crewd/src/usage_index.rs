@@ -180,6 +180,8 @@ fn read_file(
                 context = parser.context();
                 events
             }
+            // Their own logs aren't read; only Crew's runs count for them.
+            Tool::Grok | Tool::Gemini => Vec::new(),
         };
         let moved = tail.cursor.offset != cursor.offset;
         cursor = tail.cursor;

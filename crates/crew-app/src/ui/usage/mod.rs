@@ -105,6 +105,27 @@ fn runtime_key(runtime: &Runtime) -> &'static str {
     }
 }
 
+pub(super) fn runtime_of(tool: crew_core::usage::Tool) -> Runtime {
+    use crew_core::usage::Tool;
+    match tool {
+        Tool::Claude => Runtime::ClaudeCode,
+        Tool::Codex => Runtime::Codex,
+        Tool::Grok => Runtime::Grok,
+        Tool::Gemini => Runtime::Gemini,
+    }
+}
+
+/// Each CLI's series takes its mark's color.
+pub(super) fn tool_color(tool: crew_core::usage::Tool) -> &'static str {
+    use crew_core::usage::Tool;
+    match tool {
+        Tool::Claude => chart::CLAUDE,
+        Tool::Codex => chart::CODEX,
+        Tool::Grok => "text-primary",
+        Tool::Gemini => "brand-gemini",
+    }
+}
+
 fn runtime_name(runtime: &Runtime) -> &'static str {
     runtime.label()
 }

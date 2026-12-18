@@ -9,8 +9,6 @@ use crate::usage::{
     UsageSummary,
 };
 
-const TOOLS: [Tool; 2] = [Tool::Claude, Tool::Codex];
-
 pub(crate) struct BucketRow {
     pub tool: Tool,
     pub session: String,
@@ -30,17 +28,11 @@ pub(crate) fn day_of(q: &UsageQuery, at_ms: i64) -> Option<usize> {
 }
 
 pub(crate) fn tool_index(tool: Tool) -> usize {
-    match tool {
-        Tool::Claude => 0,
-        Tool::Codex => 1,
-    }
+    Tool::ALL.iter().position(|t| *t == tool).unwrap_or(0)
 }
 
 pub(crate) fn day_part(day: &mut DayUsage, tool: Tool) -> &mut Part {
-    match tool {
-        Tool::Claude => &mut day.claude,
-        Tool::Codex => &mut day.codex,
-    }
+    day.part_mut(tool)
 }
 
 impl Store {
@@ -103,7 +95,7 @@ impl Store {
                     ..DayUsage::default()
                 })
                 .collect(),
-            tools: TOOLS
+            tools: Tool::ALL
                 .iter()
                 .map(|tool| ToolUsage {
                     tool: *tool,
@@ -113,7 +105,7 @@ impl Store {
             ..UsageSummary::default()
         };
         let mut sessions: HashSet<(Tool, &str)> = HashSet::new();
-        let mut tool_sessions: [HashSet<&str>; 2] = Default::default();
+        let mut tool_sessions: [HashSet<&str>; 4] = Default::default();
         let mut day_sessions: Vec<HashSet<(Tool, &str)>> = vec![HashSet::new(); s.days.len()];
         let mut models: BTreeMap<(Tool, &str), (ModelUsage, HashSet<&str>)> = BTreeMap::new();
         let mut unpriced = BTreeSet::new();
@@ -190,6 +182,10 @@ impl Store {
         s.unpriced = unpriced.into_iter().map(str::to_string).collect();
         s.cost_by_type = by_type;
         self.usage_crew(q, prices, &rows, &mut s)?;
+        // Grok and Gemini show only once Crew has run them.
+        s.tools.retain(|t| {
+            matches!(t.tool, Tool::Claude | Tool::Codex) || t.tokens > 0 || t.cost_micros > 0
+        });
         Ok(s)
     }
 }

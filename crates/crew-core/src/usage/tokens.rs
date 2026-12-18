@@ -8,13 +8,19 @@ pub enum Tool {
     #[default]
     Claude,
     Codex,
+    Grok,
+    Gemini,
 }
 
 impl Tool {
+    pub const ALL: [Tool; 4] = [Tool::Claude, Tool::Codex, Tool::Grok, Tool::Gemini];
+
     pub fn name(self) -> &'static str {
         match self {
             Tool::Claude => "Claude Code",
             Tool::Codex => "Codex",
+            Tool::Grok => "Grok",
+            Tool::Gemini => "Gemini",
         }
     }
 
@@ -22,6 +28,8 @@ impl Tool {
         match self {
             Tool::Claude => "claude",
             Tool::Codex => "codex",
+            Tool::Grok => "grok",
+            Tool::Gemini => "gemini",
         }
     }
 
@@ -29,6 +37,8 @@ impl Tool {
         match s {
             "claude" => Some(Tool::Claude),
             "codex" => Some(Tool::Codex),
+            "grok" => Some(Tool::Grok),
+            "gemini" => Some(Tool::Gemini),
             _ => None,
         }
     }

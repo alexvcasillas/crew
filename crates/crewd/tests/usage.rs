@@ -530,7 +530,7 @@ async fn limits_come_live_when_credentials_work() {
         })
         .await;
     assert!(view.live);
-    assert_eq!(view.providers.len(), 2);
+    assert_eq!(view.providers.len(), 4);
     assert_eq!(view.providers[0].tool, crew_proto::Tool::Claude);
     assert_eq!(view.providers[0].windows.len(), 3);
     assert_eq!(view.providers[0].plan.as_deref(), Some("Team"));
@@ -766,7 +766,7 @@ async fn nothing_is_read_or_called_with_the_default_options() {
     let first: Option<i64> = c.ok(Request::UsageFirst).await;
     assert_eq!(first, None);
     let view = c.limits().await;
-    assert_eq!(view.providers.len(), 2);
+    assert_eq!(view.providers.len(), 4);
     assert!(view.providers.iter().all(|p| p.source == LimitSource::None));
     assert!(view.providers.iter().all(|p| p.problem.is_none()));
     d.stop().await;
