@@ -737,7 +737,16 @@ impl Workspace {
                     .when(installing, |row| {
                         row.child(spinner("library-skill-spinner", 14., "text-secondary"))
                     })
-                    .child(div().flex_1().child(button)),
+                    .child(if form.failures > 0 {
+                        crate::ui::motion::shake(
+                            SharedString::from(format!("library-skill-shake-{}", form.failures)),
+                            "library-skill-install-shake",
+                            div().flex_1().child(button),
+                        )
+                        .into_any_element()
+                    } else {
+                        div().flex_1().child(button).into_any_element()
+                    }),
             )
             .when_some(installed, |col, done| {
                 let text = installed_label(&done);

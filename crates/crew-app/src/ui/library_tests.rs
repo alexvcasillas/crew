@@ -227,7 +227,7 @@ fn agent_count(cx: &mut TestAppContext, l: &Lib) -> usize {
     l.ws.read_with(cx, |ws, _| ws.state().agents().len())
 }
 
-fn enabled(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+pub(super) fn enabled(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
     use gpui_kit::test::TestWindowExt as _;
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -368,7 +368,7 @@ fn a_failed_download_shows_the_reason_and_adds_nothing(cx: &mut TestAppContext) 
     assert!(enabled(cx, l.window, "library-add"));
 }
 
-fn open_skill(cx: &mut TestAppContext, l: &Lib, slug: &str) {
+pub(super) fn open_skill(cx: &mut TestAppContext, l: &Lib, slug: &str) {
     click(cx, l.window, "library-tab-skills");
     click(cx, l.window, format!("library-row-{slug}"));
     wait_until(cx, "the skill", |cx| {
@@ -626,7 +626,7 @@ fn a_missing_member_that_cannot_be_downloaded_adds_nothing(cx: &mut TestAppConte
     assert_eq!(agent_count(cx, &l), 1, "all or nothing: no Sentinel either");
 }
 
-fn new_channel(cx: &mut TestAppContext, l: &Lib) {
+pub(super) fn new_channel(cx: &mut TestAppContext, l: &Lib) {
     let project = l.w.project;
     cx.update_window(l.window, |_, window, cx| {
         l.ws.update(cx, |ws, cx| ws.open_new_channel_dialog(project, window, cx));
@@ -826,7 +826,11 @@ fn user_added_templates_appear_after_the_built_in_ones(cx: &mut TestAppContext) 
 
 /// Adds Security Engineer from the library, optionally edits its instructions, then publishes a
 /// newer library version of it and refreshes. Returns its id, with the library closed.
-fn updated_agent(cx: &mut TestAppContext, l: &Lib, edit: bool) -> crew_core::ids::AgentId {
+pub(super) fn updated_agent(
+    cx: &mut TestAppContext,
+    l: &Lib,
+    edit: bool,
+) -> crew_core::ids::AgentId {
     open_library(cx, l);
     select(cx, l, "security-engineer");
     click(cx, l.window, "library-permission-edit");
@@ -943,6 +947,8 @@ fn keep_mine_hides_the_notice_and_it_returns_after_another_library_change(cx: &m
     let agent = updated_agent(cx, &l, false);
     click(cx, l.window, "update-keep");
     wait_until(cx, "the notice to go", |cx| {
+        cx.executor()
+            .advance_clock(super::library::update::COLLAPSE);
         !has(cx, l.window, "update-notice")
     });
     let kept = agent_named(cx, &l, "Security Engineer").unwrap();

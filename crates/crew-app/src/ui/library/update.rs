@@ -11,6 +11,7 @@ use gpui_kit::*;
 use super::decode;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
+use crate::ui::motion::{after, ease_out_cubic, stagger};
 use crate::ui::workspace::Workspace;
 
 pub const TITLE: &str = "The library has a newer version";
@@ -19,6 +20,10 @@ pub const EDITED_BODY: &str =
     "You've changed this agent's instructions since you added it. Updating replaces your changes.";
 pub const STAYS: &str = "Your name, runtime, model and permissions stay as they are.";
 pub const HELP: &str = "Keep mine hides this notice until the library changes again.";
+
+pub const LINE_FADE: std::time::Duration = std::time::Duration::from_millis(120);
+pub const LINE_STEP: std::time::Duration = std::time::Duration::from_millis(30);
+pub const COLLAPSE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Unchanged lines kept around each change.
 const CONTEXT: usize = 3;
@@ -109,6 +114,24 @@ impl Workspace {
                 match result {
                     Ok(_) => {
                         this.library_updates.retain(|x| x.agent != agent);
+                        if keep {
+                            this.update_collapse = Some(u.clone());
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(COLLAPSE).await;
+                                this.update(cx, |this, cx| {
+                                    if this
+                                        .update_collapse
+                                        .as_ref()
+                                        .is_some_and(|c| c.agent == agent)
+                                    {
+                                        this.update_collapse = None;
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        }
                         if !keep {
                             this.reopen_agent_form(agent, window, cx);
                         }
@@ -192,20 +215,30 @@ impl Workspace {
                 Line::Added(t) => (added, t, Some(("success", "success-subtle"))),
                 Line::Removed(t) => ("−", t, Some(("danger", "danger-border"))),
             };
+            let id = format!("{prefix}-{}", i + 1);
+            let delay = stagger(rows.len(), LINE_STEP, 12);
+            let row = div()
+                .id(SharedString::from(id.clone()))
+                .flex()
+                .gap(ui_px(8.))
+                .px(ui_px(10.))
+                .when_some(token, |row, (fg, bg)| {
+                    row.text_color(color(fg)).bg(color(bg).opacity(0.25))
+                })
+                .aria_label(format!("{mark}{text}"))
+                .child(div().w(ui_px(10.)).flex_none().child(mark))
+                .child(div().flex_1().min_w_0().child(text.clone()))
+                .test_support();
             rows.push(
-                div()
-                    .id(SharedString::from(format!("{prefix}-{}", i + 1)))
-                    .flex()
-                    .gap(ui_px(8.))
-                    .px(ui_px(10.))
-                    .when_some(token, |row, (fg, bg)| {
-                        row.text_color(color(fg)).bg(color(bg).opacity(0.25))
-                    })
-                    .aria_label(format!("{mark}{text}"))
-                    .child(div().w(ui_px(10.)).flex_none().child(mark))
-                    .child(div().flex_1().min_w_0().child(text.clone()))
-                    .test_support()
-                    .into_any_element(),
+                after(
+                    SharedString::from(format!("{id}-fade")),
+                    id,
+                    row,
+                    delay,
+                    LINE_FADE,
+                    |row, t| row.opacity(t),
+                )
+                .into_any_element(),
             );
         }
         if folded > 0 {
@@ -219,7 +252,8 @@ impl Workspace {
         agent: AgentId,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let u = self.library_update(agent)?;
+        let collapsing = self.update_collapse.as_ref().filter(|u| u.agent == agent);
+        let u = self.library_update(agent).or(collapsing)?;
         let lines = line_diff(&u.old_text, &u.new_text);
         let (plus, minus) = diff_counts(&lines);
         let busy = self.update_busy == Some(agent);
@@ -476,8 +510,47 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+        .map(|notice| {
+            let height = self.update_height.clone();
+            let measured = div().relative().child(notice).child(
+                canvas(
+                    move |bounds, _, _| height.set(bounds.size.height.as_f32()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+            match collapsing {
+                None => measured.into_any_element(),
+                Some(_) => {
+                    let from = self.update_height.get();
+                    div()
+                        .id("update-collapse")
+                        .overflow_hidden()
+                        .child(measured)
+                        .test_support()
+                        .with_animation(
+                            "update-collapse-run",
+                            Animation::new(COLLAPSE).with_easing(ease_out_cubic),
+                            move |d, t| {
+                                record_phase("update-collapse", t);
+                                d.h(px(from * (1. - t))).opacity(1. - t)
+                            },
+                        )
+                        .into_any_element()
+                }
+            }
+        })
     }
 }
+
+#[cfg(test)]
+fn record_phase(key: &str, t: f32) {
+    crate::ui::common::test_motion::PHASES.with(|p| p.borrow_mut().insert(key.to_string(), t));
+}
+
+#[cfg(not(test))]
+fn record_phase(_: &str, _: f32) {}
 
 fn fold_row(n: usize) -> AnyElement {
     div()
