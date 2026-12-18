@@ -58,14 +58,14 @@
   {
     "runtime": "claude_code",
     "feature": "Effort",
-    "result": "works",
+    "result": "set, can't be confirmed",
     "checked_at": "2026-12-18",
     "cli_version": "2.1.348"
   },
   {
     "runtime": "codex",
     "feature": "Effort",
-    "result": "works",
+    "result": "set, can't be confirmed",
     "checked_at": "2026-12-18",
     "cli_version": "0.175.0"
   },
@@ -163,7 +163,7 @@
   {
     "runtime": "gemini",
     "feature": "Crew MCP handoffs",
-    "result": "falls back: Crew's tools were missing on the turn after a skill",
+    "result": "works",
     "checked_at": "2026-12-18",
     "cli_version": "1.6.0"
   },
