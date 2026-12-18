@@ -663,6 +663,7 @@ impl Workspace {
             }
             if let ClientEvent::Msg(crew_proto::ServerMsg::RuntimesChanged { runtimes }) = &event {
                 self.runtimes = runtimes.clone();
+                self.library_runtimes_changed(cx);
             }
             if let ClientEvent::Msg(
                 msg @ (crew_proto::ServerMsg::UpgradeOutput { .. }
@@ -1544,6 +1545,7 @@ impl Workspace {
                     Ok(runtimes) => {
                         let kept = this.update(cx, |this, cx| {
                             this.runtimes = merge_runtimes(&this.runtimes, runtimes);
+                            this.library_runtimes_changed(cx);
                             this.add_starters(cx);
                             cx.notify();
                         });

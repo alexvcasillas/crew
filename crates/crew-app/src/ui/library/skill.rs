@@ -10,11 +10,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::browser::{runs_code_tag, tile};
-use super::{LibraryState, Load, decode};
+use super::{LibraryState, Load, cli_ready, decode};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{link, provider_icon, spinner};
-use crate::ui::settings::agents::runtime_usable;
 use crate::ui::settings::help;
 use crate::ui::workspace::Workspace;
 
@@ -68,8 +67,8 @@ pub fn installable(runtimes: &[crew_proto::RuntimeInfo]) -> Vec<Runtime> {
         .filter(|f| match f {
             Runtime::ClaudeCode => [Runtime::ClaudeCode, Runtime::Grok]
                 .iter()
-                .any(|r| runtime_usable(r, runtimes)),
-            r => runtime_usable(r, runtimes),
+                .any(|r| cli_ready(r, runtimes)),
+            r => cli_ready(r, runtimes),
         })
         .collect()
 }
@@ -108,6 +107,8 @@ pub struct SkillForm {
     /// Shown once the name is taken.
     pub name: Option<Entity<InputState>>,
     pub state: InstallState,
+    /// Made before crewd said which CLIs are installed.
+    pub checking: bool,
     /// Bumped on each failure, so the shake plays once per failure.
     pub failures: u32,
 }
@@ -155,6 +156,7 @@ pub fn installed_label(skills: &[InstalledSkill]) -> String {
 impl Workspace {
     pub(crate) fn ensure_skill_form(&mut self) {
         let target = default_target(&self.runtimes);
+        let checking = self.runtimes.is_empty();
         let Some(lib) = self.library.as_mut() else {
             return;
         };
@@ -169,6 +171,7 @@ impl Workspace {
             target,
             name: None,
             state: InstallState::Idle,
+            checking,
             failures: 0,
         });
     }

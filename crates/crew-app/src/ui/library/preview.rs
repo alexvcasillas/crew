@@ -11,13 +11,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::browser::tile;
-use super::{Load, decode};
+use super::{Load, cli_ready, decode};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::spinner;
 use crate::ui::first_launch::permission_of;
 use crate::ui::settings::agents::{
-    MODELS, Picker, auto_allowed, check_name, default_model, models_of, runtime_usable,
+    MODELS, Picker, auto_allowed, check_name, default_model, models_of,
 };
 use crate::ui::settings::{help, segment, segmented};
 use crate::ui::workspace::Workspace;
@@ -50,9 +50,10 @@ pub struct Choice {
     pub runnable: bool,
 }
 
+pub const CHECKING: &str = "Checking which CLIs are installed…";
 pub const NO_CLI: &str = "Install Claude Code, Codex, Grok or Gemini first, so the agent can run.";
 
-fn suggested_runtime(s: SuggestedRuntime) -> Runtime {
+pub fn suggested_runtime(s: SuggestedRuntime) -> Runtime {
     match s {
         SuggestedRuntime::ClaudeCode => Runtime::ClaudeCode,
         SuggestedRuntime::Codex => Runtime::Codex,
@@ -100,14 +101,32 @@ pub fn free_name(name: &str, taken: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// Why `runtime` can't take an agent now.
+pub fn not_ready(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> String {
+    let info = runtimes.iter().find(|r| r.runtime == *runtime);
+    match info {
+        Some(r) if r.installed && r.signed_in == Some(false) => format!(
+            "{} is signed out. Sign in or pick another CLI.",
+            runtime.label()
+        ),
+        _ => format!(
+            "{} isn't installed anymore. Install it or pick another CLI.",
+            runtime.label()
+        ),
+    }
+}
+
 /// The item's suggestions, kept where the installed CLIs allow, with a note for each change.
 pub fn choice_for(entry: &IndexEntry, runtimes: &[RuntimeInfo], taken: &[String]) -> Choice {
     let mut notes = Vec::new();
     let wanted = entry.runtime.map_or(Runtime::ClaudeCode, suggested_runtime);
-    let runtime = if runtime_usable(&wanted, runtimes) {
+    let runtime = if runtimes.is_empty() {
+        notes.push(CHECKING.into());
+        wanted.clone()
+    } else if cli_ready(&wanted, runtimes) {
         wanted.clone()
     } else {
-        match ORDER.iter().find(|r| runtime_usable(r, runtimes)) {
+        match ORDER.iter().find(|r| cli_ready(r, runtimes)) {
             Some(other) => {
                 notes.push(format!(
                     "{} isn't installed, so it runs on {}.",
@@ -122,7 +141,7 @@ pub fn choice_for(entry: &IndexEntry, runtimes: &[RuntimeInfo], taken: &[String]
             }
         }
     };
-    let runnable = runtime_usable(&runtime, runtimes);
+    let runnable = cli_ready(&runtime, runtimes);
     let model = match entry.model.as_deref() {
         Some(m) if offers(&runtime, runtimes, m) => m.to_string(),
         Some(m) => {
@@ -170,6 +189,8 @@ pub enum AddState {
 pub struct AddForm {
     pub slug: String,
     pub choice: Choice,
+    /// Made before crewd said which CLIs are installed, so it's made again once it does.
+    pub checking: bool,
     pub name: Entity<InputState>,
     pub state: AddState,
     pub read_all: bool,
@@ -227,10 +248,36 @@ impl Workspace {
         lib.add = Some(AddForm {
             slug: entry.slug.clone(),
             choice,
+            checking: runtimes.is_empty(),
             name,
             state: AddState::Idle,
             read_all: false,
         });
+    }
+
+    /// Forms made before crewd said which CLIs are installed pick their CLI again now.
+    pub(crate) fn library_runtimes_changed(&mut self, cx: &mut Context<Self>) {
+        if self.runtimes.is_empty() {
+            return;
+        }
+        let taken = self.taken_names();
+        let runtimes = self.runtimes.clone();
+        let Some(lib) = self.library.as_mut() else {
+            return;
+        };
+        let entry = lib.selected_entry().cloned();
+        if let (Some(form), Some(entry)) = (lib.add.as_mut(), entry.as_ref())
+            && form.checking
+            && form.slug == entry.slug
+        {
+            form.choice = choice_for(entry, &runtimes, &taken);
+            form.checking = false;
+        }
+        if let Some(form) = lib.skill.as_mut().filter(|f| f.checking) {
+            form.target = super::skill::default_target(&runtimes);
+            form.checking = false;
+        }
+        cx.notify();
     }
 
     fn add_form_mut(&mut self) -> Option<&mut AddForm> {
@@ -238,7 +285,7 @@ impl Workspace {
     }
 
     pub(crate) fn library_set_runtime(&mut self, runtime: Runtime, cx: &mut Context<Self>) {
-        if !runtime_usable(&runtime, &self.runtimes) {
+        if !cli_ready(&runtime, &self.runtimes) {
             return;
         }
         let model = default_model(&runtime, &self.runtimes);
@@ -282,7 +329,7 @@ impl Workspace {
         };
         if form.slug != entry.slug
             || matches!(form.state, AddState::Adding | AddState::Added(_))
-            || !runtime_usable(&form.choice.runtime, &self.runtimes)
+            || !cli_ready(&form.choice.runtime, &self.runtimes)
         {
             return;
         }
@@ -551,7 +598,9 @@ impl Workspace {
             .collect();
         let added = matches!(form.state, AddState::Added(_));
         let adding = form.state == AddState::Adding;
-        let runnable = runtime_usable(&form.choice.runtime, &self.runtimes);
+        let runnable = cli_ready(&form.choice.runtime, &self.runtimes);
+        let why = (!runnable && !form.checking && !form.choice.notes.iter().any(|n| n == NO_CLI))
+            .then(|| not_ready(&form.choice.runtime, &self.runtimes));
         let error = match &form.state {
             AddState::Failed(e) => Some(e.clone()),
             _ => None,
@@ -660,6 +709,17 @@ impl Workspace {
                     .child(n.clone())
                     .test_support()
             }))
+            .when_some(why, |col, why| {
+                col.child(
+                    div()
+                        .id("library-add-why")
+                        .text_size(scale::text(12.))
+                        .text_color(color("warning"))
+                        .aria_label(why.clone())
+                        .child(why)
+                        .test_support(),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -775,6 +835,14 @@ mod tests {
             info(Runtime::Grok, false, &[]),
             info(Runtime::Gemini, false, &[]),
         ]
+    }
+
+    #[test]
+    fn before_crewd_reports_the_clis_none_counts_as_installed() {
+        let c = choice_for(&entry("opus", SuggestedPermission::ReadOnly), &[], &[]);
+        assert!(!c.runnable);
+        assert_eq!(c.notes, [super::CHECKING]);
+        assert_eq!(super::CHECKING, "Checking which CLIs are installed…");
     }
 
     #[test]

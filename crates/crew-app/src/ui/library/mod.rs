@@ -216,6 +216,14 @@ pub fn updated_ago(then: i64, now: i64) -> String {
     }
 }
 
+/// Installed and signed in, as crewd last said. Nothing is, until crewd has said.
+pub fn cli_ready(
+    runtime: &crew_core::agent::Runtime,
+    runtimes: &[crew_proto::RuntimeInfo],
+) -> bool {
+    !runtimes.is_empty() && crate::ui::settings::agents::runtime_usable(runtime, runtimes)
+}
+
 fn decode<T: serde::de::DeserializeOwned>(
     result: Result<serde_json::Value, String>,
 ) -> Result<T, String> {

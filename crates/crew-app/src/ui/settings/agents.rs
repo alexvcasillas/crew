@@ -2054,7 +2054,7 @@ impl Workspace {
         };
         // Claude Code stays pickable while crewd checks, as before.
         let enabled = match (picker, &runtime) {
-            (Picker::Library, _) => runtime_usable(&runtime, &self.runtimes),
+            (Picker::Library, _) => crate::ui::library::cli_ready(&runtime, &self.runtimes),
             (Picker::Agent, Runtime::ClaudeCode) => true,
             (Picker::Agent, _) => info.is_some_and(|i| i.installed),
         };

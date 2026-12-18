@@ -272,6 +272,44 @@ fn read_all_expands_the_instructions(cx: &mut TestAppContext) {
     assert!(!has(cx, l.window, "library-read-all"));
 }
 
+fn set_runtimes(cx: &mut TestAppContext, l: &Lib, runtimes: Vec<crew_proto::RuntimeInfo>) {
+    l.ws.update(cx, |ws, cx| {
+        ws.runtimes = runtimes;
+        ws.library_runtimes_changed(cx);
+        cx.notify();
+    });
+}
+
+#[gpui_kit::test]
+fn add_waits_until_crewd_says_which_clis_are_installed(cx: &mut TestAppContext) {
+    use super::library::preview::CHECKING;
+    let l = settings_agents(cx, &["Forge"]);
+    let known = l.ws.read_with(cx, |ws, _| ws.runtimes.clone());
+    set_runtimes(cx, &l, Vec::new());
+    open_library(cx, &l);
+    select(cx, &l, "security-engineer");
+    assert!(!enabled(cx, l.window, "library-add"));
+    assert!(shows(cx, l.window, CHECKING));
+    set_runtimes(cx, &l, known.clone());
+    assert!(enabled(cx, l.window, "library-add"));
+    assert!(!shows(cx, l.window, CHECKING));
+    let gone: Vec<_> = known
+        .into_iter()
+        .map(|mut r| {
+            if r.runtime == crew_core::agent::Runtime::ClaudeCode {
+                r.installed = false;
+            }
+            r
+        })
+        .collect();
+    set_runtimes(cx, &l, gone);
+    assert!(!enabled(cx, l.window, "library-add"));
+    assert_eq!(
+        label_of(cx, l.window, "library-add-why").as_deref(),
+        Some("Claude Code isn't installed anymore. Install it or pick another CLI.")
+    );
+}
+
 #[gpui_kit::test]
 fn adding_creates_the_agent_with_the_chosen_settings(cx: &mut TestAppContext) {
     use crew_core::agent::{PermissionMode, Runtime};
