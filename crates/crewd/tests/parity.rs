@@ -647,12 +647,19 @@ async fn parity_permission_modes() {
             };
             seen_modes.push(cli_mode.unwrap_or_else(|| panic!("{runtime:?} {mode:?} {run:?}")));
         }
-        seen_modes.dedup();
-        assert_eq!(
-            seen_modes.len(),
-            3,
-            "{runtime:?}: each mode is its own {seen_modes:?}"
-        );
+        // Read only, Edit files, Auto, in the CLI's own words.
+        let expected: [&str; 3] = match runtime {
+            Runtime::ClaudeCode => ["plan", "acceptEdits", "auto"],
+            Runtime::Grok => ["plan", "acceptEdits", "auto"],
+            Runtime::Gemini => ["plan", "accept-edits", "auto"],
+            // Edit files asks before any command that isn't a safe read.
+            Runtime::Codex => [
+                "\"on-request\" \"read-only\"",
+                "\"untrusted\" \"workspace-write\"",
+                "\"on-request\" \"workspace-write\"",
+            ],
+        };
+        assert_eq!(seen_modes, expected, "{runtime:?}");
     }
 }
 
@@ -834,16 +841,147 @@ async fn parity_handoff_and_report() {
             })
             .await;
         assert!(answer.is_ok(), "{runtime:?} {answer:?}");
+        let first = nth_run(d.dir(), runtime, 0);
+        // Crew's server is in the CLI's own config while the run lives, for this run.
+        let server = match runtime {
+            Runtime::ClaudeCode => {
+                assert!(first.iter().any(|a| a == "--mcp-config"), "{first:?}");
+                None
+            }
+            Runtime::Codex => {
+                assert!(first.join(" ").contains("crew_run"), "{first:?}");
+                None
+            }
+            Runtime::Grok => Some(agent_front(Path::new(flag(&first, "--agent").unwrap()))),
+            Runtime::Gemini => Some(agent_front(
+                &Path::new(flag(&first, "--add-dir").unwrap()).join(".agents/agents/crew-run.md"),
+            )),
+        };
+        if let Some(front) = server {
+            let crew = front["mcpServers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == "crew_run")
+                .unwrap_or_else(|| panic!("{runtime:?}: {front}"))
+                .clone();
+            assert_eq!(crew["command"], "/bin/echo", "{runtime:?}");
+            assert!(
+                crew["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == &json!(run.to_string())),
+                "{runtime:?}: {crew}"
+            );
+        }
         c.call(Request::StopRun { run }).await.unwrap();
         c.until_ended(run).await;
-        let first = nth_run(d.dir(), runtime, 0).join(" ");
-        let wired = match runtime {
-            Runtime::ClaudeCode => first.contains("--mcp-config"),
-            Runtime::Codex => first.contains("crew_run"),
-            Runtime::Grok | Runtime::Gemini => true,
-        };
-        assert!(wired, "{runtime:?}: {first}");
     }
+}
+
+/// A scheduled job's Grok or Gemini run has Crew's server, and its `report`, which crew-mcp
+/// sends as the agent calls it, lands on the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn parity_report_from_a_job() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let w = world(&d, &mut c, PermissionMode::EditFiles).await;
+    for (runtime, agent) in &w.agents {
+        if !matches!(runtime, Runtime::Grok | Runtime::Gemini) {
+            continue;
+        }
+        let name = name_of(runtime);
+        let _: crew_core::ids::JobId = c
+            .ok(Request::TestJob {
+                job: NewJob {
+                    name: format!("watch {name}"),
+                    body: "WAIT check the build.".into(),
+                    skill: None,
+                    model_override: None,
+                    agent: *agent,
+                    channel: w.channel,
+                    repeat: Repeat::Daily {
+                        at: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                    },
+                    tell: Tell::Changes,
+                    on_ask: OnAsk::Deny,
+                    missed: Missed::Skip,
+                    enabled: false,
+                },
+            })
+            .await;
+        let seen = c
+            .until(|m| {
+                matches!(
+                    m,
+                    ServerMsg::RunStatus {
+                        status: RunStatus::Working,
+                        ..
+                    }
+                )
+            })
+            .await;
+        let Some(ServerMsg::RunStatus { run, .. }) = seen.last() else {
+            unreachable!()
+        };
+        let run = *run;
+        // Its events go only to its thread's subscribers: wait for the CLI to start instead.
+        tokio::time::timeout(WAIT, async {
+            while calls(d.dir(), runtime.cli()).is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the CLI started");
+        let call = nth_run(d.dir(), runtime, 0);
+        let front = match runtime {
+            Runtime::Grok => agent_front(Path::new(flag(&call, "--agent").unwrap())),
+            _ => agent_front(
+                &Path::new(flag(&call, "--add-dir").unwrap()).join(".agents/agents/crew-run.md"),
+            ),
+        };
+        assert!(
+            front["mcpServers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "crew_run"
+                    && s["args"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(run.to_string()))),
+            "{runtime:?}: {front}"
+        );
+        c.call(Request::Report {
+            run,
+            found: true,
+            summary: Some(format!("{name} looked")),
+        })
+        .await
+        .unwrap_or_else(|e| panic!("{runtime:?}: {e}"));
+        c.call(Request::StopRun { run }).await.unwrap();
+        c.until_ended(run).await;
+        let runs: Vec<StoredRun> = c.ok(Request::ListRuns { status: None }).await;
+        let stored = runs.iter().find(|r| r.id == run).unwrap();
+        assert_eq!(stored.found, Some(true), "{runtime:?}");
+        assert_eq!(
+            stored.summary.as_deref(),
+            Some(format!("{name} looked").as_str())
+        );
+    }
+}
+
+/// The frontmatter of a run's agent file.
+fn agent_front(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let front = text
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap()
+        .0;
+    serde_json::from_str(front).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
