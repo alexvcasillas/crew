@@ -2,6 +2,7 @@
 //! and update screens.
 
 mod browser;
+pub mod preview;
 
 use std::collections::HashMap;
 
@@ -88,6 +89,7 @@ pub struct LibraryState {
     pub contents: HashMap<(Kind, String), Load<LibraryContents>>,
     /// Library agents already in the crew, by slug.
     pub added: HashMap<String, AgentId>,
+    pub add: Option<preview::AddForm>,
     index_task: Option<Task<()>>,
     item_tasks: HashMap<(Kind, String), Task<()>>,
     _searched: Subscription,
@@ -221,6 +223,7 @@ impl Workspace {
                 index: Load::Idle,
                 contents: HashMap::new(),
                 added: HashMap::new(),
+                add: None,
                 index_task: None,
                 item_tasks: HashMap::new(),
                 _searched: searched,
@@ -329,11 +332,18 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn select_library_item(&mut self, kind: Kind, slug: String, cx: &mut Context<Self>) {
+    pub(crate) fn select_library_item(
+        &mut self,
+        kind: Kind,
+        slug: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(lib) = self.library.as_mut() else {
             return;
         };
         lib.selected = Some((kind, slug.clone()));
+        self.ensure_add_form(window, cx);
         self.load_library_item(kind, slug, false, cx);
         cx.notify();
     }

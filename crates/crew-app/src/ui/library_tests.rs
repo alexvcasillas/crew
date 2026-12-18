@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::test_ui::{click, has, label_of, open_sized_tall, press, shows, type_text, wait_until};
 use super::thread_tests::{World, world};
@@ -39,7 +39,7 @@ pub(super) fn settings_agents_with(
         &site,
     );
     let w = world(home.path(), &tmp.path().join("repo"), names);
-    let (window, ws) = open_sized_tall(cx, home.path(), 1440., 1400.);
+    let (window, ws) = open_sized_tall(cx, home.path(), 1440., 2400.);
     let count = names.len();
     wait_until(cx, "the runtimes and agents", |cx| {
         ws.read_with(cx, |ws, _| {
@@ -200,4 +200,170 @@ fn offline_with_a_cache_shows_the_list_and_says_so(cx: &mut TestAppContext) {
         label_of(cx, l.window, "library-footer").is_some_and(|f| f.contains("from the saved copy"))
     });
     assert!(has(cx, l.window, "library-row-forge"));
+}
+
+pub(super) fn select(cx: &mut TestAppContext, l: &Lib, slug: &str) {
+    click(cx, l.window, format!("library-row-{slug}"));
+    wait_until(cx, "the preview", |cx| {
+        has(cx, l.window, "library-instructions") || has(cx, l.window, "library-item-error")
+    });
+}
+
+fn agent_named(
+    cx: &mut TestAppContext,
+    l: &Lib,
+    name: &str,
+) -> Option<crew_core::agent::AgentSpec> {
+    l.ws.read_with(cx, |ws, _| {
+        ws.state()
+            .agents()
+            .iter()
+            .find(|a| a.spec.name == name)
+            .map(|a| a.spec.clone())
+    })
+}
+
+fn agent_count(cx: &mut TestAppContext, l: &Lib) -> usize {
+    l.ws.read_with(cx, |ws, _| ws.state().agents().len())
+}
+
+fn enabled(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    use gpui_kit::test::TestWindowExt as _;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id.to_string())
+            .is_some_and(|e| e.disabled() != Some(true))
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn selecting_a_row_shows_its_full_contents(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    select(cx, &l, "security-engineer");
+    assert_eq!(
+        label_of(cx, l.window, "library-cost").as_deref(),
+        Some("Adds about 1.6k tokens to every run")
+    );
+    assert_eq!(
+        label_of(cx, l.window, "library-source").as_deref(),
+        Some("Based on agency-agents (MIT)")
+    );
+    let text = label_of(cx, l.window, "library-instructions").unwrap();
+    assert!(text.starts_with("# Security Engineer"), "{text}");
+    assert!(!text.contains("based_on:"), "no front matter");
+    assert!(shows(cx, l.window, super::library::preview::NOTE));
+}
+
+#[gpui_kit::test]
+fn read_all_expands_the_instructions(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    select(cx, &l, "security-engineer");
+    let total = label_of(cx, l.window, "library-instructions")
+        .unwrap()
+        .lines()
+        .count();
+    assert!(total > 24);
+    assert!(shows(cx, l.window, &format!("Read all {total} lines")));
+    click(cx, l.window, "library-read-all");
+    assert!(!has(cx, l.window, "library-read-all"));
+}
+
+#[gpui_kit::test]
+fn adding_creates_the_agent_with_the_chosen_settings(cx: &mut TestAppContext) {
+    use crew_core::agent::{PermissionMode, Runtime};
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    select(cx, &l, "security-engineer");
+    assert!(
+        has(cx, l.window, "library-runtime-claude"),
+        "the editor's runtime picker"
+    );
+    assert!(has(cx, l.window, "library-runtime-grok"));
+    click(cx, l.window, "library-model-sonnet");
+    click(cx, l.window, "library-permission-edit");
+    click(cx, l.window, "library-add");
+    wait_until(cx, "the agent", |cx| {
+        agent_named(cx, &l, "Security Engineer").is_some()
+    });
+    let spec = agent_named(cx, &l, "Security Engineer").unwrap();
+    assert_eq!(spec.runtime, Runtime::ClaudeCode);
+    assert_eq!(spec.model, "sonnet");
+    assert_eq!(spec.permission_mode, PermissionMode::EditFiles);
+    assert!(spec.instructions.starts_with("# Security Engineer"));
+    wait_until(cx, "the badge", |cx| {
+        has(cx, l.window, "library-row-security-engineer-added")
+    });
+    assert_eq!(
+        label_of(cx, l.window, "library-add").as_deref(),
+        Some("Added")
+    );
+}
+
+#[gpui_kit::test]
+fn adding_with_a_taken_name_asks_for_another_and_adds_nothing(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    select(cx, &l, "forge");
+    assert_eq!(
+        label_of(cx, l.window, "library-name-note").as_deref(),
+        Some(super::library::preview::NAME_TAKEN)
+    );
+    let proposed = l.ws.read_with(cx, |ws, cx| {
+        ws.library
+            .as_ref()
+            .unwrap()
+            .add
+            .as_ref()
+            .unwrap()
+            .name
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(proposed, "Forge 2");
+    click(cx, l.window, "library-name");
+    press(cx, l.window, "cmd-a");
+    type_text(cx, l.window, "forge");
+    click(cx, l.window, "library-add");
+    wait_until(cx, "the refusal", |cx| {
+        has(cx, l.window, "library-add-error")
+    });
+    assert_eq!(
+        label_of(cx, l.window, "library-add-error").as_deref(),
+        Some(super::library::preview::NAME_TAKEN)
+    );
+    assert_eq!(agent_count(cx, &l), 1);
+    click(cx, l.window, "library-name");
+    press(cx, l.window, "cmd-a");
+    type_text(cx, l.window, "Forge 2");
+    click(cx, l.window, "library-add");
+    wait_until(cx, "the second Forge", |cx| {
+        agent_named(cx, &l, "Forge 2").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn a_failed_download_shows_the_reason_and_adds_nothing(cx: &mut TestAppContext) {
+    let site = LibrarySite::new();
+    site.missing("agents/security-engineer.md");
+    let l = settings_agents_with(cx, &["Forge"], site);
+    open_library(cx, &l);
+    select(cx, &l, "security-engineer");
+    let said = "Couldn't download Security Engineer, try again.";
+    assert_eq!(
+        label_of(cx, l.window, "library-item-error").as_deref(),
+        Some(said)
+    );
+    click(cx, l.window, "library-add");
+    wait_until(cx, "the error", |cx| has(cx, l.window, "library-add-error"));
+    assert_eq!(
+        label_of(cx, l.window, "library-add-error").as_deref(),
+        Some(said)
+    );
+    assert_eq!(agent_count(cx, &l), 1);
+    assert!(enabled(cx, l.window, "library-add"));
 }

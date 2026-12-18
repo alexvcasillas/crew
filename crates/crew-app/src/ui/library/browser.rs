@@ -352,7 +352,9 @@ impl Workspace {
         let selected = lib.selected.as_ref() == Some(&(kind, slug.clone()));
         let added = kind == Kind::Agent && lib.added.contains_key(&slug);
         let right: AnyElement = if added {
-            added_badge(format!("library-row-{slug}-added"), "Added").into_any_element()
+            added_badge(format!("library-row-{slug}-added"), "Added")
+                .test_support()
+                .into_any_element()
         } else if kind == Kind::Team {
             div()
                 .text_size(scale::text(11.))
@@ -412,8 +414,8 @@ impl Workspace {
                     ),
             )
             .child(right)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_library_item(kind, slug.clone(), cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_library_item(kind, slug.clone(), window, cx);
             }))
             .test_support()
             .into_any_element()
@@ -422,13 +424,18 @@ impl Workspace {
     pub(crate) fn render_library_preview(
         &self,
         lib: &LibraryState,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         match lib.selected_entry() {
             None => div()
                 .p(ui_px(32.))
                 .child(crate::ui::settings::help(PICK_ONE))
                 .into_any_element(),
+            Some(e) if e.kind == Kind::Agent => {
+                let contents = lib.contents.get(&(Kind::Agent, e.slug.clone()));
+                let form = lib.add.as_ref().filter(|f| f.slug == e.slug);
+                self.render_agent_preview(e, contents, form, cx)
+            }
             Some(e) => div()
                 .id("library-preview")
                 .p(ui_px(32.))
