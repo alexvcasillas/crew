@@ -256,7 +256,16 @@ fn scripts(
                 c.reading = Reading::Basic;
             }
             Runner::Tsc => c.reading = Reading::Structured,
-            Runner::Eslint => c.reading = Reading::Structured,
+            Runner::Eslint if single => {
+                c.reading = Reading::Structured;
+                c.report_flags = vec![
+                    "--format".into(),
+                    "json".into(),
+                    "--output-file".into(),
+                    REPORT.into(),
+                ];
+            }
+            Runner::Eslint => c.reading = Reading::Text,
             _ => c.reading = Reading::Basic,
         }
         found.checks.push(c);

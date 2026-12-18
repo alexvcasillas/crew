@@ -245,6 +245,7 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
             Event::Image { caption, .. } => {
                 rows.push(ActivityRow::Note(format!("Attached a picture: {caption}")))
             }
+            Event::Check { check } => rows.push(ActivityRow::Note(format!("Ran {}", check.name))),
             // Lines the parser didn't know stay in the store but aren't shown. Plain text is.
             Event::Raw { line } => {
                 if let Some(note) = raw_note(line) {

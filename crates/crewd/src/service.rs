@@ -149,6 +149,7 @@ struct Inner {
     /// What crewd keeps about pull requests and `gh`.
     prs: crate::prs::Prs,
     test_builds: crate::test_builds::TestBuilds,
+    checks: crate::checks::Checks,
     /// Title runs under way. Shutdown drops them.
     titles: Mutex<JoinSet<()>>,
     clock: crate::jobs::Clock,
@@ -267,6 +268,7 @@ impl Service {
             usage: Default::default(),
             prs: crate::prs::Prs::default(),
             test_builds: crate::test_builds::TestBuilds::default(),
+            checks: crate::checks::Checks::default(),
             titles: Mutex::new(JoinSet::new()),
             clock: crate::jobs::Clock::default(),
             library: OnceLock::new(),
@@ -434,6 +436,14 @@ impl Service {
                 .count_delay_ms
                 .load(std::sync::atomic::Ordering::Relaxed),
         )
+    }
+
+    pub(crate) fn checks_state(&self) -> &crate::checks::Checks {
+        &self.0.checks
+    }
+
+    pub fn set_check_reply_deadline(&self, deadline: Option<Duration>) {
+        self.0.checks.set_reply_deadline(deadline);
     }
 
     pub(crate) fn test_builds_state(&self) -> &crate::test_builds::TestBuilds {
@@ -654,6 +664,14 @@ impl Service {
             } => self.discard_in(thread, repos, delete_branch).await,
             Request::RestorePreview { run } => self.restore_preview(run).await,
             Request::RestoreRun { run } => self.restore_run(run).await,
+            Request::RunCheck {
+                run,
+                tool,
+                name,
+                filter,
+                package,
+            } => json(self.run_check(run, &tool, name, filter, package).await?),
+            Request::TryCheck { project, check } => json(self.try_check(project, check).await?),
             Request::UndoRestore { thread } => self.undo_restore(thread).await,
             Request::InspectFolder { path } => self.inspect_folder(path).await,
             Request::CreateProject {
@@ -1083,6 +1101,8 @@ impl Service {
             | Request::Discard { .. }
             | Request::RestorePreview { .. }
             | Request::RestoreRun { .. }
+            | Request::RunCheck { .. }
+            | Request::TryCheck { .. }
             | Request::UndoRestore { .. }
             | Request::ChannelOverview { .. }
             | Request::ThreadSummaries { .. }
@@ -1150,6 +1170,14 @@ impl Service {
             Request::Handoff { run, agent, brief } => json(self.handoff(run, &agent, brief)?),
             Request::AttachImage { run, path, caption } => {
                 json(self.attach_image(run, &path, caption)?)
+            }
+            Request::ProjectChecks { project } => json(self.project_checks(project)?),
+            Request::SetProjectChecks { project, checks } => {
+                self.db()
+                    .store
+                    .set_checks(project, checks.as_deref())
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
             }
             Request::ListApprovals { thread } => json(
                 self.db()
@@ -2293,6 +2321,7 @@ impl Service {
         if let Some((_, handle)) = state.live.get(&run) {
             handle.stop();
         }
+        self.0.checks.stop_run(run);
         let mut db = self.db();
         self.cancel_permissions(state, &mut db, run);
     }
@@ -3317,7 +3346,7 @@ impl Service {
         )
     }
 
-    fn record_event(&self, thread: ThreadId, run: RunId, event: Event) {
+    pub(crate) fn record_event(&self, thread: ThreadId, run: RunId, event: Event) {
         self.note_edit(thread, &event);
         let mut db = self.db();
         match db.store.append_event(run, &event) {

@@ -1,4 +1,5 @@
 mod approval;
+mod check_run;
 mod draft;
 mod job;
 mod library;
@@ -29,6 +30,7 @@ pub use approval::{
     blocked_text_for, handoff_ask_text, paused_text, permission_text, short_ask, short_input,
     stopped_text, stopper, stopper_name,
 };
+pub use check_run::CheckSavings;
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use library::{LibraryItem, StoredTeam};
@@ -38,7 +40,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_VERSION: i64 = 26;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -65,6 +67,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v23.sql"),
     include_str!("migrate_v24.sql"),
     include_str!("migrate_v25.sql"),
+    include_str!("migrate_v26.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.

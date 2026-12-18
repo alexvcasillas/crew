@@ -64,6 +64,10 @@ fn pnpm_scripts_become_checks() {
     );
     assert_eq!(by_id(&found.checks, "build").runner, Some(Runner::Tsc));
     assert_eq!(by_id(&found.checks, "lint").runner, Some(Runner::Eslint));
+    assert_eq!(
+        by_id(&found.checks, "lint").report_flags,
+        argv(&["--format", "json", "--output-file", REPORT])
+    );
     assert_eq!(by_id(&found.checks, "lint").kind, CheckKind::Lint);
     assert_eq!(by_id(&found.checks, "typecheck").kind, CheckKind::Typecheck);
     assert!(
@@ -496,4 +500,59 @@ fn store_keeps_checks_and_dismissed_suggestions() {
     store.dismiss_suggestion(project, "a").unwrap();
     store.clear_dismissed(project).unwrap();
     assert!(store.dismissed_suggestions(project).unwrap().is_empty());
+}
+
+#[test]
+fn check_runs_are_kept_and_totalled_in_one_query() {
+    use crew_core::checks::{CheckRun, CheckRunKind, CheckState};
+    use crew_core::ids::{RunId, ThreadId};
+    use crew_core::store::Store;
+    let store = Store::open_in_memory().unwrap();
+    let project = store
+        .create_project("web", Path::new("/work/web"), "main")
+        .unwrap();
+    let thread = ThreadId::new();
+    let row = |at: i64, kind: CheckRunKind, cached: bool, full: u64, summary: u64| CheckRun {
+        key: "test-1".into(),
+        run: RunId::new(),
+        thread,
+        project,
+        check_id: "tests".into(),
+        name: "Tests".into(),
+        tool: "run_tests".into(),
+        kind,
+        started_at_ms: at,
+        secs: 3,
+        state: CheckState::Failed,
+        cached,
+        timed_out: false,
+        reading: Reading::Text,
+        tokens_full: full,
+        tokens_summary: summary,
+        log: Some("/s/test-1.log".into()),
+        summary: String::new(),
+        failures: 0,
+    };
+    store
+        .add_check_run(&row(100, CheckRunKind::Check, false, 18_000, 300))
+        .unwrap();
+    store
+        .add_check_run(&row(200, CheckRunKind::Check, true, 18_000, 40))
+        .unwrap();
+    store
+        .add_check_run(&row(300, CheckRunKind::Shell, false, 9_000, 9_000))
+        .unwrap();
+    store
+        .add_check_run(&row(5_000, CheckRunKind::Check, false, 1_000, 10))
+        .unwrap();
+    let s = store.check_savings(Some(project), 0, 1_000).unwrap();
+    assert_eq!((s.checks, s.cached), (2, 1));
+    assert_eq!(s.tokens_full - s.tokens_summary, 18_000 - 300 + 18_000 - 40);
+    assert_eq!((s.shell_runs, s.shell_tokens), (1, 9_000));
+    assert_eq!(store.check_savings(None, 0, 10_000).unwrap().checks, 3);
+    let rows = store.check_runs_of_thread(thread).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].1.state, CheckState::Failed);
+    assert_eq!(rows[2].1.kind, CheckRunKind::Shell);
+    assert_eq!(store.check_runs_of_project(project, 250).unwrap().len(), 2);
 }

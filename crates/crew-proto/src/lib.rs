@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 25;
+pub const PROTO_VERSION: u32 = 26;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -518,6 +518,21 @@ pub enum Request {
         project: ProjectId,
         folders: Option<Vec<String>>,
     },
+    /// Answered with [`ProjectChecks`].
+    ProjectChecks {
+        project: ProjectId,
+    },
+    /// `None` goes back to what Crew detects.
+    SetProjectChecks {
+        project: ProjectId,
+        checks: Option<Vec<crew_core::checks::Check>>,
+    },
+    /// Runs `check` once on the project folder, as an agent would. Answered
+    /// with a [`TriedCheck`].
+    TryCheck {
+        project: ProjectId,
+        check: crew_core::checks::Check,
+    },
     /// Answered with [`ThreadChanges`]: the uncommitted changes of the
     /// thread, per repo. Empty if it has none.
     ThreadDiff {
@@ -571,6 +586,18 @@ pub enum Request {
         run: RunId,
         agent: String,
         brief: String,
+    },
+    /// From crew-mcp: the agent of `run` calls `run_tests`, `run_build` or
+    /// `run_check`. Answered with the text for the agent, a refusal included.
+    RunCheck {
+        run: RunId,
+        tool: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        filter: Option<String>,
+        #[serde(default)]
+        package: Option<String>,
     },
     /// From crew-mcp: the agent of `run` attaches the picture at `path`.
     AttachImage {
@@ -1598,6 +1625,59 @@ pub struct BuildFolders {
     pub detected: Vec<String>,
     /// `None` while the project clones what Crew detects.
     pub chosen: Option<Vec<String>>,
+}
+
+/// A project's checks: the stored ones, or what detection finds until the
+/// person accepts or edits them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectChecks {
+    pub checks: Vec<crew_core::checks::Check>,
+    /// The person accepted or edited them.
+    pub stored: bool,
+    /// Suggestions not dismissed.
+    pub suggestions: Vec<crew_core::checks::Suggestion>,
+    #[serde(default)]
+    pub dismissed: Vec<String>,
+    /// What changed since the stored checks, when the manifests did.
+    #[serde(default)]
+    pub changes: Vec<CheckChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckChange {
+    Added {
+        check: crew_core::checks::Check,
+    },
+    Removed {
+        id: String,
+    },
+    RunnerChanged {
+        id: String,
+        from: crew_core::checks::Runner,
+        to: crew_core::checks::Runner,
+    },
+}
+
+impl From<crew_core::checks::Change> for CheckChange {
+    fn from(c: crew_core::checks::Change) -> Self {
+        use crew_core::checks::Change;
+        match c {
+            Change::Added(check) => CheckChange::Added { check },
+            Change::Removed(id) => CheckChange::Removed { id },
+            Change::RunnerChanged { id, from, to } => CheckChange::RunnerChanged { id, from, to },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriedCheck {
+    /// What an agent would get back.
+    pub text: String,
+    pub passed: bool,
+    pub secs: u64,
+    pub log_lines: u64,
+    pub reading: crew_core::checks::Reading,
 }
 
 /// One folder in [`Request::DiskUsage`]'s answer.
@@ -3071,6 +3151,13 @@ mod tests {
                 run: RunId::new(),
                 found: true,
                 summary: Some("two new".into()),
+            },
+            Request::RunCheck {
+                run: RunId::new(),
+                tool: "run_tests".into(),
+                name: None,
+                filter: Some("auth; rm -rf ~".into()),
+                package: Some("apps/web".into()),
             },
         ];
         for req in reqs {

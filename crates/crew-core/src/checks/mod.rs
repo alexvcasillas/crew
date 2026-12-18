@@ -7,6 +7,8 @@ mod summary;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ids::{ProjectId, RunId, ThreadId};
+
 pub use detect::{Change, Detected, detect, detect_in, reconcile};
 pub use summary::{Counts, MAX_CHARS, Outcome, Summary, duration, group, summarize, tokens};
 
@@ -211,4 +213,61 @@ pub struct Suggestion {
     /// Files the command is expected to change, relative to the project root.
     pub changes: Vec<String>,
     pub reading_after: Reading,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Running,
+    Passed,
+    Failed,
+    /// Stopped by its time limit, by the run stopping, or from Activity.
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRunKind {
+    /// Run by Crew through a tool.
+    Check,
+    /// Run by the agent in its own shell.
+    Shell,
+}
+
+impl CheckRunKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CheckRunKind::Check => "check",
+            CheckRunKind::Shell => "shell",
+        }
+    }
+}
+
+/// One check, as Activity and Usage see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRun {
+    /// Unique in its thread, such as `test-3`; names the log too.
+    pub key: String,
+    pub run: RunId,
+    pub thread: ThreadId,
+    pub project: ProjectId,
+    pub check_id: String,
+    pub name: String,
+    pub tool: String,
+    pub kind: CheckRunKind,
+    pub started_at_ms: i64,
+    pub secs: u64,
+    pub state: CheckState,
+    pub cached: bool,
+    pub timed_out: bool,
+    pub reading: Reading,
+    pub tokens_full: u64,
+    pub tokens_summary: u64,
+    #[serde(default)]
+    pub log: Option<String>,
+    /// What the agent got back. Empty while running.
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub failures: usize,
 }

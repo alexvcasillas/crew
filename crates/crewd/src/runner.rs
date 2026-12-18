@@ -203,7 +203,7 @@ pub fn spawn_command(
     (rx, join, group)
 }
 
-fn output_pipe() -> std::io::Result<(pipe::Receiver, (Stdio, Stdio))> {
+pub(crate) fn output_pipe() -> std::io::Result<(pipe::Receiver, (Stdio, Stdio))> {
     let (read, write) = std::io::pipe()?;
     let write2 = write.try_clone()?;
     let read = pipe::Receiver::from_owned_fd(OwnedFd::from(read))?;
