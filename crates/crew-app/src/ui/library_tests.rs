@@ -385,6 +385,23 @@ pub(super) fn open_skill(cx: &mut TestAppContext, l: &Lib, slug: &str) {
     });
 }
 
+/// As if crewd had found `runtime` installed and signed in.
+pub(super) fn pretend_installed(
+    cx: &mut TestAppContext,
+    l: &Lib,
+    runtime: crew_core::agent::Runtime,
+) {
+    l.ws.update(cx, |ws, cx| {
+        ws.runtimes.retain(|r| r.runtime != runtime);
+        ws.runtimes.push(crew_proto::RuntimeInfo {
+            installed: true,
+            signed_in: Some(true),
+            ..crew_proto::RuntimeInfo::missing(runtime)
+        });
+        cx.notify();
+    });
+}
+
 fn installed(cx: &mut TestAppContext, l: &Lib) -> bool {
     has(cx, l.window, "library-skill-installed") || has(cx, l.window, "library-skill-error")
 }
@@ -438,8 +455,9 @@ fn install_is_not_possible_until_scripts_have_been_shown(cx: &mut TestAppContext
 fn installing_writes_into_the_chosen_roots(cx: &mut TestAppContext) {
     let l = settings_agents(cx, &["Forge"]);
     open_library(cx, &l);
+    pretend_installed(cx, &l, crew_core::agent::Runtime::Codex);
     open_skill(cx, &l, "release-notes");
-    click(cx, l.window, "library-install-both");
+    click(cx, l.window, "library-install-all");
     assert_eq!(
         label_of(cx, l.window, "library-skill-install").as_deref(),
         Some("Install for both")
@@ -461,6 +479,54 @@ fn installing_writes_into_the_chosen_roots(cx: &mut TestAppContext) {
         l.window,
         "library-file-scripts/format-notes.py-written"
     ));
+}
+
+#[gpui_kit::test]
+fn gemini_installs_into_its_own_folder_and_each_option_shows_crewds_path(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    open_skill(cx, &l, "release-notes");
+    let root = l.site.dir.path();
+    let claude = format!(
+        "{} · {}",
+        super::library::skill::tilde(
+            &root
+                .join("claude/skills/release-notes")
+                .display()
+                .to_string()
+        ),
+        super::library::skill::OTHERS_READ
+    );
+    wait_until(cx, "crewd's paths", |cx| {
+        label_of(cx, l.window, "library-install-claude-sub").as_deref() == Some(claude.as_str())
+    });
+    assert_eq!(
+        super::library::skill::OTHERS_READ,
+        "Grok reads this folder too."
+    );
+    let gemini = super::library::skill::tilde(
+        &root
+            .join("gemini/skills/release-notes")
+            .display()
+            .to_string(),
+    );
+    assert_eq!(
+        label_of(cx, l.window, "library-install-gemini-sub").as_deref(),
+        Some(gemini.as_str())
+    );
+    click(cx, l.window, "library-install-gemini");
+    assert_eq!(
+        label_of(cx, l.window, "library-skill-install").as_deref(),
+        Some("Install for Gemini")
+    );
+    click(cx, l.window, "library-skill-install");
+    wait_until(cx, "the install", |cx| installed(cx, &l));
+    assert!(root.join("gemini/skills/release-notes/SKILL.md").exists());
+    assert!(!root.join("claude/skills/release-notes").exists());
+    assert_eq!(
+        label_of(cx, l.window, "library-skill-installed").as_deref(),
+        Some("Installed for Gemini")
+    );
 }
 
 #[gpui_kit::test]
@@ -513,9 +579,10 @@ fn a_failed_install_shows_the_reason_and_installs_nothing(cx: &mut TestAppContex
     let root = l.site.dir.path();
     std::fs::create_dir_all(root.join("codex")).unwrap();
     std::fs::write(root.join("codex/skills"), "").unwrap();
+    pretend_installed(cx, &l, crew_core::agent::Runtime::Codex);
     open_library(cx, &l);
     open_skill(cx, &l, "release-notes");
-    click(cx, l.window, "library-install-both");
+    click(cx, l.window, "library-install-all");
     click(cx, l.window, "library-skill-install");
     wait_until(cx, "the failure", |cx| {
         has(cx, l.window, "library-skill-error")

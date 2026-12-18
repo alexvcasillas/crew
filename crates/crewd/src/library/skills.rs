@@ -18,23 +18,35 @@ pub const MARKER: &str = ".crew-library";
 pub const SKILLS_ON_ANOTHER_DISK: &str =
     "The skills folder is on another disk, so Crew can't install there.";
 
-/// Skills install into `<claude>/skills/<name>` and `<codex>/skills/<name>`.
+/// Skills install into `<root>/skills/<name>` for each CLI. Grok reads Claude's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillRoots {
     pub claude: PathBuf,
     pub codex: PathBuf,
+    pub gemini: PathBuf,
 }
 
 impl SkillRoots {
-    fn of(&self, runtime: &Runtime) -> Result<&Path, String> {
+    fn of(&self, runtime: &Runtime) -> &Path {
         match runtime {
-            Runtime::ClaudeCode => Ok(&self.claude),
-            Runtime::Codex => Ok(&self.codex),
-            Runtime::Grok | Runtime::Gemini => Err(format!(
-                "Library skills don't install into {} yet.",
-                runtime.label()
-            )),
+            Runtime::ClaudeCode | Runtime::Grok => &self.claude,
+            Runtime::Codex => &self.codex,
+            Runtime::Gemini => &self.gemini,
         }
+    }
+
+    pub(crate) fn folders(&self) -> Vec<crew_proto::SkillFolder> {
+        [Runtime::ClaudeCode, Runtime::Codex, Runtime::Gemini]
+            .into_iter()
+            .map(|runtime| crew_proto::SkillFolder {
+                path: self
+                    .of(&runtime)
+                    .join("skills")
+                    .to_string_lossy()
+                    .into_owned(),
+                runtime,
+            })
+            .collect()
     }
 }
 
@@ -253,24 +265,28 @@ pub(crate) fn install(
     }
     let mut unique: Vec<Runtime> = Vec::new();
     for r in runtimes {
-        if !unique.contains(r) {
-            unique.push(r.clone());
+        let r = match r {
+            Runtime::Grok => Runtime::ClaudeCode,
+            r => r.clone(),
+        };
+        if !unique.contains(&r) {
+            unique.push(r);
         }
     }
     let runtimes = unique;
     if runtimes.is_empty() {
-        return Err("Pick Claude Code, Codex or both.".into());
+        return Err("Pick a CLI to install it for.".into());
     }
     sweep(staging);
     for runtime in &runtimes {
-        let root = roots.of(runtime)?;
+        let root = roots.of(runtime);
         sweep(root);
         sweep(&root.join("skills"));
     }
     let manifest = read_manifest(manifest_path)?;
     let mut targets = Vec::new();
     for runtime in &runtimes {
-        let root = roots.of(runtime)?;
+        let root = roots.of(runtime);
         let dir = root.join("skills").join(skill.name);
         let exists = fs::symlink_metadata(&dir).is_ok();
         if exists && !(replace && ours(&dir, skill.slug, runtime, &manifest)) {
@@ -422,6 +438,7 @@ mod tests {
         let roots = SkillRoots {
             claude: tmp.path().join("claude"),
             codex: tmp.path().join("codex"),
+            gemini: tmp.path().join("gemini"),
         };
         let manifest = tmp.path().join("crew/library/installed.json");
         (tmp, roots, manifest)

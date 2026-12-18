@@ -122,6 +122,61 @@ async fn a_skill_installs_into_each_chosen_cli_with_a_marker() {
 }
 
 #[tokio::test]
+async fn gemini_gets_its_own_folder_and_grok_reads_claudes() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let got = install(&mut c, &[Runtime::Gemini], None, false)
+        .await
+        .unwrap();
+    let dir = skill_dir(s.gemini(), SKILL);
+    assert!(dir.join("SKILL.md").exists());
+    assert_eq!(got[0].runtime, Runtime::Gemini);
+    assert_eq!(Path::new(&got[0].path), dir);
+    assert!(tree(&s.claude()).is_empty());
+    assert_eq!(
+        tree(&s.gemini())
+            .iter()
+            .filter(|p| !p.starts_with("skills"))
+            .count(),
+        0,
+        "nothing but the skill"
+    );
+    let got = install(
+        &mut c,
+        &[Runtime::Grok, Runtime::ClaudeCode],
+        Some("notes-2"),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(got.len(), 1, "one folder serves both");
+    assert!(skill_dir(s.claude(), "notes-2").join("SKILL.md").exists());
+    d.stop().await;
+}
+
+#[tokio::test]
+async fn skill_folders_say_where_each_cli_reads() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let got: Vec<crew_proto::SkillFolder> = c.ok(Request::LibrarySkillFolders).await;
+    let pairs: Vec<(Runtime, PathBuf)> = got
+        .into_iter()
+        .map(|f| (f.runtime, PathBuf::from(f.path)))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            (Runtime::ClaudeCode, s.claude().join("skills")),
+            (Runtime::Codex, s.codex().join("skills")),
+            (Runtime::Gemini, s.gemini().join("skills")),
+        ]
+    );
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn claude_only_leaves_the_codex_folder_alone() {
     let s = Setup::new();
     let d = s.start().await;

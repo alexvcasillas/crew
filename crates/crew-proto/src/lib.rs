@@ -466,6 +466,8 @@ pub enum Request {
         /// The hash the user previewed; a different one fails with [`LIBRARY_CHANGED`].
         hash: String,
     },
+    /// Answered with `Vec<SkillFolder>`: where a library skill installs for each CLI.
+    LibrarySkillFolders,
     /// Answered with `Vec<TeamTemplateInfo>`: the three that come with Crew, then the ones added.
     TeamTemplates,
     /// Answered with the team's agents in order. Adds each member not in the crew yet, as its
@@ -2097,6 +2099,12 @@ pub struct InstalledSkill {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillFolder {
+    pub runtime: Runtime,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamTemplateInfo {
     pub slug: String,
@@ -2944,6 +2952,7 @@ mod tests {
                 replace: false,
                 hash: "h".into(),
             },
+            Request::LibrarySkillFolders,
             Request::TeamTemplates,
             Request::AddLibraryTeam {
                 slug: "security-pass".into(),

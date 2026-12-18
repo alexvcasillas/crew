@@ -624,6 +624,7 @@ impl Service {
             | Request::LibraryUpdates
             | Request::ApplyLibraryUpdate { .. }
             | Request::KeepLibraryVersion { .. }
+            | Request::LibrarySkillFolders
             | Request::TeamTemplates
             | Request::AddLibraryTeam { .. }
             | Request::ResolveTeam { .. }) => self.library_request(req).await,
@@ -984,6 +985,7 @@ impl Service {
             | Request::ApplyLibraryUpdate { .. }
             | Request::KeepLibraryVersion { .. }
             | Request::InstallLibrarySkill { .. }
+            | Request::LibrarySkillFolders
             | Request::TeamTemplates
             | Request::AddLibraryTeam { .. }
             | Request::ResolveTeam { .. } => unreachable!("handled in `handle`"),

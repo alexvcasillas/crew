@@ -20,51 +20,76 @@ use crate::ui::workspace::Workspace;
 
 pub const WARNING: &str = "This skill runs code on your Mac.";
 pub const COPY_NOTE: &str = "The copy is yours. Crew never edits it without asking.";
-pub const OTHERS_READ: &str = "Grok and Gemini read this folder too.";
+pub const OTHERS_READ: &str = "Grok reads this folder too.";
+pub const SAME_FILES: &str = "Same files in each folder, so it works in Crew and in the terminal.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Every folder a skill can go in: Claude Code's, which Grok reads too, then Codex's and Gemini's.
+pub const FOLDERS: [Runtime; 3] = [Runtime::ClaudeCode, Runtime::Codex, Runtime::Gemini];
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    Claude,
-    Codex,
-    Both,
+    One(Runtime),
+    /// The folder of every CLI you have.
+    All,
 }
 
 impl Target {
-    pub fn key(self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         match self {
-            Target::Claude => "claude",
-            Target::Codex => "codex",
-            Target::Both => "both",
+            Target::One(Runtime::Codex) => "codex",
+            Target::One(Runtime::Gemini) => "gemini",
+            Target::One(_) => "claude",
+            Target::All => "all",
         }
     }
 
-    pub fn runtimes(self) -> Vec<Runtime> {
+    pub fn runtimes(&self, runtimes: &[crew_proto::RuntimeInfo]) -> Vec<Runtime> {
         match self {
-            Target::Claude => vec![Runtime::ClaudeCode],
-            Target::Codex => vec![Runtime::Codex],
-            Target::Both => vec![Runtime::ClaudeCode, Runtime::Codex],
+            Target::One(r) => vec![r.clone()],
+            Target::All => installable(runtimes),
         }
     }
 
-    pub fn button(self) -> &'static str {
+    pub fn button(&self, runtimes: &[crew_proto::RuntimeInfo]) -> String {
         match self {
-            Target::Claude => "Install for Claude Code",
-            Target::Codex => "Install for Codex",
-            Target::Both => "Install for both",
+            Target::One(r) => format!("Install for {}", r.label()),
+            Target::All => match installable(runtimes).len() {
+                2 => "Install for both".into(),
+                n => format!("Install for all {n}"),
+            },
         }
     }
 }
 
-/// Both folders when both have a CLI that reads them, else the one that does.
+/// The folders some installed CLI reads.
+pub fn installable(runtimes: &[crew_proto::RuntimeInfo]) -> Vec<Runtime> {
+    FOLDERS
+        .into_iter()
+        .filter(|f| match f {
+            Runtime::ClaudeCode => [Runtime::ClaudeCode, Runtime::Grok]
+                .iter()
+                .any(|r| runtime_usable(r, runtimes)),
+            r => runtime_usable(r, runtimes),
+        })
+        .collect()
+}
+
+/// Every installed CLI's folder when there are several, else the one there is.
 pub fn default_target(runtimes: &[crew_proto::RuntimeInfo]) -> Target {
-    let claude = [Runtime::ClaudeCode, Runtime::Grok, Runtime::Gemini]
-        .iter()
-        .any(|r| runtime_usable(r, runtimes));
-    let codex = runtime_usable(&Runtime::Codex, runtimes);
-    match (claude, codex) {
-        (true, true) => Target::Both,
-        (false, true) => Target::Codex,
-        _ => Target::Claude,
+    match installable(runtimes).as_slice() {
+        [one] => Target::One(one.clone()),
+        [] => Target::One(Runtime::ClaudeCode),
+        _ => Target::All,
+    }
+}
+
+/// `path` with your home folder as `~`.
+pub fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&format!("{home}/")) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_string(),
     }
 }
 
@@ -120,7 +145,11 @@ pub fn warning_detail(scripts: usize) -> String {
 
 pub fn installed_label(skills: &[InstalledSkill]) -> String {
     let names: Vec<&str> = skills.iter().map(|s| s.runtime.label()).collect();
-    format!("Installed for {}", names.join(" and "))
+    let list = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    };
+    format!("Installed for {list}")
 }
 
 impl Workspace {
@@ -181,7 +210,7 @@ impl Workspace {
             .filter(|n| !n.is_empty());
         let request = Request::InstallLibrarySkill {
             slug: entry.slug.clone(),
-            runtimes: form.target.runtimes(),
+            runtimes: form.target.runtimes(&self.runtimes),
             name,
             replace: false,
             hash: entry.hash.clone(),
@@ -564,15 +593,27 @@ impl Workspace {
             InstallState::Installed(done) => Some(done.clone()),
             _ => None,
         };
-        let path_of = |runtime: Runtime, home: &str| {
+        let folders = self
+            .library
+            .as_ref()
+            .map(|l| l.skill_folders.clone())
+            .unwrap_or_default();
+        let path_of = |runtime: &Runtime| {
             installed
                 .as_ref()
-                .and_then(|done| done.iter().find(|s| s.runtime == runtime))
+                .and_then(|done| done.iter().find(|s| s.runtime == *runtime))
                 .map(|s| s.path.clone())
-                .unwrap_or_else(|| format!("~/{home}/skills/{name}"))
+                .or_else(|| {
+                    folders
+                        .iter()
+                        .find(|f| f.runtime == *runtime)
+                        .map(|f| format!("{}/{name}", f.path))
+                })
+                .map(|p| tilde(&p))
         };
-        let option = |target: Target, title: &'static str, icon: Option<Runtime>, sub: String| {
+        let option = |target: Target, title: String, icon: Option<Runtime>, sub: String| {
             let on = form.target == target;
+            let sub_id = SharedString::from(format!("library-install-{}-sub", target.key()));
             div()
                 .id(SharedString::from(format!(
                     "library-install-{}",
@@ -590,7 +631,7 @@ impl Workspace {
                 .aria_label(if on {
                     format!("{title} (selected)")
                 } else {
-                    title.to_string()
+                    title.clone()
                 })
                 .child(
                     div()
@@ -626,18 +667,23 @@ impl Workspace {
                         )
                         .child(
                             div()
+                                .id(sub_id)
                                 .text_size(scale::text(11.))
                                 .text_color(color("text-secondary"))
-                                .child(sub),
+                                .aria_label(sub.clone())
+                                .child(sub)
+                                .test_support(),
                         ),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_skill_target(target, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_skill_target(target.clone(), cx)),
+                )
                 .test_support()
         };
         let installing = matches!(form.state, InstallState::Installing(_));
         let (label, done) = match &form.state {
-            InstallState::Installed(_) => ("Installed", true),
-            _ => (form.target.button(), false),
+            InstallState::Installed(_) => ("Installed".to_string(), true),
+            _ => (form.target.button(&self.runtimes), false),
         };
         let error = match &form.state {
             InstallState::Failed(e) => Some(e.clone()),
@@ -667,27 +713,29 @@ impl Workspace {
                     .text_color(color("text-secondary"))
                     .child("INSTALL FOR"),
             )
-            .child(option(
-                Target::Claude,
-                "Claude Code",
-                Some(Runtime::ClaudeCode),
-                format!(
-                    "{} · {OTHERS_READ}",
-                    path_of(Runtime::ClaudeCode, ".claude")
-                ),
-            ))
-            .child(option(
-                Target::Codex,
-                "Codex",
-                Some(Runtime::Codex),
-                path_of(Runtime::Codex, ".codex"),
-            ))
-            .child(option(
-                Target::Both,
-                "Both",
-                None,
-                "Same files in each folder, so it works in Crew and in the terminal.".into(),
-            ))
+            .children(FOLDERS.iter().map(|r| {
+                let path = path_of(r).unwrap_or_default();
+                let sub = match r {
+                    Runtime::ClaudeCode if path.is_empty() => OTHERS_READ.to_string(),
+                    Runtime::ClaudeCode => format!("{path} · {OTHERS_READ}"),
+                    _ => path,
+                };
+                option(
+                    Target::One(r.clone()),
+                    r.label().to_string(),
+                    Some(r.clone()),
+                    sub,
+                )
+            }))
+            .when(installable(&self.runtimes).len() > 1, |col| {
+                let n = installable(&self.runtimes).len();
+                let title = if n == 2 {
+                    "Both".into()
+                } else {
+                    format!("All {n}")
+                };
+                col.child(option(Target::All, title, None, SAME_FILES.into()))
+            })
             .child(
                 div()
                     .id("library-skill-cost")

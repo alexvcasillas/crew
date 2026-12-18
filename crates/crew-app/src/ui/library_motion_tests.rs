@@ -292,7 +292,7 @@ fn a_failed_install_shakes_the_button_once_and_shows_the_reason(cx: &mut TestApp
     std::fs::write(root.join("codex/skills"), "").unwrap();
     open_library(cx, &l);
     open_skill(cx, &l, "release-notes");
-    tap(cx, l.window, "library-install-both");
+    tap(cx, l.window, "library-install-codex");
     let rest = bounds_of(cx, l.window, "library-skill-install".to_string())
         .unwrap()
         .left();
@@ -438,7 +438,7 @@ fn reduce_motion_skips_all_four(cx: &mut TestAppContext) {
     super::test_ui::click(cx, l.window, "settings-nav-agents");
     open_library(cx, &l);
     open_skill(cx, &l, "release-notes");
-    tap(cx, l.window, "library-install-both");
+    tap(cx, l.window, "library-install-codex");
     tap(cx, l.window, "library-skill-install");
     wait_until(cx, "the failure", |cx| {
         has(cx, l.window, "library-skill-error")

@@ -97,6 +97,8 @@ pub struct LibraryState {
     pub skill: Option<skill::SkillForm>,
     /// Skills installed while the library was open.
     pub installed: HashMap<String, Vec<crew_proto::InstalledSkill>>,
+    /// Where a skill installs for each CLI, as crewd resolves it.
+    pub skill_folders: Vec<crew_proto::SkillFolder>,
     pub team_state: teams::TeamState,
     /// The row the selection highlight slides from.
     pub select_from: Option<usize>,
@@ -264,6 +266,7 @@ impl Workspace {
                 add: None,
                 skill: None,
                 installed: HashMap::new(),
+                skill_folders: Vec::new(),
                 team_state: teams::TeamState::Idle,
                 select_from: None,
                 just_added: Default::default(),
@@ -273,6 +276,20 @@ impl Workspace {
             });
         }
         self.load_library(false, cx);
+        let folders = self.client.request(Request::LibrarySkillFolders);
+        cx.spawn(async move |this, cx| {
+            let Ok(folders) = decode::<Vec<crew_proto::SkillFolder>>(folders.await) else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if let Some(lib) = this.library.as_mut() {
+                    lib.skill_folders = folders;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn close_library(&mut self, cx: &mut Context<Self>) {

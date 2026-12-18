@@ -104,6 +104,7 @@ impl Daemon {
                             Some(crewd::SkillRoots {
                                 claude: PathBuf::from("/nonexistent/claude-home"),
                                 codex: PathBuf::from("/nonexistent/codex-home"),
+                                gemini: PathBuf::from("/nonexistent/gemini-home"),
                             })
                         }),
                         ..opts.library.clone()
@@ -549,6 +550,7 @@ impl LibrarySite {
             skill_roots: Some(crewd::SkillRoots {
                 claude: self.dir.path().join("claude"),
                 codex: self.dir.path().join("codex"),
+                gemini: self.dir.path().join("gemini"),
             }),
             now_ms: None,
         }
