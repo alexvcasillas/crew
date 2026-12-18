@@ -308,7 +308,7 @@ if not added or not added["spec"]["instructions"].startswith(first_line("securit
     fail("Security Engineer wasn't added")
 ok("Security Engineer added, with the Added badge")
 
-step("4. a skill with scripts, installed for both CLIs")
+step("4. a skill with scripts, installed for Gemini")
 mcp.click("library-search")
 mcp.ui("ui_press", {"keys": "cmd-a backspace"})
 mcp.click("library-tab-skills")
@@ -317,14 +317,18 @@ for id_ in ["library-viewer-scripts/collect-commits.sh", "library-viewer-scripts
             "library-warning"]:
     mcp.wait(id_)
 mcp.shot("4-skill.png")
-mcp.click("library-install-both")
+mcp.click("library-install-gemini")
 mcp.click("library-skill-install")
 mcp.wait("library-skill-installed")
-for cli in [".claude", ".codex"]:
-    marker = os.path.join(work, "home", cli, "skills", "release-notes", ".crew-library")
-    if not os.path.exists(marker):
-        fail(f"no {marker}")
-ok("release-notes in both throwaway skills folders")
+gemini = os.path.join(work, "home", ".gemini")
+marker = os.path.join(gemini, "config", "skills", "release-notes", ".crew-library")
+if not os.path.exists(marker):
+    fail(f"no {marker}")
+if sorted(os.listdir(gemini)) != ["config"] or os.listdir(os.path.join(gemini, "config")) != ["skills"]:
+    fail("something besides the skill was written under .gemini")
+if os.path.exists(os.path.join(work, "home", ".claude", "skills", "release-notes")):
+    fail("Claude's folder got the Gemini install")
+ok("release-notes in Gemini's throwaway skills folder, nothing else under .gemini")
 
 step("5. a channel from the Security pass template")
 mcp.click("library-back")
