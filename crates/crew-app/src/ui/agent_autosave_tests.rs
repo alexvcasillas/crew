@@ -37,7 +37,7 @@ fn agents_page(
     let home = short_home();
     let daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
     let w = world(home.path(), &tmp.path().join("repo"), names);
-    let (window, ws) = open_tall(cx, home.path());
+    let (window, ws) = super::test_ui::open_sized_tall(cx, home.path(), 1440., 2600.);
     let count = names.len();
     wait_until(cx, "the runtimes and agents", |cx| {
         ws.read_with(cx, |ws, _| {

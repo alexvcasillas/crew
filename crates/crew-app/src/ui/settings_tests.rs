@@ -310,7 +310,7 @@ fn agent_form_checks_names_and_duplicates(cx: &mut TestAppContext) {
     let home = short_home();
     let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
-    let (window, ws) = open_tall(cx, home.path());
+    let (window, ws) = super::test_ui::open_sized_tall(cx, home.path(), 1440., 2600.);
     wait_until(cx, "the agent", |cx| {
         ws.read_with(cx, |ws, _| ws.state().agent(w.agents[0]).is_some())
     });
@@ -406,7 +406,7 @@ fn deleting_a_busy_agent_shows_crewds_reason(cx: &mut TestAppContext) {
     let home = short_home();
     let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
-    let (window, ws) = open_tall(cx, home.path());
+    let (window, ws) = super::test_ui::open_sized_tall(cx, home.path(), 1440., 2600.);
     w.post("@Forge go");
     let run = live_run(cx, &ws, w.thread);
     wait_until(cx, "the run to work", |cx| {
