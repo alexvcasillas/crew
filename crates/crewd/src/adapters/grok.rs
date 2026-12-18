@@ -34,6 +34,11 @@ pub const LEAN_ENV: [(&str, &str); 9] = [
     ("GROK_MEMORY", "0"),
 ];
 
+/// Grok's answer once the plan's limit is used up: HTTP 402, "usage balance exhausted".
+pub fn used_up(msg: &str) -> bool {
+    msg.contains("usage balance exhausted") || msg.contains("402 Payment Required")
+}
+
 pub const GROK: StreamCli = StreamCli {
     name: "grok",
     missing: MISSING_GROK,

@@ -131,6 +131,8 @@ pub(crate) struct UsageState {
     polled: Mutex<[Polled; 2]>,
     wake: [Notify; 2],
     shown: Mutex<Option<UsageLimitsView>>,
+    /// When a Grok run last failed with its limit used up, until a Grok run works.
+    grok_used_up: Mutex<Option<i64>>,
     poller: OnceLock<Arc<LimitsPoller>>,
     open_recheck: OnceLock<Duration>,
     rescan: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -406,10 +408,25 @@ impl Service {
                 let run = runs.iter().find(|r| r.runtime == runtime_of(tool));
                 let none = Polled::default();
                 let polled = index_of(tool).map_or(&none, |i| &polled[i]);
-                merge(tool, polling, polled, run, now)
+                match *lock(&self.usage().grok_used_up) {
+                    Some(at) if tool == Tool::Grok => ProviderLimits {
+                        tool,
+                        source: LimitSource::Runs,
+                        at_ms: Some(at),
+                        problem: Some(LimitProblem::UsedUp),
+                        ..ProviderLimits::default()
+                    },
+                    _ => merge(tool, polling, polled, run, now),
+                }
             })
             .collect();
         UsageLimitsView { live, providers }
+    }
+
+    /// A Grok run's end: one that said its limit is used up sets it, one that worked clears it.
+    pub(crate) fn note_grok_limit(&self, used_up: bool) {
+        *lock(&self.usage().grok_used_up) = used_up.then(now_ms);
+        self.publish_usage_limits_if_changed();
     }
 
     pub(crate) fn publish_usage_limits_if_changed(&self) {

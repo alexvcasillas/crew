@@ -89,7 +89,7 @@ impl RefreshPolicy {
                     Self::SIGN_IN_RECHECK_SECS
                 }
             }
-            Some(LimitProblem::RateLimited | LimitProblem::Unreachable) => {
+            Some(LimitProblem::RateLimited | LimitProblem::Unreachable | LimitProblem::UsedUp) => {
                 let doubled = previous
                     .saturating_mul(2)
                     .clamp(Self::MIN_SECS, Self::MAX_BACKOFF_SECS);

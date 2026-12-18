@@ -3156,6 +3156,16 @@ impl Service {
         self.cancel_permissions(&mut state, &mut db, run);
         self.expire_blocked_after(&mut db, thread, agent, run);
         let done = matches!(outcome, RunOutcome::Done);
+        let stored = db.store.run(run).ok();
+        let grok = stored
+            .as_ref()
+            .is_some_and(|r| r.runtime == crew_core::agent::Runtime::Grok);
+        // Grok answers some prompts itself; only a turn that reached xAI says the limit is back.
+        let reached = stored
+            .as_ref()
+            .is_some_and(|r| r.spend.input_tokens + r.spend.output_tokens > 0);
+        let used_up = grok
+            && matches!(&outcome, RunOutcome::Failed(msg) if crate::adapters::grok::used_up(msg));
         // A run stopped after it answered still posts its answer, ahead of
         // the note that it stopped.
         if matches!(outcome, RunOutcome::Stopped) && !state.shutting_down && !reply.is_empty() {
@@ -3181,6 +3191,13 @@ impl Service {
                 crate::queued::STEERED_AWAY.to_string(),
             ),
             RunOutcome::Done => (RunStatus::Done, Author::Agent(agent), reply.clone()),
+            RunOutcome::Failed(_) if used_up => (
+                RunStatus::Failed,
+                Author::System,
+                format!(
+                    "{name} couldn't run: Grok's usage limit is used up. It resets when xAI says."
+                ),
+            ),
             RunOutcome::Failed(msg) => (
                 RunStatus::Failed,
                 Author::System,
@@ -3212,6 +3229,9 @@ impl Service {
             .is_ok_and(|t| t.archived_at.is_some());
         drop(db);
         drop(state);
+        if grok && ((done && reached) || used_up) {
+            self.note_grok_limit(used_up);
+        }
         if archived {
             self.sweep_scratch();
         }

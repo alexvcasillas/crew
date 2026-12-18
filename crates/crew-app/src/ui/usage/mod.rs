@@ -13,6 +13,7 @@ mod split;
 pub(super) use chart::short_tokens;
 #[cfg(test)]
 pub(super) use chart::{day_label, day_line, hours_today};
+pub(crate) use limits::used_up_line;
 #[cfg(test)]
 pub(super) use motion::{progress, slide_offset};
 

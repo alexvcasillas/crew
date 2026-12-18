@@ -92,7 +92,18 @@ fn ago(ms: i64) -> String {
 }
 
 /// Where the numbers come from, or why they aren't live.
+/// What a provider whose CLI said its limit is used up shows, on Usage and on Runtimes.
+pub(crate) fn used_up_line(tool: Tool) -> String {
+    match tool {
+        Tool::Grok => "Limit used · resets when xAI says".into(),
+        _ => "Limit used".into(),
+    }
+}
+
 pub(super) fn source_line(p: &ProviderLimits, now_ms: i64) -> String {
+    if p.problem == Some(LimitProblem::UsedUp) {
+        return used_up_line(p.tool);
+    }
     if p.tool == Tool::Grok && p.windows.is_empty() {
         return "Not available from Grok yet".into();
     }
@@ -108,6 +119,7 @@ pub(super) fn source_line(p: &ProviderLimits, now_ms: i64) -> String {
         LimitProblem::SignInNeeded => format!("Open {tool} to sign in again"),
         LimitProblem::Unreachable => format!("Couldn't reach {tool}"),
         LimitProblem::RateLimited => format!("{tool} asked Crew to wait"),
+        LimitProblem::UsedUp => used_up_line(p.tool),
     });
     match (problem, from) {
         (Some(problem), Some(from)) => format!("{problem} · {from}"),
@@ -616,5 +628,12 @@ mod tests {
             source_line(&gemini, NOW),
             "No limits yet. They show after a run."
         );
+        let used = ProviderLimits {
+            problem: Some(LimitProblem::UsedUp),
+            source: LimitSource::Runs,
+            at_ms: Some(NOW),
+            ..ProviderLimits::none(Tool::Grok)
+        };
+        assert_eq!(source_line(&used, NOW), "Limit used · resets when xAI says");
     }
 }

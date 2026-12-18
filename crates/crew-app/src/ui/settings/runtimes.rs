@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use crew_core::agent::Runtime;
-use crew_proto::{CrewMcp, Request, RuntimeInfo, UpdateState};
+use crew_core::usage::{LimitProblem, Tool};
+use crew_proto::{CrewMcp, Request, RuntimeInfo, UpdateState, UsageLimitsView};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -327,6 +328,19 @@ impl Workspace {
                 "text-secondary",
                 format!("{name} models: {models}"),
             ))
+            .when_some(
+                limit_line(self.state().usage_limits(), &info.runtime),
+                |card, used| {
+                    card.child(row(
+                        key,
+                        "limit",
+                        "Plan limit",
+                        used.clone(),
+                        "warning",
+                        format!("{name} plan limit: {used}"),
+                    ))
+                },
+            )
             .child(
                 div()
                     .flex()
@@ -507,5 +521,51 @@ mod tests {
             "Installed",
             "no longer coming soon"
         );
+    }
+}
+
+/// "Limit used · …" for a CLI that said its plan's limit is used up, from Crew's last runs.
+pub(super) fn limit_line(view: Option<&UsageLimitsView>, runtime: &Runtime) -> Option<String> {
+    let tool = match runtime {
+        Runtime::ClaudeCode => Tool::Claude,
+        Runtime::Codex => Tool::Codex,
+        Runtime::Grok => Tool::Grok,
+        Runtime::Gemini => Tool::Gemini,
+    };
+    view?
+        .providers
+        .iter()
+        .find(|p| p.tool == tool && p.problem == Some(LimitProblem::UsedUp))
+        .map(|p| crate::ui::usage::used_up_line(p.tool))
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use crew_core::agent::Runtime;
+    use crew_core::usage::{LimitProblem, ProviderLimits, Tool};
+    use crew_proto::UsageLimitsView;
+
+    use super::limit_line;
+
+    #[test]
+    fn grok_card_says_its_limit_is_used() {
+        let used = UsageLimitsView {
+            live: false,
+            providers: vec![ProviderLimits {
+                problem: Some(LimitProblem::UsedUp),
+                ..ProviderLimits::none(Tool::Grok)
+            }],
+        };
+        assert_eq!(
+            limit_line(Some(&used), &Runtime::Grok).as_deref(),
+            Some("Limit used · resets when xAI says")
+        );
+        assert_eq!(limit_line(Some(&used), &Runtime::Codex), None);
+        let fine = UsageLimitsView {
+            live: false,
+            providers: vec![ProviderLimits::none(Tool::Grok)],
+        };
+        assert_eq!(limit_line(Some(&fine), &Runtime::Grok), None);
+        assert_eq!(limit_line(None, &Runtime::Grok), None);
     }
 }
