@@ -18,6 +18,7 @@ mod inspector;
 mod job_panel;
 mod job_runs;
 mod job_thread;
+mod library;
 mod markdown_view;
 mod mention_menu;
 mod notify;
@@ -82,6 +83,8 @@ mod inspector_tests;
 mod job_form_tests;
 #[cfg(test)]
 mod job_thread_tests;
+#[cfg(test)]
+mod library_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]

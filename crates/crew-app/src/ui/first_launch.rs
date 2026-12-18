@@ -504,6 +504,21 @@ impl Workspace {
                             })
                             .child(
                                 div()
+                                    .id("first-launch-library")
+                                    .text_color(color("text-secondary"))
+                                    .cursor_pointer()
+                                    .role(Role::Link)
+                                    .aria_label("Browse the library for more")
+                                    .child("Browse the library for more")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.end_first_launch();
+                                        this.open_settings(Page::Agents, window, cx);
+                                        this.open_library(window, cx);
+                                    }))
+                                    .test_support(),
+                            )
+                            .child(
+                                div()
                                     .id("first-launch-skip")
                                     .text_color(color("text-secondary"))
                                     .cursor_pointer()

@@ -65,10 +65,7 @@ fn first_launch_adds_the_three_starters_in_order(cx: &mut TestAppContext) {
     let (window, ws) = open_tall(cx, home.path());
     wait_to_show(cx, window, TITLE);
     assert!(has(cx, window, "first-launch-skip"));
-    assert!(
-        !has(cx, window, "first-launch-library"),
-        "hidden until the library ships"
-    );
+    assert!(has(cx, window, "first-launch-library"));
     wait_for_card(cx, window, "forge", "Forge Added");
     assert!(!enabled(cx, window, "first-launch-add-project"));
     wait_for_card(cx, window, "scout", "Scout Added");
@@ -273,4 +270,17 @@ fn skipping_while_adding_still_adds_all_three(cx: &mut TestAppContext) {
         names(cx, &ws).len() == 3
     });
     assert_eq!(names(cx, &ws), ["Forge", "Sentinel", "Scout"]);
+}
+
+#[gpui_kit::test]
+fn the_library_link_opens_add_from_library(cx: &mut TestAppContext) {
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let (window, ws) = open_tall(cx, home.path());
+    wait_to_show(cx, window, TITLE);
+    click(cx, window, "first-launch-library");
+    wait_until(cx, "the library", |cx| {
+        ws.read_with(cx, |ws, _| ws.library.is_some())
+    });
+    assert!(has(cx, window, "library-list"));
 }

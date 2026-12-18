@@ -1156,6 +1156,9 @@ impl Workspace {
     }
 
     pub(super) fn render_agents_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(lib) = &self.library {
+            return self.render_library(lib, cx);
+        }
         let form = self.settings.as_ref().and_then(|s| s.agents.form.as_ref());
         div()
             .flex()
@@ -1260,6 +1263,15 @@ impl Workspace {
                             .font_weight(weight(FontWeight::MEDIUM))
                             .text_color(color("text-secondary"))
                             .child(count),
+                    )
+                    .child(
+                        Button::new("library-open")
+                            .outline()
+                            .xsmall()
+                            .label("Add from library")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_library(window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("settings-new-agent")
