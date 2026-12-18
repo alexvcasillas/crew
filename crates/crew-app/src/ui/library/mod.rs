@@ -4,6 +4,7 @@
 mod browser;
 pub mod preview;
 pub mod skill;
+pub mod teams;
 
 use std::collections::HashMap;
 
@@ -94,6 +95,7 @@ pub struct LibraryState {
     pub skill: Option<skill::SkillForm>,
     /// Skills installed while the library was open.
     pub installed: HashMap<String, Vec<crew_proto::InstalledSkill>>,
+    pub team_state: teams::TeamState,
     index_task: Option<Task<()>>,
     item_tasks: HashMap<(Kind, String), Task<()>>,
     _searched: Subscription,
@@ -230,6 +232,7 @@ impl Workspace {
                 add: None,
                 skill: None,
                 installed: HashMap::new(),
+                team_state: teams::TeamState::Idle,
                 index_task: None,
                 item_tasks: HashMap::new(),
                 _searched: searched,
@@ -349,10 +352,27 @@ impl Workspace {
             return;
         };
         lib.selected = Some((kind, slug.clone()));
+        lib.team_state = teams::TeamState::Idle;
         self.ensure_add_form(window, cx);
         self.ensure_skill_form();
         self.load_library_item(kind, slug, false, cx);
         cx.notify();
+    }
+
+    /// The teams the new channel dialog offers: Crew's own, then the ones added.
+    pub(crate) fn load_team_templates(&mut self, cx: &mut Context<Self>) {
+        let answer = self.client.request(Request::TeamTemplates);
+        cx.spawn(async move |this, cx| {
+            let Ok(templates) = decode::<Vec<crew_proto::TeamTemplateInfo>>(answer.await) else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.team_templates = templates;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn deselect_library_item(&mut self, cx: &mut Context<Self>) {

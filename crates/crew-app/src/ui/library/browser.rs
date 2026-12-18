@@ -353,7 +353,11 @@ impl Workspace {
         let slug = e.slug.clone();
         let kind = e.kind;
         let selected = lib.selected.as_ref() == Some(&(kind, slug.clone()));
-        let added = kind == Kind::Agent && lib.added.contains_key(&slug);
+        let added = match kind {
+            Kind::Agent => lib.added.contains_key(&slug),
+            Kind::Team => lib.team_added(e),
+            Kind::Skill => false,
+        };
         let installed = lib.installed.get(&slug);
         let right: AnyElement = if let Some(done) = installed {
             added_badge(format!("library-row-{slug}-installed"), "Installed")
@@ -366,9 +370,14 @@ impl Workspace {
                 .into_any_element()
         } else if kind == Kind::Team {
             div()
-                .text_size(scale::text(11.))
-                .text_color(color("text-tertiary"))
-                .child(format!("{} agents", e.members.len()))
+                .flex()
+                .flex_none()
+                .children(
+                    lib.members(e)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, m)| div().when(i > 0, |d| d.ml(ui_px(-6.))).child(tile(m, 20.))),
+                )
                 .into_any_element()
         } else {
             div()
@@ -445,6 +454,7 @@ impl Workspace {
                 let form = lib.add.as_ref().filter(|f| f.slug == e.slug);
                 self.render_agent_preview(e, contents, form, cx)
             }
+            Some(e) if e.kind == Kind::Team => self.render_team_preview(lib, e, cx),
             Some(e) => div()
                 .id("library-preview")
                 .p(ui_px(32.))

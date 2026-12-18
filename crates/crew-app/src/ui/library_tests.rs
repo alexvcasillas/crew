@@ -529,3 +529,99 @@ fn the_installed_row_shows_installed_for_the_chosen_clis(cx: &mut TestAppContext
         Some("Installed for Claude Code")
     );
 }
+
+fn open_team(cx: &mut TestAppContext, l: &Lib, slug: &str) {
+    click(cx, l.window, "library-tab-teams");
+    click(cx, l.window, format!("library-row-{slug}"));
+    wait_until(cx, "the team", |cx| has(cx, l.window, "library-team-add"));
+}
+
+/// Waits for which library agents the crew has.
+fn resolved(cx: &mut TestAppContext, l: &Lib, n: usize) {
+    wait_until(cx, "the crew's library agents", |cx| {
+        l.ws.read_with(cx, |ws, _| {
+            ws.library.as_ref().is_some_and(|lib| lib.added.len() >= n)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_teams_tab_lists_the_three_teams(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    click(cx, l.window, "library-tab-teams");
+    assert_eq!(
+        rows(cx, &l),
+        ["explore-a-codebase", "security-pass", "ship-a-feature"]
+    );
+}
+
+#[gpui_kit::test]
+fn a_team_preview_lists_members_and_what_it_will_add(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    open_library(cx, &l);
+    resolved(cx, &l, 2);
+    open_team(cx, &l, "security-pass");
+    assert!(has(cx, l.window, "library-team-member-security-engineer"));
+    assert!(has(cx, l.window, "library-team-member-sentinel-in"));
+    assert_eq!(
+        label_of(cx, l.window, "library-team-status").as_deref(),
+        Some("Adds Security Engineer from the library")
+    );
+    assert_eq!(
+        label_of(cx, l.window, "library-team-add").as_deref(),
+        Some("Add team and 1 agent")
+    );
+    click(cx, l.window, "library-row-ship-a-feature");
+    assert!(
+        label_of(cx, l.window, "library-team-status")
+            .unwrap()
+            .contains("Nothing new to add")
+    );
+    assert_eq!(
+        label_of(cx, l.window, "library-team-add").as_deref(),
+        Some("Added")
+    );
+}
+
+#[gpui_kit::test]
+fn adding_a_team_adds_missing_agents_and_remembers_the_template(cx: &mut TestAppContext) {
+    let l = settings_agents(cx, &["Forge", "Sentinel"]);
+    open_library(cx, &l);
+    resolved(cx, &l, 2);
+    open_team(cx, &l, "security-pass");
+    click(cx, l.window, "library-team-add");
+    wait_until(cx, "Security Engineer", |cx| {
+        agent_named(cx, &l, "Security Engineer").is_some()
+    });
+    assert_eq!(agent_count(cx, &l), 3);
+    wait_until(cx, "the badge", |cx| {
+        has(cx, l.window, "library-row-security-pass-added")
+    });
+    let templates: Vec<crew_proto::TeamTemplateInfo> = l.w.ask(crew_proto::Request::TeamTemplates);
+    assert_eq!(templates.len(), 3, "a built-in team isn't added twice");
+    assert!(templates.iter().all(|t| t.builtin));
+}
+
+#[gpui_kit::test]
+fn a_missing_member_that_cannot_be_downloaded_adds_nothing(cx: &mut TestAppContext) {
+    let site = LibrarySite::new();
+    site.missing("agents/security-engineer.md");
+    let l = settings_agents_with(cx, &["Forge"], site);
+    open_library(cx, &l);
+    resolved(cx, &l, 1);
+    open_team(cx, &l, "security-pass");
+    assert_eq!(
+        label_of(cx, l.window, "library-team-add").as_deref(),
+        Some("Add team and 2 agents")
+    );
+    click(cx, l.window, "library-team-add");
+    wait_until(cx, "the error", |cx| {
+        has(cx, l.window, "library-team-error")
+    });
+    assert_eq!(
+        label_of(cx, l.window, "library-team-error").as_deref(),
+        Some("Couldn't download Security Engineer, try again.")
+    );
+    assert_eq!(agent_count(cx, &l), 1, "all or nothing: no Sentinel either");
+}
