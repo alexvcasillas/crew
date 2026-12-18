@@ -612,3 +612,77 @@ fn block_covers_each_package_managers_short_form() {
     tests.command = argv(&["pnpm", "run", "lint"]);
     assert_eq!(tests.block_forms(), argv(&["pnpm run lint", "pnpm lint"]));
 }
+
+#[test]
+fn cargo_workspace_gets_a_check_per_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\n  \"crates/*\",\n  \"tools/gen\",\n]\nexclude = [\"crates/old\"]\n\n[workspace.dependencies]\nserde = \"1\"\n",
+    );
+    write(
+        tmp.path(),
+        "crates/core/Cargo.toml",
+        "[package]\nname = \"app-core\"\nversion = \"0.1.0\"\n\n[dependencies]\nname = \"x\"\n",
+    );
+    write(
+        tmp.path(),
+        "crates/cli/Cargo.toml",
+        "[package]\nname = \"app-cli\"\n",
+    );
+    write(
+        tmp.path(),
+        "crates/old/Cargo.toml",
+        "[package]\nname = \"old\"\n",
+    );
+    write(tmp.path(), "crates/notes/README.md", "no crate here");
+    write(
+        tmp.path(),
+        "tools/gen/Cargo.toml",
+        "[package]\nname = \"gen\"\n",
+    );
+    let found = detect_in(tmp.path(), OsStr::new(""));
+    let tests: Vec<(&str, Option<&str>, Vec<String>)> = found
+        .checks
+        .iter()
+        .filter(|c| c.kind == CheckKind::Tests)
+        .map(|c| (c.id.as_str(), c.package.as_deref(), c.command.clone()))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            ("tests", None, argv(&["cargo", "test"])),
+            (
+                "crates-cli.tests",
+                Some("crates/cli"),
+                argv(&["cargo", "test", "-p", "app-cli"])
+            ),
+            (
+                "crates-core.tests",
+                Some("crates/core"),
+                argv(&["cargo", "test", "-p", "app-core"])
+            ),
+            (
+                "tools-gen.tests",
+                Some("tools/gen"),
+                argv(&["cargo", "test", "-p", "gen"])
+            ),
+        ]
+    );
+    let cli: Vec<&Check> = found
+        .checks
+        .iter()
+        .filter(|c| c.package.as_deref() == Some("crates/cli"))
+        .collect();
+    assert_eq!(cli.len(), 3, "tests, build and clippy");
+    assert_eq!(cli[1].command, argv(&["cargo", "build", "-p", "app-cli"]));
+    assert_eq!(cli[1].report_flags, argv(&["--message-format=json"]));
+    assert_eq!(cli[2].command, argv(&["cargo", "clippy", "-p", "app-cli"]));
+    assert!(cli[0].allow_filter);
+    assert_eq!(found.suggestions.len(), 1, "one nextest suggestion");
+
+    let single = cargo_root();
+    let found = detect_in(single.path(), OsStr::new(""));
+    assert!(found.checks.iter().all(|c| c.package.is_none()));
+}

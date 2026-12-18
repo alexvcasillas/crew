@@ -139,6 +139,7 @@ impl Service {
         &self,
         project: ProjectId,
         id: String,
+        command: Vec<String>,
     ) -> Result<Installed, String> {
         let root = self
             .db()
@@ -150,6 +151,9 @@ impl Service {
         let Some(suggestion) = found.suggestions.iter().find(|s| s.id == id).cloned() else {
             return Err("Crew no longer suggests that for this project.".into());
         };
+        if suggestion.command != command {
+            return Err("The suggestion changed, open it again.".into());
+        }
         let before = dirty(&root)?;
         let busy: Vec<&str> = suggestion
             .changes

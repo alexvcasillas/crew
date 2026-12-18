@@ -195,6 +195,18 @@ impl Check {
         argv
     }
 
+    /// What an agent passes as `package`: a Cargo member's crate name, else
+    /// the folder.
+    pub fn package_name(&self) -> Option<&str> {
+        let folder = self.package.as_deref()?;
+        let krate = self
+            .command
+            .windows(2)
+            .find(|w| w[0] == "-p")
+            .map(|w| w[1].as_str());
+        Some(krate.unwrap_or(folder))
+    }
+
     /// The commands Block denies: the check's own, and for a package
     /// manager's `run <script>` the short form too, like `pnpm test`.
     pub fn block_forms(&self) -> Vec<String> {

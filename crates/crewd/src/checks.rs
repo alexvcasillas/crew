@@ -185,7 +185,7 @@ fn what_exists(checks: &[Check]) -> String {
         let calls: Vec<String> = root.iter().map(|c| call_of(c, &root)).collect();
         format!("This project has: {}.", calls.join(", "))
     };
-    let mut packages: Vec<&str> = on.iter().filter_map(|c| c.package.as_deref()).collect();
+    let mut packages: Vec<&str> = on.iter().filter_map(|c| c.package_name()).collect();
     packages.dedup();
     if !packages.is_empty() {
         let list: Vec<String> = packages.iter().map(|p| format!("\"{p}\"")).collect();
@@ -207,7 +207,10 @@ pub(crate) fn pick(
     let package = package
         .map(|p| p.trim().trim_matches('/'))
         .filter(|p| !p.is_empty() && *p != ".");
-    let in_scope = |c: &&Check| c.on && c.package.as_deref() == package;
+    let in_scope = |c: &&Check| {
+        c.on && (c.package.as_deref() == package
+            || package.is_some() && c.package_name() == package)
+    };
     let named = |c: &&Check, n: &str| {
         c.call_name().eq_ignore_ascii_case(n) || c.name.eq_ignore_ascii_case(n)
     };
@@ -1502,6 +1505,34 @@ fn fit_to(check: &Check, cwd: &Path) -> Check {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cargo_members_are_picked_by_crate_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let write = |rel: &str, body: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+        write("crates/core/Cargo.toml", "[package]\nname = \"app-core\"\n");
+        write("crates/cli/Cargo.toml", "[package]\nname = \"app-cli\"\n");
+        let checks = crew_core::checks::detect_in(root, std::ffi::OsStr::new("")).checks;
+
+        let whole = super::pick(&checks, "run_tests", None, None).unwrap();
+        assert_eq!(whole.command, ["cargo", "test"]);
+        let one = super::pick(&checks, "run_tests", None, Some("app-core")).unwrap();
+        assert_eq!(one.command, ["cargo", "test", "-p", "app-core"]);
+        let by_folder = super::pick(&checks, "run_build", None, Some("crates/cli")).unwrap();
+        assert_eq!(by_folder.command, ["cargo", "build", "-p", "app-cli"]);
+
+        let err = super::pick(&checks, "run_tests", None, Some("nope")).unwrap_err();
+        assert!(
+            err.ends_with("Packages, passed as package: \"app-cli\", \"app-core\"."),
+            "{err}"
+        );
+    }
+
     #[test]
     fn jest_junit_flags_drop_where_jest_junit_isnt_installed() {
         use crew_core::checks::{Check, CheckKind, Reading, Runner};

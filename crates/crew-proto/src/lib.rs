@@ -550,6 +550,8 @@ pub enum Request {
     InstallSuggestion {
         project: ProjectId,
         id: String,
+        /// The command the person saw; crewd refuses if it would run another.
+        command: Vec<String>,
     },
     /// Stops the project's install while it runs.
     StopInstall {

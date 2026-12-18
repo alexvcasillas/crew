@@ -672,9 +672,11 @@ impl Service {
                 package,
             } => json(self.run_check(run, &tool, name, filter, package).await?),
             Request::TryCheck { project, check } => json(self.try_check(project, check).await?),
-            Request::InstallSuggestion { project, id } => {
-                json(self.install_suggestion(project, id).await?)
-            }
+            Request::InstallSuggestion {
+                project,
+                id,
+                command,
+            } => json(self.install_suggestion(project, id, command).await?),
             Request::ViewImage { run, path, crop } => {
                 json(self.view_image(run, &path, crop).await?)
             }

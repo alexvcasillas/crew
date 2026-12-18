@@ -1171,6 +1171,12 @@ async fn block_denies_matching_commands_for_claude() {
     );
 }
 
+fn add_jest_junit() -> Vec<String> {
+    ["pnpm", "add", "-D", "jest-junit"]
+        .map(String::from)
+        .to_vec()
+}
+
 /// A package.json whose tests run jest without jest-junit, so Crew suggests it.
 fn jest_project(root: &Path) {
     std::fs::write(
@@ -1230,6 +1236,7 @@ async fn install_runs_shown_command_in_project_folder() {
         .ok(Request::InstallSuggestion {
             project: s.project,
             id: suggestion.id.clone(),
+            command: suggestion.command.clone(),
         })
         .await;
     assert!(installed.ok, "{installed:?}");
@@ -1271,6 +1278,7 @@ async fn install_refuses_when_target_files_are_dirty() {
         .call(Request::InstallSuggestion {
             project: s.project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await
         .unwrap_err();
@@ -1296,6 +1304,7 @@ async fn undo_restores_only_files_it_changed() {
         .ok(Request::InstallSuggestion {
             project: s.project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await;
     assert!(installed.ok);
@@ -1333,6 +1342,7 @@ async fn failed_install_changes_nothing() {
         .ok(Request::InstallSuggestion {
             project: s.project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await;
     assert!(!installed.ok);
@@ -1394,6 +1404,28 @@ esac"#
 }
 
 #[tokio::test]
+async fn an_install_refuses_a_command_that_changed_since_it_was_shown() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    let root = repo(&d).await;
+    jest_project(&root);
+    let log = fake_pnpm(&d, 0);
+    let err = c
+        .call(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+            command: ["npm", "install", "-D", "jest-junit"]
+                .map(String::from)
+                .to_vec(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err, "The suggestion changed, open it again.");
+    assert!(!log.exists(), "nothing ran");
+}
+
+#[tokio::test]
 async fn an_install_can_be_stopped_while_it_runs() {
     let d = Daemon::start().await;
     let mut c = d.client().await;
@@ -1406,6 +1438,7 @@ async fn an_install_can_be_stopped_while_it_runs() {
         .send(Request::InstallSuggestion {
             project: s.project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1435,6 +1468,7 @@ async fn a_failed_install_keeps_what_the_person_changed_meanwhile() {
         .ok(Request::InstallSuggestion {
             project: s.project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await;
     assert!(!installed.ok);
@@ -1476,6 +1510,7 @@ async fn a_subfolder_project_refuses_dirty_files_and_undoes() {
         .call(Request::InstallSuggestion {
             project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await
         .unwrap_err();
@@ -1486,6 +1521,7 @@ async fn a_subfolder_project_refuses_dirty_files_and_undoes() {
         .ok(Request::InstallSuggestion {
             project,
             id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
         })
         .await;
     assert!(installed.ok, "{installed:?}");

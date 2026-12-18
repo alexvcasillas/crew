@@ -414,9 +414,10 @@ fn on_path(path: &OsStr, bin: &str) -> bool {
 }
 
 fn cargo(root: &Path, path: &OsStr, found: &mut Detected) {
-    if read(&root.join("Cargo.toml"), found).is_none() {
+    let Some(manifest) = read(&root.join("Cargo.toml"), found) else {
         return;
-    }
+    };
+    let before = found.checks.len();
     let mut tests = if on_path(path, "cargo-nextest") {
         let mut c = check(
             "tests".into(),
@@ -476,6 +477,100 @@ fn cargo(root: &Path, path: &OsStr, found: &mut Detected) {
     if !found.checks.iter().any(|c| c.id == "clippy") {
         found.checks.push(clippy);
     }
+
+    let ours: Vec<Check> = found.checks[before..].to_vec();
+    for (folder, name) in cargo_members(root, &manifest, found) {
+        for base in &ours {
+            let mut c = base.clone();
+            c.id = id_for(Some(&folder), &base.id);
+            c.package = Some(folder.clone());
+            c.command.extend(strings(&["-p", &name]));
+            found.checks.push(c);
+        }
+    }
+}
+
+/// `(folder, crate name)` for each member of a Cargo workspace, by folder.
+fn cargo_members(root: &Path, manifest: &str, found: &mut Detected) -> Vec<(String, String)> {
+    let workspace = toml_section(manifest, "workspace");
+    let excluded = toml_list(&workspace, "exclude");
+    let mut folders = Vec::new();
+    for glob in toml_list(&workspace, "members") {
+        let glob = glob.trim_end_matches('/');
+        match glob.strip_suffix("/*") {
+            Some(parent) => {
+                let Ok(entries) = fs::read_dir(root.join(parent)) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.starts_with('.') {
+                        folders.push(format!("{parent}/{name}"));
+                    }
+                }
+            }
+            None if !glob.contains('*') && !glob.is_empty() && glob != "." => {
+                folders.push(glob.to_string())
+            }
+            None => {}
+        }
+    }
+    folders.sort();
+    folders.dedup();
+    folders
+        .into_iter()
+        .filter(|f| !excluded.contains(f))
+        .filter_map(|folder| {
+            let text = read(&root.join(&folder).join("Cargo.toml"), found)?;
+            let package = toml_section(&text, "package");
+            let name = package.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == "name").then(|| value.trim().trim_matches('"').to_string())
+            })?;
+            Some((folder, name))
+        })
+        .collect()
+}
+
+/// The lines of one `[table]`, without its header.
+fn toml_section(text: &str, table: &str) -> String {
+    let mut inside = false;
+    let mut out = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            inside = trimmed == format!("[{table}]");
+            continue;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The strings of `key = [...]`, which may span lines.
+fn toml_list(section: &str, key: &str) -> Vec<String> {
+    let Some(start) = section.lines().position(|l| {
+        l.split_once('=')
+            .is_some_and(|(k, v)| k.trim() == key && v.trim_start().starts_with('['))
+    }) else {
+        return Vec::new();
+    };
+    let rest: String = section
+        .lines()
+        .skip(start)
+        .map(|l| l.split('#').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let open = rest.find('[').unwrap_or(0);
+    let close = rest[open..].find(']').map_or(rest.len(), |i| open + i);
+    rest[open + 1..close]
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 // --- Python ---

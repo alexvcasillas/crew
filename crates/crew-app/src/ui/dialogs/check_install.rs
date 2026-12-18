@@ -180,7 +180,11 @@ impl Workspace {
         let Some(i) = self.check_install() else {
             return;
         };
-        let (project, id) = (i.project, i.suggestion.id.clone());
+        let (project, id, command) = (
+            i.project,
+            i.suggestion.id.clone(),
+            i.suggestion.command.clone(),
+        );
         i.step = InstallStep::Running;
         i.started = Some(Instant::now());
         self.state_mut().clear_install_lines(project, &id);
@@ -190,6 +194,7 @@ impl Workspace {
         let answer = self.client.request(Request::InstallSuggestion {
             project,
             id: id.clone(),
+            command,
         });
         let task = cx.spawn(async move |this, cx| {
             let got = answer
@@ -235,7 +240,11 @@ impl Workspace {
         let Some(i) = self.check_install() else {
             return;
         };
-        let (project, id) = (i.project, i.suggestion.id.clone());
+        let (project, id, command) = (
+            i.project,
+            i.suggestion.id.clone(),
+            i.suggestion.command.clone(),
+        );
         let answer = self.client.request(Request::UndoInstall { project, id });
         cx.spawn_in(window, async move |this, cx| {
             let result = answer.await;
