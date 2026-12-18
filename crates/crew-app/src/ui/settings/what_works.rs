@@ -19,7 +19,7 @@ pub const NO_MATRIX: &str = "No matrix run yet. scripts/e2e-matrix.sh fills this
 pub struct MatrixRow {
     pub runtime: Runtime,
     pub feature: String,
-    /// `works`, `falls back: <reason>` or `not checked: <reason>`.
+    /// `works`, `set, can't be confirmed`, `falls back: <reason>` or `not checked: <reason>`.
     pub result: String,
     /// `YYYY-MM-DD`.
     pub checked_at: String,
@@ -29,6 +29,8 @@ pub struct MatrixRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cell {
     Works,
+    /// Crew passed it, but the CLI never says what it used.
+    Unconfirmed,
     FallsBack(String),
     NotChecked(String),
 }
@@ -38,6 +40,9 @@ impl Cell {
         let result = result.trim();
         if result == "works" {
             return Cell::Works;
+        }
+        if result == "set, can't be confirmed" {
+            return Cell::Unconfirmed;
         }
         match result.split_once(':') {
             Some(("falls back", why)) => Cell::FallsBack(why.trim().into()),
@@ -49,6 +54,7 @@ impl Cell {
     pub fn text(&self) -> String {
         match self {
             Cell::Works => "Works".into(),
+            Cell::Unconfirmed => "Set, can't be confirmed".into(),
             Cell::FallsBack(why) => format!("Falls back: {why}"),
             Cell::NotChecked(why) => format!("Not checked: {why}"),
         }
@@ -57,6 +63,7 @@ impl Cell {
     fn tone(&self) -> &'static str {
         match self {
             Cell::Works => "success",
+            Cell::Unconfirmed => "text-secondary",
             Cell::FallsBack(_) => "warning",
             Cell::NotChecked(_) => "text-tertiary",
         }
@@ -105,7 +112,13 @@ impl Matrix {
         let r = self
             .rows
             .iter()
-            .find(|r| r.runtime == *runtime && !matches!(r.cli_version.as_str(), "" | "unknown"))?;
+            .find(|r| r.runtime == *runtime && !matches!(r.cli_version.as_str(), "" | "unknown"))
+            // Only a CLI that ran has a version and day to show.
+            .filter(|_| {
+                self.rows
+                    .iter()
+                    .any(|r| r.runtime == *runtime && Cell::of(&r.result) == Cell::Works)
+            })?;
         let day = chrono::NaiveDate::parse_from_str(&r.checked_at, "%Y-%m-%d")
             .map_or_else(|_| r.checked_at.clone(), |d| d.format("%b %-d").to_string());
         Some(format!("{} {} · {day}", runtime.cli(), r.cli_version))
@@ -284,6 +297,16 @@ mod tests {
             None,
             "no version, no header"
         );
+        assert_eq!(
+            m.column(&Runtime::Grok),
+            None,
+            "none of its cells ran, so no version or day"
+        );
+        let set = Matrix::from_json(
+            r#"[{"runtime":"claude_code","feature":"Effort","result":"set, can't be confirmed","checked_at":"2026-12-18","cli_version":"2.1.348"}]"#,
+        );
+        assert_eq!(set.cell(&Runtime::ClaudeCode, "Effort"), Cell::Unconfirmed);
+        assert_eq!(Cell::Unconfirmed.text(), "Set, can't be confirmed");
         assert!(Matrix::from_json("[]").features.is_empty());
         assert!(Matrix::from_json("not json").features.is_empty());
         assert!(
