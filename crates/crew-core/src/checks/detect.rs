@@ -241,7 +241,11 @@ fn scripts(
             }
             Runner::Vitest => {
                 c.allow_filter = true;
-                c.reading = Reading::Structured;
+                c.reading = if single {
+                    Reading::Structured
+                } else {
+                    Reading::Text
+                };
                 if single {
                     c.report_flags =
                         vec!["--reporter=junit".into(), format!("--outputFile={REPORT}")];

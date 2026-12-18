@@ -1300,6 +1300,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "libc",
+ "roxmltree 0.21.2",
  "rusqlite",
  "serde",
  "serde_json",

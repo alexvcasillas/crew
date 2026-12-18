@@ -2,10 +2,13 @@
 //! read a short summary instead of the whole output.
 
 mod detect;
+mod read;
+mod summary;
 
 use serde::{Deserialize, Serialize};
 
 pub use detect::{Change, Detected, detect, detect_in, reconcile};
+pub use summary::{Counts, MAX_CHARS, Outcome, Summary, duration, group, summarize, tokens};
 
 /// Stands in for the report file's path in `report_flags`. crewd swaps it for
 /// a file in the thread's scratch folder.

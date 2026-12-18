@@ -1,0 +1,35 @@
+FAIL src/auth/session.test.cjs
+  ● refreshes an expired token
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 200
+    Received: 401
+
+    [0m[31m[1m>[22m[39m[90m 1 |[39m test([32m'refreshes an expired token'[39m[33m,[39m () [33m=>[39m { expect([35m401[39m)[33m.[39mtoBe([35m200[39m)[33m;[39m })[33m;[39m
+     [90m   |[39m                                                        [31m[1m^[22m[39m
+     [90m 2 |[39m test([32m'keeps a fresh token'[39m[33m,[39m () [33m=>[39m { expect([35m1[39m)[33m.[39mtoBe([35m1[39m)[33m;[39m })[33m;[39m
+     [90m 3 |[39m test[33m.[39mskip([32m'skipped one'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+     [90m 4 |[39m[0m
+
+      at Object.<anonymous> (src/auth/session.test.cjs:1:56)
+
+FAIL src/auth/login.test.cjs
+  ● rejects a wrong password
+
+    TypeError: Cannot read properties of undefined (reading 'id')
+
+    [0m[31m[1m>[22m[39m[90m 1 |[39m [36mconst[39m login [33m=[39m (u) [33m=>[39m u[33m.[39mid[33m;[39m
+     [90m   |[39m                        [31m[1m^[22m[39m
+     [90m 2 |[39m test([32m'rejects a wrong password'[39m[33m,[39m () [33m=>[39m { login(undefined)[33m;[39m })[33m;[39m
+     [90m 3 |[39m test([32m'accepts a right password'[39m[33m,[39m () [33m=>[39m { expect(login({id[33m:[39m[35m1[39m}))[33m.[39mtoBe([35m1[39m)[33m;[39m })[33m;[39m
+     [90m 4 |[39m[0m
+
+      at login (src/auth/login.test.cjs:1:24)
+      at Object.<anonymous> (src/auth/login.test.cjs:2:42)
+
+Test Suites: 2 failed, 2 total
+Tests:       2 failed, 1 skipped, 2 passed, 5 total
+Snapshots:   0 total
+Time:        0.112 s, estimated 1 s
+Ran all test suites.

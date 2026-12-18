@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.4, pytest-8.3.2, pluggy-1.5.0
+rootdir: /work/api
+collected 4 items
+
+tests/test_auth.py .Fs                                                   [ 75%]
+tests/test_cart.py .                                                     [100%]
+
+=================================== FAILURES ===================================
+_________________________________ test_refresh _________________________________
+
+    def test_refresh():
+        resp = refresh("expired")
+>       assert resp.status == 200
+E       assert 401 == 200
+
+tests/test_auth.py:12: AssertionError
+- generated xml file: /work/api/report.xml -
+=========================== short test summary info ============================
+FAILED tests/test_auth.py::test_refresh - assert 401 == 200
+==================== 1 failed, 2 passed, 1 skipped in 0.03s ====================
