@@ -18,7 +18,7 @@ use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 use crate::ui::common::monogram;
 use crate::ui::dialogs::DialogKind;
-use crate::ui::motion::{after, slide_between, stagger};
+use crate::ui::motion::slide_between;
 use crate::ui::settings::Page;
 use crate::ui::settings::agents::{auto_allowed, default_model};
 use crate::ui::workspace::Workspace;
@@ -27,8 +27,6 @@ pub const EMPTY_TITLE: &str = "Start empty";
 pub const EMPTY_BODY: &str = "No agents yet. Mention any agent in a thread to bring them in.";
 const LIFT: f32 = 2.;
 const LIFT_TIME: std::time::Duration = std::time::Duration::from_millis(140);
-const FAN: std::time::Duration = std::time::Duration::from_millis(160);
-const FAN_STEP: std::time::Duration = std::time::Duration::from_millis(40);
 pub const MORE: &str = "Browse more teams in the library";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,25 +319,11 @@ impl Workspace {
                 let slug = t.slug.clone();
                 let this = this.clone();
                 let avatars = member_names.iter().enumerate().map(|(i, n)| {
-                    let avatar = div()
+                    div()
                         .id(SharedString::from(format!("template-{slug}-avatar-{i}")))
                         .when(i > 0, |d| d.ml(ui_px(-8.)))
                         .child(monogram(n, 22.).rounded_full())
-                        .test_support();
-                    let key = format!("template-{slug}-avatar-{i}");
-                    if on {
-                        after(
-                            SharedString::from(format!("{key}-fan")),
-                            key,
-                            avatar,
-                            stagger(i, FAN_STEP, usize::MAX),
-                            FAN,
-                            move |d, t| d.relative().left(px(-14. * i as f32 * (1. - t))),
-                        )
-                        .into_any_element()
-                    } else {
-                        avatar.into_any_element()
-                    }
+                        .test_support()
                 });
                 let card = div()
                     .id(SharedString::from(format!("template-{slug}")))
