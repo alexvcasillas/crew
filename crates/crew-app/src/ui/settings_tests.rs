@@ -1223,6 +1223,7 @@ fn jumping_scrolls_to_a_field_below_the_fold(cx: &mut TestAppContext) {
             project: w.project,
             name: name.into(),
             agents: Vec::new(),
+            own_agents: false,
         });
     }
     let (window, ws) = open_sized_tall(cx, home.path(), 1440., 420.);

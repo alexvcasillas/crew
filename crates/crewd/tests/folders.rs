@@ -325,6 +325,7 @@ async fn add_project(
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     (project, channel)

@@ -352,6 +352,7 @@ impl Workspace {
                         project,
                         name: FIRST_CHANNEL.into(),
                         agents: Vec::new(),
+                        own_agents: false,
                     })
                     .await
                     .and_then(|v| {

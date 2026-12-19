@@ -133,6 +133,10 @@ impl Store {
                 "DELETE FROM channel_agents WHERE channel_id = ?1",
                 [channel.to_string()],
             )?;
+            s.conn.execute(
+                "UPDATE channels SET own_agents = 1 WHERE id = ?1",
+                [channel.to_string()],
+            )?;
             for (position, agent) in agents.iter().enumerate() {
                 s.conn.execute(
                     "INSERT OR IGNORE INTO channel_agents (channel_id, agent_id, position)

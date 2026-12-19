@@ -1008,6 +1008,7 @@ async fn channel_made_from_a_team_keeps_its_agents_in_order() {
             project: p,
             name: "ship".into(),
             agents: vec![b, a, AgentId::new()],
+            own_agents: false,
         })
         .await;
     assert_eq!(channel_agents(&mut c, channel).await, [b, a]);
@@ -1027,6 +1028,7 @@ async fn channel_a_deleted_member_is_skipped_not_an_error() {
             project: p,
             name: "ship".into(),
             agents: vec![a, b],
+            own_agents: false,
         })
         .await;
     c.call(Request::DeleteAgent { agent: a }).await.unwrap();
@@ -1051,6 +1053,7 @@ async fn channel_adding_agents_appends_the_new_and_live_ones() {
             project: p,
             name: "ship".into(),
             agents: vec![b],
+            own_agents: false,
         })
         .await;
     let all: Vec<AgentId> = c
@@ -1061,6 +1064,21 @@ async fn channel_adding_agents_appends_the_new_and_live_ones() {
         .await;
     assert_eq!(all, [b, a]);
     assert_eq!(channel_agents(&mut c, channel).await, [b, a]);
+    let everyone: ChannelId = c
+        .ok(Request::CreateChannel {
+            project: p,
+            name: "general".into(),
+            agents: vec![],
+            own_agents: false,
+        })
+        .await;
+    let kept: Vec<AgentId> = c
+        .ok(Request::AddChannelAgents {
+            channel: everyone,
+            agents: vec![a],
+        })
+        .await;
+    assert!(kept.is_empty(), "a channel with every agent stays that way");
     d.stop().await;
 }
 

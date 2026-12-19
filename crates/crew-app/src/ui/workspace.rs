@@ -2459,6 +2459,7 @@ mod gpui_tests {
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             }))
             .unwrap();
             (project, channel)
@@ -2533,6 +2534,7 @@ mod gpui_tests {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         }))
         .unwrap();
         let thread: ThreadId = serde_json::from_value(ask(Request::CreateThread {

@@ -65,18 +65,23 @@ pub enum Request {
         path: String,
     },
     /// `agents` are the channel's own agents, in order; ids of agents that are gone are skipped.
+    /// With no agents and no `own_agents`, the channel has every agent, as channels always had.
     CreateChannel {
         project: ProjectId,
         name: String,
         #[serde(default)]
         agents: Vec<AgentId>,
+        /// The list is the channel's own even when empty: "Start empty".
+        #[serde(default)]
+        own_agents: bool,
     },
     /// Answered with `Vec<AgentId>`: the channel's own agents, in order, without deleted ones.
     ChannelAgents {
         channel: ChannelId,
     },
-    /// Appends `agents` to the channel's own, skipping ones it has and ones that are gone.
-    /// Answered like [`Request::ChannelAgents`].
+    /// Appends `agents` to the channel's own, skipping ones it has and ones that are gone. A
+    /// channel with every agent has them already and is left as it is. Answered like
+    /// [`Request::ChannelAgents`].
     AddChannelAgents {
         channel: ChannelId,
         agents: Vec<AgentId>,
@@ -3024,6 +3029,7 @@ mod tests {
                 project: ProjectId::new(),
                 name: "ship".into(),
                 agents: vec![AgentId::new()],
+                own_agents: true,
             },
             Request::ChannelAgents {
                 channel: ChannelId::new(),
@@ -3064,6 +3070,7 @@ mod tests {
                 project,
                 name: "x".into(),
                 agents: Vec::new(),
+                own_agents: false,
             }
         );
         let bare = serde_json::json!({"type": "library_index"});

@@ -334,22 +334,6 @@ pub(crate) async fn team_agents(
         .collect())
 }
 
-pub(crate) fn team_agents_or_everyone(
-    ws: &Workspace,
-    pick: &TemplatePick,
-) -> impl std::future::Future<Output = Result<Vec<AgentId>, String>> + 'static {
-    let everyone: Option<Vec<AgentId>> = (*pick == TemplatePick::Everyone)
-        .then(|| ws.state().agents().iter().map(|a| a.id).collect());
-    let joining = ws.joining(pick);
-    async move {
-        match (everyone, joining) {
-            (Some(all), _) => Ok(all),
-            (None, Some(joining)) => joining.await,
-            (None, None) => Ok(Vec::new()),
-        }
-    }
-}
-
 impl Workspace {
     pub(crate) fn load_channel_templates(&mut self, cx: &mut Context<Self>) {
         let answer = self.client.request(Request::TeamTemplates);
@@ -717,7 +701,7 @@ impl Workspace {
     }
 
     pub(crate) fn teams_to_add(&self, channel: ChannelId) -> Vec<&TeamTemplateInfo> {
-        let own = self.state().channel_agents(channel);
+        let own = self.state().channel_members(channel);
         self.team_templates
             .iter()
             .filter(|t| {
@@ -823,6 +807,7 @@ impl Workspace {
                             project,
                             name: name.clone(),
                             agents,
+                            own_agents: true,
                         })
                         .await,
                 )?;

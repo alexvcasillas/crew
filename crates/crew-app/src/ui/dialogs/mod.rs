@@ -596,6 +596,7 @@ impl Workspace {
                         project: *project,
                         name,
                         agents: Vec::new(),
+                        own_agents: true,
                     }
                 })
                 .inspect(|_| templated = Some((*project, template.clone())))

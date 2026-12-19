@@ -792,7 +792,9 @@ impl Service {
                 project,
                 name,
                 agents,
+                own_agents,
             } => {
+                let listed = !agents.is_empty();
                 let mut db = self.db();
                 db.store
                     .ensure_project_open(project)
@@ -805,7 +807,9 @@ impl Service {
                             .into_iter()
                             .filter(|a| s.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
                             .collect();
-                        s.set_channel_agents(channel, &live)?;
+                        if own_agents || listed {
+                            s.set_channel_agents(channel, &live)?;
+                        }
                         Ok(channel)
                     })
                     .map_err(|e| e.to_string())?;
@@ -830,6 +834,9 @@ impl Service {
                     .store
                     .in_transaction(|s| {
                         let mut all = s.channel_agents(channel)?;
+                        if !s.channel(channel)?.own_agents {
+                            return Ok(all);
+                        }
                         for agent in agents {
                             if !all.contains(&agent)
                                 && s.agent(agent).is_ok_and(|a| a.deleted_at.is_none())

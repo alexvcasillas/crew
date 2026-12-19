@@ -285,6 +285,7 @@ async fn setup(c: &mut Client, root: &Path, n: usize) -> (AgentId, Vec<ThreadId>
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let agent: AgentId = c.ok(Request::CreateAgent { spec: forge() }).await;

@@ -751,6 +751,7 @@ fn stat_tiles_do_not_roll_from_another_channel(cx: &mut TestAppContext) {
         project: w.project,
         name: "other".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let _: ThreadId = w.ask(Request::CreateThread {
         channel: other,
@@ -807,6 +808,7 @@ fn channel_with(
         project: w.project,
         name: "team".into(),
         agents: own.iter().map(|&i| w.agents[i]).collect(),
+        own_agents: false,
     });
     let (window, ws) = super::test_ui::open_tall(cx, home.path());
     wait_until(cx, "the channel", |cx| {

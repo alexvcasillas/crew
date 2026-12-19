@@ -385,6 +385,7 @@ async fn one_run(c: &mut Client, root: &Path) -> ThreadId {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let spec = AgentSpec {

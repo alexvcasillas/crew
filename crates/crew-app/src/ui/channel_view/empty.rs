@@ -21,7 +21,7 @@ impl Workspace {
     pub(super) fn render_channel_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let channel = self.nav.channel;
         let own = channel
-            .map(|c| self.state().channel_agents(c))
+            .map(|c| self.state().channel_members(c))
             .unwrap_or_default();
         let agents: Vec<_> = own
             .iter()

@@ -350,11 +350,13 @@ mcp.wait("general-empty")
 mcp.shot("5-add-project-offline.png")
 mcp.ui("ui_press", {"keys": "enter"})
 web_general = general_of(os.path.join(work, "web"))
-got = sorted(names_in(web_general))
-want = sorted(a["spec"]["name"] for a in agents())
-if got != want:
-    fail(f"web #general {got}, want {want}")
-ok("Enter added web with everyone, offline")
+web = next(c for c in snapshot()["channels"] if c["id"] == web_general)
+if web.get("own_agents") or names_in(web_general):
+    fail(f"web #general isn't an everyone channel: {web}")
+for agent in agents():
+    mcp.wait(f"bring-in-{agent['id']}")
+mcp.shot("6-everyone-general.png")
+ok("Enter added web with everyone, offline, and Bring in lists them all")
 stop(mcp.p)
 stop(app)
 PY

@@ -77,7 +77,8 @@ fn an_empty_channel_offers_agents_and_starts_a_thread(cx: &mut TestAppContext) {
     let design: ChannelId = w.ask(Request::CreateChannel {
         project: w.project,
         name: "design".into(),
-        agents: w.agents.clone(),
+        agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, design);
@@ -430,6 +431,7 @@ fn channel_settings_saves_a_description_and_rejects_bad_names(cx: &mut TestAppCo
         project: w.project,
         name: "bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, w.channel);
@@ -476,6 +478,7 @@ fn a_channel_with_an_old_name_still_saves_its_description(cx: &mut TestAppContex
         project: w.project,
         name: "Bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, legacy);

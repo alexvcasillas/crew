@@ -284,6 +284,7 @@ async fn setup(d: &Daemon, c: &mut Client) -> ThreadId {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     for spec in [

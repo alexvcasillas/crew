@@ -261,6 +261,7 @@ async fn setup(d: &Daemon, c: &mut Client, wait_done: bool) -> Setup {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let _: crew_core::ids::AgentId = c

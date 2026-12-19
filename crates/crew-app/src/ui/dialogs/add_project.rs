@@ -12,9 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::first_launch::AddedFolder;
-use super::super::library::templates::{
-    TemplatePick, choice_card, link, team_agents_or_everyone, two_per_row,
-};
+use super::super::library::templates::{TemplatePick, choice_card, link, two_per_row};
 use super::super::settings::projects::FIRST_CHANNEL;
 use super::super::title_bar::home_relative;
 use super::super::workspace::{Place, Workspace};
@@ -619,11 +617,15 @@ impl Workspace {
             branch: picked.info.branch.clone(),
         };
         let kind = picked.info.kind.clone();
-        let joining = team_agents_or_everyone(self, &add.team);
+        let joining = self.joining(&add.team);
+        let own_agents = add.team != TemplatePick::Everyone;
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let project = async {
-                let agents = joining.await?;
+                let agents = match joining {
+                    Some(joining) => joining.await?,
+                    None => Vec::new(),
+                };
                 let project = client.request(request).await.and_then(|v| {
                     serde_json::from_value::<ProjectId>(v).map_err(|e| e.to_string())
                 })?;
@@ -636,6 +638,7 @@ impl Workspace {
                         project: *project,
                         name: FIRST_CHANNEL.into(),
                         agents: agents.clone(),
+                        own_agents,
                     })
                     .await
                     .and_then(|v| serde_json::from_value::<ChannelId>(v).map_err(|e| e.to_string()))

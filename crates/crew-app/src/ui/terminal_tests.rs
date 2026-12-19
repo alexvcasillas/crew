@@ -63,6 +63,7 @@ impl Setup {
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             },
         );
         let _: crew_core::ids::ThreadId = ask(

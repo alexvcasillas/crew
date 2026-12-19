@@ -479,6 +479,7 @@ fn an_empty_channel_starts_a_thread_with_a_skill(cx: &mut TestAppContext) {
         project: w.project,
         name: "design".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     super::test_ui::open_channel(cx, window, design);

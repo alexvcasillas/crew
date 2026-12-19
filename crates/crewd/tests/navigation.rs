@@ -220,6 +220,7 @@ impl Client {
             project,
             name: name.into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await
     }
@@ -834,6 +835,7 @@ async fn removing_a_project_drops_its_queue_and_keeps_its_files() {
             project: p,
             name: "more".into(),
             agents: Vec::new(),
+            own_agents: false,
         },
         Request::RenameThread {
             thread: busy,

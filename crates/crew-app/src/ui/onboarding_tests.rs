@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crew_core::ids::{AgentId, ChannelId, ProjectId};
 use crew_proto::Request;
-use gpui_kit::{AnyWindowHandle, Entity, Task, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Task, TestAppContext};
 
 use super::dialogs::{EVERYONE, WHO, WHO_HINT};
 use super::test_ui::{click, has, label_of, open_channel, open_tall, press, shows, wait_until};
@@ -104,6 +104,16 @@ fn agents_in(a: &App, channel: ChannelId) -> Vec<AgentId> {
     a.w.ask(Request::ChannelAgents { channel })
 }
 
+fn members(cx: &mut TestAppContext, a: &App, channel: ChannelId) -> Vec<AgentId> {
+    a.ws.read_with(cx, |ws, _| ws.state().channel_members(channel))
+}
+
+fn own_agents(cx: &mut TestAppContext, a: &App, channel: ChannelId) -> bool {
+    a.ws.read_with(cx, |ws, _| {
+        ws.state().channel(channel).is_some_and(|c| c.own_agents)
+    })
+}
+
 fn agent_count(cx: &mut TestAppContext, a: &App) -> usize {
     a.ws.read_with(cx, |ws, _| ws.state().agents().len())
 }
@@ -137,7 +147,11 @@ fn enter_adds_the_project_with_everyone_in_general(cx: &mut TestAppContext) {
     assert!(has(cx, a.window, "general-more"));
     press(cx, a.window, "enter");
     let general = general_of(cx, &a, &api);
-    assert_eq!(agents_in(&a, general), a.w.agents);
+    assert!(
+        !own_agents(cx, &a, general),
+        "everyone, as #general always was"
+    );
+    assert_eq!(members(cx, &a, general), a.w.agents);
 }
 
 #[gpui_kit::test]
@@ -194,7 +208,8 @@ fn offline_offers_everyone_and_start_empty_and_still_adds(cx: &mut TestAppContex
     );
     click(cx, a.window, "dialog-confirm");
     let general = general_of(cx, &a, &api);
-    assert!(agents_in(&a, general).is_empty());
+    assert!(own_agents(cx, &a, general));
+    assert!(members(cx, &a, general).is_empty());
 }
 
 #[gpui_kit::test]
@@ -204,6 +219,7 @@ fn an_empty_channel_names_its_team_and_adds_another(cx: &mut TestAppContext) {
         project: a.w.project,
         name: "ship".into(),
         agents: a.w.agents.clone(),
+        own_agents: true,
     });
     open_channel(cx, a.window, ship);
     wait_until(cx, "the team name", |cx| {
@@ -222,6 +238,7 @@ fn an_empty_channel_names_its_team_and_adds_another(cx: &mut TestAppContext) {
         project: a.w.project,
         name: "solo".into(),
         agents: vec![a.w.agents[0]],
+        own_agents: true,
     });
     open_channel(cx, a.window, solo);
     wait_until(cx, "the chips", |cx| {
@@ -243,4 +260,52 @@ fn an_empty_channel_names_its_team_and_adds_another(cx: &mut TestAppContext) {
     wait_until(cx, "the chip to go", |cx| {
         !has(cx, a.window, "add-team-security-pass")
     });
+}
+
+#[gpui_kit::test]
+fn an_old_empty_channel_lists_everyone_and_a_start_empty_one_lists_no_one(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    // Sent the way clients did before `own_agents`.
+    let old: ChannelId = a.w.ask(
+        serde_json::from_value(serde_json::json!({
+            "type": "create_channel", "project": a.w.project, "name": "old",
+        }))
+        .unwrap(),
+    );
+    open_channel(cx, a.window, old);
+    wait_until(cx, "every agent", |cx| {
+        a.w.agents
+            .iter()
+            .all(|id| has(cx, a.window, format!("bring-in-{id}")))
+    });
+    assert_eq!(
+        label_of(cx, a.window, "bring-in-label").as_deref(),
+        Some("In this channel")
+    );
+
+    let project = a.w.project;
+    cx.update_window(a.window, |_, window, cx| {
+        a.ws.update(cx, |ws, cx| ws.open_new_channel_dialog(project, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, "the templates", |cx| {
+        has(cx, a.window, "template-empty")
+    });
+    click(cx, a.window, "template-empty");
+    super::test_ui::type_text(cx, a.window, "scratch");
+    click(cx, a.window, "dialog-confirm");
+    let mut scratch = None;
+    wait_until(cx, "#scratch open", |cx| {
+        scratch = a.ws.read_with(cx, |ws, _| {
+            ws.nav
+                .channel
+                .filter(|c| ws.state().channel(*c).is_some_and(|c| c.name == "scratch"))
+        });
+        scratch.is_some() && has(cx, a.window, "need-someone")
+    });
+    let scratch = scratch.unwrap();
+    assert!(own_agents(cx, &a, scratch));
+    assert!(members(cx, &a, scratch).is_empty());
+    assert!(!has(cx, a.window, "bring-in"));
+    assert!(!has(cx, a.window, format!("bring-in-{}", a.w.agents[0])));
 }
