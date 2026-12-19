@@ -75,6 +75,12 @@ pub enum Request {
     ChannelAgents {
         channel: ChannelId,
     },
+    /// Appends `agents` to the channel's own, skipping ones it has and ones that are gone.
+    /// Answered like [`Request::ChannelAgents`].
+    AddChannelAgents {
+        channel: ChannelId,
+        agents: Vec<AgentId>,
+    },
     CreateAgent {
         spec: AgentSpec,
     },
@@ -3021,6 +3027,10 @@ mod tests {
             },
             Request::ChannelAgents {
                 channel: ChannelId::new(),
+            },
+            Request::AddChannelAgents {
+                channel: ChannelId::new(),
+                agents: vec![AgentId::new()],
             },
         ];
         for req in reqs {

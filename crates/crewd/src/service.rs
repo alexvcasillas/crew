@@ -752,6 +752,7 @@ impl Service {
             | Request::Discard { thread, .. } => db.store.ensure_thread_open(*thread),
             Request::CreateThread { channel, .. }
             | Request::UpdateChannel { channel, .. }
+            | Request::AddChannelAgents { channel, .. }
             | Request::SetChannelHandoff { channel, .. } => db.store.ensure_channel_open(*channel),
             Request::CreateChannel { project, .. }
             | Request::UpdateProject { project, .. }
@@ -822,6 +823,30 @@ impl Service {
                     .filter(|a| db.store.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
                     .collect();
                 json(agents)
+            }
+            Request::AddChannelAgents { channel, agents } => {
+                let mut db = self.db();
+                let all = db
+                    .store
+                    .in_transaction(|s| {
+                        let mut all = s.channel_agents(channel)?;
+                        for agent in agents {
+                            if !all.contains(&agent)
+                                && s.agent(agent).is_ok_and(|a| a.deleted_at.is_none())
+                            {
+                                all.push(agent);
+                            }
+                        }
+                        s.set_channel_agents(channel, &all)?;
+                        Ok(all)
+                    })
+                    .map_err(|e| e.to_string())?;
+                self.channel_changed(&mut db, channel)?;
+                let live = all
+                    .into_iter()
+                    .filter(|a| db.store.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
+                    .collect::<Vec<_>>();
+                json(live)
             }
             Request::CreateAgent { spec } => {
                 let mut db = self.db();

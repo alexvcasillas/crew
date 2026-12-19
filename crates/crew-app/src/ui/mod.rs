@@ -93,6 +93,8 @@ mod motion_tests;
 #[cfg(test)]
 mod notify_tests;
 #[cfg(test)]
+mod onboarding_tests;
+#[cfg(test)]
 mod pages_tests;
 #[cfg(test)]
 mod palette_catalog_tests;

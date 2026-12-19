@@ -32,6 +32,8 @@ use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
 #[cfg(test)]
 pub(crate) use add_project::NOT_A_FOLDER;
+#[cfg(test)]
+pub(crate) use add_project::{EVERYONE, WHO, WHO_HINT};
 pub(crate) use add_project::{repos_line, setup_file_in, short_remote, size_label};
 pub(crate) use check_edit::thousands;
 use discard::discard_label;
@@ -241,7 +243,7 @@ impl Workspace {
             return dialog;
         };
         let body = match &open.kind {
-            DialogKind::AddProject(add) => self.add_project_body(add, this.clone()),
+            DialogKind::AddProject(add) => self.add_project_body(add, this.clone(), cx),
             DialogKind::Rename { thread, title, .. } => self.rename_body(*thread, title),
             DialogKind::Archive { thread } => self.archive_dialog_body(*thread),
             DialogKind::Restore { agent, since, .. } => self.restore_body(agent, since.as_ref()),

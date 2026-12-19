@@ -12,6 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::super::first_launch::AddedFolder;
+use super::super::library::templates::{
+    TemplatePick, choice_card, link, team_agents_or_everyone, two_per_row,
+};
 use super::super::settings::projects::FIRST_CHANNEL;
 use super::super::title_bar::home_relative;
 use super::super::workspace::{Place, Workspace};
@@ -30,6 +33,12 @@ const PICK_A_FOLDER: &str =
     "Pick a folder. A git repo, a folder of repos and a plain folder all work.";
 const READING: &str = "Reading folder…";
 const WARNING: &str = "Agents edit your files directly. There's no undo outside git.";
+pub(crate) const WHO: &str = "Who's in #general?";
+pub(crate) const WHO_HINT: &str =
+    "You can change it later in Channel settings, and pick a different team for each new channel.";
+pub(crate) const EVERYONE: &str = "Everyone you have";
+const EVERYONE_BODY: &str = "Every agent in your crew joins #general.";
+const MORE_TEAMS: &str = "Browse the library for more teams";
 
 pub(crate) struct AddProject {
     pub(super) picked: Option<Picked>,
@@ -37,6 +46,9 @@ pub(crate) struct AddProject {
     /// Counts the folders asked about, so only the last answer lands.
     pub(super) seq: u64,
     task: Option<Task<()>>,
+    pub(crate) team: TemplatePick,
+    /// Whether the library answered with a fresh index; `None` until it answers.
+    pub(crate) library: Option<bool>,
 }
 
 pub(super) struct Picked {
@@ -209,10 +221,36 @@ impl Workspace {
                 reading: None,
                 seq: 0,
                 task: None,
+                team: TemplatePick::Everyone,
+                library: None,
             })),
             window,
             cx,
         );
+        self.load_channel_templates(cx);
+        let answer = self
+            .client
+            .request(Request::LibraryIndex { refresh: false });
+        cx.spawn(async move |this, cx| {
+            let reached = answer
+                .await
+                .and_then(|v| {
+                    serde_json::from_value::<crew_proto::LibraryIndexInfo>(v)
+                        .map_err(|e| e.to_string())
+                })
+                .is_ok_and(|i| !i.from_cache);
+            this.update(cx, |this, cx| {
+                if let Some(add) = this.add_project() {
+                    add.library = Some(reached);
+                    if !reached && matches!(add.team, TemplatePick::Team(_)) {
+                        add.team = TemplatePick::Everyone;
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn open_add_project_and_pick(
@@ -581,18 +619,23 @@ impl Workspace {
             branch: picked.info.branch.clone(),
         };
         let kind = picked.info.kind.clone();
+        let joining = team_agents_or_everyone(self, &add.team);
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let project = client
-                .request(request)
-                .await
-                .and_then(|v| serde_json::from_value::<ProjectId>(v).map_err(|e| e.to_string()));
+            let project = async {
+                let agents = joining.await?;
+                let project = client.request(request).await.and_then(|v| {
+                    serde_json::from_value::<ProjectId>(v).map_err(|e| e.to_string())
+                })?;
+                Ok::<_, String>((project, agents))
+            }
+            .await;
             let channel = match &project {
-                Ok(project) => client
+                Ok((project, agents)) => client
                     .request(Request::CreateChannel {
                         project: *project,
                         name: FIRST_CHANNEL.into(),
-                        agents: Vec::new(),
+                        agents: agents.clone(),
                     })
                     .await
                     .and_then(|v| serde_json::from_value::<ChannelId>(v).map_err(|e| e.to_string()))
@@ -601,7 +644,7 @@ impl Workspace {
             };
             this.update_in(cx, |this, window, cx| {
                 match project {
-                    Ok(project) => {
+                    Ok((project, _)) => {
                         this.dialog = None;
                         window.close_dialog(cx);
                         if this.recents.picked_folder(&added.root, kind) {
@@ -649,7 +692,12 @@ impl Workspace {
     }
 
     /// folder picked holds and how agents work there.
-    pub(super) fn add_project_body(&self, add: &AddProject, this: WeakEntity<Self>) -> AnyElement {
+    pub(super) fn add_project_body(
+        &self,
+        add: &AddProject,
+        this: WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let body = div().id("add-project").flex().flex_col().gap(ui_px(16.));
         let body = match (&add.picked, &add.reading) {
             (None, Some(path)) => body
@@ -677,13 +725,8 @@ impl Workspace {
                 .child(drop_zone(this.clone()))
                 .children(self.recent_folders(this)),
             (Some(picked), _) => body
-                .child(heading(
-                    "add-project-heading",
-                    "Add project".into(),
-                    None,
-                    "Add project".into(),
-                ))
-                .children(self.picked_fields(picked, this)),
+                .child(picked_heading(picked, cx))
+                .children(self.picked_fields(picked, add, this)),
         };
         body.test_support().into_any_element()
     }
@@ -741,7 +784,12 @@ impl Workspace {
         )
     }
 
-    fn picked_fields(&self, picked: &Picked, this: WeakEntity<Self>) -> Vec<AnyElement> {
+    fn picked_fields(
+        &self,
+        picked: &Picked,
+        add: &AddProject,
+        this: WeakEntity<Self>,
+    ) -> Vec<AnyElement> {
         let mut fields = vec![self.folder_field(picked, this.clone())];
         if !picked.valid() {
             return fields;
@@ -764,26 +812,99 @@ impl Workspace {
         match picked.mode {
             WorkMode::InPlace => fields.push(warning()),
             WorkMode::OwnCopy => {
-                fields.push(setup_files_field(picked, this));
+                fields.push(setup_files_field(picked, this.clone()));
                 fields.push(setup_command_field(picked));
             }
         }
-        fields.push(
-            hint()
-                .id("add-project-general")
-                .flex()
-                .aria_label("Crew creates #general for you.")
-                .child("Crew creates ")
-                .child(
-                    div()
-                        .text_color(color("text-primary"))
-                        .child(format!("#{FIRST_CHANNEL}")),
-                )
-                .child(" for you.")
-                .test_support()
-                .into_any_element(),
-        );
+        fields.push(self.general_team_field(add, this));
         fields
+    }
+
+    /// Board 1: who joins the new project's #general.
+    fn general_team_field(&self, add: &AddProject, this: WeakEntity<Self>) -> AnyElement {
+        let online = add.library != Some(false);
+        let everyone: Vec<String> = self
+            .state()
+            .agents()
+            .iter()
+            .map(|a| a.spec.name.clone())
+            .collect();
+        let everyone_on = add.team == TemplatePick::Everyone;
+        let mut cards = vec![{
+            let this = this.clone();
+            let members = if everyone.is_empty() {
+                "No agents yet".to_string()
+            } else {
+                everyone.join(" + ")
+            };
+            choice_card(
+                "general-everyone".into(),
+                &everyone,
+                everyone_on,
+                EVERYONE.into(),
+                EVERYONE_BODY.into(),
+                div().child(members),
+            )
+            .on_click(move |_, _, cx| {
+                this.update(cx, |ws, cx| ws.pick_template(TemplatePick::Everyone, cx))
+                    .ok();
+            })
+            .test_support()
+            .into_any_element()
+        }];
+        if online {
+            cards.extend(self.team_templates.iter().map(|t| {
+                let on = add.team == TemplatePick::Team(t.slug.clone());
+                self.template_card(t, on, this.clone())
+            }));
+        }
+        let empty_on = add.team == TemplatePick::Empty;
+        let empty = {
+            let this = this.clone();
+            let text = if empty_on {
+                "Start empty (selected)"
+            } else {
+                "Start empty"
+            };
+            link("general-empty", text, move |_, cx| {
+                this.update(cx, |ws, cx| ws.pick_template(TemplatePick::Empty, cx))
+                    .ok();
+            })
+            .when(empty_on, |l| l.text_color(color("accent-blue")))
+            .test_support()
+        };
+        let more = online.then(|| {
+            let this = this.clone();
+            link("general-more", MORE_TEAMS, move |window, cx| {
+                this.update(cx, |ws, cx| ws.browse_more_teams(window, cx))
+                    .ok();
+            })
+            .test_support()
+        });
+        div()
+            .id("general-team")
+            .flex()
+            .flex_col()
+            .gap(ui_px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_px(2.))
+                    .child(label(WHO))
+                    .child(
+                        hint()
+                            .id("general-team-hint")
+                            .aria_label(WHO_HINT)
+                            .child(WHO_HINT)
+                            .test_support(),
+                    ),
+            )
+            .child(two_per_row(cards))
+            .children(self.template_notes(&add.team, this))
+            .child(div().flex().gap(ui_px(16.)).child(empty).children(more))
+            .test_support()
+            .into_any_element()
     }
 
     fn folder_field(&self, picked: &Picked, this: WeakEntity<Self>) -> AnyElement {
@@ -863,6 +984,35 @@ fn folder_with(
         .child(path_row)
         .child(below)
         .into_any_element()
+}
+
+fn picked_heading(picked: &Picked, cx: &App) -> AnyElement {
+    let typed = picked.name.read(cx).value().trim().to_string();
+    let title = if typed.is_empty() || !picked.valid() {
+        "Add project".to_string()
+    } else {
+        format!("Add {typed}")
+    };
+    let mut under = vec![home_relative(&picked.path)];
+    under.extend(picked.info.branch.clone());
+    under.extend(picked.info.remote.as_deref().map(short_remote));
+    let under = under.join(" · ");
+    heading(
+        "add-project-heading",
+        title.clone(),
+        Some(
+            div()
+                .id("add-project-where")
+                .truncate()
+                .font_family(code_family())
+                .text_size(scale::mono(12.))
+                .aria_label(under.clone())
+                .child(under)
+                .test_support()
+                .into_any_element(),
+        ),
+        title,
+    )
 }
 
 fn reading_line() -> AnyElement {

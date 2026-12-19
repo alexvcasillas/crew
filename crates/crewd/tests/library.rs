@@ -1039,6 +1039,32 @@ async fn channel_a_deleted_member_is_skipped_not_an_error() {
 }
 
 #[tokio::test]
+async fn channel_adding_agents_appends_the_new_and_live_ones() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    let p = project(&s, &mut c).await;
+    let a = bundled(&mut c, "forge").await;
+    let b = bundled(&mut c, "sentinel").await;
+    let channel: ChannelId = c
+        .ok(Request::CreateChannel {
+            project: p,
+            name: "ship".into(),
+            agents: vec![b],
+        })
+        .await;
+    let all: Vec<AgentId> = c
+        .ok(Request::AddChannelAgents {
+            channel,
+            agents: vec![b, a, AgentId::new()],
+        })
+        .await;
+    assert_eq!(all, [b, a]);
+    assert_eq!(channel_agents(&mut c, channel).await, [b, a]);
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn channel_without_agents_is_unchanged() {
     let s = Setup::new();
     let d = s.start().await;

@@ -1,0 +1,246 @@
+//! A new project's "Who's in #general?" and an empty channel's way to the library.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crew_core::ids::{AgentId, ChannelId, ProjectId};
+use crew_proto::Request;
+use gpui_kit::{AnyWindowHandle, Entity, Task, TestAppContext};
+
+use super::dialogs::{EVERYONE, WHO, WHO_HINT};
+use super::test_ui::{click, has, label_of, open_channel, open_tall, press, shows, wait_until};
+use super::thread_tests::{World, world};
+use super::workspace::Workspace;
+use crate::test_support::{Daemon, LibrarySite, fake_claude, short_home};
+
+#[allow(dead_code)]
+struct App {
+    tmp: tempfile::TempDir,
+    home: tempfile::TempDir,
+    daemon: Daemon,
+    w: World,
+    window: AnyWindowHandle,
+    ws: Entity<Workspace>,
+}
+
+fn app(cx: &mut TestAppContext, names: &[&str], site: Arc<LibrarySite>) -> App {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let daemon = Daemon::start_with_library(
+        home.path().to_path_buf(),
+        fake_claude(tmp.path(), "exit 0"),
+        &site,
+    );
+    let w = world(home.path(), &tmp.path().join("demo"), names);
+    let (window, ws) = open_tall(cx, home.path());
+    wait_until(cx, "the runtimes and agents", |cx| {
+        ws.read_with(cx, |ws, _| {
+            !ws.runtimes.is_empty() && ws.state().agents().len() == names.len()
+        })
+    });
+    App {
+        tmp,
+        home,
+        daemon,
+        w,
+        window,
+        ws,
+    }
+}
+
+fn git_repo(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let ok = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .arg(dir)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    dir.canonicalize().unwrap()
+}
+
+/// Opens Add project on a new repo and waits for the library's answer.
+fn pick_repo(cx: &mut TestAppContext, a: &App) -> PathBuf {
+    let api = git_repo(&a.tmp.path().join("api"));
+    let path = api.clone();
+    a.ws.update(cx, |ws, _| {
+        ws.set_folder_picker(Rc::new(move |_| Task::ready(Some(path.clone()))));
+    });
+    click(cx, a.window, "sidebar-projects-add");
+    click(cx, a.window, "add-project-choose");
+    wait_until(cx, "the folder and the library", |cx| {
+        has(cx, a.window, "general-team")
+            && a.ws.read_with(cx, |ws, _| {
+                matches!(
+                    ws.dialog.as_ref().map(|d| &d.kind),
+                    Some(super::dialogs::DialogKind::AddProject(add)) if add.library.is_some()
+                )
+            })
+    });
+    api
+}
+
+fn general_of(cx: &mut TestAppContext, a: &App, root: &Path) -> ChannelId {
+    let mut found = None;
+    wait_until(cx, "#general of the new project", |cx| {
+        found = a.ws.read_with(cx, |ws, _| {
+            let state = ws.state();
+            let project = state.projects().into_iter().find(|p| p.root == root)?;
+            state
+                .channels(project.id)
+                .iter()
+                .find(|c| c.name == "general")
+                .map(|c| c.id)
+        });
+        found.is_some() && a.ws.read_with(cx, |ws, _| ws.dialog.is_none())
+    });
+    found.unwrap()
+}
+
+fn agents_in(a: &App, channel: ChannelId) -> Vec<AgentId> {
+    a.w.ask(Request::ChannelAgents { channel })
+}
+
+fn agent_count(cx: &mut TestAppContext, a: &App) -> usize {
+    a.ws.read_with(cx, |ws, _| ws.state().agents().len())
+}
+
+fn projects(cx: &mut TestAppContext, a: &App) -> Vec<ProjectId> {
+    a.ws.read_with(cx, |ws, _| {
+        ws.state().projects().into_iter().map(|p| p.id).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn enter_adds_the_project_with_everyone_in_general(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let api = pick_repo(cx, &a);
+    assert_eq!(
+        label_of(cx, a.window, "add-project-heading").as_deref(),
+        Some("Add api")
+    );
+    assert_eq!(
+        label_of(cx, a.window, "add-project-where").as_deref(),
+        Some(format!("{} · main", super::title_bar::home_relative(&api)).as_str())
+    );
+    assert!(shows(cx, a.window, WHO));
+    assert!(shows(cx, a.window, WHO_HINT));
+    assert_eq!(
+        label_of(cx, a.window, "general-everyone").as_deref(),
+        Some(format!("{EVERYONE} (selected)").as_str())
+    );
+    assert!(has(cx, a.window, "template-security-pass"));
+    assert!(has(cx, a.window, "general-empty"));
+    assert!(has(cx, a.window, "general-more"));
+    press(cx, a.window, "enter");
+    let general = general_of(cx, &a, &api);
+    assert_eq!(agents_in(&a, general), a.w.agents);
+}
+
+#[gpui_kit::test]
+fn picking_a_team_adds_its_missing_member_with_the_project(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let api = pick_repo(cx, &a);
+    click(cx, a.window, "template-security-pass");
+    assert_eq!(
+        label_of(cx, a.window, "template-status").as_deref(),
+        Some("Adds Security Engineer from the library")
+    );
+    assert_eq!(
+        label_of(cx, a.window, "dialog-confirm").as_deref(),
+        Some("Add project")
+    );
+    click(cx, a.window, "dialog-confirm");
+    let general = general_of(cx, &a, &api);
+    assert_eq!(agent_count(cx, &a), 3);
+    let agents = agents_in(&a, general);
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[1], a.w.agents[1], "Sentinel, as the team lists it");
+}
+
+#[gpui_kit::test]
+fn cancel_adds_nothing(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    pick_repo(cx, &a);
+    let before = projects(cx, &a);
+    click(cx, a.window, "template-security-pass");
+    click(cx, a.window, "dialog-cancel");
+    wait_until(cx, "the dialog to close", |cx| {
+        a.ws.read_with(cx, |ws, _| ws.dialog.is_none())
+    });
+    cx.run_until_parked();
+    assert_eq!(projects(cx, &a), before);
+    assert_eq!(agent_count(cx, &a), 2);
+}
+
+#[gpui_kit::test]
+fn offline_offers_everyone_and_start_empty_and_still_adds(cx: &mut TestAppContext) {
+    let site = LibrarySite::new();
+    site.offline(true);
+    let a = app(cx, &["Forge", "Sentinel"], site);
+    let api = pick_repo(cx, &a);
+    assert!(has(cx, a.window, "general-everyone"));
+    assert!(has(cx, a.window, "general-empty"));
+    assert!(!has(cx, a.window, "template-ship-a-feature"));
+    assert!(!has(cx, a.window, "template-security-pass"));
+    assert!(!has(cx, a.window, "general-more"));
+    click(cx, a.window, "general-empty");
+    assert_eq!(
+        label_of(cx, a.window, "general-empty").as_deref(),
+        Some("Start empty (selected)")
+    );
+    click(cx, a.window, "dialog-confirm");
+    let general = general_of(cx, &a, &api);
+    assert!(agents_in(&a, general).is_empty());
+}
+
+#[gpui_kit::test]
+fn an_empty_channel_names_its_team_and_adds_another(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let ship: ChannelId = a.w.ask(Request::CreateChannel {
+        project: a.w.project,
+        name: "ship".into(),
+        agents: a.w.agents.clone(),
+    });
+    open_channel(cx, a.window, ship);
+    wait_until(cx, "the team name", |cx| {
+        label_of(cx, a.window, "bring-in-label").as_deref()
+            == Some("In this channel · Ship a feature")
+    });
+    assert!(has(cx, a.window, "bring-in-settings"));
+    assert!(shows(cx, a.window, super::channel_view::NEED_SOMEONE));
+    assert!(has(cx, a.window, "need-someone-browse"));
+    assert!(
+        !has(cx, a.window, "add-team-ship-a-feature"),
+        "the channel has that team"
+    );
+
+    let solo: ChannelId = a.w.ask(Request::CreateChannel {
+        project: a.w.project,
+        name: "solo".into(),
+        agents: vec![a.w.agents[0]],
+    });
+    open_channel(cx, a.window, solo);
+    wait_until(cx, "the chips", |cx| {
+        has(cx, a.window, "add-team-security-pass")
+    });
+    assert_eq!(
+        label_of(cx, a.window, "bring-in-label").as_deref(),
+        Some("In this channel")
+    );
+    assert!(!has(cx, a.window, format!("bring-in-{}", a.w.agents[1])));
+    click(cx, a.window, "add-team-security-pass");
+    wait_until(cx, "the team in the channel", |cx| {
+        has(cx, a.window, format!("bring-in-{}", a.w.agents[1]))
+    });
+    assert_eq!(agent_count(cx, &a), 3);
+    let agents = agents_in(&a, solo);
+    assert_eq!(agents.len(), 3);
+    assert_eq!(&agents[..1], &a.w.agents[..1], "Forge stays first");
+    wait_until(cx, "the chip to go", |cx| {
+        !has(cx, a.window, "add-team-security-pass")
+    });
+}

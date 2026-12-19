@@ -77,12 +77,16 @@ fn an_empty_channel_offers_agents_and_starts_a_thread(cx: &mut TestAppContext) {
     let design: ChannelId = w.ask(Request::CreateChannel {
         project: w.project,
         name: "design".into(),
-        agents: Vec::new(),
+        agents: w.agents.clone(),
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, design);
 
     wait_to_show(cx, window, "No threads yet");
+    assert_eq!(
+        label_of(cx, window, "bring-in-label").as_deref(),
+        Some("In this channel")
+    );
     assert!(
         !has(cx, window, "channel-stat-threads"),
         "nothing to sum up yet"
