@@ -11,7 +11,7 @@ use crew_proto::{ProjectChecks, Request};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::test_ui::{
-    click, has, label_of, open_tall, press, shows, type_text, wait_to_show, wait_until,
+    bounds_of, click, has, label_of, open_tall, press, shows, type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -1030,4 +1030,25 @@ fn agent_editor_screenshot_size(cx: &mut TestAppContext) {
         label_of(cx, window, "agent-shot-after").as_deref()
             == Some("After 2880×1800 PNG · 2.1 MB ~2,050 tokens")
     });
+}
+
+#[gpui_kit::test]
+fn a_basic_check_keeps_its_badge_small_and_its_note_lined_up(cx: &mut TestAppContext) {
+    let p = open(
+        cx,
+        &[("package.json", r#"{"scripts":{"build":"node build.js"}}"#)],
+        false,
+    );
+    assert_eq!(
+        label_of(cx, p.window, "check-reading-build").as_deref(),
+        Some("Basic")
+    );
+    let badge = bounds_of(cx, p.window, "check-reading-build").unwrap();
+    assert!(badge.size.width.as_f32() < 60., "{:?}", badge.size.width);
+    let row = bounds_of(cx, p.window, "check-row-build").unwrap();
+    let note = bounds_of(cx, p.window, "check-basic-build").unwrap();
+    assert!(
+        (note.left() - row.left()).as_f32().abs() < 0.5,
+        "{note:?} {row:?}"
+    );
 }
