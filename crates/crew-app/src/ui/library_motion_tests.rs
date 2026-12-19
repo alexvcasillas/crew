@@ -371,7 +371,7 @@ fn keep_mine_collapses_the_notice_smoothly(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn picking_a_template_lifts_its_card_and_fans_in_its_avatars(cx: &mut TestAppContext) {
+fn picking_a_template_lifts_its_card_and_leaves_its_avatars_still(cx: &mut TestAppContext) {
     use super::library_tests::new_channel;
     let l = settings_agents(cx, &["Forge", "Sentinel"]);
     new_channel(cx, &l);
@@ -390,10 +390,9 @@ fn picking_a_template_lifts_its_card_and_fans_in_its_avatars(cx: &mut TestAppCon
     tap(cx, l.window, card);
     let lift = phase(&format!("{card}-lift")).unwrap();
     frame(cx, l.window);
-    let a0 = phase(&format!("{card}-avatar-0")).unwrap();
-    let a1 = phase(&format!("{card}-avatar-1")).unwrap();
     assert!(lift < 1., "{lift}");
-    assert!(a0 > a1, "avatar 1 starts later: {a0} {a1}");
+    assert_eq!(phase(&format!("{card}-avatar-0")), None);
+    assert_eq!(phase(&format!("{card}-avatar-1")), None);
     frame_after(cx, l.window, 400);
     assert_eq!(phase(&format!("{card}-lift")), Some(1.));
     assert!((rest - top(cx, &l, card) - 2.).abs() < 0.5, "lifted 2 px");
@@ -456,9 +455,5 @@ fn reduce_motion_skips_all_four(cx: &mut TestAppContext) {
     });
     tap(cx, l.window, &format!("template-{slug}"));
     assert_eq!(phase(&format!("template-{slug}-lift")), Some(1.));
-    assert_eq!(
-        phase(&format!("template-{slug}-avatar-1")),
-        Some(1.),
-        "no stagger"
-    );
+    assert_eq!(phase(&format!("template-{slug}-avatar-1")), None);
 }
