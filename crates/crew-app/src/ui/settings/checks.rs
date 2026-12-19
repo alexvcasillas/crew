@@ -744,9 +744,14 @@ impl Workspace {
                     .child(help(runner_label(check))),
             )
             .child(
-                div().w(ui_px(widths[2])).flex_none().child(
-                    reading_pill(format!("check-reading-{id}"), check.reading).test_support(),
-                ),
+                div()
+                    .w(ui_px(widths[2]))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(
+                        reading_pill(format!("check-reading-{id}"), check.reading).test_support(),
+                    ),
             )
             .child(
                 div()
@@ -803,7 +808,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(ui_px(8.))
-            .ml(ui_px(16.))
             .p(ui_px(8.))
             .rounded(ui_px(6.))
             .bg(color("info-subtle"))
@@ -845,7 +849,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(ui_px(8.))
-            .ml(ui_px(16.))
             .p(ui_px(8.))
             .rounded(ui_px(6.))
             .bg(color("surface-200"))
@@ -895,7 +898,6 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(ui_px(8.))
-            .ml(ui_px(16.))
             .p(ui_px(8.))
             .rounded(ui_px(6.))
             .bg(color("warning-subtle"))
