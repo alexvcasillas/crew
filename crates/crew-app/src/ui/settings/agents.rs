@@ -107,6 +107,7 @@ pub struct AgentSaves {
     /// The newest spec sent or queued per agent, until crewd's copy matches it.
     latest: HashMap<AgentId, AgentSpec>,
     task: Option<Task<()>>,
+    idle_waiters: Vec<futures::channel::oneshot::Sender<()>>,
 }
 
 impl AgentSaves {
@@ -116,6 +117,16 @@ impl AgentSaves {
 
     pub fn queued(&self) -> usize {
         self.queued.len()
+    }
+
+    /// Answers once every save sent so far has landed; `None` when that's already so.
+    pub fn when_idle(&mut self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if self.idle() {
+            return None;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.idle_waiters.push(tx);
+        Some(rx)
     }
 
     fn queue(&mut self, save: AgentSave) {
@@ -405,6 +416,54 @@ pub fn default_gemini_model(models: &[ModelInfo]) -> String {
         .map_or_else(String::new, |m| m.id.clone())
 }
 
+/// What a new agent on `runtime` starts with.
+pub fn default_model(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> String {
+    let models = models_of(runtimes, runtime);
+    match runtime {
+        Runtime::ClaudeCode => "sonnet".to_string(),
+        Runtime::Codex => default_codex_model(models),
+        Runtime::Grok => default_grok_model(models),
+        Runtime::Gemini => default_gemini_model(models),
+    }
+}
+
+/// The models offered for `runtime`, as the editor lists them.
+pub fn models_for(runtime: &Runtime, runtimes: &[RuntimeInfo]) -> Vec<ModelInfo> {
+    match runtime {
+        Runtime::ClaudeCode => MODELS
+            .iter()
+            .map(|(id, label)| ModelInfo {
+                id: (*id).into(),
+                label: (*label).into(),
+            })
+            .collect(),
+        Runtime::Codex | Runtime::Grok | Runtime::Gemini => models_of(runtimes, runtime).to_vec(),
+    }
+}
+
+/// Which form a runtime or model picker changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    Agent,
+    Library,
+}
+
+impl Picker {
+    fn runtime_id(self, key: &str) -> String {
+        match self {
+            Picker::Agent => format!("runtime-{key}"),
+            Picker::Library => format!("library-runtime-{key}"),
+        }
+    }
+
+    fn model_id(self, model: &str) -> String {
+        match self {
+            Picker::Agent => format!("agent-model-{model}"),
+            Picker::Library => format!("library-model-{model}"),
+        }
+    }
+}
+
 /// The first Luna model, else the first listed; empty if none, which leaves it to Codex.
 pub fn default_codex_model(models: &[ModelInfo]) -> String {
     crew_proto::default_codex_model(models).map_or_else(String::new, |m| m.id.clone())
@@ -631,6 +690,7 @@ impl AgentForm {
 
 impl Workspace {
     pub(super) fn agents_page_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_library_updates(cx);
         let has_form = self
             .settings
             .as_ref()
@@ -824,12 +884,7 @@ impl Workspace {
     }
 
     fn set_runtime(&mut self, runtime: Runtime, window: &mut Window, cx: &mut Context<Self>) {
-        let model = match runtime {
-            Runtime::ClaudeCode => "sonnet".to_string(),
-            Runtime::Codex => default_codex_model(models_of(&self.runtimes, &Runtime::Codex)),
-            Runtime::Grok => default_grok_model(models_of(&self.runtimes, &Runtime::Grok)),
-            Runtime::Gemini => default_gemini_model(models_of(&self.runtimes, &Runtime::Gemini)),
-        };
+        let model = default_model(&runtime, &self.runtimes);
         let Some(form) = self.agent_form_mut().filter(|f| f.runtime != runtime) else {
             return;
         };
@@ -1084,7 +1139,51 @@ impl Workspace {
             let next = self.agent_saves.queued.remove(0);
             self.send_agent_save(next, cx);
         }
+        if self.agent_saves.idle() {
+            for waiter in self.agent_saves.idle_waiters.drain(..) {
+                waiter.send(()).ok();
+            }
+        }
         cx.notify();
+    }
+
+    /// `agent`'s instructions once what was typed lands, including text the form couldn't save yet.
+    pub(crate) fn instructions_to_be(&self, agent: AgentId, cx: &App) -> Option<String> {
+        let form = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.agents.form.as_ref())
+            .filter(|f| f.editing == Some(agent));
+        if let Some(f) = form.filter(|f| f.error.is_some()) {
+            return Some(f.instructions.read(cx).value().to_string());
+        }
+        self.agent_saves
+            .latest
+            .get(&agent)
+            .map(|s| s.instructions.clone())
+            .or_else(|| {
+                self.state()
+                    .agent(agent)
+                    .map(|a| a.spec.instructions.clone())
+            })
+    }
+
+    /// Puts crewd's new instructions in the open form, leaving its other fields as typed.
+    pub(crate) fn show_new_instructions(
+        &mut self,
+        agent: AgentId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.agent_form_mut().filter(|f| f.editing == Some(agent)) else {
+            return;
+        };
+        if let Some(sent) = form.sent.as_mut() {
+            sent.instructions = text.to_string();
+        }
+        let textarea = form.instructions.clone();
+        textarea.update(cx, |t, cx| t.set_value(text.to_string(), window, cx));
     }
 
     fn confirm_delete_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1156,6 +1255,9 @@ impl Workspace {
     }
 
     pub(super) fn render_agents_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(lib) = &self.library {
+            return self.render_library(lib, cx);
+        }
         let form = self.settings.as_ref().and_then(|s| s.agents.form.as_ref());
         div()
             .flex()
@@ -1219,6 +1321,7 @@ impl Workspace {
                                     .child(a.spec.role.clone()),
                             ),
                     )
+                    .children(self.render_update_dot(id))
                     .child({
                         let text = runtime_chip(&a.spec);
                         runtime_badge(&a.spec)
@@ -1262,6 +1365,15 @@ impl Workspace {
                             .child(count),
                     )
                     .child(
+                        Button::new("library-open")
+                            .outline()
+                            .xsmall()
+                            .label("Add from library")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_library(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("settings-new-agent")
                             .ghost()
                             .xsmall()
@@ -1297,7 +1409,8 @@ impl Workspace {
             }
             None => help("Not saved yet").into_any_element(),
         };
-        let models = self.render_model_picker(form, other_set, cx);
+        let models =
+            self.render_model_picker(Picker::Agent, &form.runtime, &form.model, other_set, cx);
         let permission_label = PERMISSIONS
             .iter()
             .find(|(m, ..)| *m == form.permission)
@@ -1403,7 +1516,17 @@ impl Workspace {
                                             .child(title.clone())
                                             .test_support(),
                                     )
-                                    .child(div().flex().child(sub)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(ui_px(8.))
+                                            .child(sub)
+                                            .children(
+                                                form.editing
+                                                    .and_then(|a| self.render_update_badge(a)),
+                                            ),
+                                    ),
                             )
                             .when(form.editing.is_some(), |row| {
                                 row.child(
@@ -1429,6 +1552,7 @@ impl Workspace {
                                 )
                             }),
                     )
+                    .children(form.editing.and_then(|a| self.render_update_notice(a, cx)))
                     .when_some(form.error.clone(), |col, error| {
                         col.child(
                             div()
@@ -1460,7 +1584,7 @@ impl Workspace {
                         "field-agent-runtime",
                         "Runtime",
                         Some("The CLI that runs this agent."),
-                        self.render_runtime_cards(&form.runtime, cx),
+                        self.render_runtime_cards(Picker::Agent, &form.runtime, cx),
                     ))
                     .child(editor_field(
                         &jump,
@@ -1753,32 +1877,49 @@ impl Workspace {
         segmented(segments).into_any_element()
     }
 
-    fn render_model_picker(
+    pub(crate) fn pick_runtime(
+        &mut self,
+        picker: Picker,
+        runtime: Runtime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match picker {
+            Picker::Agent => self.set_runtime(runtime, window, cx),
+            Picker::Library => self.library_set_runtime(runtime, cx),
+        }
+    }
+
+    pub(crate) fn pick_model(
+        &mut self,
+        picker: Picker,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match picker {
+            Picker::Agent => self.set_model(model, window, cx),
+            Picker::Library => self.library_set_model(model, cx),
+        }
+    }
+
+    pub(crate) fn render_model_picker(
         &self,
-        form: &AgentForm,
+        picker: Picker,
+        runtime: &Runtime,
+        model: &str,
         other_set: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let models: Vec<ModelInfo> = match form.runtime {
-            Runtime::ClaudeCode => MODELS
-                .iter()
-                .map(|(id, label)| ModelInfo {
-                    id: (*id).into(),
-                    label: (*label).into(),
-                })
-                .collect(),
-            Runtime::Codex | Runtime::Grok | Runtime::Gemini => {
-                models_of(&self.runtimes, &form.runtime).to_vec()
-            }
-        };
-        let picked = match (&form.runtime, form.model.is_empty()) {
+        let models = models_for(runtime, &self.runtimes);
+        let picked = match (runtime, model.is_empty()) {
             (Runtime::Codex, true) => default_codex_model(&models),
             (Runtime::Grok, true) => default_grok_model(&models),
             (Runtime::Gemini, true) => default_gemini_model(&models),
-            _ => form.model.clone(),
+            _ => model.to_string(),
         };
         if models.is_empty() {
-            let cli = form.runtime.label();
+            let cli = runtime.label();
             return help(format!("{cli} lists its models once you're signed in."))
                 .into_any_element();
         }
@@ -1789,9 +1930,9 @@ impl Workspace {
                 .map(|m| {
                     let selected = !other_set && picked == m.id;
                     let id = m.id;
-                    segment(format!("agent-model-{id}"), &m.label, selected)
+                    segment(picker.model_id(&id), &m.label, selected)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_model(id.clone(), window, cx);
+                            this.pick_model(picker, id.clone(), window, cx);
                         }))
                         .test_support()
                         .into_any_element()
@@ -1807,7 +1948,7 @@ impl Workspace {
         div()
             .flex()
             .child(
-                Button::new("agent-model-menu")
+                Button::new(SharedString::from(picker.model_id("menu")))
                     .outline()
                     .small()
                     .label(label)
@@ -1819,7 +1960,7 @@ impl Workspace {
                             menu.item(PopupMenuItem::new(m.label.clone()).on_click(
                                 move |_, window, cx| {
                                     this.update(cx, |this, cx| {
-                                        this.set_model(id.clone(), window, cx);
+                                        this.pick_model(picker, id.clone(), window, cx);
                                     })
                                     .ok();
                                 },
@@ -1830,11 +1971,16 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_runtime_cards(&self, picked: &Runtime, cx: &mut Context<Self>) -> impl IntoElement {
-        let claude = self.render_runtime_card(Runtime::ClaudeCode, picked, cx);
-        let codex = self.render_runtime_card(Runtime::Codex, picked, cx);
-        let grok = self.render_runtime_card(Runtime::Grok, picked, cx);
-        let gemini = self.render_runtime_card(Runtime::Gemini, picked, cx);
+    pub(crate) fn render_runtime_cards(
+        &self,
+        picker: Picker,
+        picked: &Runtime,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let claude = self.render_runtime_card(picker, Runtime::ClaudeCode, picked, cx);
+        let codex = self.render_runtime_card(picker, Runtime::Codex, picked, cx);
+        let grok = self.render_runtime_card(picker, Runtime::Grok, picked, cx);
+        let gemini = self.render_runtime_card(picker, Runtime::Gemini, picked, cx);
         let coming = COMING_RUNTIMES.map(|(key, name)| {
             runtime_card(SharedString::from(format!("runtime-{key}")), false, false)
                 .aria_label(format!("{name} Coming soon"))
@@ -1867,11 +2013,12 @@ impl Workspace {
                         .test_support(),
                 )
             })
-            .children(coming)
+            .when(picker == Picker::Agent, |col| col.children(coming))
     }
 
     fn render_runtime_card(
         &self,
+        picker: Picker,
         runtime: Runtime,
         picked: &Runtime,
         cx: &mut Context<Self>,
@@ -1906,14 +2053,15 @@ impl Workspace {
             }
         };
         // Claude Code stays pickable while crewd checks, as before.
-        let enabled = match runtime {
-            Runtime::ClaudeCode => true,
-            Runtime::Codex | Runtime::Grok | Runtime::Gemini => info.is_some_and(|i| i.installed),
+        let enabled = match (picker, &runtime) {
+            (Picker::Library, _) => crate::ui::library::cli_ready(&runtime, &self.runtimes),
+            (Picker::Agent, Runtime::ClaudeCode) => true,
+            (Picker::Agent, _) => info.is_some_and(|i| i.installed),
         };
         let selected = *picked == runtime;
         let icon = provider_icon(&runtime, 16.);
         runtime_card(
-            SharedString::from(format!("runtime-{key}")),
+            SharedString::from(picker.runtime_id(key)),
             selected,
             enabled,
         )
@@ -1925,7 +2073,7 @@ impl Workspace {
         .when(enabled, |card| {
             card.cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_runtime(runtime.clone(), window, cx);
+                    this.pick_runtime(picker, runtime.clone(), window, cx);
                 }))
         })
         .child(icon)
@@ -1939,7 +2087,10 @@ impl Workspace {
                 .when(!detail.is_empty(), |col| {
                     col.child(
                         div()
-                            .id(SharedString::from(format!("runtime-{key}-detail")))
+                            .id(SharedString::from(format!(
+                                "{}-detail",
+                                picker.runtime_id(key)
+                            )))
                             .text_size(scale::mono(12.))
                             .text_color(color("text-tertiary"))
                             .font_family(code_family())

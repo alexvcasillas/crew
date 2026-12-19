@@ -46,6 +46,8 @@ pub(crate) use try_prs::{TryPrs, build_label};
 const WIDTH: f32 = 420.;
 /// Room for a command with a full path in it.
 const CLI_WIDTH: f32 = 560.;
+/// Board 5: two template cards side by side.
+const CHANNEL_WIDTH: f32 = 680.;
 const PADDING_X: f32 = 20.;
 const FOOTER_Y: f32 = 12.;
 
@@ -53,7 +55,7 @@ pub(super) struct OpenDialog {
     pub(super) kind: DialogKind,
     pub(super) error: Option<String>,
     pub(super) busy: bool,
-    task: Option<Task<()>>,
+    pub(super) task: Option<Task<()>>,
 }
 
 pub(super) enum DialogKind {
@@ -79,6 +81,7 @@ pub(super) enum DialogKind {
         project: ProjectId,
         name: Entity<InputState>,
         description: Entity<InputState>,
+        template: crate::ui::library::templates::TemplatePick,
     },
     RenameProject {
         project: ProjectId,
@@ -194,6 +197,7 @@ impl Workspace {
             Some(DialogKind::AddProject(_)) => (add_project::WIDTH, None),
             Some(DialogKind::Job(_)) => (job::WIDTH, Some(job::TOP)),
             Some(DialogKind::TryPrs(_)) => (try_prs::WIDTH, None),
+            Some(DialogKind::NewChannel { .. }) => (CHANNEL_WIDTH, None),
             Some(
                 DialogKind::CliUpgrade(_)
                 | DialogKind::CliConnect(_)
@@ -250,7 +254,8 @@ impl Workspace {
                 project,
                 name,
                 description,
-            } => self.new_channel_body(*project, name, description),
+                template,
+            } => self.new_channel_body(*project, name, description, template, this.clone()),
             DialogKind::RenameProject { name, .. } => self.rename_project_body(name),
             DialogKind::RemoveProject { project } => self.remove_project_body(*project),
             DialogKind::CleanUp { blocked, .. } => clean_up::body(blocked),
@@ -333,7 +338,9 @@ impl Workspace {
                 true,
             ),
             DialogKind::ChannelSettings { .. } => ("Save".to_string(), false),
-            DialogKind::NewChannel { .. } => ("Create channel".to_string(), false),
+            DialogKind::NewChannel { template, .. } => {
+                (self.new_channel_confirm_label(template), false)
+            }
             DialogKind::RenameProject { .. } => ("Rename".to_string(), false),
             DialogKind::RemoveProject { .. } => ("Remove".to_string(), true),
             DialogKind::CleanUp { .. } => ("Remove anyway".to_string(), true),
@@ -494,6 +501,7 @@ impl Workspace {
         }
         // A new channel's name and description, set once it is made.
         let mut new_channel: Option<(String, String)> = None;
+        let mut templated = None;
         let checked = match &open.kind {
             DialogKind::AddProject(_) => return self.confirm_add_project(window, cx),
             DialogKind::CliUpgrade(_) => return self.confirm_cli_upgrade(window, cx),
@@ -551,6 +559,7 @@ impl Workspace {
                 project,
                 name,
                 description,
+                template,
             } => {
                 let state = self.state();
                 let taken: Vec<&str> = state
@@ -576,6 +585,7 @@ impl Workspace {
                         agents: Vec::new(),
                     }
                 })
+                .inspect(|_| templated = Some((*project, template.clone())))
             }
             DialogKind::RenameProject { project, name } => {
                 let name = name.read(cx).value().trim().to_string();
@@ -661,6 +671,11 @@ impl Workspace {
                 return;
             }
         };
+        if let (Some((project, template)), Some((name, description))) =
+            (templated, new_channel.clone())
+        {
+            return self.confirm_new_channel(project, name, description, template, window, cx);
+        }
         // A pull request acted on is read again once GitHub answered.
         let acted_on = match &open.kind {
             DialogKind::MergePr { thread, repo, .. }

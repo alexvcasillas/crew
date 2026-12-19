@@ -88,6 +88,7 @@ pub fn starter_note(runtimes: &[RuntimeInfo]) -> Option<&'static str> {
 }
 
 pub const STARTER_GAP: Duration = Duration::from_millis(120);
+pub const SETTLE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum StarterState {
@@ -504,6 +505,21 @@ impl Workspace {
                             })
                             .child(
                                 div()
+                                    .id("first-launch-library")
+                                    .text_color(color("text-secondary"))
+                                    .cursor_pointer()
+                                    .role(Role::Link)
+                                    .aria_label("Browse the library for more")
+                                    .child("Browse the library for more")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.end_first_launch();
+                                        this.open_settings(Page::Agents, window, cx);
+                                        this.open_library(window, cx);
+                                    }))
+                                    .test_support(),
+                            )
+                            .child(
+                                div()
                                     .id("first-launch-skip")
                                     .text_color(color("text-secondary"))
                                     .cursor_pointer()
@@ -545,15 +561,21 @@ fn starter_card(spec: &AgentSpec, file: &AgentFile, state: &StarterState) -> imp
             ))
             .child("Adding")
             .into_any_element(),
-        StarterState::Added => div()
-            .flex()
-            .items_center()
-            .gap(ui_px(4.))
-            .text_size(scale::text(12.))
-            .text_color(color("success"))
-            .child("✓")
-            .child("Added")
-            .into_any_element(),
+        StarterState::Added => crate::ui::motion::fade_slide(
+            SharedString::from(format!("first-launch-settle-{slug}")),
+            format!("first-launch-card-{slug}-settle"),
+            div()
+                .flex()
+                .items_center()
+                .gap(ui_px(4.))
+                .text_size(scale::text(12.))
+                .text_color(color("success"))
+                .child("✓")
+                .child("Added"),
+            2.,
+            SETTLE,
+        )
+        .into_any_element(),
         StarterState::Failed(reason) => div()
             .id(SharedString::from(format!(
                 "first-launch-card-error-{slug}"

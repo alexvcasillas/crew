@@ -220,6 +220,10 @@ impl Setup {
         self.tmp.path().join("codex")
     }
 
+    pub fn gemini(&self) -> PathBuf {
+        self.tmp.path().join("gemini")
+    }
+
     pub fn advance(&self, ms: i64) {
         self.now.fetch_add(ms, Ordering::SeqCst);
     }
@@ -238,6 +242,7 @@ impl Setup {
                 skill_roots: Some(SkillRoots {
                     claude: self.claude(),
                     codex: self.codex(),
+                    gemini: self.gemini(),
                 }),
                 now_ms: Some(Arc::new(move || now.load(Ordering::SeqCst))),
             },

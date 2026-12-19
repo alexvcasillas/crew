@@ -438,7 +438,7 @@ async fn agent_adding_copies_the_library_text_with_the_users_choices() {
     let id = add(&mut c, "security-engineer", None).await.unwrap();
     let all = agents(&mut c).await;
     let a = all.iter().find(|a| a.id == id).unwrap();
-    assert_eq!(a.spec.name, "Security Engineer");
+    assert_eq!(a.spec.name, "Security-Engineer", "one @mentionable word");
     assert_eq!(a.spec.role, "Security reviewer");
     assert_eq!(
         a.spec.instructions,
@@ -522,7 +522,8 @@ async fn agent_renaming_on_add_works() {
     let all = agents(&mut c).await;
     assert_eq!(
         all.iter().find(|a| a.id == id).unwrap().spec.name,
-        "Forge 2"
+        "Forge-2",
+        "made one @mentionable word"
     );
     d.stop().await;
     assert_eq!(store(&s).library_item(id).unwrap().unwrap().slug, "forge");
@@ -601,7 +602,7 @@ async fn update_shows_when_the_library_changes() {
     let u = &list[0];
     assert_eq!(u.agent, id);
     assert_eq!(u.slug, "security-engineer");
-    assert_eq!(u.name, "Security Engineer");
+    assert_eq!(u.name, "Security-Engineer");
     assert!(!u.edited);
     assert_eq!(u.added_at_ms, NOW);
     assert_eq!(u.old_text, old);
@@ -872,6 +873,18 @@ async fn team_resolving_matches_provenance_before_name() {
 }
 
 #[tokio::test]
+async fn team_resolving_matches_an_agent_by_its_mentionable_name() {
+    let s = Setup::new();
+    let d = s.start().await;
+    let mut c = d.client().await;
+    open(&mut c, false).await.unwrap();
+    let named = hand_made(&mut c, "Security-Engineer").await;
+    let got = resolve(&mut c, &["security-engineer"]).await;
+    assert_eq!(got[0].agent, Some(named));
+    d.stop().await;
+}
+
+#[tokio::test]
 async fn team_a_missing_member_resolves_to_none_with_its_library_name() {
     let s = Setup::new();
     let d = s.start().await;
@@ -892,6 +905,12 @@ async fn team_a_missing_member_resolves_to_none_with_its_library_name() {
             ("not-in-the-library", None),
         ]
     );
+    assert_eq!(
+        got[0].runtime,
+        Some(crew_library::SuggestedRuntime::ClaudeCode),
+        "the library's suggestion"
+    );
+    assert_eq!(got[2].runtime, None);
     d.stop().await;
 }
 
@@ -919,7 +938,7 @@ async fn team_adding_adds_only_missing_agents_and_remembers_it() {
     let all = agents(&mut c).await;
     assert_eq!(all.len(), 2);
     let fe = all.iter().find(|a| a.id == ids[0]).unwrap();
-    assert_eq!(fe.spec.name, "Frontend Developer");
+    assert_eq!(fe.spec.name, "Frontend-Developer");
     assert_eq!(fe.spec.runtime, Runtime::ClaudeCode);
     assert_eq!(fe.spec.permission_mode, PermissionMode::EditFiles);
     let again = add_team(&mut c, "web-team", vec![]).await.unwrap();

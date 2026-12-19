@@ -9,7 +9,7 @@ pub mod composer;
 mod connect;
 #[cfg(debug_assertions)]
 mod dev_hooks;
-mod dialogs;
+pub(crate) mod dialogs;
 pub mod diff_view;
 mod first_launch;
 mod folder;
@@ -18,8 +18,10 @@ mod inspector;
 mod job_panel;
 mod job_runs;
 mod job_thread;
+mod library;
 mod markdown_view;
 mod mention_menu;
+mod motion;
 mod notify;
 pub mod palette;
 mod pr_view;
@@ -82,6 +84,10 @@ mod inspector_tests;
 mod job_form_tests;
 #[cfg(test)]
 mod job_thread_tests;
+#[cfg(test)]
+mod library_motion_tests;
+#[cfg(test)]
+mod library_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]

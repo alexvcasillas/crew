@@ -65,19 +65,20 @@ fn system_now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn default_roots(claude_home: Option<&Path>) -> SkillRoots {
+fn default_roots(claude_home: Option<&Path>, codex_home: Option<&Path>) -> SkillRoots {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .unwrap_or_default();
+    roots_in(&home, codex_home, claude_home)
+}
+
+/// agy reads `~/.gemini/config/skills`, not Claude's folder.
+fn roots_in(home: &Path, codex_home: Option<&Path>, claude_home: Option<&Path>) -> SkillRoots {
     SkillRoots {
-        claude: claude_home
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| home.join(".claude")),
-        codex: std::env::var_os("CODEX_HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex")),
+        claude: claude_home.map_or_else(|| home.join(".claude"), Path::to_path_buf),
+        codex: codex_home.map_or_else(|| home.join(".codex"), Path::to_path_buf),
+        gemini: home.join(".gemini/config"),
     }
 }
 
@@ -105,17 +106,23 @@ fn shown(items: Vec<IndexEntry>) -> Vec<IndexEntry> {
 }
 
 impl Library {
+    /// Where agy reads your skills from, under `skills/`.
+    pub(crate) fn gemini_root(&self) -> &Path {
+        &self.skill_roots.gemini
+    }
+
     pub(crate) fn new(
         opts: LibraryOptions,
         crew_home: &Path,
         claude_home: Option<&Path>,
+        codex_home: Option<&Path>,
     ) -> Library {
         Library {
             fetcher: opts.fetcher.unwrap_or_else(|| Arc::new(CurlFetcher)),
             source: opts.source.unwrap_or_default(),
             skill_roots: opts
                 .skill_roots
-                .unwrap_or_else(|| default_roots(claude_home)),
+                .unwrap_or_else(|| default_roots(claude_home, codex_home)),
             cache: Cache::new(crew_home.join("library")),
             now_ms: opts.now_ms.unwrap_or_else(|| Arc::new(system_now_ms)),
             fetching: Mutex::new(()),
@@ -371,7 +378,7 @@ impl Library {
             return Err("A skill name uses lowercase letters, digits and dashes.".into());
         }
         if runtimes.is_empty() {
-            return Err("Pick Claude Code, Codex or both.".into());
+            return Err("Pick a CLI to install it for.".into());
         }
         let (commit, entry) = self.entry(Kind::Skill, slug)?;
         if seen_hash != entry.hash {
@@ -507,6 +514,7 @@ impl crate::service::Service {
                 Request::KeepLibraryVersion { agent, hash } => {
                     json(svc.keep_library_version(lib, agent, &hash)?)
                 }
+                Request::LibrarySkillFolders => json(lib.skill_roots.folders()),
                 Request::TeamTemplates => json(svc.team_templates()?),
                 Request::AddLibraryTeam { slug, members } => {
                     json(svc.add_library_team(lib, &slug, members)?)
@@ -517,5 +525,24 @@ impl crate::service::Service {
         })
         .await;
         out.unwrap_or_else(|e| Err(format!("The task ended: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::roots_in;
+
+    #[test]
+    fn skill_folders_follow_each_clis_home() {
+        let home = Path::new("/h");
+        let plain = roots_in(home, None, None);
+        assert_eq!(plain.claude, Path::new("/h/.claude"));
+        assert_eq!(plain.codex, Path::new("/h/.codex"));
+        assert_eq!(plain.gemini, Path::new("/h/.gemini/config"));
+        let moved = roots_in(home, Some(Path::new("/c")), Some(Path::new("/k")));
+        assert_eq!(moved.codex, Path::new("/c"));
+        assert_eq!(moved.claude, Path::new("/k"));
     }
 }

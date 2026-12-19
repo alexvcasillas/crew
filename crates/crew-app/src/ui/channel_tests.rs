@@ -773,3 +773,78 @@ fn stat_tiles_do_not_roll_from_another_channel(cx: &mut TestAppContext) {
         "no roll from the last channel's count: {rolls:?}"
     );
 }
+
+fn mention_order(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    ws.read_with(cx, |ws, cx| {
+        ws.composer
+            .read(cx)
+            .agents
+            .iter()
+            .map(|a| a.name.clone())
+            .collect()
+    })
+}
+
+/// A channel made with `agents` as its own, opened in the app.
+fn channel_with(
+    cx: &mut TestAppContext,
+    names: &[&str],
+    own: &[usize],
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    Daemon,
+    World,
+    AnyWindowHandle,
+    Entity<Workspace>,
+    ChannelId,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), names);
+    let channel: ChannelId = w.ask(Request::CreateChannel {
+        project: w.project,
+        name: "team".into(),
+        agents: own.iter().map(|&i| w.agents[i]).collect(),
+    });
+    let (window, ws) = super::test_ui::open_tall(cx, home.path());
+    wait_until(cx, "the channel", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().channel(channel).is_some())
+    });
+    super::test_ui::open_channel(cx, window, channel);
+    (tmp, home, daemon, w, window, ws, channel)
+}
+
+#[gpui_kit::test]
+fn a_channels_template_agents_lead_the_mention_menu(cx: &mut TestAppContext) {
+    let (_t, _h, _d, _w, _window, ws, _c) =
+        channel_with(cx, &["Forge", "Sentinel", "Scout"], &[1, 0]);
+    wait_until(cx, "the order", |cx| {
+        mention_order(cx, &ws) == ["Sentinel", "Forge", "Scout"]
+    });
+}
+
+#[gpui_kit::test]
+fn a_channel_without_agents_orders_as_before(cx: &mut TestAppContext) {
+    let (_t, _h, _d, _w, _window, ws, _c) = channel_with(cx, &["Forge", "Sentinel", "Scout"], &[]);
+    wait_until(cx, "the agents", |cx| mention_order(cx, &ws).len() == 3);
+    assert_eq!(mention_order(cx, &ws), ["Forge", "Sentinel", "Scout"]);
+}
+
+#[gpui_kit::test]
+fn a_removed_agent_leaves_the_menu_and_the_saved_order(cx: &mut TestAppContext) {
+    let (_t, _h, _d, w, _window, ws, channel) =
+        channel_with(cx, &["Forge", "Sentinel", "Scout"], &[1, 0]);
+    wait_until(cx, "the order", |cx| {
+        mention_order(cx, &ws) == ["Sentinel", "Forge", "Scout"]
+    });
+    let _: serde_json::Value = w.ask(Request::DeleteAgent { agent: w.agents[1] });
+    wait_until(cx, "the delete", |cx| {
+        mention_order(cx, &ws) == ["Forge", "Scout"]
+    });
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.state().channel_agents(channel)),
+        [w.agents[0]]
+    );
+}

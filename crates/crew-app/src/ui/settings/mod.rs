@@ -799,7 +799,7 @@ pub(super) fn control(id: impl Into<SharedString>, child: impl IntoElement) -> i
         .test_support()
 }
 
-pub(super) fn segment(id: impl Into<SharedString>, label: &str, selected: bool) -> Stateful<Div> {
+pub(crate) fn segment(id: impl Into<SharedString>, label: &str, selected: bool) -> Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))
         .flex_1()
@@ -830,7 +830,7 @@ pub(super) fn segment(id: impl Into<SharedString>, label: &str, selected: bool) 
         .child(label.to_string())
 }
 
-pub(super) fn segmented(children: Vec<AnyElement>) -> Div {
+pub(crate) fn segmented(children: Vec<AnyElement>) -> Div {
     div()
         .flex()
         .gap(ui_px(2.))
@@ -851,7 +851,7 @@ pub(super) fn form_error(id: &'static str, text: String) -> impl IntoElement {
         .test_support()
 }
 
-pub(super) fn help(text: impl Into<SharedString>) -> impl IntoElement {
+pub(crate) fn help(text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .text_size(scale::text(12.))
         .text_color(color("text-tertiary"))

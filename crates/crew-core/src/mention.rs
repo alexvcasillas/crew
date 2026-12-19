@@ -42,9 +42,40 @@ pub fn parse_mentions(body: &str, agent_names: &[&str]) -> (Vec<String>, Vec<Str
     (known, unknown)
 }
 
+/// `name` as one @mentionable word: `Security Engineer` becomes `Security-Engineer`.
+pub fn mention_name(name: &str) -> String {
+    name.split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_name_becomes_one_mentionable_word() {
+        assert_eq!(mention_name("Security Engineer"), "Security-Engineer");
+        assert_eq!(
+            mention_name("AI-Generated Code Auditor"),
+            "AI-Generated-Code-Auditor"
+        );
+        assert_eq!(
+            mention_name("Secrets and Credential  Engineer"),
+            "Secrets-and-Credential-Engineer"
+        );
+        assert_eq!(mention_name("UI Designer (beta)"), "UI-Designer-beta");
+        assert_eq!(mention_name("Forge"), "Forge");
+        let name = mention_name("Security Engineer");
+        let (known, _) = parse_mentions(&format!("@{name} look"), &[&name]);
+        assert_eq!(known, vec![name]);
+    }
 
     const NAMES: &[&str] = &["Forge", "Triage"];
 

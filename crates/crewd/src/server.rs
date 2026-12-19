@@ -245,6 +245,7 @@ pub async fn serve_until(
         opts.library,
         &abs_home,
         opts.claude_home.as_deref(),
+        opts.codex_home.as_deref(),
     ));
     let terminal = opts
         .claude_home

@@ -91,7 +91,7 @@ pub(crate) fn spec_of(
     permission_mode: PermissionMode,
 ) -> AgentSpec {
     AgentSpec {
-        name: name.unwrap_or(file.name),
+        name: name.unwrap_or_else(|| crew_core::mention::mention_name(&file.name)),
         role: file.role,
         runtime,
         model,
@@ -137,7 +137,7 @@ impl Service {
             .as_deref()
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .map(str::to_string);
+            .map(crew_core::mention::mention_name);
         if let Some(name) = &wanted {
             self.name_is_free(name)?;
         }

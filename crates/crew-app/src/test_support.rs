@@ -104,6 +104,7 @@ impl Daemon {
                             Some(crewd::SkillRoots {
                                 claude: PathBuf::from("/nonexistent/claude-home"),
                                 codex: PathBuf::from("/nonexistent/codex-home"),
+                                gemini: PathBuf::from("/nonexistent/gemini-home"),
                             })
                         }),
                         ..opts.library.clone()
@@ -470,5 +471,128 @@ struct Offline;
 impl crewd::Fetcher for Offline {
     fn get(&self, _url: &str, _accept: Option<&str>) -> Result<Vec<u8>, crewd::FetchError> {
         Err(crewd::FetchError::Offline)
+    }
+}
+
+const SITE_COMMIT: &str = "http://127.0.0.1:9/commit";
+const SITE_RAW: &str = "http://127.0.0.1:9/raw";
+pub const SITE_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// A copy of the repo's `library/` served as GitHub would, read from disk on each request.
+#[derive(Debug)]
+pub struct LibrarySite {
+    pub dir: tempfile::TempDir,
+    offline: std::sync::atomic::AtomicBool,
+    /// Paths under `library/` that answer 404.
+    missing: std::sync::Mutex<std::collections::HashSet<String>>,
+    requests: std::sync::atomic::AtomicUsize,
+}
+
+#[allow(dead_code)]
+impl LibrarySite {
+    pub fn new() -> std::sync::Arc<LibrarySite> {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library"),
+            &dir.path().join("library"),
+        );
+        std::sync::Arc::new(LibrarySite {
+            dir,
+            offline: Default::default(),
+            missing: Default::default(),
+            requests: Default::default(),
+        })
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.dir.path().join("library")
+    }
+
+    pub fn offline(&self, yes: bool) {
+        self.offline.store(yes, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn missing(&self, rel: &str) {
+        self.missing.lock().unwrap().insert(rel.into());
+    }
+
+    pub fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Changes a file and regenerates the index.
+    pub fn edit(&self, rel: &str, f: impl FnOnce(String) -> String) {
+        let path = self.root().join(rel);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, f(text)).unwrap();
+        crew_library::write_index(&self.root()).unwrap();
+    }
+
+    pub fn options(self: &std::sync::Arc<Self>) -> crewd::LibraryOptions {
+        crewd::LibraryOptions {
+            fetcher: Some(self.clone()),
+            source: Some(crewd::LibrarySource {
+                commit_url: SITE_COMMIT.into(),
+                raw_base: SITE_RAW.into(),
+            }),
+            skill_roots: Some(crewd::SkillRoots {
+                claude: self.dir.path().join("claude"),
+                codex: self.dir.path().join("codex"),
+                gemini: self.dir.path().join("gemini"),
+            }),
+            now_ms: None,
+        }
+    }
+}
+
+impl crewd::Fetcher for LibrarySite {
+    fn get(&self, url: &str, _accept: Option<&str>) -> Result<Vec<u8>, crewd::FetchError> {
+        self.requests
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.offline.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crewd::FetchError::Offline);
+        }
+        if url == SITE_COMMIT {
+            return Ok(SITE_SHA.as_bytes().to_vec());
+        }
+        let prefix = format!("{SITE_RAW}/{SITE_SHA}/library/");
+        let rel = url
+            .strip_prefix(&prefix)
+            .ok_or(crewd::FetchError::Status(404))?;
+        if self.missing.lock().unwrap().contains(rel) {
+            return Err(crewd::FetchError::Status(404));
+        }
+        std::fs::read(self.root().join(rel)).map_err(|_| crewd::FetchError::Status(404))
+    }
+}
+
+impl Daemon {
+    /// crewd reading the library from `site`, with skills installed under the site's temp dir.
+    pub fn start_with_library(
+        home: PathBuf,
+        claude_bin: PathBuf,
+        site: &std::sync::Arc<LibrarySite>,
+    ) -> Self {
+        Self::start_with_options(
+            home,
+            crewd::ServeOptions {
+                no_title_runs: true,
+                claude_bin: Some(claude_bin),
+                library: site.options(),
+                ..Default::default()
+            },
+        )
     }
 }
