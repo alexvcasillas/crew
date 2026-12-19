@@ -357,7 +357,7 @@ fn keep_mine_collapses_the_notice_smoothly(cx: &mut TestAppContext) {
     // Each height is read with the phase it was drawn at, so a busy machine that skips most of
     // the collapse still checks the curve.
     let mut heights = Vec::new();
-    let mut sample = |cx: &mut TestAppContext, heights: &mut Vec<(f32, f32)>| {
+    let sample = |cx: &mut TestAppContext, heights: &mut Vec<(f32, f32)>| {
         if let Some(b) = bounds_of(cx, l.window, "update-collapse".to_string()) {
             heights.push((b.size.height.as_f32(), phase("update-collapse").unwrap()));
         }
