@@ -104,6 +104,8 @@ pub struct LibraryState {
     pub select_from: Option<usize>,
     /// Agents added while the library is open, whose badge fades in.
     pub just_added: std::collections::HashSet<String>,
+    /// The channel the library was opened from: agents added here join it.
+    pub for_channel: Option<crew_core::ids::ChannelId>,
     index_task: Option<Task<()>>,
     item_tasks: HashMap<(Kind, String), Task<()>>,
     _searched: Subscription,
@@ -259,6 +261,9 @@ impl Workspace {
     }
 
     pub(crate) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(lib) = self.library.as_mut() {
+            lib.for_channel = None;
+        }
         if self.library.is_none() {
             let search = cx
                 .new(|cx| InputState::new(window, cx).placeholder("Search agents, skills, teams"));
@@ -287,6 +292,7 @@ impl Workspace {
                 team_state: teams::TeamState::Idle,
                 select_from: None,
                 just_added: Default::default(),
+                for_channel: None,
                 index_task: None,
                 item_tasks: HashMap::new(),
                 _searched: searched,
@@ -305,6 +311,27 @@ impl Workspace {
                 }
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Adds agents the library just added to the channel it was opened from. A channel with every
+    /// agent has them already.
+    pub(crate) fn join_library_channel(&mut self, agents: Vec<AgentId>, cx: &mut Context<Self>) {
+        let Some(channel) = self.library.as_ref().and_then(|l| l.for_channel) else {
+            return;
+        };
+        if agents.is_empty() || !self.state().channel(channel).is_some_and(|c| c.own_agents) {
+            return;
+        }
+        let answer = self
+            .client
+            .request(Request::AddChannelAgents { channel, agents });
+        cx.spawn(async move |this, cx| {
+            if let Ok(all) = decode::<Vec<AgentId>>(answer.await) {
+                this.update(cx, |this, cx| this.channel_agents_changed(channel, all, cx))
+                    .ok();
+            }
         })
         .detach();
     }

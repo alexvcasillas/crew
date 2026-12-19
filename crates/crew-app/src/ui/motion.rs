@@ -20,6 +20,14 @@ fn record(key: &str, t: f32) {
 #[cfg(not(test))]
 fn record(_: &str, _: f32) {}
 
+#[cfg(test)]
+fn record_slide(key: &str, from: f32, to: f32) {
+    super::common::test_motion::SLIDES.with(|s| s.borrow_mut().insert(key.to_string(), (from, to)));
+}
+
+#[cfg(not(test))]
+fn record_slide(_: &str, _: f32, _: f32) {}
+
 /// Fades `el` in while it rises `dy` px into place, without moving anything around it. `run`
 /// names one play: a new value plays it again. `key` names its phase in tests.
 pub fn fade_slide<E: Styled + IntoElement + 'static>(
@@ -50,6 +58,7 @@ pub fn slide_between<E: Styled + IntoElement + 'static>(
     dur: Duration,
 ) -> AnimationElement<E> {
     let key = key.into();
+    record_slide(&key, from, to);
     el.with_animation(
         run,
         Animation::new(dur).with_easing(ease_out_cubic),

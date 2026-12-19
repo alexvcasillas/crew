@@ -251,6 +251,18 @@ impl Workspace {
         .detach();
     }
 
+    /// Back from the library with the folder, name and choices as they were.
+    pub(crate) fn reopen_add_project(
+        &mut self,
+        add: Box<AddProject>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_dialog(DialogKind::AddProject(add), window, cx);
+        self.load_channel_templates(cx);
+        self.sync(cx);
+    }
+
     pub(crate) fn open_add_project_and_pick(
         &mut self,
         window: &mut Window,
@@ -619,19 +631,32 @@ impl Workspace {
         let kind = picked.info.kind.clone();
         let joining = self.joining(&add.team);
         let own_agents = add.team != TemplatePick::Everyone;
+        let had: Vec<_> = self.state().agents().iter().map(|a| a.id).collect();
         let client = self.client.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let project = async {
-                let agents = match joining {
-                    Some(joining) => joining.await?,
-                    None => Vec::new(),
-                };
-                let project = client.request(request).await.and_then(|v| {
-                    serde_json::from_value::<ProjectId>(v).map_err(|e| e.to_string())
-                })?;
-                Ok::<_, String>((project, agents))
-            }
-            .await;
+            let project =
+                async {
+                    let agents = match joining {
+                        Some(joining) => joining.await?,
+                        None => Vec::new(),
+                    };
+                    match client.request(request).await.and_then(|v| {
+                        serde_json::from_value::<ProjectId>(v).map_err(|e| e.to_string())
+                    }) {
+                        Ok(project) => Ok((project, agents)),
+                        Err(e) => {
+                            // No project, so the agents it brought from the library go too.
+                            for agent in agents.iter().filter(|a| !had.contains(a)) {
+                                client
+                                    .request(Request::DeleteAgent { agent: *agent })
+                                    .await
+                                    .ok();
+                            }
+                            Err(e)
+                        }
+                    }
+                }
+                .await;
             let channel = match &project {
                 Ok((project, agents)) => client
                     .request(Request::CreateChannel {

@@ -103,12 +103,14 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result: Result<Vec<AgentId>, String> = decode(answer.await);
             this.update(cx, |this, cx| {
+                let joined = result.as_ref().cloned().unwrap_or_default();
                 if let Some(lib) = this.library.as_mut() {
                     lib.team_state = match result {
                         Ok(_) => TeamState::Idle,
                         Err(e) => TeamState::Failed(e),
                     };
                 }
+                this.join_library_channel(joined, cx);
                 this.resolve_added(cx);
                 this.load_team_templates(cx);
                 cx.notify();

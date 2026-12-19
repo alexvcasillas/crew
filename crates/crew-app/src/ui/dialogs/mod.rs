@@ -30,6 +30,7 @@ use super::workspace::Workspace;
 use crate::theme::color;
 
 use crate::theme::scale::{self, ui_px, weight};
+pub(crate) use add_project::AddProject;
 #[cfg(test)]
 pub(crate) use add_project::NOT_A_FOLDER;
 #[cfg(test)]

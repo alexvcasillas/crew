@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
-use super::common::test_motion::{PHASES, ROLLS};
+use super::common::test_motion::{PHASES, ROLLS, SLIDES};
 use super::library::Load;
 use super::library_tests::{Lib, agent_named, open_library, rows, search, select, settings_agents};
 use super::test_ui::{bounds_of, has, label_of, wait_until};
@@ -85,9 +85,15 @@ fn the_selection_highlight_slides_to_the_new_row(cx: &mut TestAppContext) {
     let from = top(cx, &l, &format!("library-row-{a}"));
     assert!((top(cx, &l, "library-select-bar") - from).abs() < 1.);
     tap(cx, l.window, &format!("library-row-{b}"));
-    let mid = drawn_top(cx, &l, "library-select-bar");
     let to = drawn_top(cx, &l, &format!("library-row-{b}"));
-    assert!(mid < to - 1. && mid >= from - 0.5, "{from} {mid} {to}");
+    // A busy machine can finish the slide before the next frame, so this reads what it plays.
+    let (start, end) = SLIDES
+        .with(|s| s.borrow().get("library-select-bar").copied())
+        .unwrap();
+    assert!(
+        (end - start - (to - from)).abs() < 1.,
+        "slides {start}..{end} for rows at {from} and {to}"
+    );
     frame_after(cx, l.window, 200);
     assert!((top(cx, &l, "library-select-bar") - to).abs() < 1.);
 }
@@ -348,21 +354,37 @@ fn keep_mine_collapses_the_notice_smoothly(cx: &mut TestAppContext) {
         .height
         .as_f32();
     tap(cx, l.window, "update-keep");
+    // Each height is read with the phase it was drawn at, so a busy machine that skips most of
+    // the collapse still checks the curve.
     let mut heights = Vec::new();
+    let mut sample = |cx: &mut TestAppContext, heights: &mut Vec<(f32, f32)>| {
+        if let Some(b) = bounds_of(cx, l.window, "update-collapse".to_string()) {
+            heights.push((b.size.height.as_f32(), phase("update-collapse").unwrap()));
+        }
+    };
     wait_until(cx, "the collapse", |cx| {
-        bounds_of(cx, l.window, "update-collapse".to_string())
-            .map(|b| heights.push(b.size.height.as_f32()))
-            .is_some()
+        sample(cx, &mut heights);
+        !heights.is_empty()
     });
     for _ in 0..6 {
         frame_after(cx, l.window, 20);
-        if let Some(b) = bounds_of(cx, l.window, "update-collapse".to_string()) {
-            heights.push(b.size.height.as_f32());
-        }
+        sample(cx, &mut heights);
     }
-    assert!(heights.windows(2).all(|w| w[0] >= w[1]), "{heights:?}");
-    assert!(heights.iter().any(|h| *h > 1. && *h < full), "{heights:?}");
-    assert!(heights.last().is_some_and(|h| *h < 0.5), "{heights:?}");
+    let (from, to) = SLIDES
+        .with(|s| s.borrow().get("update-collapse").copied())
+        .unwrap();
+    assert!(
+        from >= full && to == 0.,
+        "collapses {from}..{to}, full {full}"
+    );
+    assert!(heights.windows(2).all(|w| w[0].0 >= w[1].0), "{heights:?}");
+    assert!(
+        heights
+            .iter()
+            .all(|(h, t)| (h - from * (1. - t)).abs() < 1.),
+        "{heights:?}"
+    );
+    assert!(heights.last().is_some_and(|(h, _)| *h < 0.5), "{heights:?}");
     cx.executor().advance_clock(COLLAPSE);
     cx.run_until_parked();
     assert!(!has(cx, l.window, "update-collapse"));

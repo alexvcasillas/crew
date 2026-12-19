@@ -309,3 +309,103 @@ fn an_old_empty_channel_lists_everyone_and_a_start_empty_one_lists_no_one(cx: &m
     assert!(!has(cx, a.window, "bring-in"));
     assert!(!has(cx, a.window, format!("bring-in-{}", a.w.agents[0])));
 }
+
+#[gpui_kit::test]
+fn an_agent_added_from_the_channels_library_joins_that_channel(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let solo: ChannelId = a.w.ask(Request::CreateChannel {
+        project: a.w.project,
+        name: "solo".into(),
+        agents: vec![a.w.agents[0]],
+        own_agents: true,
+    });
+    open_channel(cx, a.window, solo);
+    click(cx, a.window, "need-someone-browse");
+    wait_until(cx, "the library", |cx| {
+        has(cx, a.window, "library-row-security-engineer")
+    });
+    click(cx, a.window, "library-row-security-engineer");
+    wait_until(cx, "the preview", |cx| has(cx, a.window, "library-add"));
+    click(cx, a.window, "library-add");
+    wait_until(cx, "the agent", |cx| agent_count(cx, &a) == 3);
+    wait_until(cx, "the agent in #solo", |cx| {
+        members(cx, &a, solo).len() == 2
+    });
+    assert_eq!(agents_in(&a, solo).len(), 2);
+    assert_eq!(agents_in(&a, solo)[0], a.w.agents[0]);
+}
+
+#[gpui_kit::test]
+fn browsing_for_more_teams_keeps_the_picked_folder(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let api = pick_repo(cx, &a);
+    click(cx, a.window, "add-project-name");
+    press(cx, a.window, "cmd-a backspace");
+    super::test_ui::type_text(cx, a.window, "Api2");
+    click(cx, a.window, "add-project-mode-in-place");
+    click(cx, a.window, "general-more");
+    wait_until(cx, "the library's teams", |cx| {
+        has(cx, a.window, "library-row-security-pass")
+    });
+    click(cx, a.window, "library-back");
+    click(cx, a.window, "settings-back");
+    wait_until(cx, "the dialog again", |cx| {
+        label_of(cx, a.window, "add-project-heading").as_deref() == Some("Add Api2")
+    });
+    assert!(shows(cx, a.window, "In the folder itself (selected)"));
+    click(cx, a.window, "dialog-confirm");
+    general_of(cx, &a, &api);
+    let project = a.ws.read_with(cx, |ws, _| {
+        ws.state()
+            .projects()
+            .into_iter()
+            .find(|p| p.root == api)
+            .cloned()
+            .unwrap()
+    });
+    assert_eq!(project.name, "Api2");
+    assert_eq!(
+        project.work_mode,
+        crew_core::project_kind::WorkMode::InPlace
+    );
+}
+
+#[gpui_kit::test]
+fn a_team_whose_only_missing_member_cant_run_offers_no_chip(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let spec = crew_core::agent::AgentSpec {
+        runtime: crew_core::agent::Runtime::Codex,
+        model: String::new(),
+        ..super::thread_tests::agent("Sentinel", "Reviewer")
+    };
+    let _: serde_json::Value = a.w.ask(Request::UpdateAgent {
+        agent: a.w.agents[1],
+        spec,
+    });
+    let solo: ChannelId = a.w.ask(Request::CreateChannel {
+        project: a.w.project,
+        name: "solo".into(),
+        agents: vec![a.w.agents[0]],
+        own_agents: true,
+    });
+    open_channel(cx, a.window, solo);
+    wait_until(cx, "the chips", |cx| {
+        has(cx, a.window, "add-team-security-pass")
+    });
+    assert!(
+        !has(cx, a.window, "add-team-ship-a-feature"),
+        "Forge is in, and Sentinel can't run"
+    );
+}
+
+#[gpui_kit::test]
+fn a_project_that_fails_to_add_leaves_no_new_agents(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let api = pick_repo(cx, &a);
+    click(cx, a.window, "template-security-pass");
+    std::fs::remove_dir_all(&api).unwrap();
+    click(cx, a.window, "dialog-confirm");
+    wait_until(cx, "the error", |cx| has(cx, a.window, "dialog-error"));
+    wait_until(cx, "the new agent gone", |cx| agent_count(cx, &a) == 2);
+    assert!(projects(cx, &a).len() == 1, "no project either");
+}

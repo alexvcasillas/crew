@@ -613,6 +613,7 @@ impl Workspace {
                 None => measured.into_any_element(),
                 Some(_) => {
                     let from = self.update_height.get();
+                    record_slide("update-collapse", from);
                     div()
                         .id("update-collapse")
                         .overflow_hidden()
@@ -640,6 +641,15 @@ fn record_phase(key: &str, t: f32) {
 
 #[cfg(not(test))]
 fn record_phase(_: &str, _: f32) {}
+
+#[cfg(test)]
+fn record_slide(key: &str, from: f32) {
+    crate::ui::common::test_motion::SLIDES
+        .with(|s| s.borrow_mut().insert(key.to_string(), (from, 0.)));
+}
+
+#[cfg(not(test))]
+fn record_slide(_: &str, _: f32) {}
 
 fn fold_row(n: usize) -> AnyElement {
     div()

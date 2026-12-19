@@ -665,7 +665,9 @@ impl Workspace {
     }
 
     pub(crate) fn browse_more_teams(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = None;
+        if let Some(DialogKind::AddProject(add)) = self.dialog.take().map(|d| d.kind) {
+            self.parked_add_project = Some(add);
+        }
         window.close_dialog(cx);
         self.open_settings(Page::Agents, window, cx);
         self.open_library(window, cx);
@@ -705,8 +707,9 @@ impl Workspace {
         self.team_templates
             .iter()
             .filter(|t| {
-                self.team_ids(t)
-                    .is_none_or(|ids| ids.iter().any(|id| !own.contains(id)))
+                // Members whose CLI isn't installed aren't added, so they don't count.
+                let plan = self.template_plan(t);
+                !plan.missing.is_empty() || plan.present.iter().any(|(_, id)| !own.contains(id))
             })
             .collect()
     }

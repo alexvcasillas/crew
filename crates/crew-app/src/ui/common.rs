@@ -55,6 +55,8 @@ pub(crate) mod test_motion {
     thread_local! {
         pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
         pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+        /// Where each slide starts and ends, by key: what it plays, whatever the clock did.
+        pub(crate) static SLIDES: RefCell<HashMap<String, (f32, f32)>> = RefCell::new(HashMap::new());
         pub(crate) static ROLLS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
         /// Each rolling slot drawn: its bounds, what it clips to, and the
         /// band from the digits' cap height down to their baseline.

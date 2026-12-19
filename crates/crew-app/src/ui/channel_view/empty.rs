@@ -284,10 +284,13 @@ impl Workspace {
                 Button::new("need-someone-browse")
                     .outline()
                     .label("Browse library")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_settings(Page::Agents, window, cx);
                         this.open_library(window, cx);
                         this.library_tab(Tab::Agents, cx);
+                        if let Some(lib) = this.library.as_mut() {
+                            lib.for_channel = Some(channel);
+                        }
                     })),
             )
             .test_support()
