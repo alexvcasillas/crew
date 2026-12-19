@@ -863,7 +863,9 @@ impl Workspace {
     /// last one you went to, else the first one there is.
     fn palette_channel(&self) -> Option<crew_core::ids::ChannelId> {
         let state = self.state();
-        let known = |c: &crew_core::ids::ChannelId| state.channel(*c).is_some();
+        let known = |c: &crew_core::ids::ChannelId| {
+            state.channel(*c).is_some_and(|c| c.archived_at.is_none())
+        };
         self.nav
             .channel
             .filter(known)

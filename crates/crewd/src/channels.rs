@@ -9,6 +9,7 @@ use crew_core::store::{Author, ThreadWorktree};
 use crew_core::worktree;
 use crew_proto::ServerMsg;
 
+use crate::build_folders::for_repo;
 use crate::folders::copied_in;
 use crate::prs::is_copied;
 use crate::service::{Reply, Service, blocking, log};
@@ -24,25 +25,18 @@ enum Freed {
 impl Service {
     pub(crate) async fn archive_channel(&self, channel: ChannelId, stop_runs: bool) -> Reply {
         let err = |e: crew_core::store::StoreError| e.to_string();
-        let (name, threads) = {
+        // The run check and the write share one hold of both locks, and an archived channel
+        // takes no new run, so nothing starts in between that `stop_runs` didn't agree to stop.
+        let (name, all, archiving) = {
             let state = self.state();
-            let db = self.db();
+            let mut db = self.db();
             let stored = db.store.channel(channel).map_err(err)?;
             db.store.ensure_project_open(stored.project).map_err(err)?;
             if stored.archived_at.is_some() {
                 return Err(format!("#{} is already archived.", stored.name));
             }
-            if db.store.open_channel_count(stored.project).map_err(err)? <= 1 {
-                return Err("A project needs at least one channel.".into());
-            }
-            let threads: Vec<ThreadId> = db
-                .store
-                .threads(channel)
-                .map_err(err)?
-                .into_iter()
-                .map(|t| t.id)
-                .collect();
-            let ids: HashSet<ThreadId> = threads.iter().copied().collect();
+            let threads = db.store.threads(channel).map_err(err)?;
+            let ids: HashSet<ThreadId> = threads.iter().map(|t| t.id).collect();
             let live = state.live.values().filter(|(t, _)| ids.contains(t)).count()
                 + state
                     .scheduler
@@ -56,31 +50,30 @@ impl Service {
                     n => format!("{n} runs are still working here."),
                 });
             }
-            (stored.name, threads)
+            if !db.store.archive_channel_unless_last(channel).map_err(err)? {
+                return Err("A project needs at least one channel.".into());
+            }
+            self.pause_channel_jobs(&mut db, channel)?;
+            let archived = db.store.channel(channel).map_err(err)?;
+            self.publish_global(&mut db, ServerMsg::ChannelArchived { channel: archived });
+            // Threads archived before are left as they were.
+            let archiving: Vec<ThreadId> = threads
+                .iter()
+                .filter(|t| t.archived_at.is_none())
+                .map(|t| t.id)
+                .collect();
+            (stored.name, ids.into_iter().collect::<Vec<_>>(), archiving)
         };
-        for &thread in &threads {
-            self.stop_thread(thread).map_err(err)?;
-        }
-        {
-            let mut db = self.db();
-            db.store.set_channel_archived(channel, true).map_err(err)?;
-            let stored = db.store.channel(channel).map_err(err)?;
-            self.publish_global(&mut db, ServerMsg::ChannelArchived { channel: stored });
-        }
-        for &thread in &threads {
-            let open = self
-                .db()
-                .store
-                .thread(thread)
-                .map_err(err)?
-                .archived_at
-                .is_none();
-            if open {
-                self.archive_thread(thread, true)?;
+        if stop_runs {
+            for &thread in &all {
+                self.stop_thread(thread).map_err(err)?;
             }
         }
-        self.until_runs_end(&threads).await;
-        for &thread in &threads {
+        for &thread in &archiving {
+            self.archive_thread_with(thread, true, false)?;
+        }
+        self.until_runs_end(&all).await;
+        for &thread in &archiving {
             self.free_on_archive(thread, &name).await;
         }
         self.sweep_scratch();
@@ -98,6 +91,8 @@ impl Service {
         db.store.set_channel_archived(channel, false).map_err(err)?;
         let stored = db.store.channel(channel).map_err(err)?;
         self.publish_global(&mut db, ServerMsg::ChannelRestored { channel: stored });
+        drop(db);
+        self.resume_channel_jobs(channel);
         Ok(serde_json::Value::Null)
     }
 
@@ -125,10 +120,17 @@ impl Service {
             return self.release_change(thread);
         };
         let own = self.worktrees().to_path_buf();
+        let chosen = self.chosen_build_folders(project.id);
         let (root, copied, held) = (project.root.clone(), project.copy_files.clone(), wt.clone());
-        let freed = blocking(move || Ok::<_, String>(free_worktree(&root, &own, &held, &copied)))
-            .await
-            .unwrap_or_else(Freed::Kept);
+        let freed = blocking(move || {
+            let left = Left {
+                copied: &copied,
+                build: chosen.as_deref(),
+            };
+            Ok::<_, String>(free_worktree(&root, &own, &held, &left))
+        })
+        .await
+        .unwrap_or_else(Freed::Kept);
         self.changes_may_differ(thread);
         let body = match freed {
             Freed::Yes => {
@@ -159,7 +161,16 @@ impl Service {
     }
 }
 
-fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, copied: &[String]) -> Freed {
+/// What Crew itself put in a worktree, so freeing it loses nothing of yours.
+struct Left<'a> {
+    copied: &'a [String],
+    /// The project's build folders setting; unset means those found in the repo.
+    build: Option<&'a [String]>,
+}
+
+/// Kept unless every file is committed on the worktree's branch: nothing uncommitted, ignored files
+/// only where Crew put them, and HEAD at the branch's tip.
+fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, left: &Left) -> Freed {
     if !wt.path.starts_with(own) {
         return Freed::Kept("a folder Crew didn't make".into());
     }
@@ -169,21 +180,38 @@ fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, copied: &[String]
     };
     let mut unsaved = 0;
     for repo in &repos {
-        let dest = wt.path.join(repo);
+        let (src, dest) = (root.join(repo), wt.path.join(repo));
         if !dest.exists() {
             continue;
         }
-        if !root.join(repo).join(".git").exists() {
+        if !src.join(".git").exists() {
             return Freed::Kept(format!("a repo that is gone from {}", root.display()));
         }
-        let ours = copied_in(copied, repo);
-        match worktree::unsaved_files(&dest) {
-            Ok(files) => unsaved += files.iter().filter(|f| !is_copied(&ours, f)).count(),
+        let mut ours = copied_in(left.copied, repo);
+        ours.extend(for_repo(&src, left.build, repo));
+        ours.push(".DS_Store".into());
+        let found = (|| {
+            let files = worktree::unsaved_files(&dest)?;
+            let ignored = worktree::ignored_paths(&dest)?;
+            let head = worktree::head_sha(&dest)?;
+            let tip = worktree::branch_sha(&src, &wt.branch)?;
+            Ok::<_, worktree::WorktreeError>((files, ignored, head, tip))
+        })();
+        let (files, ignored, head, tip) = match found {
+            Ok(found) => found,
             Err(e) => return Freed::Kept(format!("files git couldn't read ({e})")),
+        };
+        if tip.as_deref() != Some(head.as_str()) {
+            return Freed::Kept(format!("commits that aren't on {}", wt.branch));
         }
+        unsaved += files.iter().filter(|f| !is_copied(&ours, f)).count();
+        unsaved += ignored
+            .iter()
+            .filter(|f| !is_copied(&ours, f.trim_end_matches('/')))
+            .count();
     }
     if !wt.repos.is_empty() {
-        unsaved += outside_repos(&wt.path, &repos, copied);
+        unsaved += outside_repos(&wt.path, &repos, left.copied);
     }
     match unsaved {
         0 => {}

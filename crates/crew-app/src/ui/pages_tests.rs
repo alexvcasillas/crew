@@ -1051,7 +1051,7 @@ fn a_channel_is_archived_from_its_settings_and_restored_from_the_project_page(
         shows(
             cx,
             window,
-            "Archive #general? Its threads are archived too, and their worktrees are freed. Branches and files on disk stay. You can restore it from Archived channels.",
+            "Archive #general? Its threads are archived too. Worktrees with nothing uncommitted are freed; ones with uncommitted work are kept. Branches and files on disk stay. You can restore it from Archived channels.",
         )
     });
     assert!(shows(

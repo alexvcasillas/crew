@@ -2099,7 +2099,12 @@ impl Workspace {
                     (Some(thread), _) if self.state.thread(thread).is_some() => {
                         self.render_thread(thread, cx).into_any_element()
                     }
-                    (_, Some(channel)) if self.state.channel(channel).is_some() => {
+                    (_, Some(channel))
+                        if self
+                            .state
+                            .channel(channel)
+                            .is_some_and(|c| c.archived_at.is_none()) =>
+                    {
                         self.render_channel_view(channel, cx)
                     }
                     _ => render_nothing_selected().into_any_element(),

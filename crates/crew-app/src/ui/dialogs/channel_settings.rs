@@ -14,7 +14,7 @@ pub(crate) const LAST_CHANNEL: &str = "A project needs at least one channel";
 
 pub(crate) fn archive_channel_text(name: &str) -> String {
     format!(
-        "Archive #{name}? Its threads are archived too, and their worktrees are freed. Branches and files on disk stay. You can restore it from Archived channels."
+        "Archive #{name}? Its threads are archived too. Worktrees with nothing uncommitted are freed; ones with uncommitted work are kept. Branches and files on disk stay. You can restore it from Archived channels."
     )
 }
 

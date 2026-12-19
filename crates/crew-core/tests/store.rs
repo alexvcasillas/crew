@@ -1394,6 +1394,26 @@ fn archiving_a_channel_round_trips_and_counts_open_ones() {
 }
 
 #[test]
+fn the_last_open_channel_is_kept_in_one_step() {
+    let store = Store::open_in_memory().unwrap();
+    let p = store
+        .create_project("demo", Path::new("/work/demo"), "main")
+        .unwrap();
+    let c = store.create_channel(p, "general").unwrap();
+    let d = store.create_channel(p, "ops").unwrap();
+    assert!(store.archive_channel_unless_last(c).unwrap());
+    assert!(!store.archive_channel_unless_last(d).unwrap());
+    assert_eq!(store.channel(d).unwrap().archived_at, None);
+    // Already archived: nothing changes.
+    assert!(!store.archive_channel_unless_last(c).unwrap());
+    assert_eq!(
+        store.ensure_channel_open(c).unwrap_err().to_string(),
+        "That channel is archived."
+    );
+    assert!(store.ensure_channel_open(d).is_ok());
+}
+
+#[test]
 fn a_channel_takes_a_new_name_and_description() {
     let store = Store::open_in_memory().unwrap();
     let p = store

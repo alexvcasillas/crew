@@ -666,7 +666,6 @@ impl Service {
             Request::ArchiveChannel { channel, stop_runs } => {
                 self.archive_channel(channel, stop_runs).await
             }
-            Request::RestoreChannel { channel } => self.restore_channel(channel),
             Request::RestorePreview { run } => self.restore_preview(run).await,
             Request::RestoreRun { run } => self.restore_run(run).await,
             Request::RunCheck {
@@ -869,6 +868,7 @@ impl Service {
                 }
                 Ok(serde_json::Value::Null)
             }
+            Request::RestoreChannel { channel } => self.restore_channel(channel),
             Request::UpdateChannel {
                 channel,
                 name,
@@ -1101,7 +1101,6 @@ impl Service {
             | Request::Discard { .. }
             | Request::RestorePreview { .. }
             | Request::ArchiveChannel { .. }
-            | Request::RestoreChannel { .. }
             | Request::RestoreRun { .. }
             | Request::RunCheck { .. }
             | Request::TryCheck { .. }
@@ -1594,6 +1593,16 @@ impl Service {
 
     /// Leaves the scratch sweep to the caller, so archiving many sweeps once.
     pub(crate) fn archive_thread(&self, thread: ThreadId, archived: bool) -> Result<(), String> {
+        self.archive_thread_with(thread, archived, true)
+    }
+
+    /// `drop_job` false keeps the thread's scheduled job, as archiving its channel pauses it instead.
+    pub(crate) fn archive_thread_with(
+        &self,
+        thread: ThreadId,
+        archived: bool,
+        drop_job: bool,
+    ) -> Result<(), String> {
         let mut db = self.db();
         db.store
             .set_thread_archived(thread, archived)
@@ -1602,7 +1611,9 @@ impl Service {
         if !archived {
             return Ok(());
         }
-        self.delete_thread_job(&mut db, thread)?;
+        if drop_job {
+            self.delete_thread_job(&mut db, thread)?;
+        }
         drop(db);
         self.forget_thread_snapshots(thread);
         // A review's checkout goes with it.
@@ -2133,7 +2144,7 @@ impl Service {
             let mut state = self.state();
             let mut db = self.db();
             db.store
-                .ensure_thread_open(thread)
+                .ensure_thread_live(thread)
                 .map_err(|e| e.to_string())?;
             let earlier = db.store.messages(thread).map_err(|e| e.to_string())?;
             let agents = db.store.agents().map_err(|e| e.to_string())?;
@@ -2961,7 +2972,7 @@ impl Service {
         extra_allowed: &[String],
         scratch: Option<&Path>,
     ) -> Result<(String, Invocation), StoreError> {
-        db.store.ensure_thread_open(job.thread)?;
+        db.store.ensure_thread_live(job.thread)?;
         let agents = db.store.agents_with_deleted()?;
         let spec = db.store.agent(job.agent)?;
         if spec.deleted_at.is_some() {

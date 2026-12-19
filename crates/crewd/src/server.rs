@@ -697,6 +697,8 @@ async fn requests_and_notices(
                     req @ (Request::ThreadDiff { .. }
                     | Request::Commit { .. }
                     | Request::Discard { .. }
+                    // Waits for stopped runs, then git in every thread.
+                    | Request::ArchiveChannel { .. }
                     | Request::RestorePreview { .. }
                     | Request::RestoreRun { .. }
                     | Request::UndoRestore { .. }

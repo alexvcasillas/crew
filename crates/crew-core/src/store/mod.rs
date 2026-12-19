@@ -40,6 +40,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
+pub const ARCHIVED: &str = "That channel is archived.";
 const SCHEMA_VERSION: i64 = 27;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
@@ -985,12 +986,35 @@ impl Store {
         )
     }
 
+    /// Also fails with [`ARCHIVED`] once the channel is archived.
     pub fn ensure_channel_open(&self, c: ChannelId) -> Result<()> {
         self.ensure_open(
             "SELECT p.removed_at FROM projects p JOIN channels c ON c.project_id = p.id
              WHERE c.id = ?1",
             c.to_string(),
+        )?;
+        self.ensure_not_archived(
+            "SELECT archived_at FROM channels WHERE id = ?1",
+            c.to_string(),
         )
+    }
+
+    /// [`Self::ensure_thread_open`], and its channel isn't archived: for writes that start work.
+    pub fn ensure_thread_live(&self, t: ThreadId) -> Result<()> {
+        self.ensure_thread_open(t)?;
+        self.ensure_not_archived(
+            "SELECT c.archived_at FROM channels c JOIN threads t ON t.channel_id = c.id
+             WHERE t.id = ?1",
+            t.to_string(),
+        )
+    }
+
+    fn ensure_not_archived(&self, sql: &str, id: String) -> Result<()> {
+        let at: Option<Option<i64>> = self.conn.query_row(sql, [id], |r| r.get(0)).optional()?;
+        match at {
+            Some(Some(_)) => Err(StoreError::Invalid(ARCHIVED.into())),
+            _ => Ok(()),
+        }
     }
 
     pub fn ensure_thread_open(&self, t: ThreadId) -> Result<()> {
@@ -1406,6 +1430,18 @@ impl Store {
             return Err(StoreError::NotFound("channel"));
         }
         Ok(())
+    }
+
+    /// One statement, so two archives can't both take a project's last two channels. False when the
+    /// channel is its project's last open one, or already archived.
+    pub fn archive_channel_unless_last(&self, c: ChannelId) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE channels SET archived_at = ?2 WHERE id = ?1 AND archived_at IS NULL
+             AND (SELECT COUNT(*) FROM channels o
+                  WHERE o.project_id = channels.project_id AND o.archived_at IS NULL) > 1",
+            params![c.to_string(), now_ms()],
+        )?;
+        Ok(changed == 1)
     }
 
     pub fn open_channel_count(&self, p: ProjectId) -> Result<usize> {
