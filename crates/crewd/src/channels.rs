@@ -5,14 +5,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use crew_core::ids::{ChannelId, ThreadId};
-use crew_core::store::{Author, ThreadWorktree};
+use crew_core::store::{ApprovalStatus, Author, ThreadWorktree};
 use crew_core::worktree;
 use crew_proto::ServerMsg;
 
 use crate::build_folders::for_repo;
 use crate::folders::copied_in;
 use crate::prs::is_copied;
-use crate::service::{Reply, Service, blocking, log};
+use crate::service::{Db, Reply, Service, blocking, log};
 
 /// A stopped run ends within the runner's kill and reader grace; past this its worktree is kept.
 const STOP_WAIT: Duration = Duration::from_secs(15);
@@ -54,6 +54,7 @@ impl Service {
                 return Err("A project needs at least one channel.".into());
             }
             self.pause_channel_jobs(&mut db, channel)?;
+            self.close_approvals(&mut db, &ids, &stored.name)?;
             let archived = db.store.channel(channel).map_err(err)?;
             self.publish_global(&mut db, ServerMsg::ChannelArchived { channel: archived });
             // Threads archived before are left as they were.
@@ -94,6 +95,29 @@ impl Service {
         drop(db);
         self.resume_channel_jobs(channel);
         Ok(serde_json::Value::Null)
+    }
+
+    /// Approving one later would start a run in an archived channel.
+    fn close_approvals(
+        &self,
+        db: &mut Db,
+        threads: &HashSet<ThreadId>,
+        channel: &str,
+    ) -> Result<(), String> {
+        let err = |e: crew_core::store::StoreError| e.to_string();
+        let pending = db.store.pending_approvals(None).map_err(err)?;
+        let body = format!("Closed because #{channel} was archived.");
+        for a in pending.iter().filter(|a| threads.contains(&a.thread)) {
+            let approval = db
+                .store
+                .decide_approval(a.id, ApprovalStatus::Cancelled, None)
+                .map_err(err)?;
+            let thread = a.thread;
+            self.publish(db, thread, ServerMsg::Approval { thread, approval });
+            self.add_message(db, thread, Author::System, &body, Some(a.run))
+                .map_err(err)?;
+        }
+        Ok(())
     }
 
     async fn until_runs_end(&self, threads: &[ThreadId]) {
@@ -187,9 +211,12 @@ fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, left: &Left) -> F
         if !src.join(".git").exists() {
             return Freed::Kept(format!("a repo that is gone from {}", root.display()));
         }
-        let mut ours = copied_in(left.copied, repo);
-        ours.extend(for_repo(&src, left.build, repo));
-        ours.push(".DS_Store".into());
+        let copied = copied_in(left.copied, repo);
+        // Build output is only Crew's while git ignores it: a build folder set by hand may hold
+        // tracked or untracked work of yours.
+        let mut built = copied.clone();
+        built.extend(for_repo(&src, left.build, repo));
+        built.push(".DS_Store".into());
         let found = (|| {
             let files = worktree::unsaved_files(&dest)?;
             let ignored = worktree::ignored_paths(&dest)?;
@@ -204,10 +231,10 @@ fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, left: &Left) -> F
         if tip.as_deref() != Some(head.as_str()) {
             return Freed::Kept(format!("commits that aren't on {}", wt.branch));
         }
-        unsaved += files.iter().filter(|f| !is_copied(&ours, f)).count();
+        unsaved += files.iter().filter(|f| !is_copied(&copied, f)).count();
         unsaved += ignored
             .iter()
-            .filter(|f| !is_copied(&ours, f.trim_end_matches('/')))
+            .filter(|f| !is_copied(&built, f.trim_end_matches('/')))
             .count();
     }
     if !wt.repos.is_empty() {

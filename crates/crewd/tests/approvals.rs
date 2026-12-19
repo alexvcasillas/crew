@@ -1479,3 +1479,55 @@ async fn global_budget_applies_when_nothing_narrower_sets_one() {
     until_system(&mut c, "Paused. This thread used its 1 handoffs.").await;
     c.call(Request::StopAll).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_a_channel_closes_its_pending_handoffs() {
+    let d = Daemon::start(Duration::from_secs(60)).await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c, 20).await;
+    let projects: Vec<crew_core::store::StoredProject> = c.ok(Request::ListProjects).await;
+    let _: ChannelId = c
+        .ok(Request::CreateChannel {
+            project: projects[0].id,
+            name: "ops".into(),
+            agents: Vec::new(),
+        })
+        .await;
+    let run = start_forge(&mut c, chat.thread).await;
+    let mut mcp = d.client().await;
+    handoff(&mut mcp, run, "@scout", "check the edit")
+        .await
+        .unwrap();
+    until_system(&mut c, "Forge wants to bring in Scout.").await;
+    d.go("done");
+    until_run(&mut c, chat.forge, RunStatus::Done).await;
+    let asked: Vec<StoredApproval> = c
+        .ok(Request::ListApprovals {
+            thread: Some(chat.thread),
+        })
+        .await;
+    assert_eq!(asked.len(), 1);
+
+    c.call(Request::ArchiveChannel {
+        channel: chat.channel,
+        stop_runs: false,
+    })
+    .await
+    .unwrap();
+    until_system(&mut c, "Closed because #general was archived.").await;
+    let left: Vec<StoredApproval> = c
+        .ok(Request::ListApprovals {
+            thread: Some(chat.thread),
+        })
+        .await;
+    assert!(left.is_empty(), "{left:?}");
+    let err = c
+        .call(Request::Decide {
+            approval: asked[0].id,
+            approve: true,
+            brief: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(!err.is_empty());
+}

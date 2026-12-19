@@ -550,6 +550,7 @@ impl Service {
         let mut db = self.db();
         let job = db.store.job(id).map_err(err)?;
         if enabled {
+            db.store.ensure_channel_open(job.channel).map_err(err)?;
             let agent = db.store.agent(job.agent).map_err(|_| AGENT_GONE)?;
             if agent.deleted_at.is_some() {
                 return Err(AGENT_GONE.into());
@@ -703,24 +704,22 @@ impl Service {
         Ok(())
     }
 
-    /// Their threads come back too, so their runs show in the channel.
+    /// Every job's thread comes back, since a job's thread is archived only with it. Only the jobs
+    /// archiving paused are turned back on.
     pub(crate) fn resume_channel_jobs(&self, channel: ChannelId) {
-        let paused: Vec<StoredJob> = match self.db().store.jobs() {
-            Ok(jobs) => jobs
-                .into_iter()
-                .filter(|j| j.channel == channel && !j.enabled)
-                .filter(|j| j.paused_reason.as_deref() == Some(CHANNEL_ARCHIVED))
-                .collect(),
+        let jobs: Vec<StoredJob> = match self.db().store.jobs() {
+            Ok(jobs) => jobs.into_iter().filter(|j| j.channel == channel).collect(),
             Err(e) => return log(format!("couldn't list the jobs of {channel}: {e}")),
         };
-        for job in paused {
+        for job in jobs {
             if let Err(e) = self.archive_thread_with(job.thread, false, false) {
                 log(format!(
                     "couldn't bring back the thread of job {}: {e}",
                     job.id
                 ));
             }
-            if let Err(e) = self.set_job_enabled(job.id, true) {
+            let paused = !job.enabled && job.paused_reason.as_deref() == Some(CHANNEL_ARCHIVED);
+            if paused && let Err(e) = self.set_job_enabled(job.id, true) {
                 log(format!("couldn't turn job {} back on: {e}", job.id));
             }
         }

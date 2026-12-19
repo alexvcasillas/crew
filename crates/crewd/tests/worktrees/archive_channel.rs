@@ -467,3 +467,99 @@ async fn a_slow_archive_doesnt_hold_up_the_connection() {
         "the stop wasn't slow"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uncommitted_work_in_a_build_folder_keeps_the_worktree() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    std::fs::create_dir_all(d.root().join("vendor")).unwrap();
+    std::fs::write(d.root().join("vendor/lib.txt"), "v1\n").unwrap();
+    git(&d.root(), &["add", "vendor/lib.txt"]);
+    git(&d.root(), &["commit", "-q", "-m", "vendor"]);
+    c.call(Request::SetBuildFolders {
+        project: s.project,
+        folders: Some(vec!["vendor".into()]),
+    })
+    .await
+    .unwrap();
+    freed_or_kept(&mut c, &d, &s, |wt| {
+        std::fs::write(wt.join("vendor/lib.txt"), "patched\n").unwrap();
+        std::fs::write(wt.join("vendor/new.txt"), "mine\n").unwrap();
+    })
+    .await;
+    let wt = d.home.join("worktrees/demo/fix-login");
+    assert!(stored(&mut c, s.channel, s.thread).await.worktree.is_some());
+    assert_eq!(
+        std::fs::read_to_string(wt.join("vendor/lib.txt")).unwrap(),
+        "patched\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(wt.join("vendor/new.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
+async fn job_thread(app: &mut Client, job: crew_core::ids::JobId) -> ThreadId {
+    let seen = app
+        .until(|m| matches!(m, ServerMsg::JobChanged { job: j } if j.id == job))
+        .await;
+    match seen.last() {
+        Some(ServerMsg::JobChanged { job }) => job.thread,
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_you_paused_comes_back_with_its_thread_but_stays_off() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    channel(&mut c, s.project, "ops").await;
+    let forge = agent_id(&mut c, "Forge").await;
+    let mut app = app_client(&d).await;
+    let weekly: crew_core::ids::JobId = c
+        .ok(Request::CreateJob {
+            job: crew_core::store::NewJob {
+                name: "Weekly".into(),
+                enabled: false,
+                ..new_job(forge, s.channel)
+            },
+        })
+        .await;
+    let thread = job_thread(&mut app, weekly).await;
+
+    archive(&mut c, s.channel, false).await.unwrap();
+    assert!(
+        stored(&mut c, s.channel, thread)
+            .await
+            .archived_at
+            .is_some()
+    );
+    // Turning a job on in an archived channel is refused.
+    let err = c
+        .call(Request::SetJobEnabled {
+            job: weekly,
+            enabled: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err, "That channel is archived.");
+
+    c.call(Request::RestoreChannel { channel: s.channel })
+        .await
+        .unwrap();
+    assert!(
+        stored(&mut c, s.channel, thread)
+            .await
+            .archived_at
+            .is_none()
+    );
+    let seen = app
+        .until(|m| matches!(m, ServerMsg::ChannelRestored { .. }))
+        .await;
+    assert!(!seen.iter().any(|m| matches!(m,
+        ServerMsg::JobChanged { job } if job.id == weekly && job.enabled)));
+}
