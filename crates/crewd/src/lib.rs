@@ -2,6 +2,7 @@ pub mod adapters;
 mod approvals;
 mod background;
 mod build_folders;
+mod channels;
 mod checkpoints;
 mod checks;
 pub mod cli_connect;

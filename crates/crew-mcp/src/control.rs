@@ -55,6 +55,18 @@ pub(crate) fn tools() -> Value {
             &["channel"],
         ),
         tool(
+            "archive_channel",
+            "Archives a channel and its threads, and frees each worktree with nothing uncommitted. Branches stay. Refused for a project's last channel, and while runs work in it unless stop_runs (that asks first).",
+            json!({"channel": text_prop("A channel's id."), "stop_runs": {"type": "boolean", "description": "Stop the runs working in it first."}, "confirm": confirm_prop()}),
+            &["channel"],
+        ),
+        tool(
+            "restore_channel",
+            "Brings an archived channel back. Its threads stay archived.",
+            json!({"channel": text_prop("A channel's id.")}),
+            &["channel"],
+        ),
+        tool(
             "read_thread",
             "A thread's messages, oldest first.",
             json!({"thread": thread(), "last": {"type": "integer", "description": "Only the last this many."}}),
@@ -293,6 +305,9 @@ fn risk(req: &Request) -> Option<String> {
             action: PrAction::Merge { .. },
             ..
         } => "merge the pull request on GitHub".into(),
+        Request::ArchiveChannel {
+            stop_runs: true, ..
+        } => "stop the runs working in the channel, then archive it".into(),
         Request::RemoveProject { .. } => "remove the project from Crew".into(),
         Request::FreeDisk {
             what: FreeWhat::Folder,
@@ -392,6 +407,11 @@ fn request_of(name: &str, args: &Value) -> Result<Request, String> {
     let opt = |key: &str| args.get(key).cloned().unwrap_or(Value::Null);
     match name {
         "threads" => read(json!({"type": "list_threads", "channel": need("channel")?})),
+        "archive_channel" => read(json!({
+            "type": "archive_channel", "channel": need("channel")?,
+            "stop_runs": args.get("stop_runs").and_then(Value::as_bool).unwrap_or(false),
+        })),
+        "restore_channel" => read(json!({"type": "restore_channel", "channel": need("channel")?})),
         "new_thread" => read(json!({
             "type": "create_thread", "channel": need("channel")?, "title": need("title")?,
         })),
@@ -843,7 +863,44 @@ mod tests {
     use crew_proto::Request;
     use serde_json::json;
 
-    use super::{base64, listed, risk, shown, shut, trim_patch, word};
+    use super::{base64, listed, request_of, risk, shown, shut, tools, trim_patch, word};
+
+    #[test]
+    fn channels_archive_and_restore_and_stopping_runs_asks_first() {
+        let names: Vec<String> = tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"archive_channel".to_string()));
+        assert!(names.contains(&"restore_channel".to_string()));
+
+        let channel = crew_core::ids::ChannelId::new();
+        let plain = request_of("archive_channel", &json!({"channel": channel})).unwrap();
+        assert_eq!(
+            plain,
+            Request::ArchiveChannel {
+                channel,
+                stop_runs: false
+            }
+        );
+        assert!(risk(&plain).is_none());
+        let stopping = request_of(
+            "archive_channel",
+            &json!({"channel": channel, "stop_runs": true}),
+        )
+        .unwrap();
+        assert!(risk(&stopping).is_some());
+        assert_eq!(
+            request_of("restore_channel", &json!({"channel": channel})).unwrap(),
+            Request::RestoreChannel { channel }
+        );
+        assert_eq!(
+            request_of("restore_channel", &json!({})).unwrap_err(),
+            "restore_channel needs channel."
+        );
+    }
 
     #[test]
     fn cli_config_and_upgrades_need_a_click_in_crew() {

@@ -1024,3 +1024,88 @@ fn hovering_a_project_preloads_its_overview(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(held.lights.lock().unwrap().len(), asked + 1);
 }
+
+#[gpui_kit::test]
+fn a_channel_is_archived_from_its_settings_and_restored_from_the_project_page(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &root, &[]);
+    let forge = forge(&w, PermissionMode::ReadOnly);
+    let bugs = add_channel(&w, w.project, "bugs");
+    let (window, ws) = open_tall(cx, home.path());
+    w.post("@Forge fix it");
+    run_of(cx, &ws, w.thread, forge, RunStatus::Working);
+    go(cx, window, &ws, Place::Channel(w.channel));
+
+    click(cx, window, "channel-settings");
+    wait_until(cx, "the settings", |cx| {
+        has(cx, window, "channel-settings-heading")
+    });
+    click(cx, window, "channel-archive");
+    wait_until(cx, "the archive dialog", |cx| {
+        shows(
+            cx,
+            window,
+            "Archive #general? Its threads are archived too, and their worktrees are freed. Branches and files on disk stay. You can restore it from Archived channels.",
+        )
+    });
+    assert!(shows(
+        cx,
+        window,
+        "1 run is still working here. Stop them and archive?"
+    ));
+    wait_label(cx, window, "dialog-confirm".into(), "Stop and archive");
+    click(cx, window, "dialog-confirm");
+    run_of(cx, &ws, w.thread, forge, RunStatus::Stopped);
+    wait_until(cx, "the channel to go", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state().channels(w.project).len() == 1 && ws.nav.channel == Some(bugs)
+        })
+    });
+    assert!(!has(cx, window, format!("channel-{}", w.channel)));
+
+    go(cx, window, &ws, Place::Project(w.project));
+    wait_until(cx, "the archived channels", |cx| {
+        has(cx, window, "overview-archived-channels")
+    });
+    assert!(!has(cx, window, format!("overview-channel-{}", w.channel)));
+    click(cx, window, format!("overview-restore-{}", w.channel));
+    wait_until(cx, "the channel to come back", |cx| {
+        !has(cx, window, "overview-archived-channels")
+            && has(cx, window, format!("overview-channel-{}", w.channel))
+    });
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.state().thread(w.thread).unwrap().archived_at.is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn a_projects_last_channel_cant_be_archived(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    repo_with_readme(&root);
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &root, &[]);
+    let (window, ws) = open_tall(cx, home.path());
+    go(cx, window, &ws, Place::Channel(w.channel));
+
+    click(cx, window, "channel-settings");
+    wait_until(cx, "the settings", |cx| {
+        has(cx, window, "channel-settings-heading")
+    });
+    wait_label(
+        cx,
+        window,
+        "channel-archive-note".into(),
+        "A project needs at least one channel",
+    );
+    click(cx, window, "channel-archive");
+    assert!(has(cx, window, "channel-settings-heading"));
+    assert!(!shows(cx, window, "Archive #general?"));
+}

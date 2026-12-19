@@ -663,6 +663,10 @@ impl Service {
                 repos,
                 delete_branch,
             } => self.discard_in(thread, repos, delete_branch).await,
+            Request::ArchiveChannel { channel, stop_runs } => {
+                self.archive_channel(channel, stop_runs).await
+            }
+            Request::RestoreChannel { channel } => self.restore_channel(channel),
             Request::RestorePreview { run } => self.restore_preview(run).await,
             Request::RestoreRun { run } => self.restore_run(run).await,
             Request::RunCheck {
@@ -859,23 +863,9 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::ArchiveThread { thread, archived } => {
-                let mut db = self.db();
-                db.store
-                    .set_thread_archived(thread, archived)
-                    .map_err(|e| e.to_string())?;
-                self.thread_changed(&mut db, thread)?;
-                if archived {
-                    self.delete_thread_job(&mut db, thread)?;
-                }
-                drop(db);
+                self.archive_thread(thread, archived)?;
                 if archived {
                     self.sweep_scratch();
-                }
-                if archived {
-                    self.forget_thread_snapshots(thread);
-                    // A review's checkout goes with it.
-                    let svc = self.clone();
-                    tokio::spawn(async move { svc.remove_review_checkout(thread, None).await });
                 }
                 Ok(serde_json::Value::Null)
             }
@@ -1110,6 +1100,8 @@ impl Service {
             | Request::Commit { .. }
             | Request::Discard { .. }
             | Request::RestorePreview { .. }
+            | Request::ArchiveChannel { .. }
+            | Request::RestoreChannel { .. }
             | Request::RestoreRun { .. }
             | Request::RunCheck { .. }
             | Request::TryCheck { .. }
@@ -1598,6 +1590,25 @@ impl Service {
             })
             .collect();
         json(list)
+    }
+
+    /// Leaves the scratch sweep to the caller, so archiving many sweeps once.
+    pub(crate) fn archive_thread(&self, thread: ThreadId, archived: bool) -> Result<(), String> {
+        let mut db = self.db();
+        db.store
+            .set_thread_archived(thread, archived)
+            .map_err(|e| e.to_string())?;
+        self.thread_changed(&mut db, thread)?;
+        if !archived {
+            return Ok(());
+        }
+        self.delete_thread_job(&mut db, thread)?;
+        drop(db);
+        self.forget_thread_snapshots(thread);
+        // A review's checkout goes with it.
+        let svc = self.clone();
+        tokio::spawn(async move { svc.remove_review_checkout(thread, None).await });
+        Ok(())
     }
 
     fn channel_changed(&self, db: &mut Db, channel: ChannelId) -> Result<(), String> {
@@ -2315,7 +2326,7 @@ impl Service {
         }
     }
 
-    fn stop_thread(&self, thread: ThreadId) -> Result<(), StoreError> {
+    pub(crate) fn stop_thread(&self, thread: ThreadId) -> Result<(), StoreError> {
         let mut state = self.state();
         let live: Vec<RunId> = state
             .live

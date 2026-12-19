@@ -442,7 +442,7 @@ fn merged_with(
     }
 }
 
-fn is_copied(copied: &[String], file: &str) -> bool {
+pub(crate) fn is_copied(copied: &[String], file: &str) -> bool {
     copied.iter().any(|c| {
         let c = c.trim_end_matches('/');
         file == c

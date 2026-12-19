@@ -77,6 +77,9 @@ pub(super) enum DialogKind {
         name: Entity<InputState>,
         description: Entity<InputState>,
     },
+    ArchiveChannel {
+        channel: ChannelId,
+    },
     NewChannel {
         project: ProjectId,
         name: Entity<InputState>,
@@ -248,8 +251,11 @@ impl Workspace {
                 delete_branch,
             } => self.discard_body(*thread, diff.as_ref(), *delete_branch, this.clone()),
             DialogKind::ChannelSettings {
-                name, description, ..
-            } => self.channel_settings_body(name, description),
+                channel,
+                name,
+                description,
+            } => self.channel_settings_body(*channel, name, description, this.clone()),
+            DialogKind::ArchiveChannel { channel } => self.archive_channel_body(*channel),
             DialogKind::NewChannel {
                 project,
                 name,
@@ -338,6 +344,10 @@ impl Workspace {
                 true,
             ),
             DialogKind::ChannelSettings { .. } => ("Save".to_string(), false),
+            DialogKind::ArchiveChannel { channel } => (
+                channel_settings::archive_label(self.state().live_runs_in(*channel)).to_string(),
+                true,
+            ),
             DialogKind::NewChannel { template, .. } => {
                 (self.new_channel_confirm_label(template), false)
             }
@@ -371,6 +381,7 @@ impl Workspace {
             DialogKind::CleanUp { .. } => "Removing…".to_string(),
             DialogKind::DeleteFolder { .. } => "Deleting…".to_string(),
             DialogKind::Restore { .. } => "Restoring…".to_string(),
+            DialogKind::ArchiveChannel { .. } => "Archiving…".to_string(),
             DialogKind::SendReview { .. } => "Sending…".to_string(),
             DialogKind::MergePr { auto: false, .. } => "Merging…".to_string(),
             DialogKind::MergePr { .. } | DialogKind::ReviewPr { .. } => "Sending…".to_string(),
@@ -532,6 +543,10 @@ impl Workspace {
                 thread: *thread,
                 archived: true,
             }),
+            DialogKind::ArchiveChannel { channel } => Ok(Request::ArchiveChannel {
+                channel: *channel,
+                stop_runs: self.state().live_runs_in(*channel) > 0,
+            }),
             DialogKind::Discard {
                 thread,
                 delete_branch,
@@ -562,11 +577,7 @@ impl Workspace {
                 template,
             } => {
                 let state = self.state();
-                let taken: Vec<&str> = state
-                    .channels(*project)
-                    .into_iter()
-                    .map(|c| c.name.as_str())
-                    .collect();
+                let taken = state.channel_names(*project);
                 let project_name = state
                     .project(*project)
                     .map(|p| p.name.as_str())

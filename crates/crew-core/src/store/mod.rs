@@ -40,7 +40,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -68,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v24.sql"),
     include_str!("migrate_v25.sql"),
     include_str!("migrate_v26.sql"),
+    include_str!("migrate_v27.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -269,6 +270,9 @@ pub struct StoredChannel {
     pub handoff_budget: Option<u32>,
     #[serde(default)]
     pub description: String,
+    /// Unix milliseconds.
+    #[serde(default)]
+    pub archived_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1393,6 +1397,26 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_channel_archived(&self, c: ChannelId, archived: bool) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE channels SET archived_at = ?2 WHERE id = ?1",
+            params![c.to_string(), archived.then(now_ms)],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("channel"));
+        }
+        Ok(())
+    }
+
+    pub fn open_channel_count(&self, p: ProjectId) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM channels WHERE project_id = ?1 AND archived_at IS NULL",
+            [p.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     /// The caller checks the name first.
     pub fn update_channel(&self, c: ChannelId, name: &str, description: &str) -> Result<()> {
         let changed = self.conn.execute(
@@ -1993,7 +2017,7 @@ fn read_agent(r: &Row) -> rusqlite::Result<Result<StoredAgent>> {
 /// Channels of projects that aren't removed, narrowed to project `?1`
 /// when it is set.
 const OPEN_CHANNELS: &str = "SELECT c.id FROM channels c JOIN projects p ON p.id = c.project_id
-     WHERE p.removed_at IS NULL AND (?1 IS NULL OR p.id = ?1)";
+     WHERE p.removed_at IS NULL AND c.archived_at IS NULL AND (?1 IS NULL OR p.id = ?1)";
 
 const PROJECT_COLUMNS: &str = "SELECT p.id, p.name, p.root, p.main_branch, p.created_at,
      p.setup_command, p.copy_files, p.kind, p.work_mode, p.pinned_at FROM projects p";
@@ -2024,7 +2048,7 @@ fn read_project(r: &Row) -> rusqlite::Result<Result<StoredProject>> {
 }
 
 const CHANNEL_COLUMNS: &str = "SELECT id, project_id, name, created_at, handoff_policy,
-     handoff_budget, description FROM channels";
+     handoff_budget, description, archived_at FROM channels";
 
 fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
     let channel = StoredChannel {
@@ -2035,6 +2059,7 @@ fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
         handoff_policy: None,
         handoff_budget: r.get(5)?,
         description: r.get(6)?,
+        archived_at: r.get(7)?,
     };
     let policy: Option<String> = r.get(4)?;
     Ok(parse_policy(policy).map(|handoff_policy| StoredChannel {

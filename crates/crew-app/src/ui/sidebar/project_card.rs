@@ -48,7 +48,7 @@ pub(crate) fn project_cards(
         })
         .collect();
     let mut project_of = HashMap::new();
-    for c in state.all_channels() {
+    for c in state.all_channels().filter(|c| c.archived_at.is_none()) {
         if let Some(card) = cards.get_mut(&c.project) {
             card.channels += 1;
             project_of.insert(c.id, c.project);

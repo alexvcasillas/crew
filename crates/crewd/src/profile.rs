@@ -75,7 +75,11 @@ impl Service {
             let found = store.project(project).and_then(|p| {
                 Ok((
                     p,
-                    store.channels(project)?,
+                    store
+                        .channels(project)?
+                        .into_iter()
+                        .filter(|c| c.archived_at.is_none())
+                        .collect::<Vec<_>>(),
                     store.project_threads(project)?,
                     store.project_runs(project)?,
                     store.pending_approvals(None)?,

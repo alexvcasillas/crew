@@ -19,7 +19,8 @@ CREATE TABLE channels (
     created_at INTEGER NOT NULL,
     handoff_policy TEXT,
     handoff_budget INTEGER,
-    description TEXT NOT NULL DEFAULT ''
+    description TEXT NOT NULL DEFAULT '',
+    archived_at INTEGER
 );
 
 CREATE TABLE agents (

@@ -2496,3 +2496,6 @@ async fn undo_keeps_what_you_changed_after_the_restore() {
         "after the restore\n"
     );
 }
+
+#[path = "worktrees/archive_channel.rs"]
+mod archive_channel;

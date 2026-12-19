@@ -584,12 +584,7 @@ impl Workspace {
         };
         let project = form.project;
         let text = form.new_channel.read(cx).value().to_string();
-        let taken: Vec<&str> = self
-            .state()
-            .channels(project)
-            .into_iter()
-            .map(|c| c.name.as_str())
-            .collect();
+        let taken = self.state().channel_names(project);
         let project_name = self
             .state()
             .project(project)
