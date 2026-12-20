@@ -688,11 +688,17 @@ impl Workspace {
             let (main_parts, agents, setup): (Vec<AnyElement>, AnyElement, AnyElement) =
                 match &page.overview {
                     Some(overview) => (
-                        vec![
-                            self.render_channels_table(overview, cx).into_any_element(),
-                            self.render_recent_threads(project, overview, cx)
-                                .into_any_element(),
-                        ],
+                        [
+                            Some(self.render_channels_table(overview, cx).into_any_element()),
+                            self.render_archived_channels(project, cx),
+                            Some(
+                                self.render_recent_threads(project, overview, cx)
+                                    .into_any_element(),
+                            ),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
                         self.render_agents_used(overview, cx).into_any_element(),
                         // A light answer has no setup files: wait for the
                         // full one, or leave them out if it failed.
@@ -1056,8 +1062,18 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(title)
             }));
-        let count = overview.channels.len();
-        let rows = overview.channels.iter().enumerate().map(|(ix, row)| {
+        // One archived since the overview came stays out.
+        let shown: Vec<_> = overview
+            .channels
+            .iter()
+            .filter(|row| {
+                state
+                    .channel(row.channel)
+                    .is_none_or(|c| c.archived_at.is_none())
+            })
+            .collect();
+        let count = shown.len();
+        let rows = shown.into_iter().enumerate().map(|(ix, row)| {
             let id = row.channel;
             let name = state
                 .channel(id)
@@ -1143,6 +1159,82 @@ impl Workspace {
                 .children(rows),
         )
         .test_support()
+    }
+
+    /// Only when there are any.
+    fn render_archived_channels(
+        &self,
+        project: ProjectId,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = self.state();
+        let archived = state.archived_channels(project);
+        if archived.is_empty() {
+            return None;
+        }
+        let count = archived.len();
+        let rows =
+            archived.into_iter().enumerate().map(|(ix, c)| {
+                let id = c.id;
+                div()
+                    .id(SharedString::from(format!("overview-archived-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(12.))
+                    .h(scale::row(40.))
+                    .px(ui_px(16.))
+                    .when(ix + 1 < count, |r| {
+                        r.border_b_1().border_color(color("surface-200"))
+                    })
+                    .aria_label(format!("#{}", c.name))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(ui_px(4.))
+                            .text_color(color("text-secondary"))
+                            .child(
+                                div()
+                                    .font_family(code_family())
+                                    .text_color(color("text-gutter"))
+                                    .child("#"),
+                            )
+                            .child(div().min_w_0().truncate().child(c.name.clone())),
+                    )
+                    .child(
+                        page_button(
+                            SharedString::from(format!("overview-restore-{id}")),
+                            "Restore".into(),
+                            Look::Small,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.restore_channel(id, window, cx)
+                        }))
+                        .test_support(),
+                    )
+                    .test_support()
+            });
+        Some(
+            section("overview-archived-channels", "Archived channels", None)
+                .child(div().flex().flex_col().min_w_0().children(rows))
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
+    fn restore_channel(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = self.client.request(Request::RestoreChannel { channel });
+        self.spawn_request(window, cx, async move |this, cx| {
+            let result = answer.await.map(drop);
+            this.update(cx, |this, cx| {
+                if this.page.is_some() {
+                    this.fetch_page(cx);
+                }
+            })
+            .ok();
+            result.map_err(|e| (e, None))
+        });
     }
 
     fn render_recent_threads(

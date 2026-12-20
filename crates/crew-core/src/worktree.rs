@@ -713,6 +713,28 @@ pub fn head_sha(dir: &Path) -> Result<String> {
     head(dir)
 }
 
+/// Every ignored file or folder git doesn't track, at any depth. A folder that is ignored as a whole
+/// comes once, with a trailing `/`.
+pub fn ignored_paths(dir: &Path) -> Result<Vec<String>> {
+    let out = git(
+        dir,
+        [
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--no-empty-directory",
+        ],
+    )?;
+    Ok(out
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Folders have a trailing `/`. Nothing deeper is read.
 pub fn ignored_top_level(dir: &Path) -> Result<Vec<String>> {
     let out = git(

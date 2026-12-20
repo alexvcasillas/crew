@@ -595,6 +595,7 @@ impl Workspace {
         let mut run_ended = false;
         let mut runs_ended = Vec::new();
         let mut removed = Vec::new();
+        let mut archived = false;
         let mut touched = Vec::new();
         let mut stale = Vec::new();
         let mut job_runs_ended = Vec::new();
@@ -630,6 +631,14 @@ impl Workspace {
             }
             if let ClientEvent::Msg(crew_proto::ServerMsg::ProjectRemoved { project }) = &event {
                 removed.push(*project);
+            }
+            if let ClientEvent::Msg(
+                crew_proto::ServerMsg::ChannelArchived { channel }
+                | crew_proto::ServerMsg::ChannelRestored { channel },
+            ) = &event
+            {
+                stale.push(channel.id);
+                archived |= channel.archived_at.is_some();
             }
             if let ClientEvent::Msg(crew_proto::ServerMsg::RunStatus { status, run, .. }) = &event {
                 run_ended |= !matches!(status, RunStatus::Queued | RunStatus::Working);
@@ -719,7 +728,7 @@ impl Workspace {
         self.threads_touched(&touched, &stale, snapshot, cx);
         self.channel_touched(&touched, &stale, snapshot);
         self.page_touched(&touched, &stale, snapshot);
-        if !removed.is_empty() {
+        if !removed.is_empty() || archived {
             self.leave_removed(&removed, window, cx);
         }
         self.sync_composer_mode(window, cx);
@@ -760,14 +769,22 @@ impl Workspace {
         {
             self.drop_review(cx);
         }
+        let open = |c: ChannelId| {
+            self.state
+                .channel(c)
+                .is_some_and(|c| c.archived_at.is_none())
+        };
         let thread_gone = self
             .nav
             .thread
-            .is_some_and(|t| self.state.thread(t).is_none());
-        let channel_gone = self
+            .is_some_and(|t| self.state.thread(t).is_none_or(|t| !open(t.channel)));
+        let channel_gone = self.nav.channel.is_some_and(|c| !open(c));
+        // The archived channel's project first.
+        let home = self
             .nav
             .channel
-            .is_some_and(|c| self.state.channel(c).is_none());
+            .and_then(|c| self.state.channel(c))
+            .map(|c| c.project);
         let page_gone = self
             .page_project()
             .is_some_and(|p| self.state.project(p).is_none());
@@ -775,11 +792,14 @@ impl Workspace {
             self.page = None;
         }
         if thread_gone || channel_gone || page_gone {
-            let next = self
-                .state
-                .projects()
-                .into_iter()
-                .find_map(|p| self.state.channels(p.id).first().map(|c| c.id));
+            let next = home
+                .and_then(|p| self.state.channels(p).first().map(|c| c.id))
+                .or_else(|| {
+                    self.state
+                        .projects()
+                        .into_iter()
+                        .find_map(|p| self.state.channels(p.id).first().map(|c| c.id))
+                });
             match next {
                 Some(channel) => self.select_channel(channel, window, cx),
                 None => {
@@ -2079,7 +2099,12 @@ impl Workspace {
                     (Some(thread), _) if self.state.thread(thread).is_some() => {
                         self.render_thread(thread, cx).into_any_element()
                     }
-                    (_, Some(channel)) if self.state.channel(channel).is_some() => {
+                    (_, Some(channel))
+                        if self
+                            .state
+                            .channel(channel)
+                            .is_some_and(|c| c.archived_at.is_none()) =>
+                    {
                         self.render_channel_view(channel, cx)
                     }
                     _ => render_nothing_selected().into_any_element(),

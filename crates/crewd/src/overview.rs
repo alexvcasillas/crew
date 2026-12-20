@@ -281,7 +281,8 @@ impl Service {
                     .filter(|p| project.is_none_or(|id| id == p.id))
                 {
                     for c in store.channels(p.id)? {
-                        if only.as_ref().is_some_and(|o| !o.contains(&c.id)) {
+                        let asked = only.as_ref().map(|o| o.contains(&c.id));
+                        if asked == Some(false) || (asked.is_none() && c.archived_at.is_some()) {
                             continue;
                         }
                         archived.extend(

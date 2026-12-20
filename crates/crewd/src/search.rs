@@ -233,6 +233,9 @@ impl Service {
             let mut project_of = HashMap::new();
             for p in &projects {
                 for c in store.channels(p.id).map_err(err)? {
+                    if c.archived_at.is_some() {
+                        continue;
+                    }
                     project_of.insert(c.id, p.id);
                     if let Some(r) = rank(&c.name.to_lowercase(), &needle) {
                         channels.push((r, c.name.len(), c.name, c.id));

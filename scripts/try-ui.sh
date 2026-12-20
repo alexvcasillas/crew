@@ -54,9 +54,10 @@ until [ -S "$E/h/crewd.sock" ]; do
   sleep 0.1
 done
 
-python3 -I - "$E/h" "$E/demo" <<'PY'
+PROTO=$(sed -n 's/^pub const PROTO_VERSION: u32 = \([0-9]*\);/\1/p' "$ROOT/crates/crew-proto/src/lib.rs")
+python3 -I - "$E/h" "$E/demo" "$PROTO" <<'PY'
 import json, os, socket, struct, sys, time
-home, demo = sys.argv[1], sys.argv[2]
+home, demo, proto = sys.argv[1], sys.argv[2], int(sys.argv[3])
 s = socket.socket(socket.AF_UNIX); s.connect(os.path.join(home, "crewd.sock")); n = 0
 def read(k):
     out = b""
@@ -74,7 +75,7 @@ def ask(req):
             if "Err" in r:
                 sys.exit(f"crewd refused {req['type']}: {r['Err']}")
             return r.get("Ok")
-ask({"type": "hello", "version": 25})
+ask({"type": "hello", "version": proto})
 project = ask({"type": "create_project", "name": "demo", "root": demo, "main_branch": "main"})
 channel = ask({"type": "create_channel", "project": project, "name": "general"})
 for name in ["Forge", "Sentinel"]:

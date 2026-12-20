@@ -730,6 +730,8 @@ async fn watch(
             | ServerMsg::ProjectChanged { .. }
             | ServerMsg::ProjectRemoved { .. }
             | ServerMsg::ChannelChanged { .. }
+            | ServerMsg::ChannelArchived { .. }
+            | ServerMsg::ChannelRestored { .. }
             | ServerMsg::ThreadCreated { .. }
             | ServerMsg::ThreadChanged { .. }
             | ServerMsg::ChannelOverviewStale { .. }

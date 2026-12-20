@@ -1088,3 +1088,59 @@ fn rename_and_archive_run_from_the_palette(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[gpui_kit::test]
+fn an_archived_channel_leaves_the_palette(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let bugs: ChannelId = w.ask(Request::CreateChannel {
+        project: w.project,
+        name: "bugs".into(),
+        agents: Vec::new(),
+    });
+    let (window, ws) = open(cx, home.path());
+    go_to(cx, window, &ws, w.channel, w.thread);
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(super::workspace::Place::Project(w.project), window, cx)
+        });
+    })
+    .unwrap();
+    let () = w.ask(Request::ArchiveChannel {
+        channel: w.channel,
+        stop_runs: false,
+    });
+    wait_until(cx, "the archive", |cx| {
+        ws.read_with(cx, |ws, _| {
+            ws.state()
+                .channel(w.channel)
+                .is_some_and(|c| c.archived_at.is_some())
+        })
+    });
+
+    open_palette(cx, window);
+    let shown = rows(cx, window);
+    assert!(
+        !shown
+            .iter()
+            .any(|(l, _)| l == "general" || l.starts_with("New thread in #general")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|(l, _)| l == "New thread in #bugs"),
+        "{shown:?}"
+    );
+    press(cx, window, "escape");
+
+    // Nothing renders an archived channel as a live one.
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_place(super::workspace::Place::Channel(w.channel), window, cx)
+        });
+    })
+    .unwrap();
+    assert!(!has(cx, window, "channel-title"));
+    let _ = bugs;
+}

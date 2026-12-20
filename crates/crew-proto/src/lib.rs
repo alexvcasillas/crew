@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 26;
+pub const PROTO_VERSION: u32 = 27;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -113,6 +113,20 @@ pub enum Request {
         channel: ChannelId,
         name: String,
         description: String,
+    },
+    /// Archives the channel and its threads, and frees each thread's worktree that has no
+    /// uncommitted files. Branches always stay. A project's last open channel can't be archived.
+    /// Refused while runs are queued or working in it, unless `stop_runs`. Answered with null;
+    /// every client gets a [`ServerMsg::ChannelArchived`].
+    ArchiveChannel {
+        channel: ChannelId,
+        #[serde(default)]
+        stop_runs: bool,
+    },
+    /// Its threads stay archived. Answered with null; every client gets a
+    /// [`ServerMsg::ChannelRestored`].
+    RestoreChannel {
+        channel: ChannelId,
     },
     /// Answered with a [`ChannelOverview`]: stats and one summary per thread, archived ones included.
     ChannelOverview {
@@ -2371,6 +2385,13 @@ pub enum ServerMsg {
     ChannelChanged {
         channel: StoredChannel,
     },
+    /// Gone from the sidebar, the project page's channels and the palette.
+    ChannelArchived {
+        channel: StoredChannel,
+    },
+    ChannelRestored {
+        channel: StoredChannel,
+    },
     ThreadCreated {
         channel: ChannelId,
         thread: StoredThread,
@@ -2566,11 +2587,34 @@ mod tests {
                     delete_branch: true,
                 },
             },
+            ClientMsg::Request {
+                id: 5,
+                req: Request::ArchiveChannel {
+                    channel: ChannelId::new(),
+                    stop_runs: true,
+                },
+            },
+            ClientMsg::Request {
+                id: 6,
+                req: Request::RestoreChannel {
+                    channel: ChannelId::new(),
+                },
+            },
         ];
         for msg in msgs {
             let json = serde_json::to_string(&msg).unwrap();
             assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), msg);
         }
+        // Leaving `stop_runs` out never stops a run.
+        let channel = ChannelId::new();
+        let json = format!(r#"{{"type":"archive_channel","channel":"{channel}"}}"#);
+        assert_eq!(
+            serde_json::from_str::<Request>(&json).unwrap(),
+            Request::ArchiveChannel {
+                channel,
+                stop_runs: false
+            }
+        );
         // An older client's discard keeps the branch rule it knew.
         let thread = ThreadId::new();
         let json = format!(r#"{{"type":"discard","thread":"{thread}"}}"#);

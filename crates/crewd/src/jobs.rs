@@ -4,7 +4,7 @@ use std::time::Duration;
 use chrono::{DateTime, Local, TimeZone, Weekday};
 use crew_core::agent::Runtime;
 use crew_core::event::RunStatus;
-use crew_core::ids::{AgentId, JobId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ChannelId, JobId, RunId, ThreadId};
 use crew_core::schedule::{Repeat, WeekdaySet, missed_between, next_after};
 use crew_core::scheduler::Job;
 use crew_core::store::{
@@ -27,6 +27,8 @@ const SLEEP_GAP: Duration = Duration::from_secs(90);
 const DARK_WAKE_WAIT: Duration = Duration::from_secs(15);
 const REPORTS_SHOWN: u32 = 3;
 const AGENT_DELETED: &str = "Agent deleted";
+/// Set on the jobs archiving a channel paused, so restoring it turns only those back on.
+const CHANNEL_ARCHIVED: &str = "Channel archived";
 const AGENT_GONE: &str = "That agent no longer exists. Pick another.";
 pub(crate) const ALREADY_RUNNING: &str = "This job is already running.";
 pub(crate) const JOB_DENIED: &str = "Scheduled job: denied while you're away.";
@@ -389,7 +391,7 @@ impl Service {
         job: &StoredJob,
         missed: u32,
     ) -> Result<RunId, String> {
-        db.store.ensure_thread_open(job.thread).map_err(err)?;
+        db.store.ensure_thread_live(job.thread).map_err(err)?;
         let agent = db.store.agent(job.agent).map_err(|_| AGENT_GONE)?;
         if agent.deleted_at.is_some() {
             return Err(AGENT_GONE.into());
@@ -548,6 +550,7 @@ impl Service {
         let mut db = self.db();
         let job = db.store.job(id).map_err(err)?;
         if enabled {
+            db.store.ensure_channel_open(job.channel).map_err(err)?;
             let agent = db.store.agent(job.agent).map_err(|_| AGENT_GONE)?;
             if agent.deleted_at.is_some() {
                 return Err(AGENT_GONE.into());
@@ -686,6 +689,40 @@ impl Service {
             self.job_changed(db, job.id)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn pause_channel_jobs(&self, db: &mut Db, channel: ChannelId) -> Result<(), String> {
+        let jobs = db.store.jobs().map_err(err)?;
+        for job in jobs.iter().filter(|j| j.channel == channel && j.enabled) {
+            db.store
+                .set_job_paused(job.id, Some(CHANNEL_ARCHIVED))
+                .map_err(err)?;
+            db.store.set_job_enabled(job.id, false).map_err(err)?;
+            db.store.set_job_next_due(job.id, None).map_err(err)?;
+            self.job_changed(db, job.id)?;
+        }
+        Ok(())
+    }
+
+    /// Every job's thread comes back, since a job's thread is archived only with it. Only the jobs
+    /// archiving paused are turned back on.
+    pub(crate) fn resume_channel_jobs(&self, channel: ChannelId) {
+        let jobs: Vec<StoredJob> = match self.db().store.jobs() {
+            Ok(jobs) => jobs.into_iter().filter(|j| j.channel == channel).collect(),
+            Err(e) => return log(format!("couldn't list the jobs of {channel}: {e}")),
+        };
+        for job in jobs {
+            if let Err(e) = self.archive_thread_with(job.thread, false, false) {
+                log(format!(
+                    "couldn't bring back the thread of job {}: {e}",
+                    job.id
+                ));
+            }
+            let paused = !job.enabled && job.paused_reason.as_deref() == Some(CHANNEL_ARCHIVED);
+            if paused && let Err(e) = self.set_job_enabled(job.id, true) {
+                log(format!("couldn't turn job {} back on: {e}", job.id));
+            }
+        }
     }
 
     pub(crate) fn delete_thread_job(&self, db: &mut Db, thread: ThreadId) -> Result<(), String> {

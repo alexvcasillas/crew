@@ -341,6 +341,9 @@ impl State {
                 self.projects.insert(project.id, project);
             }
             ServerMsg::ProjectRemoved { project } => self.remove_project(project),
+            ServerMsg::ChannelArchived { channel } | ServerMsg::ChannelRestored { channel } => {
+                self.channels.insert(channel.id, channel);
+            }
             ServerMsg::ChannelChanged { channel } => {
                 let reported = (channel.handoff_policy, channel.handoff_budget);
                 if self.sent_channel_handoffs.get(&channel.id) == Some(&reported) {
@@ -623,12 +626,48 @@ impl State {
         sorted(self.projects.values(), |p| (p.created_at, p.id.0))
     }
 
-    /// The project's channels, oldest first.
+    /// The project's channels that aren't archived, oldest first.
     pub fn channels(&self, project: ProjectId) -> Vec<&StoredChannel> {
+        sorted(
+            self.channels
+                .values()
+                .filter(|c| c.project == project && c.archived_at.is_none()),
+            |c| (c.created_at, c.id.0),
+        )
+    }
+
+    /// Runs queued or working in the channel's threads.
+    pub fn live_runs_in(&self, channel: ChannelId) -> usize {
+        self.runs
+            .values()
+            .filter(|r| matches!(r.status, RunStatus::Queued | RunStatus::Working))
+            .filter(|r| {
+                self.threads
+                    .get(&r.thread)
+                    .is_some_and(|t| t.channel == channel)
+            })
+            .count()
+    }
+
+    /// The project's archived channels, oldest first.
+    pub fn archived_channels(&self, project: ProjectId) -> Vec<&StoredChannel> {
+        sorted(
+            self.channels
+                .values()
+                .filter(|c| c.project == project && c.archived_at.is_some()),
+            |c| (c.created_at, c.id.0),
+        )
+    }
+
+    /// Names a new channel can't take: archived ones are kept for their restore.
+    pub fn channel_names(&self, project: ProjectId) -> Vec<&str> {
         sorted(
             self.channels.values().filter(|c| c.project == project),
             |c| (c.created_at, c.id.0),
         )
+        .into_iter()
+        .map(|c| c.name.as_str())
+        .collect()
     }
 
     /// The channel's threads that aren't archived, oldest first.
@@ -1628,6 +1667,7 @@ pub(crate) mod tests {
             handoff_policy: None,
             handoff_budget: None,
             description: String::new(),
+            archived_at: None,
         }
     }
 
@@ -1772,6 +1812,34 @@ pub(crate) mod tests {
             job_history: Default::default(),
         });
         (state, p, c, t)
+    }
+
+    #[test]
+    fn archived_channels_leave_the_list_but_keep_their_names() {
+        let (mut state, p, c, _) = one_thread();
+        let ops = StoredChannel {
+            id: ChannelId::new(),
+            name: "ops".into(),
+            created_at: 2,
+            ..c.clone()
+        };
+        state.apply(ServerMsg::ChannelChanged {
+            channel: ops.clone(),
+        });
+        state.apply(ServerMsg::ChannelArchived {
+            channel: StoredChannel {
+                archived_at: Some(5),
+                ..c.clone()
+            },
+        });
+        let ids = |v: Vec<&StoredChannel>| v.iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(state.channels(p.id)), [ops.id]);
+        assert_eq!(ids(state.archived_channels(p.id)), [c.id]);
+        assert_eq!(state.channel_names(p.id), ["general", "ops"]);
+
+        state.apply(ServerMsg::ChannelRestored { channel: c.clone() });
+        assert_eq!(ids(state.channels(p.id)), [c.id, ops.id]);
+        assert!(state.archived_channels(p.id).is_empty());
     }
 
     #[test]

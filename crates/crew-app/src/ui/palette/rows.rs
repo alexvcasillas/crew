@@ -289,7 +289,12 @@ fn recent(i: &Inputs) -> Section {
     if let Some(project) = i.recents.project.filter(|p| state.project(*p).is_some()) {
         rows.push(project_row(state, project));
     }
-    if let Some(channel) = i.recents.channel.and_then(|c| state.channel(c)) {
+    if let Some(channel) = i
+        .recents
+        .channel
+        .and_then(|c| state.channel(c))
+        .filter(|c| c.archived_at.is_none())
+    {
         rows.push(channel_row(state, channel.id));
     }
     if let Some(agent) = i.recents.agent.and_then(|a| state.agent(a)) {
@@ -305,7 +310,11 @@ fn recent(i: &Inputs) -> Section {
 fn actions(i: &Inputs) -> Section {
     let state = i.state;
     let mut rows = Vec::new();
-    if let Some(channel) = i.channel.and_then(|c| state.channel(c)) {
+    if let Some(channel) = i
+        .channel
+        .and_then(|c| state.channel(c))
+        .filter(|c| c.archived_at.is_none())
+    {
         rows.push(
             Row::new(
                 Target::NewThread {
@@ -342,6 +351,7 @@ fn typed_actions(i: &Inputs, query: &str) -> Section {
     let rows = i
         .channel
         .and_then(|c| i.state.channel(c))
+        .filter(|c| c.archived_at.is_none())
         .map(|channel| {
             Row::new(
                 Target::NewThread {
