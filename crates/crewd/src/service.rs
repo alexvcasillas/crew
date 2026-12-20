@@ -2697,6 +2697,14 @@ impl Service {
                 let files = RemoveOnDrop(files);
                 let gemini = matches!(inv, crate::adapters::Invocation::Gemini(..));
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
+                // The files go when the process ends, before its end is told.
+                let join = tokio::spawn(async move {
+                    let outcome = join
+                        .await
+                        .unwrap_or_else(|e| RunOutcome::Failed(format!("The run task ended: {e}")));
+                    drop(files);
+                    outcome
+                });
                 state.live.insert(job.run, (job.thread, handle));
                 self.start_timer(state, &job);
                 let watch = self
@@ -2705,7 +2713,6 @@ impl Service {
                 let service = self.clone();
                 Some(async move {
                     watch.await;
-                    drop(files);
                     // agy's stream has no plan limits, so they're asked for after a run.
                     if gemini {
                         service.check_gemini_limits(job.run).await;

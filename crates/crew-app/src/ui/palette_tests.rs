@@ -1103,6 +1103,7 @@ fn an_archived_channel_leaves_the_palette(cx: &mut TestAppContext) {
         project: w.project,
         name: "bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to(cx, window, &ws, w.channel, w.thread);

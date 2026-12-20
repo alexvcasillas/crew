@@ -689,6 +689,12 @@ impl Workspace {
             .collect()
     }
 
+    fn channel_is_open(&self, channel: ChannelId) -> bool {
+        self.state()
+            .channel(channel)
+            .is_some_and(|c| c.archived_at.is_none())
+    }
+
     /// The template a channel's agents are exactly, if any.
     pub(crate) fn channel_team(&self, channel: ChannelId) -> Option<&TeamTemplateInfo> {
         let own: std::collections::HashSet<AgentId> =
@@ -703,6 +709,9 @@ impl Workspace {
     }
 
     pub(crate) fn teams_to_add(&self, channel: ChannelId) -> Vec<&TeamTemplateInfo> {
+        if !self.channel_is_open(channel) {
+            return Vec::new();
+        }
         let own = self.state().channel_members(channel);
         self.team_templates
             .iter()
@@ -721,7 +730,9 @@ impl Workspace {
         slug: String,
         cx: &mut Context<Self>,
     ) {
-        if self.team_join.as_ref().is_some_and(|j| j.error.is_none()) {
+        if self.team_join.as_ref().is_some_and(|j| j.error.is_none())
+            || !self.channel_is_open(channel)
+        {
             return;
         }
         let Some(joining) = self.joining(&TemplatePick::Team(slug.clone())) else {

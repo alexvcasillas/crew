@@ -409,3 +409,38 @@ fn a_project_that_fails_to_add_leaves_no_new_agents(cx: &mut TestAppContext) {
     wait_until(cx, "the new agent gone", |cx| agent_count(cx, &a) == 2);
     assert!(projects(cx, &a).len() == 1, "no project either");
 }
+
+#[gpui_kit::test]
+fn an_archived_channel_offers_no_teams_and_takes_no_agents(cx: &mut TestAppContext) {
+    let a = app(cx, &["Forge", "Sentinel"], LibrarySite::new());
+    let solo: ChannelId = a.w.ask(Request::CreateChannel {
+        project: a.w.project,
+        name: "solo".into(),
+        agents: vec![a.w.agents[0]],
+        own_agents: true,
+    });
+    open_channel(cx, a.window, solo);
+    wait_until(cx, "the chips", |cx| {
+        has(cx, a.window, "add-team-security-pass")
+    });
+    let _: serde_json::Value = a.w.ask(Request::ArchiveChannel {
+        channel: solo,
+        stop_runs: false,
+    });
+    wait_until(cx, "the channel archived", |cx| {
+        a.ws.read_with(cx, |ws, _| {
+            ws.state()
+                .channel(solo)
+                .is_some_and(|c| c.archived_at.is_some())
+        })
+    });
+    assert!(!has(cx, a.window, "need-someone"));
+    assert!(!has(cx, a.window, "add-team-security-pass"));
+    assert!(a.ws.read_with(cx, |ws, _| ws.teams_to_add(solo).is_empty()));
+    let refused = futures::executor::block_on(a.w.client.request(Request::AddChannelAgents {
+        channel: solo,
+        agents: vec![a.w.agents[1]],
+    }));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(agents_in(&a, solo), [a.w.agents[0]]);
+}
