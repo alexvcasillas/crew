@@ -101,7 +101,8 @@ until [ -S "$E/h/crewd.sock" ]; do
   sleep 0.1
 done
 
-python3 -I - "$BIN" "$E" "$SHA" "$PORT" "$ROOT/library" <<'PY'
+PROTO=$(sed -n 's/^pub const PROTO_VERSION: u32 = \([0-9]*\);/\1/p' "$ROOT/crates/crew-proto/src/lib.rs")
+python3 -I - "$BIN" "$E" "$SHA" "$PORT" "$ROOT/library" "$PROTO" <<'PY'
 import json, os, shutil, socket, struct, subprocess, sys, time
 
 bin_dir, work, sha, port, library = sys.argv[1:6]
@@ -152,7 +153,7 @@ class Crewd:
         self.s = socket.socket(socket.AF_UNIX)
         self.s.connect(os.path.join(home, "crewd.sock"))
         self.n = 0
-        self.ask({"type": "hello", "version": 26})
+        self.ask({"type": "hello", "version": int(sys.argv[6])})
     def send(self, req):
         self.n += 1
         body = json.dumps({"type": "request", "id": self.n, "req": req}).encode()
