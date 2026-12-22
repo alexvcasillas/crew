@@ -300,7 +300,7 @@ mod tests {
         }
         assert_eq!(
             labels(Runtime::ClaudeCode, "claude-haiku-5-5"),
-            ["Default · 130k", "200k", "300k", "Claude's own · 400k"]
+            ["Default · 120k", "200k", "300k", "Claude's own · 400k"]
         );
         assert_eq!(
             labels(Runtime::Codex, "gpt-6-luna"),

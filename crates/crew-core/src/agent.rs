@@ -106,7 +106,7 @@ pub enum CompactAt {
 pub fn default_compact_at(runtime: &Runtime, model: &str) -> Option<u64> {
     match runtime {
         // Haiku's price per token goes up past 100k, and Claude compacts some way below the limit.
-        Runtime::ClaudeCode if model.to_ascii_lowercase().contains("haiku") => Some(130_000),
+        Runtime::ClaudeCode if model.to_ascii_lowercase().contains("haiku") => Some(120_000),
         Runtime::ClaudeCode => Some(200_000),
         Runtime::Codex | Runtime::Grok | Runtime::Gemini => None,
     }
@@ -242,7 +242,7 @@ mod tests {
             "claude-haiku-5-5",
             "us.anthropic.Claude-Haiku-5-5-v1:0",
         ] {
-            assert_eq!(at(ClaudeCode, model, None), Some(130_000), "{model}");
+            assert_eq!(at(ClaudeCode, model, None), Some(120_000), "{model}");
         }
         assert_eq!(at(Codex, "gpt-6-luna", None), None);
         let picked = Some(CompactAt::Tokens(300_000));

@@ -445,7 +445,7 @@ fn compact_at_saves_what_is_picked_and_refuses_too_little(cx: &mut TestAppContex
     );
 
     click(cx, window, "agent-model-haiku");
-    assert_eq!(picked(cx, "agent-compact-default"), "Default · 130k");
+    assert_eq!(picked(cx, "agent-compact-default"), "Default · 120k");
     assert_eq!(picked(cx, "agent-compact-300k"), "300k (selected)");
     assert!(has(cx, window, "agent-compact-200k"));
 
