@@ -1079,7 +1079,7 @@ async fn runs_get_the_compact_window_of_their_model() {
     let windows: Vec<&str> = windows.lines().collect();
     // Crew adds nothing for Own, so it keeps whatever this test was started with.
     let inherited = std::env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW").unwrap_or("unset".into());
-    assert_eq!(windows, ["200000", "130000", &inherited, "300000"]);
+    assert_eq!(windows, ["200000", "120000", &inherited, "300000"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
