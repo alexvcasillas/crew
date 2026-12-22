@@ -1368,11 +1368,7 @@ pub(crate) fn put_back(
     let mode = mode
         .or_else(|| existing.map(|m| m.permissions().mode() & 0o7777))
         .unwrap_or(0o644);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = parent.join(format!(".crew-restore-{}-{nanos}", std::process::id()));
+    let tmp = parent.join(format!(".crew-restore-{}", worktree::unique_suffix()));
     let written = (|| {
         std::fs::copy(copy, &tmp)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;

@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -1455,6 +1456,18 @@ where
     }
 }
 
+/// Ends a temporary file's name. Two can be made in the same clock tick, so the time alone
+/// isn't enough.
+pub fn unique_suffix() -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
+}
+
 struct TempIndex {
     dir: PathBuf,
     path: PathBuf,
@@ -1468,12 +1481,8 @@ impl TempIndex {
         } else {
             dir.join(real)
         };
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
         let mut name = real.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".crew-{}-{nanos}", std::process::id()));
+        name.push(format!(".crew-{}", unique_suffix()));
         let path = real.with_file_name(name);
         if real.exists() {
             fs::copy(&real, &path)?;
@@ -1518,5 +1527,50 @@ mod tests {
         // One that answers in time is read as usual.
         let out = run_within(command(dir.path()), ["version"], Duration::from_secs(20)).unwrap();
         assert!(out.starts_with("git version"), "{out}");
+    }
+
+    /// Two reads of one worktree at once must not share a temporary index.
+    #[test]
+    fn diffs_read_at_the_same_time_all_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        super::git(root, ["init", "-q"]).unwrap();
+        std::fs::write(root.join("README.md"), "hello\nworld\n").unwrap();
+        super::git(root, ["add", "README.md"]).unwrap();
+        let commit = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "readme",
+        ];
+        super::git(root, commit).unwrap();
+        std::fs::write(root.join("README.md"), "hello\nthere\n").unwrap();
+        let mut bad = Vec::new();
+        for round in 0..40 {
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                let reads: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            super::diff(root, "HEAD", &[])
+                        })
+                    })
+                    .collect();
+                for r in reads {
+                    match r.join().unwrap() {
+                        Ok(d) if d.files.len() == 1 && d.files[0].status == 'M' => {}
+                        other => bad.push(format!("round {round}: {other:?}")),
+                    }
+                }
+            });
+        }
+        assert!(bad.is_empty(), "{} bad reads: {bad:#?}", bad.len());
     }
 }

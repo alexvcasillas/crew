@@ -75,7 +75,8 @@ pub(crate) mod test_motion {
     #[derive(Default)]
     struct Held {
         now: Duration,
-        starts: HashMap<ElementId, Duration>,
+        /// `None` for a run that had finished before it was first seen.
+        starts: HashMap<ElementId, Option<Duration>>,
     }
 
     /// From here on, animations started with `motion::play` move only by `advance`.
@@ -88,13 +89,19 @@ pub(crate) mod test_motion {
         HELD.with(|h| h.borrow_mut().as_mut().map(|h| h.now += by).is_some())
     }
 
-    /// How far `run` is, 0 to 1, from the first frame that drew it.
-    pub(crate) fn held_progress(run: &ElementId, dur: Duration) -> Option<f32> {
+    /// How far `run` is, 0 to 1, from the first frame that drew it. `t` is GPUI's own progress:
+    /// a run first seen at 1 is over, and GPUI won't play it again.
+    pub(crate) fn held_progress(run: &ElementId, dur: Duration, t: f32) -> Option<f32> {
         HELD.with(|h| {
             let mut h = h.borrow_mut();
             let h = h.as_mut()?;
-            let start = *h.starts.entry(run.clone()).or_insert(h.now);
-            Some(((h.now - start).as_secs_f32() / dur.as_secs_f32()).min(1.))
+            let start = *h
+                .starts
+                .entry(run.clone())
+                .or_insert((t < 1.).then_some(h.now));
+            Some(start.map_or(1., |start| {
+                ((h.now - start).as_secs_f32() / dur.as_secs_f32()).min(1.)
+            }))
         })
     }
 

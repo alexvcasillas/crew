@@ -4,7 +4,7 @@ use std::time::Duration;
 use crew_core::agent::PermissionMode;
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ChannelId, ProjectId, ThreadId};
-use crew_proto::{Request, SearchResults, SearchTotals, ThreadHit, ThreadState};
+use crew_proto::{FileHit, Request, SearchResults, SearchTotals, ThreadHit, ThreadState};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::diff_tests::{fake_editors, repo_with_readme, wait_for_launches};
@@ -222,6 +222,101 @@ fn only_the_latest_search_lands(cx: &mut TestAppContext) {
         palette.read_with(cx, |p, _| p.remote_query()).as_deref(),
         Some("fixe")
     );
+}
+
+#[gpui_kit::test]
+fn a_late_answer_does_not_move_the_picked_row(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let docs: ThreadId = w.ask(Request::CreateThread {
+        channel: w.channel,
+        title: "fix the docs".into(),
+        first_line: false,
+    });
+    let (window, ws) = open(cx, home.path());
+    wait_for_snapshot(cx, &ws, docs);
+    open_palette(cx, window);
+    let palette = ws.read_with(cx, |ws, _| ws.palette().unwrap().clone());
+    type_text(cx, window, "readme");
+    let seq = palette.read_with(cx, |p, _| p.seq());
+    let project = palette.read_with(cx, |p, _| p.scope());
+    let answer = |hits: &[(ThreadId, bool)]| Remote {
+        query: "readme".into(),
+        project,
+        results: SearchResults {
+            files: hits
+                .iter()
+                .map(|&(thread, changed)| FileHit {
+                    project: w.project,
+                    thread: Some(thread),
+                    path: "README.md".into(),
+                    changed,
+                })
+                .collect(),
+            ..SearchResults::default()
+        },
+    };
+    let first = answer(&[(w.thread, true), (docs, false)]);
+    palette.update(cx, |p, cx| p.land(seq, first, cx));
+    press(cx, window, "down");
+    let second = answer(&[(docs, true), (w.thread, true)]);
+    palette.update(cx, |p, cx| p.land(seq, second, cx));
+    press(cx, window, "enter");
+    wait_until(cx, "a thread to open", |cx| {
+        ws.read_with(cx, |ws, _| ws.open_thread_id().is_some())
+    });
+    assert_eq!(
+        ws.read_with(cx, |ws, _| ws.open_thread_id()),
+        Some(docs),
+        "the file picked, not the one now in its place"
+    );
+}
+
+#[gpui_kit::test]
+fn a_picked_row_that_is_gone_opens_nothing_in_its_place(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start(home.path().to_path_buf());
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let (window, ws) = open(cx, home.path());
+    wait_for_snapshot(cx, &ws, w.thread);
+    open_palette(cx, window);
+    let palette = ws.read_with(cx, |ws, _| ws.palette().unwrap().clone());
+    type_text(cx, window, "readme");
+    let answer = |paths: &[&str]| Remote {
+        query: "readme".into(),
+        project: palette.read_with(cx, |p, _| p.scope()),
+        results: SearchResults {
+            files: paths
+                .iter()
+                .map(|path| FileHit {
+                    project: w.project,
+                    thread: Some(w.thread),
+                    path: (*path).into(),
+                    changed: true,
+                })
+                .collect(),
+            ..SearchResults::default()
+        },
+    };
+    let first = answer(&["a/README.md", "b/README.md", "c/README.md"]);
+    let second = answer(&["a/README.md", "c/README.md"]);
+    let seq = palette.read_with(cx, |p, _| p.seq());
+    palette.update(cx, |p, cx| p.land(seq, first, cx));
+    press(cx, window, "down");
+    // Enter comes before the new rows are drawn.
+    cx.update_window(window, |_, window, cx| {
+        palette.update(cx, |p, cx| {
+            p.land(seq, second, cx);
+            p.open_selected(window, cx);
+        });
+    })
+    .unwrap();
+    assert!(palette_open(cx, &ws));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.open_thread_id()), None);
+    assert_eq!(palette.read_with(cx, |p, _| p.selected()), 1);
 }
 
 #[gpui_kit::test]

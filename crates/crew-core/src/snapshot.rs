@@ -258,11 +258,7 @@ pub fn take(root: &Path, repos: &[String], store: &Path, caps: Caps) -> RunSnaps
 /// Named by its own blob id, so the copy always matches its name.
 fn keep_copy(dir: &Path, file: &Path, store: &Path) -> std::io::Result<String> {
     use std::os::unix::fs::PermissionsExt;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = store.join(format!(".copy-{}-{nanos}", std::process::id()));
+    let tmp = store.join(format!(".copy-{}", crate::worktree::unique_suffix()));
     let copied = (|| {
         std::fs::copy(file, &tmp)?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
