@@ -1246,21 +1246,33 @@ fn resumed_sessions() -> Vec<(&'static str, Vec<Spend>, Spend)> {
 
 #[test]
 fn a_resumed_claude_run_saves_only_what_it_spent() {
-    let store = Store::open_in_memory().unwrap();
-    let (t, a) = setup_run(&store);
-    let mut saved = Vec::new();
-    let mut expected = Vec::new();
-    for (session, reports, own) in resumed_sessions() {
-        let r = store.create_run(t, a).unwrap();
-        store.start_run(r, &Runtime::ClaudeCode, session).unwrap();
-        for spend in reports {
-            store.save_reported_spend(r, &spend).unwrap();
-            store.append_event(r, &Event::Spend { spend }).unwrap();
+    let mut sessions = resumed_sessions();
+    // Started again, then passed the last total within the same run.
+    sessions.push(("other", vec![total(1), total(3)], total(3)));
+    sessions.push(("other", vec![total(4)], total(1)));
+    for event_first in [false, true] {
+        let store = Store::open_in_memory().unwrap();
+        let (t, a) = setup_run(&store);
+        let mut saved = Vec::new();
+        let mut expected = Vec::new();
+        for (session, reports, own) in sessions.clone() {
+            let r = store.create_run(t, a).unwrap();
+            store.start_run(r, &Runtime::ClaudeCode, session).unwrap();
+            for spend in reports {
+                let event = Event::Spend { spend };
+                if event_first {
+                    store.append_event(r, &event).unwrap();
+                }
+                store.save_reported_spend(r, &spend).unwrap();
+                if !event_first {
+                    store.append_event(r, &event).unwrap();
+                }
+            }
+            saved.push(store.run(r).unwrap().spend);
+            expected.push(own);
         }
-        saved.push(store.run(r).unwrap().spend);
-        expected.push(own);
+        assert_eq!(saved, expected, "event saved first: {event_first}");
     }
-    assert_eq!(saved, expected);
 }
 
 #[test]

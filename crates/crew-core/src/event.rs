@@ -163,26 +163,29 @@ impl Spend {
         self.input_total() + self.output_tokens + self.cost_micros.unwrap_or(0) == 0
     }
 
-    /// What a running total grew by since `before`. A total with any count lower started again, so it
-    /// is returned whole.
+    /// Whether a running total started again after `before`: some count is lower.
+    pub fn restarted(&self, before: &Spend) -> bool {
+        self.input_tokens < before.input_tokens
+            || self.output_tokens < before.output_tokens
+            || self.cache_read_tokens < before.cache_read_tokens
+            || self.cache_write_tokens < before.cache_write_tokens
+            || matches!((self.cost_micros, before.cost_micros), (Some(c), Some(b)) if c < b)
+    }
+
+    /// What a running total grew by since `before`, or all of it if it started again.
     pub fn since(&self, before: &Spend) -> Spend {
-        let grown = || {
-            Some(Spend {
-                input_tokens: self.input_tokens.checked_sub(before.input_tokens)?,
-                output_tokens: self.output_tokens.checked_sub(before.output_tokens)?,
-                cache_read_tokens: self
-                    .cache_read_tokens
-                    .checked_sub(before.cache_read_tokens)?,
-                cache_write_tokens: self
-                    .cache_write_tokens
-                    .checked_sub(before.cache_write_tokens)?,
-                cost_micros: match self.cost_micros {
-                    Some(cost) => Some(cost.checked_sub(before.cost_micros.unwrap_or(0))?),
-                    None => None,
-                },
-            })
-        };
-        grown().unwrap_or(*self)
+        if self.restarted(before) {
+            return *self;
+        }
+        Spend {
+            input_tokens: self.input_tokens - before.input_tokens,
+            output_tokens: self.output_tokens - before.output_tokens,
+            cache_read_tokens: self.cache_read_tokens - before.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens - before.cache_write_tokens,
+            cost_micros: self
+                .cost_micros
+                .map(|cost| cost - before.cost_micros.unwrap_or(0)),
+        }
     }
 
     /// Adds `other`. The cost stays unknown only if neither has one.

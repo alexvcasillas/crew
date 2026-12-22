@@ -1832,31 +1832,40 @@ impl Store {
     }
 
     /// Saves what a run spent from the total its CLI reported. Claude's total covers the whole session,
-    /// so what its earlier runs reported, kept in their events, is taken off.
+    /// so what its earlier runs reported, kept in their events, is taken off. Once one of the run's own
+    /// totals was below that, the count started again and its later totals are kept whole.
     pub fn save_reported_spend(&self, r: RunId, reported: &Spend) -> Result<()> {
         let run = self.run(r)?;
         if run.runtime != Runtime::ClaudeCode || run.session_id.is_empty() {
             return self.set_run_spend(r, reported);
         }
         let mut stmt = self.conn.prepare_cached(
-            r#"SELECT e.body FROM runs r JOIN events e ON e.run_id = r.id
-               WHERE r.session_id = ?1 AND r.runtime = ?2 AND r.id <> ?3
+            r#"SELECT e.body, r.id = ?3 FROM runs r JOIN events e ON e.run_id = r.id
+               WHERE r.session_id = ?1 AND r.runtime = ?2
                  AND e.body LIKE '{"type":"spend"%'
-               ORDER BY r.started_at DESC, r.ord DESC, e.seq DESC"#,
+               ORDER BY r.id = ?3 DESC, r.started_at DESC, r.ord DESC, e.seq DESC"#,
         )?;
         let mut rows = stmt.query(params![
             run.session_id,
             runtime_text(&run.runtime)?,
             r.to_string()
         ])?;
+        let mut own = Vec::new();
         let mut before = Spend::default();
         while let Some(row) = rows.next()? {
             if let Event::Spend { spend } = serde_json::from_str(&row.get::<_, String>(0)?)?
                 && !spend.is_empty()
             {
+                if row.get(1)? {
+                    own.push(spend);
+                    continue;
+                }
                 before = spend;
                 break;
             }
+        }
+        if own.iter().any(|total| total.restarted(&before)) {
+            before = Spend::default();
         }
         self.set_run_spend(r, &reported.since(&before))
     }
