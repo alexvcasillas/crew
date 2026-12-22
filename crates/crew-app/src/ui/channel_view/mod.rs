@@ -1,5 +1,7 @@
 pub(in crate::ui) mod card;
 mod empty;
+#[cfg(test)]
+pub(crate) use empty::NEED_SOMEONE;
 mod new_thread;
 mod stats;
 

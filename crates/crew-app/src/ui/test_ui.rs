@@ -82,6 +82,16 @@ fn workspace_of(window: AnyWindowHandle) -> Entity<Workspace> {
 pub fn wait_until(
     cx: &mut TestAppContext,
     what: &str,
+    done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    wait_within(cx, what, WAIT, done);
+}
+
+/// For steps that run real processes, whose time grows with the machine's load.
+pub fn wait_within(
+    cx: &mut TestAppContext,
+    what: &str,
+    limit: Duration,
     mut done: impl FnMut(&mut TestAppContext) -> bool,
 ) {
     let started = Instant::now();
@@ -90,7 +100,7 @@ pub fn wait_until(
         if done(cx) {
             return;
         }
-        assert!(started.elapsed() < WAIT, "timed out waiting for {what}");
+        assert!(started.elapsed() < limit, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(10));
     }
 }

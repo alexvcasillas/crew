@@ -41,7 +41,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
 pub const ARCHIVED: &str = "That channel is archived.";
-const SCHEMA_VERSION: i64 = 29;
+const SCHEMA_VERSION: i64 = 30;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -72,6 +72,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v27.sql"),
     include_str!("migrate_v28.sql"),
     include_str!("migrate_v29.sql"),
+    include_str!("migrate_v30.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -276,6 +277,9 @@ pub struct StoredChannel {
     /// Unix milliseconds.
     #[serde(default)]
     pub archived_at: Option<i64>,
+    /// The channel's agent list is its own, even when empty. Otherwise an empty list means everyone.
+    #[serde(default)]
+    pub own_agents: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2265,7 +2269,7 @@ fn read_project(r: &Row) -> rusqlite::Result<Result<StoredProject>> {
 }
 
 const CHANNEL_COLUMNS: &str = "SELECT id, project_id, name, created_at, handoff_policy,
-     handoff_budget, description, archived_at FROM channels";
+     handoff_budget, description, archived_at, own_agents FROM channels";
 
 fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
     let channel = StoredChannel {
@@ -2277,6 +2281,7 @@ fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
         handoff_budget: r.get(5)?,
         description: r.get(6)?,
         archived_at: r.get(7)?,
+        own_agents: r.get(8)?,
     };
     let policy: Option<String> = r.get(4)?;
     Ok(parse_policy(policy).map(|handoff_policy| StoredChannel {

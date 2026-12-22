@@ -1047,6 +1047,14 @@ impl State {
             .unwrap_or_default()
     }
 
+    /// The channel's own agents, or every agent for a channel without a list of its own.
+    pub fn channel_members(&self, channel: ChannelId) -> Vec<AgentId> {
+        match self.channel(channel) {
+            Some(c) if !c.own_agents => self.agents().iter().map(|a| a.id).collect(),
+            _ => self.channel_agents(channel),
+        }
+    }
+
     pub fn knows_channel_agents(&self, channel: ChannelId) -> bool {
         self.channel_agents.contains_key(&channel)
     }
@@ -1688,6 +1696,7 @@ pub(crate) mod tests {
             handoff_budget: None,
             description: String::new(),
             archived_at: None,
+            own_agents: false,
         }
     }
 

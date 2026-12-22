@@ -244,6 +244,7 @@ fn tab_toggles_all_projects(cx: &mut TestAppContext) {
         project: other,
         name: "general".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let docs: ThreadId = w.ask(Request::CreateThread {
         channel: general,
@@ -430,6 +431,7 @@ fn a_long_section_shows_five_then_all(cx: &mut TestAppContext) {
             project: w.project,
             name: format!("general-{n}"),
             agents: Vec::new(),
+            own_agents: false,
         });
     }
     let (window, ws) = open(cx, home.path());
@@ -576,6 +578,7 @@ fn more_projects(
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             });
             (project, channel)
         })
@@ -705,6 +708,7 @@ fn name_hits_come_before_files(cx: &mut TestAppContext) {
         project: w.project,
         name: "supa-talk".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let _: ThreadId = w.ask(Request::CreateThread {
         channel: w.channel,
@@ -1105,6 +1109,7 @@ fn an_archived_channel_leaves_the_palette(cx: &mut TestAppContext) {
         project: w.project,
         name: "bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to(cx, window, &ws, w.channel, w.thread);

@@ -581,6 +581,7 @@ esac
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             })
             .await;
         let _: AgentId = c

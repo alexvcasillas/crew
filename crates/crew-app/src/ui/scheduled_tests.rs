@@ -1003,6 +1003,7 @@ fn quiet_replies_dont_count_unread(cx: &mut TestAppContext) {
         project: w.project,
         name: "watchers".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let thread: ThreadId = w.ask(Request::CreateThread {
         channel: watchers,

@@ -430,6 +430,7 @@ async fn world(d: &Daemon, c: &mut Client, mode: PermissionMode) -> World {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let mut agents = Vec::new();

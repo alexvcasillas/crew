@@ -752,6 +752,7 @@ impl Service {
             | Request::Discard { thread, .. } => db.store.ensure_thread_open(*thread),
             Request::CreateThread { channel, .. }
             | Request::UpdateChannel { channel, .. }
+            | Request::AddChannelAgents { channel, .. }
             | Request::SetChannelHandoff { channel, .. } => db.store.ensure_channel_open(*channel),
             Request::CreateChannel { project, .. }
             | Request::UpdateProject { project, .. }
@@ -791,7 +792,9 @@ impl Service {
                 project,
                 name,
                 agents,
+                own_agents,
             } => {
+                let listed = !agents.is_empty();
                 let mut db = self.db();
                 db.store
                     .ensure_project_open(project)
@@ -804,7 +807,9 @@ impl Service {
                             .into_iter()
                             .filter(|a| s.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
                             .collect();
-                        s.set_channel_agents(channel, &live)?;
+                        if own_agents || listed {
+                            s.set_channel_agents(channel, &live)?;
+                        }
                         Ok(channel)
                     })
                     .map_err(|e| e.to_string())?;
@@ -822,6 +827,33 @@ impl Service {
                     .filter(|a| db.store.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
                     .collect();
                 json(agents)
+            }
+            Request::AddChannelAgents { channel, agents } => {
+                let mut db = self.db();
+                let all = db
+                    .store
+                    .in_transaction(|s| {
+                        let mut all = s.channel_agents(channel)?;
+                        if !s.channel(channel)?.own_agents {
+                            return Ok(all);
+                        }
+                        for agent in agents {
+                            if !all.contains(&agent)
+                                && s.agent(agent).is_ok_and(|a| a.deleted_at.is_none())
+                            {
+                                all.push(agent);
+                            }
+                        }
+                        s.set_channel_agents(channel, &all)?;
+                        Ok(all)
+                    })
+                    .map_err(|e| e.to_string())?;
+                self.channel_changed(&mut db, channel)?;
+                let live = all
+                    .into_iter()
+                    .filter(|a| db.store.agent(*a).is_ok_and(|a| a.deleted_at.is_none()))
+                    .collect::<Vec<_>>();
+                json(live)
             }
             Request::CreateAgent { spec } => {
                 let mut db = self.db();
@@ -2677,6 +2709,14 @@ impl Service {
                 let files = RemoveOnDrop(files);
                 let gemini = matches!(inv, crate::adapters::Invocation::Gemini(..));
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
+                // The files go when the process ends, before its end is told.
+                let join = tokio::spawn(async move {
+                    let outcome = join
+                        .await
+                        .unwrap_or_else(|e| RunOutcome::Failed(format!("The run task ended: {e}")));
+                    drop(files);
+                    outcome
+                });
                 state.live.insert(job.run, (job.thread, handle));
                 self.start_timer(state, &job);
                 let watch = self
@@ -2685,7 +2725,6 @@ impl Service {
                 let service = self.clone();
                 Some(async move {
                     watch.await;
-                    drop(files);
                     // agy's stream has no plan limits, so they're asked for after a run.
                     if gemini {
                         service.check_gemini_limits(job.run).await;

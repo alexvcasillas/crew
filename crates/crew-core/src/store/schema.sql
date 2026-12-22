@@ -20,7 +20,9 @@ CREATE TABLE channels (
     handoff_policy TEXT,
     handoff_budget INTEGER,
     description TEXT NOT NULL DEFAULT '',
-    archived_at INTEGER
+    archived_at INTEGER,
+    -- 1: channel_agents is the whole list, even empty. 0: an empty list means every agent.
+    own_agents INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE agents (

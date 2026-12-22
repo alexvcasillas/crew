@@ -287,6 +287,7 @@ async fn setup(d: &Daemon, c: &mut Client, forge_minutes: u32) -> Chat {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let forge = c
@@ -1492,6 +1493,7 @@ async fn archiving_a_channel_closes_its_pending_handoffs() {
             project: projects[0].id,
             name: "ops".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let run = start_forge(&mut c, chat.thread).await;

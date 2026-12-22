@@ -366,6 +366,7 @@ impl Workspace {
                     lib.added.insert(slug.clone(), *agent);
                     lib.just_added.insert(slug.clone());
                 }
+                let joined = result.as_ref().map(|a| vec![*a]).unwrap_or_default();
                 if let Some(form) = lib.add.as_mut().filter(|f| f.slug == slug) {
                     match result {
                         Ok(agent) => form.state = AddState::Added(agent),
@@ -376,6 +377,7 @@ impl Workspace {
                         Err(e) => form.state = AddState::Failed(e),
                     }
                 }
+                this.join_library_channel(joined, cx);
                 cx.notify();
             })
             .ok();

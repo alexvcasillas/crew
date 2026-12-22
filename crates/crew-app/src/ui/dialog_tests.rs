@@ -78,11 +78,16 @@ fn an_empty_channel_offers_agents_and_starts_a_thread(cx: &mut TestAppContext) {
         project: w.project,
         name: "design".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, design);
 
     wait_to_show(cx, window, "No threads yet");
+    assert_eq!(
+        label_of(cx, window, "bring-in-label").as_deref(),
+        Some("In this channel")
+    );
     assert!(
         !has(cx, window, "channel-stat-threads"),
         "nothing to sum up yet"
@@ -426,6 +431,7 @@ fn channel_settings_saves_a_description_and_rejects_bad_names(cx: &mut TestAppCo
         project: w.project,
         name: "bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, w.channel);
@@ -472,6 +478,7 @@ fn a_channel_with_an_old_name_still_saves_its_description(cx: &mut TestAppContex
         project: w.project,
         name: "Bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     go_to_channel(cx, window, legacy);

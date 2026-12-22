@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crew_core::checks::{Check, CheckRun, CheckRunKind, CheckState, Reading};
 use crew_core::ids::{RunId, ThreadId};
@@ -249,6 +250,16 @@ fn suggestion_row_opens_install_dialog_showing_exact_command(cx: &mut TestAppCon
     assert!(has(cx, p.window, "check-install-hand-off"));
 }
 
+/// crewd runs pnpm, then the check once: real processes, slower on a busy machine.
+fn install_answered(cx: &mut TestAppContext, p: &Page) {
+    super::test_ui::wait_within(cx, "the install's answer", Duration::from_secs(90), |cx| {
+        !has(cx, p.window, "check-install-running")
+    });
+    if let Some(error) = label_of(cx, p.window, "dialog-error") {
+        panic!("the install failed: {error}");
+    }
+}
+
 #[gpui_kit::test]
 fn install_dialog_states(cx: &mut TestAppContext) {
     let p = open(
@@ -266,6 +277,7 @@ fn install_dialog_states(cx: &mut TestAppContext) {
         "Install jest-junit? demo · Tests · suggested by Crew",
     );
     click(cx, p.window, "dialog-confirm");
+    install_answered(cx, &p);
     wait_to_show(
         cx,
         p.window,
@@ -280,6 +292,7 @@ fn install_dialog_states(cx: &mut TestAppContext) {
     // Done, with Undo.
     p.fake_pnpm(0);
     click(cx, p.window, "dialog-confirm");
+    install_answered(cx, &p);
     wait_to_show(
         cx,
         p.window,

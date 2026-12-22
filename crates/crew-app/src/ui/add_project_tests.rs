@@ -187,7 +187,7 @@ fn picking_a_repo_fills_the_dialog_and_add_opens_general(cx: &mut TestAppContext
         window,
         "Runs in each new worktree before the agent starts."
     ));
-    assert!(shows(cx, window, "Crew creates #general for you."));
+    assert!(shows(cx, window, super::dialogs::WHO));
 
     click(cx, window, ("add-project-file", 2usize));
     assert!(shows(cx, window, "local/ 1 file"));
@@ -257,7 +257,7 @@ fn a_plain_folder_works_in_place_only(cx: &mut TestAppContext) {
     );
     assert!(!shows(cx, window, "Setup files to copy into each worktree"));
     assert!(!has(cx, window, "add-project-setup"));
-    assert!(shows(cx, window, "Crew creates #general for you."));
+    assert!(shows(cx, window, super::dialogs::WHO));
 
     click(cx, window, "add-project-mode-own-copy");
     assert!(

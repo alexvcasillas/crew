@@ -105,6 +105,7 @@ pub(super) fn world_named(
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         },
     );
     let agents = agents
@@ -793,6 +794,7 @@ fn a_new_thread_send_waits_and_stays_put_if_you_left(cx: &mut TestAppContext) {
         project: w.project,
         name: "bugs".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let (window, ws) = open(cx, home.path());
     super::test_ui::open_channel(cx, window, w.channel);

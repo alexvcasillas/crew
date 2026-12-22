@@ -400,6 +400,10 @@ impl Workspace {
         if self.settings.take().is_none() {
             return;
         }
+        if let Some(add) = self.parked_add_project.take() {
+            self.reopen_add_project(add, window, cx);
+            return;
+        }
         if self.open_thread_id().is_some() || self.nav.drafting {
             self.composer
                 .update(cx, |composer, cx| composer.focus(window, cx));

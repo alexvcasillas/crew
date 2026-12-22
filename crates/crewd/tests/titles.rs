@@ -269,6 +269,7 @@ impl World {
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             })
             .await;
         for (name, mode) in [

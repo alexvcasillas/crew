@@ -359,6 +359,7 @@ async fn init_demo(c: &mut Client) -> Result<()> {
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             })
             .await?
         }

@@ -54,6 +54,7 @@ fn add_channel(w: &World, project: ProjectId, name: &str) -> ChannelId {
         project,
         name: name.into(),
         agents: Vec::new(),
+        own_agents: false,
     })
 }
 

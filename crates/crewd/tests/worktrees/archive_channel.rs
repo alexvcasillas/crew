@@ -5,6 +5,7 @@ async fn channel(c: &mut Client, project: ProjectId, name: &str) -> ChannelId {
         project,
         name: name.into(),
         agents: Vec::new(),
+        own_agents: false,
     })
     .await
 }

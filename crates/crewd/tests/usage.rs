@@ -385,6 +385,7 @@ async fn one_run(c: &mut Client, root: &Path) -> ThreadId {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let spec = AgentSpec {
@@ -878,8 +879,8 @@ fn usage_options_from_env_follow_the_folder_rules() {
 }
 
 #[test]
-fn the_protocol_version_is_28() {
-    assert_eq!(PROTO_VERSION, 29);
+fn the_protocol_version_is_30() {
+    assert_eq!(PROTO_VERSION, 30);
 }
 
 /// A `security` that never answers, as when macOS waits on a Keychain

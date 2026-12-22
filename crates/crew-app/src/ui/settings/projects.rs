@@ -611,6 +611,7 @@ impl Workspace {
                 project,
                 name,
                 agents: Vec::new(),
+                own_agents: false,
             },
             window,
             cx,

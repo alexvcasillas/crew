@@ -167,6 +167,10 @@ pub struct Workspace {
     pub(crate) library: Option<super::library::LibraryState>,
     pub(crate) team_templates: Vec<crew_proto::TeamTemplateInfo>,
     pub(crate) team_members: HashMap<String, crew_proto::TeamMember>,
+    /// A team being added from an empty channel's "Add a team:" chips.
+    pub(crate) team_join: Option<super::library::templates::TeamJoin>,
+    /// Add project, kept while its "Browse the library for more teams" is open.
+    pub(crate) parked_add_project: Option<Box<super::dialogs::AddProject>>,
     channel_agents_asked: HashSet<ChannelId>,
     pub(crate) library_updates: Vec<crew_proto::LibraryUpdate>,
     pub(crate) update_busy: Option<AgentId>,
@@ -399,6 +403,8 @@ impl Workspace {
             library: None,
             team_templates: Vec::new(),
             team_members: HashMap::new(),
+            team_join: None,
+            parked_add_project: None,
             channel_agents_asked: HashSet::new(),
             library_updates: Vec::new(),
             update_busy: None,
@@ -829,6 +835,7 @@ impl Workspace {
         if self.state.knows_channel_agents(channel) || !self.channel_agents_asked.insert(channel) {
             return;
         }
+        self.load_channel_templates(cx);
         let answer = self
             .client
             .request(crew_proto::Request::ChannelAgents { channel });
@@ -847,6 +854,16 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    pub(crate) fn channel_agents_changed(
+        &mut self,
+        channel: ChannelId,
+        agents: Vec<AgentId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.set_channel_agents(channel, agents);
+        self.sync(cx);
     }
 
     /// A reply that mentions no one goes to it.
@@ -1129,6 +1146,7 @@ impl Workspace {
         self.flush_agent_save(cx);
         self.flush_project_save(cx);
         self.settings = None;
+        self.parked_add_project = None;
         self.running = None;
         self.scheduled = None;
         self.drop_review(cx);
@@ -2457,6 +2475,7 @@ mod gpui_tests {
                 project,
                 name: "general".into(),
                 agents: Vec::new(),
+                own_agents: false,
             }))
             .unwrap();
             (project, channel)
@@ -2531,6 +2550,7 @@ mod gpui_tests {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         }))
         .unwrap();
         let thread: ThreadId = serde_json::from_value(ask(Request::CreateThread {

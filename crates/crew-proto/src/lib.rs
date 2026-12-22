@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 29;
+pub const PROTO_VERSION: u32 = 30;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -65,15 +65,26 @@ pub enum Request {
         path: String,
     },
     /// `agents` are the channel's own agents, in order; ids of agents that are gone are skipped.
+    /// With no agents and no `own_agents`, the channel has every agent, as channels always had.
     CreateChannel {
         project: ProjectId,
         name: String,
         #[serde(default)]
         agents: Vec<AgentId>,
+        /// The list is the channel's own even when empty: "Start empty".
+        #[serde(default)]
+        own_agents: bool,
     },
     /// Answered with `Vec<AgentId>`: the channel's own agents, in order, without deleted ones.
     ChannelAgents {
         channel: ChannelId,
+    },
+    /// Appends `agents` to the channel's own, skipping ones it has and ones that are gone. A
+    /// channel with every agent has them already and is left as it is. Answered like
+    /// [`Request::ChannelAgents`].
+    AddChannelAgents {
+        channel: ChannelId,
+        agents: Vec<AgentId>,
     },
     CreateAgent {
         spec: AgentSpec,
@@ -3038,9 +3049,14 @@ mod tests {
                 project: ProjectId::new(),
                 name: "ship".into(),
                 agents: vec![AgentId::new()],
+                own_agents: true,
             },
             Request::ChannelAgents {
                 channel: ChannelId::new(),
+            },
+            Request::AddChannelAgents {
+                channel: ChannelId::new(),
+                agents: vec![AgentId::new()],
             },
         ];
         for req in reqs {
@@ -3074,6 +3090,7 @@ mod tests {
                 project,
                 name: "x".into(),
                 agents: Vec::new(),
+                own_agents: false,
             }
         );
         let bare = serde_json::json!({"type": "library_index"});

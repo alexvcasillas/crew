@@ -335,6 +335,7 @@ async fn world(login_exit: i32) -> World {
             project,
             name: "general".into(),
             agents: Vec::new(),
+            own_agents: false,
         })
         .await;
     let _: AgentId = c

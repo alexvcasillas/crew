@@ -11,7 +11,7 @@ use gpui_kit::*;
 use super::decode;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
-use crate::ui::motion::{after, ease_out_cubic, stagger};
+use crate::ui::motion::{after, ease_out_cubic, play, stagger};
 use crate::ui::workspace::Workspace;
 
 pub const TITLE: &str = "The library has a newer version";
@@ -613,20 +613,20 @@ impl Workspace {
                 None => measured.into_any_element(),
                 Some(_) => {
                     let from = self.update_height.get();
-                    div()
-                        .id("update-collapse")
-                        .overflow_hidden()
-                        .child(measured)
-                        .test_support()
-                        .with_animation(
-                            "update-collapse-run",
-                            Animation::new(COLLAPSE).with_easing(ease_out_cubic),
-                            move |d, t| {
-                                record_phase("update-collapse", t);
-                                d.h(px(from * (1. - t))).opacity(1. - t)
-                            },
-                        )
-                        .into_any_element()
+                    play(
+                        "update-collapse-run",
+                        div()
+                            .id("update-collapse")
+                            .overflow_hidden()
+                            .child(measured)
+                            .test_support(),
+                        Animation::new(COLLAPSE).with_easing(ease_out_cubic),
+                        move |d, t| {
+                            record_phase("update-collapse", t);
+                            d.h(px(from * (1. - t))).opacity(1. - t)
+                        },
+                    )
+                    .into_any_element()
                 }
             }
         })

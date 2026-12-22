@@ -42,6 +42,7 @@ fn shop(w: &World, root: &Path) -> Shop {
         project,
         name: "general".into(),
         agents: Vec::new(),
+        own_agents: false,
     });
     let thread: ThreadId = w.ask(Request::CreateThread {
         channel,
