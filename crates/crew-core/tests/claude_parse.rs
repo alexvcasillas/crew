@@ -595,3 +595,24 @@ fn a_rate_limit_event_without_windows_gives_nothing() {
         json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}).to_string();
     assert!(parse_line(&line).is_empty());
 }
+
+#[test]
+fn a_compact_boundary_gives_its_sizes() {
+    let line = |rest: &str| {
+        parse_line(&format!(
+            r#"{{"type":"system","subtype":"compact_boundary","session_id":"s"{rest}}}"#
+        ))
+    };
+    let compacted = |before, after| vec![Event::Compacted { before, after }];
+    assert_eq!(
+        line(r#","compact_metadata":{"trigger":"auto","pre_tokens":168090,"post_tokens":28502}"#),
+        compacted(Some(168_090), Some(28_502))
+    );
+    assert_eq!(
+        line(r#","compact_metadata":{"trigger":"auto","pre_tokens":168090}"#),
+        compacted(Some(168_090), None)
+    );
+    assert_eq!(line(""), compacted(None, None));
+    let subagent = line(r#","parent_tool_use_id":"toolu_1""#);
+    assert!(matches!(subagent.as_slice(), [Event::Raw { .. }]));
+}

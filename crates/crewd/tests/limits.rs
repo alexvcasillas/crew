@@ -169,6 +169,7 @@ fn forge() -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 0,
         effort: None,
+        compact_at: None,
     }
 }
 

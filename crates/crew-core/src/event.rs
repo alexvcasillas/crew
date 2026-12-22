@@ -107,6 +107,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
     },
+    /// The CLI summed up the conversation. The sizes are in tokens, when it gave them.
+    Compacted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+    },
     /// How much of the plan's limits is used, per window. The newest one counts.
     PlanLimits {
         windows: Vec<PlanWindow>,

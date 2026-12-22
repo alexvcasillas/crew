@@ -636,6 +636,11 @@ fn local_settings(i: &Inputs, query: &str) -> Vec<Row> {
                     if entry.field == "field-agent-tools" && a.spec.runtime != Runtime::ClaudeCode {
                         continue;
                     }
+                    if entry.field == "field-agent-compact"
+                        && matches!(a.spec.runtime, Runtime::Grok | Runtime::Gemini)
+                    {
+                        continue;
+                    }
                     // Its model choices are Claude's: another runtime's
                     // picker doesn't offer them.
                     let claude_models = SettingEntry {

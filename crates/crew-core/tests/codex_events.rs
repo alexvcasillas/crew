@@ -537,3 +537,24 @@ fn another_buckets_rate_limits_are_left_out() {
     );
     assert!(translate(&mut t, &[other]).is_empty());
 }
+
+#[test]
+fn a_compaction_is_reported_once_without_sizes() {
+    let mut t = CodexTranslator::new();
+    let compaction = json!({"type": "contextCompaction", "id": "c1"});
+    let events = translate(
+        &mut t,
+        &[
+            item("item/started", compaction.clone()),
+            item("item/completed", compaction),
+            msg(json!({"method": "thread/compacted", "params": {"threadId": TID, "turnId": "t"}})),
+        ],
+    );
+    assert_eq!(
+        events,
+        [Event::Compacted {
+            before: None,
+            after: None
+        }]
+    );
+}

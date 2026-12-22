@@ -230,6 +230,7 @@ fn a_codex_run_shows_its_steps_and_asks_before_a_command(cx: &mut TestAppContext
             handoff_budget: None,
             max_run_minutes: 20,
             effort: None,
+            compact_at: None,
         },
     });
     let (window, ws) = open_tall(cx, home.path());

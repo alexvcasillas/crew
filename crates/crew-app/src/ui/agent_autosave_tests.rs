@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::agent::{AgentSpec, CompactAt, PermissionMode, Runtime};
 use crew_core::ids::AgentId;
 use crew_core::policy::HandoffPolicy;
 use gpui_kit::test::TestWindowExt as _;
@@ -11,7 +11,7 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::settings::agents::{AUTOSAVE_PAUSE, AgentForm};
 use super::test_ui::{
-    click, has, label_of, press, saved, shows, type_text, wait_saved, wait_until,
+    bounds_of, click, has, label_of, press, saved, shows, type_text, wait_saved, wait_until,
 };
 use super::thread_tests::{World, agent, ask, world};
 use super::workspace::Workspace;
@@ -425,4 +425,84 @@ fn a_reopened_agent_shows_a_change_made_elsewhere(cx: &mut TestAppContext) {
         f.role.read(cx).value().to_string()
     });
     assert_eq!(shown, "Welder");
+}
+
+#[gpui_kit::test]
+fn compact_at_saves_what_is_picked_and_refuses_too_little(cx: &mut TestAppContext) {
+    let (_tmp, _home, _daemon, w, window, ws) = agents_page(cx, &["Forge"]);
+    let forge = w.agents[0];
+    let picked = |cx: &mut TestAppContext, id: &'static str| label_of(cx, window, id).unwrap();
+    click(cx, window, "agent-model-opus");
+    assert_eq!(
+        picked(cx, "agent-compact-default"),
+        "Default · 200k (selected)"
+    );
+    click(cx, window, "agent-compact-300k");
+    wait_saved(cx, &ws);
+    assert_eq!(
+        spec(cx, &ws, forge).compact_at,
+        Some(CompactAt::Tokens(300_000))
+    );
+
+    click(cx, window, "agent-model-haiku");
+    assert_eq!(picked(cx, "agent-compact-default"), "Default · 130k");
+    assert_eq!(picked(cx, "agent-compact-300k"), "300k (selected)");
+    assert!(has(cx, window, "agent-compact-200k"));
+
+    click(cx, window, "agent-compact-custom");
+    assert!(!has(cx, window, "agent-compact-error"));
+    retype(cx, window, "agent-compact-tokens", "60k");
+    assert_eq!(
+        picked(cx, "agent-compact-error"),
+        super::settings::compact_at::TOO_LOW_CLAUDE
+    );
+    cx.executor().advance_clock(AUTOSAVE_PAUSE);
+    settle(cx);
+    assert!(
+        !has(cx, window, "agent-error"),
+        "said once, under the field"
+    );
+    assert_eq!(
+        spec(cx, &ws, forge).compact_at,
+        Some(CompactAt::Tokens(300_000)),
+        "not saved"
+    );
+
+    retype(cx, window, "agent-compact-tokens", "250k");
+    cx.executor().advance_clock(AUTOSAVE_PAUSE);
+    wait_saved(cx, &ws);
+    assert_eq!(
+        spec(cx, &ws, forge).compact_at,
+        Some(CompactAt::Tokens(250_000))
+    );
+    assert!(!has(cx, window, "agent-compact-error"));
+
+    click(cx, window, "agent-compact-own");
+    wait_saved(cx, &ws);
+    assert_eq!(spec(cx, &ws, forge).compact_at, Some(CompactAt::Cli));
+    click(cx, window, "agent-compact-default");
+    wait_saved(cx, &ws);
+    assert_eq!(spec(cx, &ws, forge).compact_at, None);
+}
+
+#[gpui_kit::test]
+fn compact_at_fits_the_narrowest_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
+    world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) =
+        super::test_ui::open_sized_tall(cx, home.path(), crate::app::WINDOW_MIN_WIDTH, 2600.);
+    wait_until(cx, "the agent", |cx| {
+        ws.read_with(cx, |ws, _| !ws.state().agents().is_empty())
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-agents");
+    click(cx, window, "agent-model-opus");
+    let field = bounds_of(cx, window, "field-agent-compact").unwrap();
+    for id in ["default", "150k", "300k", "own", "custom"] {
+        let b = bounds_of(cx, window, format!("agent-compact-{id}")).unwrap();
+        assert!(b.right() <= field.right(), "{id}: {b:?} in {field:?}");
+        assert!(b.bottom() <= field.bottom(), "{id}: {b:?} in {field:?}");
+    }
 }

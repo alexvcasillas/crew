@@ -28,6 +28,8 @@ const QUIET: &[&str] = &[
     "item/reasoning/textDelta",
     "item/plan/delta",
     "turn/plan/updated",
+    // The older form of the `contextCompaction` item, sent next to it.
+    "thread/compacted",
 ];
 
 /// One of Codex's token counts as a `Spend`. Its `inputTokens` hold the
@@ -165,6 +167,11 @@ impl CodexTranslator {
             ThreadItem::Other(v) => match v.get("type").and_then(Value::as_str) {
                 Some("userMessage") => vec![],
                 Some("reasoning") => thinking(reasoning_summary(v)),
+                // It gives no sizes.
+                Some("contextCompaction") => vec![Event::Compacted {
+                    before: None,
+                    after: None,
+                }],
                 Some("plan") => thinking(v.get("text").and_then(Value::as_str).unwrap_or("")),
                 _ => vec![Event::Raw {
                     line: v.to_string(),

@@ -187,6 +187,7 @@ mod tests {
             handoff_budget: None,
             max_run_minutes: 0,
             effort: None,
+            compact_at: None,
         };
         let agent = store.create_agent(&spec).unwrap();
         let opts = || ArgvOptions {

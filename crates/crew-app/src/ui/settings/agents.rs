@@ -1,6 +1,6 @@
 use crew_core::agent::{
-    AgentSpec, AgentTools, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
-    effort_levels,
+    AgentSpec, AgentTools, CompactAt, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime,
+    auto_supported, effort_levels,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::compact_at::{self, Pick};
 use super::runtimes::runtime_state;
 use super::{control, editor_field, form_error, help, segment, segmented};
 use crate::theme::color;
@@ -164,6 +165,8 @@ pub struct AgentForm {
     /// In minutes. 0 is no limit.
     pub max_minutes: u32,
     pub effort: Option<String>,
+    pub compact: Pick,
+    pub compact_custom: Entity<InputState>,
     pub error: Option<String>,
     pub saving: bool,
     pub saved: bool,
@@ -296,6 +299,7 @@ pub fn blank_spec() -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: DEFAULT_MAX_RUN_MINUTES,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -312,6 +316,8 @@ pub struct Draft<'a> {
     pub budget: &'a str,
     pub max_minutes: u32,
     pub effort: Option<&'a str>,
+    pub compact: Pick,
+    pub compact_custom: &'a str,
 }
 
 pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
@@ -330,6 +336,7 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
     if d.permission == PermissionMode::Auto && !auto_allowed(&d.runtime, model) {
         return Err(AUTO_NEEDS.into());
     }
+    let compact_at = compact_at::to_save(d.compact, d.compact_custom, &d.runtime)?;
     Ok(AgentSpec {
         name: name.to_string(),
         role: d.role.trim().to_string(),
@@ -349,6 +356,7 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
             .effort
             .filter(|e| effort_levels(&d.runtime).contains(e))
             .map(str::to_string),
+        compact_at,
     })
 }
 
@@ -526,6 +534,8 @@ struct Fields {
     budget: String,
     max_minutes: u32,
     effort: Option<String>,
+    compact: Pick,
+    compact_custom: String,
 }
 
 impl Fields {
@@ -565,6 +575,11 @@ impl Fields {
                 .unwrap_or_default(),
             max_minutes: spec.max_run_minutes,
             effort: spec.effort.clone(),
+            compact: Pick::of(spec),
+            compact_custom: match spec.compact_at {
+                Some(CompactAt::Tokens(n)) => compact_at::tokens_text(n),
+                _ => String::new(),
+            },
         }
     }
 }
@@ -592,6 +607,7 @@ impl AgentForm {
             cx,
         );
         let budget = input(f.budget, "3", cx);
+        let compact_custom = input(f.compact_custom, "250k", cx);
         let instructions = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(6)
@@ -608,6 +624,17 @@ impl AgentForm {
             .into_iter()
             .map(|input| cx.subscribe(input, move |this, _, event, cx| edited(this, event, cx)))
             .collect();
+        edits.push(
+            cx.subscribe(&compact_custom, move |this, input, event, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(form) = this.agent_form_mut()
+                    && form.compact_custom == input
+                {
+                    form.compact = Pick::Custom;
+                }
+                edited(this, event, cx)
+            }),
+        );
         edits.push(cx.subscribe(&instructions, move |this, _, event, cx| {
             edited(this, event, cx)
         }));
@@ -625,6 +652,8 @@ impl AgentForm {
             budget,
             max_minutes: f.max_minutes,
             effort: f.effort,
+            compact: f.compact,
+            compact_custom,
             error: None,
             saving: false,
             saved: editing.is_some(),
@@ -653,6 +682,8 @@ impl AgentForm {
             budget: text(&self.budget),
             max_minutes: self.max_minutes,
             effort: self.effort.clone(),
+            compact: self.compact,
+            compact_custom: text(&self.compact_custom),
         }
     }
 
@@ -682,6 +713,8 @@ impl AgentForm {
                 budget: &f.budget,
                 max_minutes: f.max_minutes,
                 effort: f.effort.as_deref(),
+                compact: f.compact,
+                compact_custom: &f.compact_custom,
             },
             taken,
         )
@@ -1415,13 +1448,8 @@ impl Workspace {
             .iter()
             .find(|(m, ..)| *m == form.permission)
             .map_or("", |(_, _, l)| l);
-        let model = form.other_model.read(cx).value().trim().to_string();
-        let model = if model.is_empty() {
-            form.model.clone()
-        } else {
-            model
-        };
-        let auto_ok = auto_allowed(&form.runtime, &model);
+        let auto_ok = auto_allowed(&form.runtime, &form.picked_model(cx));
+        let compact_error = form.compact_error(cx);
         let this = cx.entity().downgrade();
         let permission = Button::new("agent-permission")
             .outline()
@@ -1545,7 +1573,7 @@ impl Workspace {
                                         .primary()
                                         .small()
                                         .label("Save agent")
-                                        .disabled(!usable || form.saving)
+                                        .disabled(!usable || form.saving || compact_error.is_some())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_agent(window, cx);
                                         })),
@@ -1553,13 +1581,19 @@ impl Workspace {
                             }),
                     )
                     .children(form.editing.and_then(|a| self.render_update_notice(a, cx)))
-                    .when_some(form.error.clone(), |col, error| {
-                        col.child(
-                            div()
-                                .pb(scale::row(8.))
-                                .child(form_error("agent-error", error)),
-                        )
-                    })
+                    // Compact at shows its own error under the field.
+                    .when_some(
+                        form.error
+                            .clone()
+                            .filter(|e| Some(e) != compact_error.as_ref()),
+                        |col, error| {
+                            col.child(
+                                div()
+                                    .pb(scale::row(8.))
+                                    .child(form_error("agent-error", error)),
+                            )
+                        },
+                    )
                     .child(editor_field(
                         &jump,
                         "field-agent-name",
@@ -1605,6 +1639,15 @@ impl Workspace {
                         Some(effort_help(&form.runtime)).filter(|h| !h.is_empty()),
                         self.render_effort(form, cx),
                     ))
+                    .children(self.render_compact_at(form, cx).map(|field| {
+                        editor_field(
+                            &jump,
+                            "field-agent-compact",
+                            "Compact at",
+                            Some(compact_at::HELP),
+                            field,
+                        )
+                    }))
                     .child(editor_field(
                         &jump,
                         "field-agent-instructions",
@@ -2159,6 +2202,7 @@ mod tests {
         GROK_MID_RUN, build_spec, check_name, claude_check, context_meter, default_codex_model,
         effort_choice, runtime_usable, split_tools, steering_line,
     };
+    use crate::ui::settings::compact_at::Pick;
     use crew_core::agent::{PermissionMode, Runtime};
     use crew_proto::{ModelInfo, RuntimeInfo};
 
@@ -2176,6 +2220,8 @@ mod tests {
             budget: "",
             max_minutes: 0,
             effort: None,
+            compact: Pick::Default,
+            compact_custom: "",
         }
     }
 

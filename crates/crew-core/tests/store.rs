@@ -28,6 +28,7 @@ fn spec(name: &str) -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 20,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -817,6 +818,7 @@ fn migrates_v2_db_to_v3_keeping_agents() {
         AgentSpec {
             max_run_minutes: 0,
             effort: None,
+            compact_at: None,
             ..spec("Ada")
         }
     );

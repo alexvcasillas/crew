@@ -3,6 +3,7 @@ pub mod agents;
 pub mod appearance;
 pub mod checks;
 pub mod colour_picker;
+pub mod compact_at;
 pub mod disk;
 pub mod general;
 pub mod limits;
