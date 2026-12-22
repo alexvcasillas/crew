@@ -1456,8 +1456,17 @@ where
     }
 }
 
-/// Two reads can start in the same clock tick, so the time alone doesn't name an index.
-static INDEXES: AtomicU64 = AtomicU64::new(0);
+/// Ends a temporary file's name. Two can be made in the same clock tick, so the time alone
+/// isn't enough.
+pub fn unique_suffix() -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
+}
 
 struct TempIndex {
     dir: PathBuf,
@@ -1472,13 +1481,8 @@ impl TempIndex {
         } else {
             dir.join(real)
         };
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
         let mut name = real.file_name().unwrap_or_default().to_os_string();
-        let n = INDEXES.fetch_add(1, Ordering::Relaxed);
-        name.push(format!(".crew-{}-{nanos}-{n}", std::process::id()));
+        name.push(format!(".crew-{}", unique_suffix()));
         let path = real.with_file_name(name);
         if real.exists() {
             fs::copy(&real, &path)?;
