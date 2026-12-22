@@ -41,6 +41,8 @@ chmod +x "$E/bin/claude"
 git init -q -b main "$E/demo"
 git -C "$E/demo" -c user.name=crew -c user.email=crew@example.com commit -q --allow-empty -m start
 
+# Started from an agent's run, it would pass that agent's Compact at to its own runs.
+unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
 export CREW_HOME="$E/h" CREW_CLAUDE_BIN="$E/bin/claude"
 # Your real Claude Code and Codex logs, Keychain and limits stay out unless you say so.
 export CREW_USAGE_SCAN="${CREW_USAGE_SCAN:-off}" CREW_LIVE_LIMITS="${CREW_LIVE_LIMITS:-off}"

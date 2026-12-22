@@ -934,6 +934,13 @@ impl Workspace {
         if let Some(agent) = editing {
             self.load_agent_tools(agent, runtime, cx);
         }
+        // The number may be too low for this CLI, and then nothing saves.
+        let refused = self
+            .agent_form_mut()
+            .is_some_and(|form| form.compact_error(cx).is_some());
+        if refused {
+            self.highlight_field("field-agent-compact", cx);
+        }
     }
 
     fn set_effort(&mut self, effort: Option<&'static str>, cx: &mut Context<Self>) {
@@ -981,11 +988,13 @@ impl Workspace {
             .map(|a| a.spec.name.as_str())
             .collect();
         let spec = form.spec(&taken, models_of(&self.runtimes, &Runtime::Codex), cx);
+        let compact_error = form.compact_error(cx);
         let spec = match spec {
             Ok(spec) => spec,
             Err(error) => {
                 if let Some(form) = self.agent_form_mut() {
-                    form.error = Some(error);
+                    // Compact at shows its own under the field.
+                    form.error = Some(error).filter(|e| Some(e) != compact_error.as_ref());
                 }
                 cx.notify();
                 return;
@@ -1070,6 +1079,7 @@ impl Workspace {
             .map(|a| a.spec.name.as_str())
             .collect();
         let spec = form.spec(&taken, models_of(&self.runtimes, &Runtime::Codex), cx);
+        let compact_error = form.compact_error(cx);
         let Some(form) = self.agent_form_mut() else {
             return;
         };
@@ -1080,7 +1090,7 @@ impl Workspace {
         let spec = match spec {
             Ok(spec) => spec,
             Err(error) => {
-                form.error = Some(error);
+                form.error = Some(error).filter(|e| Some(e) != compact_error.as_ref());
                 return;
             }
         };
@@ -1581,19 +1591,13 @@ impl Workspace {
                             }),
                     )
                     .children(form.editing.and_then(|a| self.render_update_notice(a, cx)))
-                    // Compact at shows its own error under the field.
-                    .when_some(
-                        form.error
-                            .clone()
-                            .filter(|e| Some(e) != compact_error.as_ref()),
-                        |col, error| {
-                            col.child(
-                                div()
-                                    .pb(scale::row(8.))
-                                    .child(form_error("agent-error", error)),
-                            )
-                        },
-                    )
+                    .when_some(form.error.clone(), |col, error| {
+                        col.child(
+                            div()
+                                .pb(scale::row(8.))
+                                .child(form_error("agent-error", error)),
+                        )
+                    })
                     .child(editor_field(
                         &jump,
                         "field-agent-name",

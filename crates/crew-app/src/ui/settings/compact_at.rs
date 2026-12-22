@@ -12,7 +12,7 @@ use crate::ui::usage::short_tokens;
 use crate::ui::workspace::Workspace;
 
 pub const HELP: &str = "When a conversation gets this long, the CLI sums it up and carries on. Lower reads fewer tokens on every call; higher remembers more detail.";
-pub const TOO_LOW_CLAUDE: &str = "Use 100k or more. Claude Code ignores anything lower.";
+pub const TOO_LOW_CLAUDE: &str = "Use 100k or more.";
 /// Codex has no minimum, but Crew's part of a turn alone is near 20k.
 pub const TOO_LOW_CODEX: &str = "Use 50k or more. Any lower and Codex would keep summing up.";
 pub const UNREADABLE: &str = "Use a number of tokens, such as 250k, 250000 or 1M.";

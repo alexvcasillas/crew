@@ -468,7 +468,19 @@ fn compact_at_saves_what_is_picked_and_refuses_too_little(cx: &mut TestAppContex
         "not saved"
     );
 
+    retype(cx, window, "agent-compact-tokens", "");
+    assert_eq!(
+        picked(cx, "agent-compact-error"),
+        super::settings::compact_at::UNREADABLE
+    );
+    assert!(!has(cx, window, "agent-error"));
+    cx.executor().advance_clock(AUTOSAVE_PAUSE);
+    settle(cx);
+    assert!(!has(cx, window, "agent-error"));
+
     retype(cx, window, "agent-compact-tokens", "250k");
+    assert!(!has(cx, window, "agent-compact-error"));
+    assert!(!has(cx, window, "agent-error"), "before it saves too");
     cx.executor().advance_clock(AUTOSAVE_PAUSE);
     wait_saved(cx, &ws);
     assert_eq!(
@@ -505,4 +517,40 @@ fn compact_at_fits_the_narrowest_window(cx: &mut TestAppContext) {
         assert!(b.right() <= field.right(), "{id}: {b:?} in {field:?}");
         assert!(b.bottom() <= field.bottom(), "{id}: {b:?} in {field:?}");
     }
+}
+
+#[gpui_kit::test]
+fn a_runtime_that_refuses_the_number_brings_compact_at_into_view(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
+    let w = world(home.path(), &tmp.path().join("repo"), &[]);
+    let cody: AgentId = w.ask(Request::CreateAgent {
+        spec: AgentSpec {
+            runtime: Runtime::Codex,
+            model: "gpt-6-luna".into(),
+            compact_at: Some(CompactAt::Tokens(60_000)),
+            ..agent("Cody", "Engineer")
+        },
+    });
+    let height = 700.;
+    let (window, ws) = super::test_ui::open_sized_tall(cx, home.path(), 1440., height);
+    wait_until(cx, "the runtimes and agent", |cx| {
+        ws.read_with(cx, |ws, _| {
+            !ws.runtimes.is_empty() && ws.state().agent(cody).is_some()
+        })
+    });
+    press(cx, window, "cmd-,");
+    click(cx, window, "settings-nav-agents");
+    let on_screen = |cx: &mut TestAppContext| {
+        bounds_of(cx, window, "field-agent-compact")
+            .is_some_and(|b| f32::from(b.top()) >= 0. && f32::from(b.bottom()) <= height)
+    };
+    assert!(!on_screen(cx), "starts below the window");
+    click(cx, window, "runtime-claude");
+    settle(cx);
+    assert!(has(cx, window, "agent-compact-error"));
+    assert!(on_screen(cx));
+    assert!(!has(cx, window, "agent-error"));
+    assert_eq!(spec(cx, &ws, cody).runtime, Runtime::Codex, "not saved");
 }

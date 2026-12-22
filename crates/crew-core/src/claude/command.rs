@@ -12,7 +12,8 @@ pub const MCP_SERVER: &str = "crew_run";
 
 pub const APPROVE_TOOL: &str = "mcp__crew_run__approve";
 
-/// Beats the flag, `/autocompact` and the user's settings; a CLI too old for it ignores it.
+/// Beats the flag, `/autocompact` and the `autoCompactWindow` setting, but an `env` block in the
+/// user's settings.json can replace it. A CLI too old for it ignores it.
 pub const COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 /// Every wired agent may use it.
