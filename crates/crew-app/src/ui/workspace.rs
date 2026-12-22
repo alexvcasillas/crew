@@ -96,7 +96,6 @@ pub struct Workspace {
     /// Put back with the text if the send fails.
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
-    sent_files: HashMap<DraftKey, Vec<AttachedFile>>,
     pub(super) draft_files: HashMap<DraftKey, Vec<AttachedFile>>,
     creating: Option<ChannelId>,
     open_pending: Option<ThreadId>,
@@ -348,7 +347,6 @@ impl Workspace {
             hovered_queued: None,
             queued_edit: None,
             sent_picks: HashMap::new(),
-            sent_files: HashMap::new(),
             draft_files: HashMap::new(),
             draft_picks: HashMap::new(),
             creating: None,
@@ -1326,9 +1324,15 @@ impl Workspace {
     }
 
     /// crewd took the message sent from `key`: its skill leads Recent.
-    fn sent(&mut self, key: DraftKey, skill_key: Option<String>, cx: &mut Context<Self>) {
+    fn sent(
+        &mut self,
+        key: DraftKey,
+        skill_key: Option<String>,
+        files: Vec<AttachedFile>,
+        cx: &mut Context<Self>,
+    ) {
         self.sent_picks.remove(&key);
-        super::attach::discard(self.sent_files.remove(&key).unwrap_or_default());
+        super::attach::discard(files);
         if let Some(used) = skill_key
             && self.recents.used_skill(&used)
         {
@@ -1343,6 +1347,7 @@ impl Workspace {
         &mut self,
         key: DraftKey,
         text: String,
+        files: Vec<AttachedFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1355,7 +1360,6 @@ impl Workspace {
             };
             if empty {
                 let picked = self.sent_picks.remove(&key);
-                let files = self.sent_files.remove(&key).unwrap_or_default();
                 let with_files = !files.is_empty();
                 self.composer.update(cx, |composer, cx| {
                     composer.set_text(&text, window, cx);
@@ -1371,9 +1375,7 @@ impl Workspace {
             if let Some(picked) = self.sent_picks.remove(&key) {
                 self.draft_picks.entry(key).or_insert(picked);
             }
-            if let Some(files) = self.sent_files.remove(&key) {
-                self.draft_files.entry(key).or_insert(files);
-            }
+            self.draft_files.entry(key).or_insert(files);
         }
         false
     }
@@ -1474,7 +1476,6 @@ impl Workspace {
         };
         let first_file = files.first().map(|f| f.name.clone());
         let attachments: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
-        self.sent_files.insert(key, files);
         match key {
             DraftKey::NewThread(channel) => {
                 if self.creating.is_some() {
@@ -1514,7 +1515,7 @@ impl Workspace {
                         .unwrap_or(false);
                     let thread = match made {
                         Ok(thread) => thread,
-                        Err(e) => return Err((e, Some((key, text)))),
+                        Err(e) => return Err((e, Some((key, text, files)))),
                     };
                     let posted = client
                         .request(Request::PostMessage {
@@ -1530,19 +1531,18 @@ impl Workspace {
                     } else {
                         key
                     };
-                    this.update(cx, |this, cx| match &posted {
-                        Ok(_) => this.sent(key, skill_key, cx),
-                        Err(_) => {
+                    if let Err(e) = posted {
+                        this.update(cx, |this, _| {
                             if let Some(picked) = this.sent_picks.remove(&key) {
                                 this.sent_picks.insert(back, picked);
                             }
-                            if let Some(files) = this.sent_files.remove(&key) {
-                                this.sent_files.insert(back, files);
-                            }
-                        }
-                    })
-                    .ok();
-                    posted.map(drop).map_err(|e| (e, Some((back, text))))
+                        })
+                        .ok();
+                        return Err((e, Some((back, text, files))));
+                    }
+                    this.update(cx, |this, cx| this.sent(key, skill_key, files, cx))
+                        .ok();
+                    Ok(())
                 });
             }
             DraftKey::Thread(thread) => {
@@ -1556,11 +1556,12 @@ impl Workspace {
                             attachments,
                         })
                         .await;
-                    if posted.is_ok() {
-                        this.update(cx, |this, cx| this.sent(key, skill_key, cx))
-                            .ok();
+                    if let Err(e) = posted {
+                        return Err((e, Some((key, text, files))));
                     }
-                    posted.map(drop).map_err(|e| (e, Some((key, text))))
+                    this.update(cx, |this, cx| this.sent(key, skill_key, files, cx))
+                        .ok();
+                    Ok(())
                 });
             }
         }
@@ -1854,7 +1855,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// An error is shown, and its text, if any, goes back to the draft it came from.
+    /// An error is shown, and its text and files, if any, go back to the draft it came from.
     pub(super) fn spawn_request(
         &mut self,
         window: &mut Window,
@@ -1862,7 +1863,8 @@ impl Workspace {
         work: impl AsyncFnOnce(
             WeakEntity<Self>,
             &mut AsyncWindowContext,
-        ) -> Result<(), (String, Option<(DraftKey, String)>)>
+        )
+            -> Result<(), (String, Option<(DraftKey, String, Vec<AttachedFile>)>)>
         + 'static,
     ) {
         let id = self.next_request;
@@ -1870,9 +1872,9 @@ impl Workspace {
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = work(this.clone(), cx).await;
             this.update_in(cx, |this, window, cx| {
-                if let Err((error, text)) = result {
-                    if let Some((key, text)) = text
-                        && this.restore_draft(key, text, window, cx)
+                if let Err((error, draft)) = result {
+                    if let Some((key, text, files)) = draft
+                        && this.restore_draft(key, text, files, window, cx)
                     {
                         this.last_error = Some(error.clone().into());
                         this.composer.update(cx, |composer, cx| {

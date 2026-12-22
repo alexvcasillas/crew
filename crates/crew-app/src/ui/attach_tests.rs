@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use super::add_project_tests::drop_path;
-use super::attach::{decode, middle, opens};
+use super::attach::{AttachedFile, decode, middle, opens};
 use super::test_ui::{
     bounds_of, click, has, hover, label_of, open_channel, press, type_text, wait_until,
 };
@@ -207,6 +207,36 @@ fn files_stay_with_their_draft_and_come_back_when_refused(cx: &mut TestAppContex
         label_of(cx, s.window, "composer-hint").as_deref(),
         Some("Can't read notes.md.")
     );
+}
+
+#[gpui_kit::test]
+fn two_quick_messages_each_keep_their_own_files(cx: &mut TestAppContext) {
+    let s = Setup::start(cx);
+    let image = Image::from_bytes(ImageFormat::Png, png(20, 10));
+    s.paste(cx, ClipboardItem::new_image(&image));
+    s.wait_chips(cx, &["Pasted image.png"]);
+    let composer = s.ws.read_with(cx, |ws, _| ws.composer.clone());
+    let pasted = composer.read_with(cx, |c, _| c.files().to_vec());
+    let gone = AttachedFile {
+        path: s.tmp.path().join("gone.md"),
+        name: "gone.md".into(),
+        size: 1,
+        pasted: false,
+    };
+    // Both leave before crewd answers the first, which it refuses.
+    for files in [vec![gone], pasted.clone()] {
+        cx.update_window(s.window, |_, window, cx| {
+            composer.update(cx, |c, cx| {
+                c.set_files(files, cx);
+                c.send(window, cx);
+            });
+        })
+        .unwrap();
+    }
+    wait_until(cx, "the second message", |cx| s.sent(cx).len() == 1);
+    assert_eq!(s.sent(cx)[0].name, "Pasted image.png");
+    s.wait_chips(cx, &["gone.md"]);
+    wait_until(cx, "the pasted copy removed", |_| !pasted[0].path.exists());
 }
 
 #[gpui_kit::test]

@@ -1,9 +1,12 @@
 //! Files sent with a message: cloned to `<home>/attachments/<thread>/<batch>/` and checked there.
 //! Nothing here unpacks or converts one.
 
+use std::ffi::CString;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
+use std::os::macos::fs::MetadataExt;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +33,10 @@ const PACKED: [&str; 13] = [
     "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "tzst", "7z", "rar", "tar", "lzma",
 ];
 const ZIPS: [&str; 6] = ["zip", "jar", "war", "ear", "apk", "ipa"];
+const OFFICE: [&str; 15] = [
+    "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xlsb", "xltx", "xltm", "pptx", "pptm", "potx",
+    "potm", "ppsx", "ppsm",
+];
 const INSTALLERS: [&str; 4] = ["dmg", "pkg", "mpkg", "msi"];
 
 impl Service {
@@ -146,15 +153,16 @@ pub(crate) fn store(dir: &Path, paths: &[PathBuf]) -> Result<Vec<Attachment>, St
 
 fn store_one(batch: &Path, path: &Path) -> Result<Attachment, String> {
     let wanted = name_of(path);
-    let (from, _) = open(path, &wanted)?;
+    let (from, original) = open(path, &wanted)?;
     let (name, path) = free_name(batch, &wanted)?;
     // Through the open handle, so another file can't take its place. `std::fs::copy` clones where
-    // the disk can, and the clone keeps the original's mode and Finder lock.
+    // the disk can, and the clone keeps the original's mode, flags and attributes.
     std::fs::copy(format!("/dev/fd/{}", from.as_raw_fd()), &path)
-        .and_then(|_| Ok(nix::unistd::chflags(&path, FileFlag::empty())?))
+        .and_then(|_| unlock(&path))
         .and_then(|()| std::fs::set_permissions(&path, Permissions::from_mode(0o600)))
+        .and_then(|()| forget_opener(&path))
         .map_err(|e| format!("Couldn't copy {wanted}: {e}"))?;
-    let size = keep(&path, &wanted)?;
+    let size = keep(&path, &wanted, original)?;
     Ok(Attachment {
         id: AttachmentId::new(),
         kind: AttachmentKind::of(&name),
@@ -164,9 +172,33 @@ fn store_one(batch: &Path, path: &Path) -> Result<Attachment, String> {
     })
 }
 
+/// Leaves the other flags: a file macOS compressed reads as empty without its own.
+fn unlock(path: &Path) -> std::io::Result<()> {
+    let flags = FileFlag::from_bits_retain(path.symlink_metadata()?.st_flags());
+    let locks = FileFlag::UF_IMMUTABLE | FileFlag::UF_APPEND;
+    Ok(nix::unistd::chflags(path, flags - locks)?)
+}
+
+/// Removes the file's own "Open with" app, which could be Terminal.
+fn forget_opener(path: &Path) -> std::io::Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let name = c"com.apple.LaunchServices.OpenWith";
+    // SAFETY: both are C strings that outlive the call.
+    if unsafe { libc::removexattr(path.as_ptr(), name.as_ptr(), libc::XATTR_NOFOLLOW) } == 0 {
+        return Ok(());
+    }
+    match std::io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(libc::ENOATTR) => Ok(()),
+        e => Err(e),
+    }
+}
+
 /// Checks a stored copy, which nobody else writes to, and returns its size.
-fn keep(path: &Path, name: &str) -> Result<u64, String> {
+fn keep(path: &Path, name: &str, original: u64) -> Result<u64, String> {
     let (file, size) = open(path, name)?;
+    if size != original {
+        return Err(format!("Couldn't copy all of {name}."));
+    }
     check_content(&file, name, size)?;
     Ok(size)
 }
@@ -281,7 +313,13 @@ fn check_content(file: &File, name: &str, size: u64) -> Result<(), String> {
         ));
     }
     let end = zip_end(&tail);
-    if end.is_some() || is(b"PK\x03\x04") || is(b"PK\x05\x06") || is(b"PK\x07\x08") {
+    if end.is_some()
+        || is(b"PK\x03\x04")
+        || is(b"PK\x05\x06")
+        || is(b"PK\x07\x08")
+        || ZIPS.contains(&ext.as_str())
+        || OFFICE.contains(&ext.as_str())
+    {
         let damaged = || format!("{name} is damaged: its list of files can't be read.");
         let end = end.ok_or_else(damaged)?;
         check_zip(file, name, size, tail_at + end as u64, &tail[end..])?.ok_or_else(damaged)?;
@@ -383,7 +421,12 @@ fn safe_name(name: &str) -> String {
                 && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
                     | '\u{2066}'..='\u{2069}' | '\u{feff}')
         })
-        .map(|c| if matches!(c, '/' | '\\') { '-' } else { c })
+        .map(|c| match c {
+            '/' | '\\' => '-',
+            // macOS puts a narrow one before AM and PM in the names of screenshots.
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
         .collect();
     let clean = clean
         .trim_start_matches(['.', '-', ' '])
@@ -532,6 +575,19 @@ mod tests {
     }
 
     #[test]
+    fn a_zip_by_name_needs_its_list() {
+        let mut bytes = zip(&[("a.txt", 5)], 10);
+        bytes.insert(0, b'x');
+        bytes.push(b'x');
+        for name in ["a.zip", "a.docx", "a.XLSM", "a.jar"] {
+            assert_eq!(
+                refusal(name, &bytes),
+                format!("{name} is damaged: its list of files can't be read.")
+            );
+        }
+    }
+
+    #[test]
     fn other_archives_are_refused() {
         let mut tar = vec![0; 512];
         tar[257..262].copy_from_slice(b"ustar");
@@ -615,7 +671,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
         // One that grew meanwhile is caught on the stored copy.
         assert_eq!(
-            keep(&path, "mine.csv").unwrap_err(),
+            keep(&path, "mine.csv", 1).unwrap_err(),
             "mine.csv is over 25 MB."
         );
     }
@@ -632,6 +688,60 @@ mod tests {
         nix::unistd::chflags(&path, FileFlag::empty()).unwrap();
         discard(&stored.unwrap());
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+    }
+
+    fn run(cmd: &str, args: &[&str], path: &Path) -> String {
+        let out = std::process::Command::new(cmd)
+            .args(args)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{cmd} {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn a_file_macos_compressed_is_stored_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = "the same words again\n".repeat(3_000);
+        let plain = tmp.path().join("plain.txt");
+        std::fs::write(&plain, &text).unwrap();
+        let path = tmp.path().join("words.txt");
+        run(
+            "/usr/bin/ditto",
+            &["--noclone", "--hfsCompression", plain.to_str().unwrap()],
+            &path,
+        );
+        let flags = FileFlag::from_bits_retain(path.metadata().unwrap().st_flags());
+        assert!(flags.contains(FileFlag::UF_COMPRESSED), "{flags:?}");
+        let files = store(&tmp.path().join("thread"), &[path]).unwrap();
+        assert_eq!(files[0].size, text.len() as u64);
+        assert_eq!(std::fs::read_to_string(&files[0].path).unwrap(), text);
+    }
+
+    #[test]
+    fn a_copy_of_another_size_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(
+            keep(&path, "a.txt", 5).unwrap_err(),
+            "Couldn't copy all of a.txt."
+        );
+    }
+
+    #[test]
+    fn a_copy_forgets_which_app_opens_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        std::fs::write(&path, "x").unwrap();
+        for name in ["com.apple.LaunchServices.OpenWith", "com.apple.quarantine"] {
+            run("/usr/bin/xattr", &["-w", name, "0081;0;Safari;"], &path);
+        }
+        let files = store(&tmp.path().join("thread"), &[path]).unwrap();
+        let left = run("/usr/bin/xattr", &[], &files[0].path);
+        assert!(!left.contains("OpenWith"), "{left}");
+        assert!(left.contains("com.apple.quarantine"), "{left}");
     }
 
     #[test]
@@ -706,6 +816,7 @@ mod tests {
             ),
             ("x\u{202e}gnp.exe", "xgnp.exe"),
             ("a\u{2028}b\u{7f}.txt", "ab.txt"),
+            ("at 7.24.10\u{202f}PM\u{a0}.png", "at 7.24.10 PM .png"),
             ("..", "file"),
             ("", "file"),
         ] {
