@@ -1293,7 +1293,7 @@ impl State {
     ) -> Option<&StoredRun> {
         self.runs
             .values()
-            .filter(|r| r.thread == thread && known(r.agent))
+            .filter(|r| r.thread == thread && !r.compact && known(r.agent))
             .max_by_key(|r| (r.ord, r.id.0))
     }
 
@@ -1401,7 +1401,7 @@ impl State {
             let edits = self
                 .agent(run.agent)
                 .is_some_and(|a| a.spec.permission_mode != PermissionMode::ReadOnly);
-            edits || edited(run.id)
+            !run.compact && (edits || edited(run.id))
         })
     }
 
@@ -1683,10 +1683,11 @@ pub(crate) mod tests {
             handoffs_used: 0,
             archived_at: None,
             title_source: Default::default(),
+            fresh_starts: Vec::new(),
         }
     }
 
-    fn agent(name: &str) -> StoredAgent {
+    pub(crate) fn agent(name: &str) -> StoredAgent {
         StoredAgent {
             id: AgentId::new(),
             spec: AgentSpec {
@@ -1708,7 +1709,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn run(thread: ThreadId, status: RunStatus, started_at: i64) -> StoredRun {
+    pub(crate) fn run(thread: ThreadId, status: RunStatus, started_at: i64) -> StoredRun {
         StoredRun {
             id: RunId::new(),
             thread,
@@ -1730,10 +1731,11 @@ pub(crate) mod tests {
             ord: 0,
             after: None,
             spend: Default::default(),
+            compact: false,
         }
     }
 
-    fn message(thread: ThreadId, body: &str, created_at: i64) -> StoredMessage {
+    pub(crate) fn message(thread: ThreadId, body: &str, created_at: i64) -> StoredMessage {
         StoredMessage {
             id: crew_core::ids::MessageId::new(),
             thread,
@@ -1773,7 +1775,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn status(run: &StoredRun) -> ServerMsg {
+    pub(crate) fn status(run: &StoredRun) -> ServerMsg {
         ServerMsg::RunStatus {
             thread: run.thread,
             run: run.id,
@@ -1792,7 +1794,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn one_thread() -> (State, StoredProject, StoredChannel, StoredThread) {
+    pub(crate) fn one_thread() -> (State, StoredProject, StoredChannel, StoredThread) {
         let p = project(1);
         let c = channel(p.id);
         let t = thread(c.id, "fix the login", 1);
@@ -2426,6 +2428,21 @@ pub(crate) mod tests {
                 state.apply(status(&moved(r, RunStatus::Stopped)));
             }
         }
+    }
+
+    #[test]
+    fn a_compact_run_isnt_the_one_a_reply_goes_to() {
+        let (mut state, _, _, t) = one_thread();
+        let (forge, scout) = (AgentId::new(), AgentId::new());
+        let first = asked(t.id, forge, None, 1);
+        let compact = StoredRun {
+            compact: true,
+            ..asked(t.id, scout, None, 2)
+        };
+        state.apply(status(&first));
+        state.apply(status(&compact));
+        let last = state.last_made_run(t.id, |_| true).map(|r| r.id);
+        assert_eq!(last, Some(first.id));
     }
 
     #[test]

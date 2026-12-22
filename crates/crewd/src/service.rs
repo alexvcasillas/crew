@@ -940,6 +940,17 @@ impl Service {
                     &self.cli_homes(),
                 ))
             }
+            Request::CompactContext { thread, agent } => json(self.compact_context(thread, agent)?),
+            Request::StartFresh { thread, agent } => json(self.start_fresh(thread, agent)?),
+            Request::UndoStartFresh { thread, agent } => {
+                json(self.undo_start_fresh(thread, agent)?)
+            }
+            Request::StartingContext { agent } => json(
+                self.db()
+                    .store
+                    .starting_contexts(agent)
+                    .map_err(|e| e.to_string())?,
+            ),
             Request::AgentTools { agent } => json(
                 &self
                     .db()
@@ -2302,10 +2313,11 @@ impl Service {
         thread: ThreadId,
         agents: &[(AgentId, AgentSpec)],
     ) -> Result<Option<AgentId>, StoreError> {
-        let runs = db.store.runs(RunFilter {
+        let mut runs = db.store.runs(RunFilter {
             status: None,
             thread: Some(thread),
         })?;
+        runs.retain(|r| !r.compact);
         if runs
             .iter()
             .any(|r| matches!(r.status, RunStatus::Queued | RunStatus::Working))
@@ -2570,7 +2582,9 @@ impl Service {
     /// write in it. Its runs start once a restore point is saved.
     fn ready_copy(&self, job: &Job) -> Option<ThreadWorktree> {
         let db = self.db();
-        if db.store.thread_review(job.thread).ok()?.is_some() {
+        if db.store.thread_review(job.thread).ok()?.is_some()
+            || db.store.run(job.run).is_ok_and(|r| r.compact)
+        {
             return None;
         }
         let writes =
@@ -2996,34 +3010,18 @@ impl Service {
         // A review thread works in its checkout, not the project folder.
         let reviews = db.store.thread_review(job.thread)?.is_some();
         let in_place = worktree.is_none() && project.work_mode == WorkMode::InPlace && !reviews;
-        let filter = RunFilter {
-            status: None,
-            thread: Some(job.thread),
-        };
-        // Resume the agent's latest run here that really started a session
-        // with the CLI it uses now. A run that failed before its CLI came up
-        // has nothing to resume, and one CLI can't resume another's session.
-        // A job's run always starts a session of its own.
-        let job_run = db.store.run(job.run)?.job.is_some();
-        let earlier = if job_run {
-            Vec::new()
+        // A run that failed before its CLI came up has nothing to resume, and one CLI can't resume
+        // another's session. A job's run always starts a session of its own.
+        let this = db.store.run(job.run)?;
+        let job_run = this.job.is_some();
+        let previous = if job_run {
+            None
         } else {
-            db.store.runs(filter)?
+            db.store
+                .resumable_run(job.thread, job.agent, &spec.runtime)?
         };
-        let mut previous = None;
-        for run in earlier.into_iter().rev() {
-            if run.agent != job.agent || run.session_id.is_empty() || run.runtime != spec.runtime {
-                continue;
-            }
-            let started = db
-                .store
-                .events(run.id, 0)?
-                .iter()
-                .any(|(_, e)| matches!(e, Event::SessionStarted { .. }));
-            if started {
-                previous = Some(run);
-                break;
-            }
+        if this.compact && previous.is_none() {
+            return Err(StoreError::Invalid(crate::context::NO_SESSION.into()));
         }
         // Read now, so a message taken back or edited since is told as it is.
         let fresh = match &pending {
@@ -3042,13 +3040,16 @@ impl Service {
             None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
         };
         // After a shell test run, the agent's next prompt says to use the tool.
-        let reminder = self.0.checks.take_reminder(job.thread, job.agent);
+        let reminder = (!this.compact)
+            .then(|| self.0.checks.take_reminder(job.thread, job.agent))
+            .flatten();
         let remind = |prompt: String| match &reminder {
             Some(line) => format!("{line}\n\n{prompt}"),
             None => prompt,
         };
         let fresh = remind(fresh);
         let resume = match previous {
+            Some(run) if this.compact => Some((run.session_id, job.prompt.clone())),
             Some(run) => {
                 let messages = db.store.messages(job.thread)?;
                 let missed = missed_messages(
@@ -3073,6 +3074,7 @@ impl Service {
             self.publish_status(db, job.thread, job.run, RunStatus::Working);
         }
         if self.0.crew_mcp.is_none()
+            && !this.compact
             && spec.permission_mode.edits()
             && adapter.asks_through_crew_mcp()
         {
@@ -3117,7 +3119,7 @@ impl Service {
                 })
                 .collect(),
         };
-        let inv = adapter
+        let mut inv = adapter
             .prepare(RunRequest {
                 agent: &spec,
                 prompt: fresh,
@@ -3136,6 +3138,9 @@ impl Service {
                 homes: &self.cli_homes(),
             })
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        if let Invocation::Codex(codex, _) = &mut inv {
+            codex.compact = this.compact;
+        }
         Ok((spec.name, inv))
     }
 
@@ -3153,6 +3158,7 @@ impl Service {
         let mut answered = false;
         let mut model = String::new();
         let mut background = crate::background::Background::default();
+        let mut last_call = None;
         while let Some(mut event) = rx.recv().await {
             if let Event::PlanLimits { windows } = event {
                 self.note_plan_limits(run, windows);
@@ -3190,8 +3196,21 @@ impl Service {
                 }
                 _ => {}
             }
-            if let Event::Usage { context_window, .. } = &mut event {
+            if let Event::Usage {
+                context_tokens,
+                context_window,
+                cache_ttl,
+                at,
+            } = &mut event
+            {
                 self.remember_window(&model, context_window);
+                // The turn's end repeats its last call's size.
+                let made = match last_call {
+                    Some((tokens, made)) if tokens == *context_tokens => made,
+                    _ => now_ms(),
+                };
+                last_call = Some((*context_tokens, made));
+                *at = cache_ttl.map(|_| made);
             }
             if let Event::Spend { spend } = &event
                 && let Err(e) = self.db().store.save_reported_spend(run, spend)
@@ -3302,6 +3321,8 @@ impl Service {
         self.expire_blocked_after(&mut db, thread, agent, run);
         let done = matches!(outcome, RunOutcome::Done);
         let stored = db.store.run(run).ok();
+        let compact = stored.as_ref().is_some_and(|r| r.compact);
+        let reply = if compact { String::new() } else { reply };
         let grok = stored
             .as_ref()
             .is_some_and(|r| r.runtime == crew_core::agent::Runtime::Grok);
@@ -3348,6 +3369,7 @@ impl Service {
                 Author::System,
                 format!("{name} failed: {msg}"),
             ),
+            RunOutcome::Stopped if compact => (RunStatus::Stopped, Author::System, String::new()),
             RunOutcome::Stopped => (
                 RunStatus::Stopped,
                 Author::System,
@@ -3843,6 +3865,7 @@ mod tests {
             ord: 0,
             after: None,
             spend: Default::default(),
+            compact: false,
         }
     }
 

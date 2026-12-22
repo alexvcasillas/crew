@@ -780,6 +780,7 @@ mod tests {
             handoffs_used: 1,
             archived_at: None,
             title_source: Default::default(),
+            fresh_starts: Vec::new(),
         };
         assert_eq!(effective(&t, (None, None)), (HandoffPolicy::AskFirst, 3));
         assert_eq!(

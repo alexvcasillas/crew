@@ -106,6 +106,12 @@ pub enum Event {
         context_tokens: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
+        /// How long the prompt cache lasts from `at`, in seconds, when the runtime said so.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_ttl: Option<u32>,
+        /// When the call was made, in Unix milliseconds. Kept with `cache_ttl` only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
     },
     /// The CLI summed up the conversation. The sizes are in tokens, when it gave them.
     Compacted {

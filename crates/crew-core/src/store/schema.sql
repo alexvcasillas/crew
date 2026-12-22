@@ -47,7 +47,8 @@ CREATE TABLE threads (
     archived_at INTEGER,
     worktree_repos TEXT NOT NULL DEFAULT '[]',
     title_source TEXT NOT NULL DEFAULT 'first_line',
-    first_title TEXT
+    first_title TEXT,
+    fresh_starts TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE messages (
@@ -114,7 +115,8 @@ CREATE TABLE runs (
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     cost_micros INTEGER,
     awake_ms INTEGER,
-    retry_of TEXT REFERENCES runs(id)
+    retry_of TEXT REFERENCES runs(id),
+    compact INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX runs_by_thread ON runs(thread_id);
 CREATE INDEX runs_by_status ON runs(status);

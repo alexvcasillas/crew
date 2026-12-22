@@ -9,6 +9,7 @@ pub mod cli_connect;
 pub mod cli_updates;
 mod codex_asks;
 pub mod codex_runner;
+mod context;
 pub mod debug_argv;
 mod disk;
 mod folders;

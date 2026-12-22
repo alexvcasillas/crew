@@ -51,6 +51,11 @@ impl Runtime {
         matches!(self, Runtime::ClaudeCode | Runtime::Codex)
     }
 
+    /// Whether it compacts a session when asked. Grok and agy do only in their own apps.
+    pub fn compacts(&self) -> bool {
+        matches!(self, Runtime::ClaudeCode | Runtime::Codex)
+    }
+
     /// Whether Crew can run agents with it yet.
     pub fn runs(&self) -> bool {
         matches!(

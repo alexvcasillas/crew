@@ -849,6 +849,7 @@ mod tests {
                 ord: 0,
                 after: None,
                 spend: Default::default(),
+                compact: false,
             },
             ms: 1,
             files: 0,

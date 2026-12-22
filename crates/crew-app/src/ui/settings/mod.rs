@@ -735,7 +735,7 @@ pub(super) fn editor_field(
     jump: &Jump,
     id: &'static str,
     label: &'static str,
-    help: Option<&'static str>,
+    help: Option<&str>,
     content: impl IntoElement,
 ) -> impl IntoElement + Styled {
     field_row(jump, id, label, help, content, true)
@@ -745,7 +745,7 @@ fn field_row(
     jump: &Jump,
     id: &'static str,
     label: &'static str,
-    help: Option<&'static str>,
+    help: Option<&str>,
     content: impl IntoElement,
     stacks: bool,
 ) -> impl IntoElement + Styled {
@@ -772,7 +772,7 @@ fn field_row(
                         div()
                             .text_size(scale::text(12.))
                             .text_color(color("text-tertiary"))
-                            .child(help),
+                            .child(help.to_string()),
                     )
                 }),
         )
