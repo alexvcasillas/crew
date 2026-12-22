@@ -15,6 +15,7 @@ use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::watch;
 
+use crate::checks::READER_GRACE;
 use crate::runner::signal_group;
 use crate::service::{Service, log};
 
@@ -290,9 +291,14 @@ impl Service {
                 }
             }
         };
-        while let Ok(line) = rx.try_recv() {
-            self.progress(project, id, line);
-        }
+        // Its last lines can still be in the pipes, which a process it left
+        // behind may hold open.
+        let _ = tokio::time::timeout(READER_GRACE, async {
+            while let Some(line) = rx.recv().await {
+                self.progress(project, id, line);
+            }
+        })
+        .await;
         let after = dirty(root)?;
         // Only the files the suggestion says it changes: anything else that
         // changed meanwhile is the person's.
