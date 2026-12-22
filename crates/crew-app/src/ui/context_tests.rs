@@ -37,7 +37,7 @@ impl Thread {
         agent.spec.runtime = runtime;
         agent.spec.compact_at = compact_at.map(CompactAt::Tokens);
         state.apply(ServerMsg::AgentChanged {
-            agent: agent.clone().into(),
+            agent: agent.clone(),
         });
         Self {
             state,
@@ -331,7 +331,7 @@ fn another_models_run_says_nothing_of_the_limit_or_the_cache() {
     // The same goes once the agent itself moves to another model.
     t.agent.spec.model = "claude-opus-4-1".into();
     t.state.apply(ServerMsg::AgentChanged {
-        agent: t.agent.clone().into(),
+        agent: t.agent.clone(),
     });
     let m = t.meter();
     assert_eq!((m.limit, m.cache_until), (Some(200_000), Some(HOUR)));
