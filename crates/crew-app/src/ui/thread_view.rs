@@ -150,11 +150,9 @@ impl Workspace {
                     items
                         .push(indented(self.render_pictures(run, pictures, cx)).into_any_element());
                 }
-                let chips = super::check_rows::chips_of(events, run);
-                if !chips.is_empty() {
-                    items.push(
-                        indented(super::check_rows::render_chips(run, chips)).into_any_element(),
-                    );
+                let tags = state.check_tags(thread, run);
+                if !tags.is_empty() {
+                    items.push(indented(self.render_check_tags(run, tags, cx)).into_any_element());
                 }
             }
             if let (Author::Agent(_), Some(run)) = (&message.author, message.run)

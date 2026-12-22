@@ -231,7 +231,7 @@ try:
         fail(f"third run said {third!r}")
     print(f"   agent got: {first.splitlines()[0]} / {second} / {third}")
 
-    step("3. Activity shows failed, passed and cached, with chips under the reply")
+    step("3. Activity shows failed, passed and cached, with one tag under the reply")
     mcp.ui("ui_press", {"keys": "escape"})
     mcp.click(f"project-{project}")
     mcp.wait(f"overview-channel-{channel}")
@@ -249,7 +249,7 @@ try:
     mcp.click(head)
     mcp.wait(head.replace("head", "counts"))
     chips = mcp.labels("check-chip-")
-    if chips != ["Tests: 2 failed", "Tests passed", "Tests · from cache"]:
+    if chips != ["Tests passed, show in Activity"]:
         fail(f"chips {chips}")
     board5 = mcp.shot("board-5-thread.png")
 
