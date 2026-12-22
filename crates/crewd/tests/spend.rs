@@ -21,10 +21,15 @@ fn fake_claude(dir: &Path) -> PathBuf {
     let path = dir.join("claude-fake.sh");
     let script = String::from(
         r#"#!/bin/sh
+# Like Claude, a resumed session's result counts its earlier runs too.
+runs="$0.runs"
+case " $* " in *" --resume "*) ;; *) rm -f "$runs" ;; esac
+echo >> "$runs"
+n=$(($(wc -l < "$runs")))
 printf '{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"s","model":"m","tools":[]}\n'
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":400,"cache_read_input_tokens":89100,"cache_creation_input_tokens":500,"output_tokens":7}}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.37,"resetsAt":1797375600},"seven_day":{"utilization":0.61,"resetsAt":1797454800}}}}\n'
-printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"total_cost_usd":0.25,"modelUsage":{"m":{"inputTokens":400,"outputTokens":70,"cacheReadInputTokens":89100,"cacheCreationInputTokens":500,"contextWindow":200000},"small":{"inputTokens":100,"outputTokens":30}},"session_id":"s"}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"num_turns":1,"total_cost_usd":0.%d,"modelUsage":{"m":{"inputTokens":%d,"outputTokens":%d,"cacheReadInputTokens":%d,"cacheCreationInputTokens":%d,"contextWindow":200000},"small":{"inputTokens":%d,"outputTokens":%d}},"session_id":"s"}\n' $((n*25)) $((n*400)) $((n*70)) $((n*89100)) $((n*500)) $((n*100)) $((n*30))
 "#,
     );
     std::fs::write(&path, script).unwrap();
@@ -254,6 +259,11 @@ async fn what_a_run_spent_shows_in_todays_usage() {
     assert_eq!(usage[0].runs, 2);
     assert_eq!(usage[0].spend.output_tokens, 200);
     assert_eq!(usage[0].spend.cost_micros, Some(500_000));
+
+    post(&mut c, thread, "@Forge once more", 3).await;
+    let runs = c.runs(thread).await;
+    assert!(runs.iter().all(|r| r.session_id == runs[0].session_id));
+    assert!(runs.iter().all(|r| r.spend == runs[0].spend), "{runs:?}");
 }
 
 #[tokio::test]
