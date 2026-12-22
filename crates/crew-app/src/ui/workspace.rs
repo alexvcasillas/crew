@@ -245,6 +245,7 @@ impl Workspace {
             if window.is_window_active() {
                 crate::app::follow_reduce_motion(cx);
                 this.check_prs(cx);
+                this.rearm_context(cx);
             }
         });
         let (client, events) = client::spawn(conn.clone());
@@ -1624,7 +1625,9 @@ impl Workspace {
             .map(|c| c.project);
         let last = state
             .all_runs()
-            .filter(|r| project.is_some() && state.thread_project(r.thread) == project)
+            .filter(|r| {
+                !r.compact && project.is_some() && state.thread_project(r.thread) == project
+            })
             .max_by_key(|r| r.started_at)
             .and_then(|r| state.agent(r.agent))
             .map(|a| a.spec.name.clone());

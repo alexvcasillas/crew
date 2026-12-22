@@ -1,15 +1,18 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crew_core::agent::{CompactAt, Runtime};
 use crew_core::event::{Event, RunStatus};
-use crew_core::ids::{AgentId, ThreadId};
+use crew_core::ids::{AgentId, JobId, ThreadId};
 use crew_core::store::{FreshStart, StoredAgent, StoredRun, StoredThread};
 use crew_proto::ServerMsg;
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
 
+use super::common::now_ms;
 use super::context::{Meter, meter, rounded};
 use super::inspector_tests::run_of;
-use super::settings::agents::NO_SESSIONS;
+use super::pr_tests::reactivate;
+use super::settings::agents::{CONNECTOR_NOTE, NO_SESSIONS};
 use super::test_ui::{click, has, label_of, press, shows_within, type_text, wait_until};
 use super::thread_tests::{World, open_thread, world};
 use super::workspace::Workspace;
@@ -250,8 +253,88 @@ fn undo_lasts_until_the_new_session_starts() {
     assert!(t.meter().can_undo, "it hasn't started");
     let new = t.run(3, RunStatus::Working);
     assert!(!t.meter().can_undo);
+    t.event(&new, session("m"));
     t.used(&new, 12_000, None, Some(3600));
     assert_eq!((t.meter().tokens, t.meter().fresh), (12_000, None));
+}
+
+fn session(model: &str) -> Event {
+    Event::SessionStarted {
+        session_id: "s".into(),
+        model: model.into(),
+        cwd: "/w".into(),
+    }
+}
+
+#[test]
+fn a_fresh_session_that_ended_early_leaves_a_way_on() {
+    let mut t = Thread::new(Runtime::ClaudeCode, None);
+    let run = t.run(1, RunStatus::Done);
+    t.used(&run, 31_000, None, Some(3600));
+    t.start_fresh(1);
+    t.run(2, RunStatus::Failed);
+    assert!(t.meter().can_undo, "its CLI never came up");
+
+    let new = t.run(3, RunStatus::Stopped);
+    t.event(&new, session("m"));
+    assert_eq!(t.meter().fresh, Some(0));
+    assert!(!t.meter().can_undo && t.meter().can_start_fresh());
+    t.run(4, RunStatus::Working);
+    assert!(!t.meter().can_start_fresh());
+}
+
+#[test]
+fn a_job_run_leaves_start_fresh_to_the_next_message() {
+    let mut t = Thread::new(Runtime::ClaudeCode, None);
+    let run = t.run(1, RunStatus::Done);
+    t.used(&run, 31_000, None, Some(3600));
+    t.start_fresh(1);
+    let ran = |t: &mut Thread, ord, job, tokens| {
+        let run = StoredRun {
+            job,
+            ..t.run(ord, RunStatus::Done)
+        };
+        t.state.apply(status(&run));
+        t.event(&run, session("m"));
+        t.used(&run, tokens, None, Some(3600));
+    };
+    let job = Some(JobId::new());
+    ran(&mut t, 2, job, 8_000);
+    assert!(t.meter().fresh.is_some() && t.meter().can_undo);
+    ran(&mut t, 3, None, 12_000);
+    assert_eq!((t.meter().tokens, t.meter().fresh), (12_000, None));
+    ran(&mut t, 4, job, 9_000);
+    assert_eq!((t.meter().tokens, t.meter().fresh), (9_000, None));
+}
+
+#[test]
+fn another_models_run_says_nothing_of_the_limit_or_the_cache() {
+    // The agent is on Haiku.
+    let mut t = Thread::new(Runtime::ClaudeCode, Some(400_000));
+    let run = t.run(1, RunStatus::Done);
+    t.event(&run, session("claude-haiku-4-5-20251001"));
+    t.used(&run, 31_000, Some(300_000), Some(3600));
+    assert_eq!(t.meter().cache_until, Some(HOUR));
+
+    let other = t.run(2, RunStatus::Done);
+    t.event(&other, session("claude-opus-4-1"));
+    t.used(&other, 40_000, Some(200_000), Some(3600));
+    let m = t.meter();
+    assert_eq!((m.tokens, m.limit), (40_000, Some(300_000)));
+    assert_eq!(m.cache_until, None);
+    assert_eq!(m.token(0), "warning");
+    assert_eq!(
+        shown(m.rows(0)),
+        [("Next reply writes", "40k again".to_string())]
+    );
+
+    // The same goes once the agent itself moves to another model.
+    t.agent.spec.model = "claude-opus-4-1".into();
+    t.state.apply(ServerMsg::AgentChanged {
+        agent: t.agent.clone().into(),
+    });
+    let m = t.meter();
+    assert_eq!((m.limit, m.cache_until), (Some(200_000), Some(HOUR)));
 }
 
 #[test]
@@ -370,6 +453,42 @@ fn the_popover_compacts_and_starts_fresh_by_keyboard(cx: &mut TestAppContext) {
     wait_for_size(cx, window, "Context 12k of 120k");
 }
 
+/// Test timers don't move with the clock, like the app's while the Mac sleeps.
+#[gpui_kit::test]
+fn coming_back_after_a_sleep_shows_the_cache_cold(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), caching_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = answered(cx, home.path(), &w);
+    let left = 1_500;
+    ws.update(cx, |ws, cx| {
+        let run = ws.state().thread_runs(w.thread)[0].id;
+        ws.state_mut().apply(ServerMsg::Event {
+            thread: w.thread,
+            run,
+            seq: 1_000,
+            event: Event::Usage {
+                context_tokens: 91_000,
+                context_window: None,
+                cache_ttl: Some(3600),
+                at: Some(now_ms() - HOUR + left),
+            },
+        });
+        cx.notify();
+    });
+    click(cx, window, "context-usage");
+    let waits = |cx: &mut TestAppContext| ws.read_with(cx, |ws, _| ws.context_waits_until());
+    assert!(waits(cx).is_some());
+    std::thread::sleep(Duration::from_millis(left as u64 + 50));
+    assert!(waits(cx).is_some(), "it slept too");
+    reactivate(cx, window, &ws);
+    assert_eq!(waits(cx), None);
+    assert!(
+        label_of(cx, window, "context-Cache").is_some_and(|l| l.starts_with("Cache: Cold since "))
+    );
+}
+
 #[gpui_kit::test]
 fn both_are_in_the_palette_unless_the_agent_works(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
@@ -408,6 +527,14 @@ fn both_are_in_the_palette_unless_the_agent_works(cx: &mut TestAppContext) {
     assert!(offers(cx, "start fresh", "Start fresh"));
     press(cx, window, "enter");
     wait_for_size(cx, window, "Context 0 of 120k");
+}
+
+#[test]
+fn the_connector_note_says_the_others_load_too() {
+    assert_eq!(
+        CONNECTOR_NOTE,
+        "Turning on one also loads the names of the others"
+    );
 }
 
 #[gpui_kit::test]

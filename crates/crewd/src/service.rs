@@ -946,9 +946,7 @@ impl Service {
                 json(self.undo_start_fresh(thread, agent)?)
             }
             Request::StartingContext { agent } => json(
-                self.db()
-                    .store
-                    .starting_contexts(agent)
+                self.with_reader(|store| store.starting_contexts(agent))
                     .map_err(|e| e.to_string())?,
             ),
             Request::AgentTools { agent } => json(
@@ -2472,7 +2470,7 @@ impl Service {
         for job in dropped {
             db.store.set_run_status(job.run, status.clone())?;
             self.publish_status(&mut db, job.thread, job.run, status.clone());
-            if !threads.contains(&job.thread) {
+            if !threads.contains(&job.thread) && !db.store.run(job.run)?.compact {
                 threads.push(job.thread);
             }
         }
@@ -3318,10 +3316,12 @@ impl Service {
         state.scheduler.finished(thread);
         let mut db = self.db();
         self.cancel_permissions(&mut state, &mut db, run);
-        self.expire_blocked_after(&mut db, thread, agent, run);
         let done = matches!(outcome, RunOutcome::Done);
         let stored = db.store.run(run).ok();
         let compact = stored.as_ref().is_some_and(|r| r.compact);
+        if !compact {
+            self.expire_blocked_after(&mut db, thread, agent, run);
+        }
         let reply = if compact { String::new() } else { reply };
         let grok = stored
             .as_ref()

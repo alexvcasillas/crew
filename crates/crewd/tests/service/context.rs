@@ -1,5 +1,10 @@
 use super::*;
-use crew_core::store::StartingContext;
+use crew_core::ids::JobId;
+use crew_core::schedule::Repeat;
+use crew_core::store::{
+    Limits, Missed, NewJob, OnAsk, StartingContext, StoredChannel, StoredProject, StoredThread,
+    Tell,
+};
 
 /// Like Claude 2.1.355: `/compact` prints a boundary and no message, and the cost counts the whole
 /// session. While `hold` exists a run waits before it ends.
@@ -97,7 +102,8 @@ impl Setup {
             thread,
         };
         s.say("@Forge one").await;
-        s.ended().await;
+        let runs = s.ended().await;
+        s.told(&runs[0]).await;
         s
     }
 
@@ -162,6 +168,19 @@ impl Setup {
         .expect("a run did not end")
     }
 
+    /// `ListRuns` can say a run ended before its last events get here.
+    async fn told(&mut self, run: &StoredRun) {
+        let mut seen = self
+            .c
+            .until(|m| {
+                matches!(m, ServerMsg::RunStatus { run: r, status, .. }
+                    if *r == run.id && *status == run.status)
+            })
+            .await;
+        seen.append(&mut self.c.pending);
+        self.c.pending = seen;
+    }
+
     /// What was posted since the last call.
     fn posted(&mut self) -> Vec<(Author, String)> {
         messages(&std::mem::take(&mut self.c.pending))
@@ -180,6 +199,7 @@ async fn compact_is_a_run_that_counts_and_posts_nothing() {
     s.posted();
     s.compact().await.unwrap();
     let runs = s.ended().await;
+    s.told(&runs[1]).await;
     assert_eq!(runs.len(), 2);
     assert!(runs[1].compact);
     assert_eq!(runs[1].status, RunStatus::Done);
@@ -222,6 +242,7 @@ async fn compact_can_be_stopped_and_nothing_else_starts_meanwhile() {
     s.c.call(Request::StopRun { run }).await.unwrap();
     let runs = s.ended().await;
     assert_eq!(runs[1].status, RunStatus::Stopped);
+    s.told(&runs[1]).await;
     assert_eq!(s.posted(), []);
     s.hold(false);
 
@@ -321,4 +342,94 @@ async fn usage_says_until_when_the_cache_lasts_and_what_a_session_starts_with() 
         starts.iter().map(|s| s.tokens).collect::<Vec<_>>(),
         [90_000]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_compact_is_stopped_without_a_word() {
+    let mut s = Setup::new().await;
+    let thread = s.thread;
+    let limits = Limits {
+        paused: true,
+        ..Limits::default()
+    };
+    s.c.call(Request::SetLimits { limits }).await.unwrap();
+    s.posted();
+    s.compact().await.unwrap();
+    let runs: Vec<StoredRun> = s.c.ok(Request::ListRuns { status: None }).await;
+    let run = runs.iter().find(|r| r.compact).unwrap().id;
+    s.c.call(Request::StopRun { run }).await.unwrap();
+    s.ended().await;
+    assert_eq!(s.posted(), []);
+
+    s.compact().await.unwrap();
+    s.say("@Forge two").await;
+    s.c.call(Request::StopThread { thread }).await.unwrap();
+    s.ended().await;
+    assert_eq!(
+        s.posted(),
+        [(Author::System, "Stopped before starting.".to_string())],
+        "for the message"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_that_fails_leaves_start_fresh_to_undo() {
+    let mut s = Setup::new().await;
+    s.fresh().await.unwrap();
+    let claude = s.opts.claude_bin.clone().unwrap();
+    let works = std::fs::read(&claude).unwrap();
+    std::fs::write(&claude, "#!/bin/sh\nexit 1\n").unwrap();
+    s.say("@Forge two").await;
+    let runs = s.ended().await;
+    assert_eq!(runs[1].status, RunStatus::Failed);
+    s.undo().await.unwrap();
+    std::fs::write(&claude, works).unwrap();
+    s.say("@Forge three").await;
+    s.ended().await;
+    assert_eq!(
+        arg_after(&s.last_call(), "--resume"),
+        Some(runs[0].session_id.clone())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_run_leaves_start_fresh_to_the_next_message() {
+    let mut s = Setup::new().await;
+    let projects: Vec<StoredProject> = s.c.ok(Request::ListProjects).await;
+    let project = projects[0].id;
+    let channels: Vec<StoredChannel> = s.c.ok(Request::ListChannels { project }).await;
+    let job = NewJob {
+        name: "Nightly".into(),
+        body: "check the build".into(),
+        skill: None,
+        model_override: None,
+        agent: s.agent,
+        channel: channels[0].id,
+        repeat: Repeat::Daily {
+            at: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+        },
+        tell: Tell::EveryRun,
+        on_ask: OnAsk::Deny,
+        missed: Missed::Skip,
+        enabled: false,
+    };
+    let job: JobId = s.c.ok(Request::CreateJob { job }).await;
+    let channel = channels[0].id;
+    let threads: Vec<StoredThread> = s.c.ok(Request::ListThreads { channel }).await;
+    s.thread = threads.iter().find(|t| t.id != s.thread).unwrap().id;
+    s.say("@Forge the build is in ci.yml").await;
+    s.ended().await;
+    s.fresh().await.unwrap();
+
+    s.c.call(Request::RunJobNow { job }).await.unwrap();
+    let runs = s.ended().await;
+    assert_eq!(runs.len(), 3);
+    s.say("@Forge what failed?").await;
+    let runs = s.ended().await;
+    let call = s.last_call();
+    assert_eq!(arg_after(&call, "--resume"), None);
+    assert_ne!(runs[3].session_id, runs[2].session_id);
+    let prompt = prompt_of(&call);
+    assert!(prompt.contains("the build is in ci.yml"), "{prompt}");
+    assert_eq!(s.undo().await, Err("It has started fresh already.".into()));
 }

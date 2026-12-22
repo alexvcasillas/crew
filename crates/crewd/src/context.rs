@@ -59,16 +59,22 @@ impl Service {
     pub(crate) fn undo_start_fresh(&self, thread: ThreadId, agent: AgentId) -> Result<(), String> {
         let _state = self.state();
         let mut db = self.db();
+        let spec = db.store.agent(agent).map_err(|e| e.to_string())?.spec;
         let after = db
             .store
             .thread(thread)
             .map_err(|e| e.to_string())?
             .fresh_after(agent)
             .ok_or("There is nothing to undo.")?;
-        let began = runs_of(&db, thread, agent)?
+        let starting = runs_of(&db, thread, agent)?
             .iter()
-            .any(|r| r.ord > after && r.began());
-        if began {
+            .any(|r| r.ord > after && r.job.is_none() && r.status == RunStatus::Working);
+        let began = db
+            .store
+            .resumable_run(thread, agent, &spec.runtime)
+            .map_err(|e| e.to_string())?
+            .is_some();
+        if starting || began {
             return Err("It has started fresh already.".into());
         }
         db.store

@@ -3672,6 +3672,31 @@ fn a_fresh_start_hides_earlier_sessions_until_taken_back() {
 }
 
 #[test]
+fn a_job_run_does_not_use_up_a_fresh_start() {
+    let (store, a, c) = job_setup();
+    let job = store.create_job(&new_job(a, c, "Nightly")).unwrap();
+    let t = store.job(job).unwrap().thread;
+    let resumed = || {
+        let run = store.resumable_run(t, a, &Runtime::ClaudeCode).unwrap();
+        run.map(|r| r.id)
+    };
+    let first = store.create_run(t, a).unwrap();
+    session(&store, first, "s1", 10);
+    let after = store.run(first).unwrap().ord;
+    store.set_fresh_start(t, a, Some(after)).unwrap();
+    let nightly = store.create_job_run(t, a, job, 0).unwrap();
+    session(&store, nightly, "s2", 10);
+    assert_eq!(resumed(), None);
+    let next = store.create_run(t, a).unwrap();
+    assert_eq!(resumed(), None, "it hasn't started");
+    session(&store, next, "s3", 10);
+    assert_eq!(resumed(), Some(next));
+    let nightly = store.create_job_run(t, a, job, 0).unwrap();
+    session(&store, nightly, "s4", 10);
+    assert_eq!(resumed(), Some(nightly), "as without a fresh start");
+}
+
+#[test]
 fn starting_contexts_are_the_last_new_session_of_three_days() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("crew.db");

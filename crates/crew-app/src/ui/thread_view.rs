@@ -64,7 +64,7 @@ impl Workspace {
         let plan = quiet_plan(messages);
         // The latest run's card tells of the working copy, as the review
         // does; an earlier one of what that run edited.
-        let latest = state.thread_runs(thread).last().map(|r| r.id);
+        let latest = state.last_worked(thread).map(|r| r.id);
         let worktree = self.thread_changed(thread);
         let is_job = state.thread_job(thread).is_some();
         let queued: Vec<RunId> = live

@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crew_core::agent::compact_at_for;
+use crew_core::agent::{AgentSpec, compact_at_for, runs_model};
 use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{AgentId, RunId, ThreadId};
-use crew_core::store::Author;
+use crew_core::store::{Author, StoredRun};
 use crew_proto::Request;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _};
@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::common::{clock, now_ms};
 use super::workspace::Workspace;
-use crate::model::State;
+use crate::model::{LoggedEvent, State};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 
@@ -63,6 +63,8 @@ pub(crate) struct Meter {
     pub limit: Option<u64>,
     /// Unix milliseconds. `None` when the run didn't say.
     pub cache_until: Option<i64>,
+    /// The last run was on another model, whose cache the next one can't read.
+    pub other_model: bool,
     /// After Start fresh, until the new session reports: the messages it is sent.
     pub fresh: Option<usize>,
     pub can_undo: bool,
@@ -71,14 +73,39 @@ pub(crate) struct Meter {
     pub compacts: bool,
 }
 
+#[derive(Default)]
+struct Reading {
+    ord: i64,
+    tokens: u64,
+    cache_until: Option<i64>,
+    other_model: bool,
+}
+
+/// Whether `run` was on the model the agent has now. `earlier` holds its events so far.
+fn on_own_model(earlier: &[LoggedEvent], run: &StoredRun, spec: &AgentSpec) -> bool {
+    let long = |model: &str| model.ends_with("[1m]");
+    let picked = run.model_override.as_deref();
+    if picked.is_some_and(|m| long(m) != long(&spec.model)) {
+        return false;
+    }
+    let reported = earlier.iter().rev().find_map(|e| match &e.event {
+        Event::SessionStarted { model, .. } if e.run == run.id => Some(model.as_str()),
+        _ => None,
+    });
+    let model = reported.filter(|m| !m.is_empty()).or(picked);
+    runs_model(&run.runtime, &spec.model, model.unwrap_or_default())
+}
+
 /// `None` until the agent's session here reported its size.
 pub(crate) fn meter(state: &State, thread: ThreadId, agent: AgentId) -> Option<Meter> {
     let stored = state.thread(thread)?;
     let known = state.agent(agent)?;
     let spec = &known.spec;
     let after = stored.fresh_after(agent);
-    let mut runs: HashMap<RunId, i64> = HashMap::new();
-    let (mut busy, mut compacting, mut began) = (false, false, false);
+    let since = |run: &StoredRun| after.is_none_or(|after| run.ord > after);
+    let says = |run: &StoredRun| run.job.is_none() && !run.compact;
+    let mut runs: HashMap<RunId, &StoredRun> = HashMap::new();
+    let (mut busy, mut compacting, mut starting) = (false, false, false);
     for run in state.thread_runs(thread) {
         if run.agent != agent {
             continue;
@@ -86,48 +113,77 @@ pub(crate) fn meter(state: &State, thread: ThreadId, agent: AgentId) -> Option<M
         let live = matches!(run.status, RunStatus::Queued | RunStatus::Working);
         busy |= live;
         compacting |= live && run.compact;
-        began |= after.is_some_and(|after| run.ord > after) && run.began();
+        starting |= since(run) && says(run) && run.status == RunStatus::Working;
         if run.runtime == spec.runtime {
-            runs.insert(run.id, run.ord);
+            runs.insert(run.id, run);
         }
     }
-    let mut read: Option<(u64, Option<i64>)> = None;
+    let events = state.events(thread);
+    let mut read: Option<Reading> = None;
     let mut window = None;
-    for e in state.events(thread).iter().rev() {
-        let reading = match &e.event {
+    // After Start fresh, the run whose message opened the new session.
+    let mut opened: Option<i64> = None;
+    let mut checked: Option<(RunId, bool)> = None;
+    for (ix, e) in events.iter().enumerate().rev() {
+        let Some(run) = runs.get(&e.run) else {
+            continue;
+        };
+        match &e.event {
+            Event::SessionStarted { .. } if since(run) && says(run) => opened = Some(run.ord),
             Event::Usage {
                 context_tokens,
                 context_window,
                 cache_ttl,
                 at,
-            } => {
-                let Some(ord) = runs.get(&e.run) else {
-                    continue;
+            } if read.is_none() || window.is_none() => {
+                let own = match checked {
+                    Some((id, own)) if id == run.id => own,
+                    _ => on_own_model(&events[..ix], run, spec),
                 };
-                window = window.or(context_window.filter(|w| *w > 0));
-                let until = at.zip(*cache_ttl).map(|(at, s)| at + i64::from(s) * 1000);
-                Some((*ord, *context_tokens, until))
+                checked = Some((run.id, own));
+                if own {
+                    window = window.or(context_window.filter(|w| *w > 0));
+                }
+                if read.is_none() && since(run) {
+                    let until = at.zip(*cache_ttl).map(|(at, s)| at + i64::from(s) * 1000);
+                    read = Some(Reading {
+                        ord: run.ord,
+                        tokens: *context_tokens,
+                        cache_until: until.filter(|_| own),
+                        other_model: !own,
+                    });
+                }
             }
             Event::Compacted {
                 after: Some(tokens),
                 ..
-            } => runs.get(&e.run).map(|ord| (*ord, *tokens, None)),
-            _ => None,
-        };
-        if let Some((ord, tokens, until)) = reading
-            && read.is_none()
-            && after.is_none_or(|after| ord > after)
-        {
-            read = Some((tokens, until));
+            } if read.is_none() && since(run) => {
+                read = Some(Reading {
+                    ord: run.ord,
+                    tokens: *tokens,
+                    ..Reading::default()
+                });
+            }
+            _ => {}
         }
-        if read.is_some() && window.is_some() {
+        if let Some(read) = &read
+            && window.is_some()
+            && (after.is_none() || opened.is_some_and(|ord| ord <= read.ord))
+        {
             break;
         }
     }
+    let read = read.filter(|r| after.is_none() || opened.is_some_and(|ord| ord <= r.ord));
     if read.is_none() && after.is_none() {
         return None;
     }
-    let (tokens, cache_until) = read.unwrap_or_default();
+    let fresh = read.is_none();
+    let Reading {
+        tokens,
+        cache_until,
+        other_model,
+        ..
+    } = read.unwrap_or_default();
     let limit = match (compact_at_for(spec), window) {
         (Some(at), Some(window)) => Some(at.min(window)),
         (at, window) => at.or(window),
@@ -138,12 +194,13 @@ pub(crate) fn meter(state: &State, thread: ThreadId, agent: AgentId) -> Option<M
         tokens,
         limit,
         cache_until,
-        fresh: read.is_none().then(|| {
+        other_model,
+        fresh: fresh.then(|| {
             let said = |a: &Author| *a != Author::System;
             let messages = state.messages(thread).iter();
             messages.filter(|m| said(&m.author)).count()
         }),
-        can_undo: after.is_some() && !began,
+        can_undo: fresh && !starting && opened.is_none(),
         busy: busy || stored.archived_at.is_some() || known.deleted_at.is_some(),
         compacting,
         compacts: spec.runtime.compacts(),
@@ -164,11 +221,11 @@ impl Meter {
     }
 
     pub fn can_start_fresh(&self) -> bool {
-        !self.busy && self.fresh.is_none()
+        !self.busy && (self.fresh.is_none() || !self.can_undo)
     }
 
     fn cold(&self, now: i64) -> bool {
-        self.cache_until.is_some_and(|until| until <= now)
+        self.other_model || self.cache_until.is_some_and(|until| until <= now)
     }
 
     pub(super) fn size(&self, of: &str) -> String {
@@ -304,6 +361,14 @@ impl Workspace {
             });
             (until, task)
         });
+    }
+
+    /// The timer stood still while the Mac slept.
+    pub(super) fn rearm_context(&mut self, cx: &mut Context<Self>) {
+        if self.context.cold.take().is_some() {
+            self.sync_context(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn compact_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {

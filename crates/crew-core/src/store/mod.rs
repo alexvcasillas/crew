@@ -410,11 +410,6 @@ pub struct StoredRun {
 }
 
 impl StoredRun {
-    /// Whether it got as far as its CLI, or may still.
-    pub fn began(&self) -> bool {
-        self.status == RunStatus::Working || !self.session_id.is_empty()
-    }
-
     /// How long an ended run took: the time the Mac was awake for it when
     /// known, else from start to end. `None` while it goes on.
     pub fn took_ms(&self) -> Option<i64> {
@@ -1755,26 +1750,51 @@ impl Store {
         Ok(id)
     }
 
-    /// The agent's latest run in the thread whose session `runtime` can continue: it really started one,
-    /// and the agent wasn't told to start fresh since.
+    /// The thread's latest run that wasn't only a Compact.
+    pub fn last_worked(&self, t: ThreadId) -> Result<Option<StoredRun>> {
+        let row = self
+            .conn
+            .query_row(
+                &format!(
+                    "{RUN_COLUMNS} WHERE thread_id = ?1 AND compact = 0
+                     ORDER BY started_at DESC, ord DESC LIMIT 1"
+                ),
+                [t.to_string()],
+                read_run,
+            )
+            .optional()?;
+        row.transpose()
+    }
+
+    /// The agent's latest run in the thread whose session `runtime` can continue: it really started
+    /// one. After Start fresh there is none until a message starts one; a job's run doesn't count.
     pub fn resumable_run(
         &self,
         t: ThreadId,
         a: AgentId,
         runtime: &Runtime,
     ) -> Result<Option<StoredRun>> {
-        let after = self.thread(t)?.fresh_after(a).unwrap_or(-1);
+        const STARTED: &str = r#"thread_id = ?1 AND agent_id = ?2 AND runtime = ?3
+            AND ord > ?4 AND session_id <> '' AND compact = 0
+            AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = runs.id
+                        AND e.body LIKE '{"type":"session_started"%')"#;
+        let after = self.thread(t)?.fresh_after(a);
         let row = self
             .conn
             .query_row(
                 &format!(
-                    r#"{RUN_COLUMNS} WHERE thread_id = ?1 AND agent_id = ?2 AND runtime = ?3
-                       AND ord > ?4 AND session_id <> '' AND compact = 0
-                       AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = runs.id
-                                   AND e.body LIKE '{{"type":"session_started"%')
-                       ORDER BY ord DESC LIMIT 1"#
+                    "{RUN_COLUMNS} WHERE {STARTED}
+                       AND (?5 OR ord >= (SELECT MIN(ord) FROM runs
+                                          WHERE job_id IS NULL AND {STARTED}))
+                     ORDER BY ord DESC LIMIT 1"
                 ),
-                params![t.to_string(), a.to_string(), runtime_text(runtime)?, after],
+                params![
+                    t.to_string(),
+                    a.to_string(),
+                    runtime_text(runtime)?,
+                    after.unwrap_or(-1),
+                    after.is_none()
+                ],
                 read_run,
             )
             .optional()?;

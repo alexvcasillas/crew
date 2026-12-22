@@ -186,7 +186,7 @@ pub struct AgentForm {
 
 pub const NOT_FOUND: &str = "Not found on this Mac";
 const USER_PLUGINS: &str = "Plugins, skills and hooks";
-pub const CONNECTOR_NOTE: &str = "One on loads the names of all of them";
+pub const CONNECTOR_NOTE: &str = "Turning on one also loads the names of the others";
 pub const NO_SESSIONS: &str = "No sessions yet";
 
 /// How connectors are named in tool names.

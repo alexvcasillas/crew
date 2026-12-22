@@ -1379,6 +1379,11 @@ impl State {
             .collect()
     }
 
+    /// The thread's latest run that wasn't only a Compact.
+    pub fn last_worked(&self, thread: ThreadId) -> Option<&StoredRun> {
+        self.thread_runs(thread).into_iter().rfind(|r| !r.compact)
+    }
+
     /// The thread's latest run that may have changed files: its agent can
     /// edit, or it made an edit that worked. Needs the thread watched to
     /// see edits.
@@ -1548,7 +1553,7 @@ impl State {
             let at = r.ended_at.unwrap_or(r.started_at).max(r.started_at);
             f.activity = f.activity.max(at);
             let order = (r.started_at, r.id.0.as_u128());
-            if latest.get(&r.thread).is_none_or(|l| order > *l) {
+            if !r.compact && latest.get(&r.thread).is_none_or(|l| order > *l) {
                 latest.insert(r.thread, order);
                 f.last_run = Some(r.status.clone());
                 f.runtime = Some(r.runtime.clone());
@@ -2443,6 +2448,22 @@ pub(crate) mod tests {
         state.apply(status(&compact));
         let last = state.last_made_run(t.id, |_| true).map(|r| r.id);
         assert_eq!(last, Some(first.id));
+    }
+
+    #[test]
+    fn a_failed_compact_isnt_how_the_thread_ended() {
+        let (mut state, _, _, t) = one_thread();
+        let done = run(t.id, RunStatus::Done, 10);
+        let compact = |status| StoredRun {
+            compact: true,
+            ..run(t.id, status, 20)
+        };
+        state.apply(status(&done));
+        state.apply(status(&compact(RunStatus::Failed)));
+        assert_eq!(state.thread_facts()[&t.id].last_run, Some(RunStatus::Done));
+        assert_eq!(state.last_worked(t.id).map(|r| r.id), Some(done.id));
+        state.apply(status(&compact(RunStatus::Working)));
+        assert_eq!(state.thread_facts()[&t.id].status, ThreadStatus::Working);
     }
 
     #[test]
