@@ -111,7 +111,8 @@ pub enum Event {
     PlanLimits {
         windows: Vec<PlanWindow>,
     },
-    /// A later one for the same run replaces the one before.
+    /// As the CLI reported it: Claude's covers the whole session. A later one for the same run
+    /// replaces the one before.
     Spend {
         spend: Spend,
     },
@@ -159,7 +160,29 @@ impl Spend {
     }
 
     pub fn is_empty(&self) -> bool {
-        *self == Spend::default()
+        self.input_total() + self.output_tokens + self.cost_micros.unwrap_or(0) == 0
+    }
+
+    /// What a running total grew by since `before`. A total with any count lower started again, so it
+    /// is returned whole.
+    pub fn since(&self, before: &Spend) -> Spend {
+        let grown = || {
+            Some(Spend {
+                input_tokens: self.input_tokens.checked_sub(before.input_tokens)?,
+                output_tokens: self.output_tokens.checked_sub(before.output_tokens)?,
+                cache_read_tokens: self
+                    .cache_read_tokens
+                    .checked_sub(before.cache_read_tokens)?,
+                cache_write_tokens: self
+                    .cache_write_tokens
+                    .checked_sub(before.cache_write_tokens)?,
+                cost_micros: match self.cost_micros {
+                    Some(cost) => Some(cost.checked_sub(before.cost_micros.unwrap_or(0))?),
+                    None => None,
+                },
+            })
+        };
+        grown().unwrap_or(*self)
     }
 
     /// Adds `other`. The cost stays unknown only if neither has one.

@@ -62,6 +62,7 @@ pub struct CodexTranslator {
     session: bool,
     /// The last usage given, so a repeat is not given again.
     usage: Option<(u64, Option<u64>)>,
+    turn: String,
     spent_before: Option<Spend>,
     /// The last spend given, so a repeat is not given again.
     spend: Spend,
@@ -101,6 +102,11 @@ impl CodexTranslator {
             model: model.to_string(),
             cwd: cwd.to_string(),
         }]
+    }
+
+    /// The run's own turn, so a count repeated from an earlier one is known.
+    pub fn turn_started(&mut self, id: &str) {
+        self.turn = id.to_string();
     }
 
     pub fn close_open(&mut self, reason: &str) -> Vec<Event> {
@@ -231,7 +237,10 @@ impl CodexTranslator {
             return self.session_started(text("id"), text("model"), text("cwd"));
         }
         if method == "thread/tokenUsage/updated" {
-            return self.token_usage(&v["params"]["tokenUsage"]);
+            let params = &v["params"];
+            let turn = params.get("turnId").and_then(Value::as_str);
+            let earlier = !self.turn.is_empty() && turn.is_some_and(|t| t != self.turn);
+            return self.token_usage(&params["tokenUsage"], earlier);
         }
         if method == "account/rateLimits/updated" {
             return plan_limits(&v["params"]["rateLimits"])
@@ -248,7 +257,7 @@ impl CodexTranslator {
 
     /// `Usage` for a token count. `last.inputTokens` is the size of the
     /// latest request and already holds the cached tokens.
-    fn token_usage(&mut self, usage: &Value) -> Vec<Event> {
+    fn token_usage(&mut self, usage: &Value, earlier: bool) -> Vec<Event> {
         let mut events = Vec::new();
         if let Some(tokens) = usage.pointer("/last/inputTokens").and_then(Value::as_u64) {
             let window = usage.get("modelContextWindow").and_then(Value::as_u64);
@@ -259,16 +268,20 @@ impl CodexTranslator {
                 });
             }
         }
-        events.extend(self.spend(usage));
+        events.extend(self.spend(usage, earlier));
         events
     }
 
     /// `Spend` for a token count, when it changed. `total` counts the
     /// whole thread, earlier runs too, so what it held before this run's
-    /// first request is taken off.
-    fn spend(&mut self, usage: &Value) -> Option<Event> {
+    /// first request is taken off. A resume first repeats the `earlier` turn's
+    /// count, none of which is this run's.
+    fn spend(&mut self, usage: &Value, earlier: bool) -> Option<Event> {
         let total = breakdown(usage.get("total")?);
         let before = *self.spent_before.get_or_insert_with(|| {
+            if earlier {
+                return total;
+            }
             let last = usage.get("last").map(breakdown).unwrap_or_default();
             less(&total, &last)
         });
