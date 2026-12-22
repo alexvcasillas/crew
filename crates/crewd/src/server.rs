@@ -731,6 +731,7 @@ async fn requests_and_notices(
                     | Request::UpdateReview { .. }
                     | Request::ReviewTool { .. }
                     | Request::SendReview { .. }
+                    | Request::CheckFile { .. }
                     | Request::EditQueued { .. }
                     | Request::TakeBack { .. }
                     | Request::SteerNow { .. }

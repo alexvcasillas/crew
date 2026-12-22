@@ -1435,7 +1435,7 @@ impl Service {
             return false;
         };
         let body = format!("@{agent} {}", what.join(" "));
-        if let Err(e) = self.post_as(pr.thread, Author::System, &body, None, None) {
+        if let Err(e) = self.post_as(pr.thread, Author::System, &body, None, None, &[]) {
             log(format!("couldn't wake {agent} for #{}: {e}", pr.number));
             return false;
         }

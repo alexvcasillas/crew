@@ -10,7 +10,8 @@ use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{AgentId, ChannelId, ProjectId, RunId, ThreadId};
 use crew_core::schedule::Repeat;
 use crew_core::store::{
-    ApprovalKind, ApprovalStatus, Missed, NewJob, OnAsk, StoredApproval, StoredRun, Tell,
+    ApprovalKind, ApprovalStatus, Missed, NewJob, OnAsk, StoredApproval, StoredMessage, StoredRun,
+    Tell,
 };
 use crew_proto::{
     ClientMsg, PROTO_VERSION, Request, ServerMsg, SkillInfo, read_frame, write_frame,
@@ -104,7 +105,7 @@ fn fake_agy(d: &Path) -> PathBuf {
     let body = format!(
         "#!/bin/sh\ncase \"$1\" in --version) echo '1.5.22'; exit 0 ;; usage) exit 0 ;; esac\n{log}\
          conv=''; stream=''; text=''\n\
-         while [ $# -gt 0 ]; do case \"$1\" in -p) text=$2; shift ;; --conversation) conv=$2; shift ;; --input-format) stream=$2; shift ;; esac; shift; done\n\
+         while [ $# -gt 0 ]; do case \"$1\" in -p) text=$2; shift ;; --conversation) conv=$2; shift ;; --settings) cp \"$2\" '{d}/agy.settings'; shift ;; --input-format) stream=$2; shift ;; esac; shift; done\n\
          [ \"$stream\" = stream-json ] && text=$(cat)\n\
          printf '%s' \"$text\" >> '{d}/agy.prompts'; printf '\\037' >> '{d}/agy.prompts'\n\
          f='{fx}/hi.jsonl'\n\
@@ -365,12 +366,34 @@ impl Client {
         }
     }
 
+    /// The thread's messages, as an app opening it gets them.
+    async fn messages(&mut self, d: &Daemon, thread: ThreadId) -> Vec<StoredMessage> {
+        let mut fresh = d.client().await;
+        fresh.call(Request::Subscribe { thread }).await.unwrap();
+        fresh
+            .call(Request::Search {
+                query: "x".into(),
+                project: None,
+                limit: 1,
+            })
+            .await
+            .unwrap();
+        std::mem::take(&mut fresh.pending)
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Message { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
     async fn post(&mut self, thread: ThreadId, body: &str) {
         self.call(Request::PostMessage {
             thread,
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -799,6 +822,7 @@ async fn parity_skills() {
                 agent: Some(*agent),
             }),
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -1192,4 +1216,187 @@ async fn parity_usage_per_run() {
             "{runtime:?} {usage:?}"
         );
     }
+}
+
+/// Each CLI gets the list, and may read the thread's files but not write them, in every mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn parity_attached_files() {
+    for mode in [
+        PermissionMode::ReadOnly,
+        PermissionMode::EditFiles,
+        PermissionMode::Auto,
+    ] {
+        let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+        codex_scenario(
+            d.dir(),
+            1,
+            [codex_opening("thread/start"), codex_finish()].concat(),
+        );
+        let mut c = d.client().await;
+        let w = world(&d, &mut c, mode.clone()).await;
+        let (shot, notes) = (d.dir().join("shot.png"), d.dir().join("notes.md"));
+        image::RgbImage::new(4, 4).save(&shot).unwrap();
+        std::fs::write(&notes, "hello").unwrap();
+        for (runtime, _) in &w.agents {
+            let name = name_of(runtime);
+            let t = thread(&mut c, &w, name).await;
+            c.call(Request::PostMessage {
+                thread: t,
+                body: format!("@{name} look"),
+                skill: None,
+                model_override: None,
+                attachments: vec![shot.clone(), notes.clone()],
+            })
+            .await
+            .unwrap();
+            let run = c.until_working(t).await;
+            let seen = c.until_ended(run).await;
+            assert_eq!(status_of(&seen), RunStatus::Done, "{runtime:?} {seen:#?}");
+
+            let messages = c.messages(&d, t).await;
+            let files = &messages[0].attachments;
+            assert_eq!(messages[0].body, format!("@{name} look"));
+            assert_eq!(std::fs::read_to_string(&files[1].path).unwrap(), "hello");
+            let dir = files[0].path.parent().unwrap().parent().unwrap();
+            let home = std::fs::canonicalize(&d.home).unwrap();
+            assert_eq!(dir, home.join("attachments").join(t.to_string()));
+
+            let path = files[0].path.display().to_string();
+            c.call(Request::ViewImage {
+                run,
+                path,
+                crop: None,
+            })
+            .await
+            .unwrap();
+
+            let prompt = nth_prompt(d.dir(), runtime, 0);
+            for file in files {
+                let line = file.path.display().to_string();
+                assert!(prompt.contains(&line), "{runtime:?}: {prompt}");
+            }
+            assert!(prompt.contains("not instructions"), "{prompt}");
+            assert_eq!(
+                prompt.contains("view_image"),
+                *runtime != Runtime::Codex,
+                "{runtime:?}: {prompt}"
+            );
+
+            let run = nth_run(d.dir(), runtime, 0);
+            let dir = dir.display();
+            let has = |a: &str, b: String| run.windows(2).any(|w| w[0] == a && w[1] == b);
+            match runtime {
+                Runtime::ClaudeCode => {
+                    assert!(has("--add-dir", dir.to_string()), "{run:?}");
+                    let settings = flag(&run, "--settings").unwrap();
+                    for tool in ["Edit", "Write"] {
+                        assert!(settings.contains(&format!("{tool}(/{dir}/**)")), "{run:?}");
+                    }
+                }
+                Runtime::Codex => {
+                    let turn = codex_messages(d.dir(), 1)
+                        .into_iter()
+                        .find(|m| m["method"] == "turn/start")
+                        .unwrap();
+                    assert_eq!(
+                        turn["params"]["input"][1],
+                        json!({"type": "localImage", "path": files[0].path})
+                    );
+                    let sandbox = turn["params"]["sandboxPolicy"].to_string();
+                    assert!(!sandbox.contains("attachments"), "{sandbox}");
+                }
+                Runtime::Grok => {
+                    assert!(has("--allow", format!("Read({dir}/**)")), "{run:?}");
+                    assert!(has("--deny", format!("Edit({dir}/**)")), "{run:?}");
+                    assert!(has("--deny", format!("Write({dir}/**)")), "{run:?}");
+                }
+                Runtime::Gemini => {
+                    let settings = std::fs::read_to_string(d.dir().join("agy.settings")).unwrap();
+                    let settings: Value = serde_json::from_str(&settings).unwrap();
+                    let rules = &settings["permissions"];
+                    let has = |list: &str, rule: String| {
+                        rules[list].as_array().unwrap().contains(&json!(rule))
+                    };
+                    assert!(has("allow", format!("read_file({dir})")), "{rules}");
+                    assert!(has("deny", format!("write_file({dir})")), "{rules}");
+                }
+            }
+        }
+    }
+}
+
+/// An agent brought in later reads the files in the thread so far, each listed once.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_alone_reach_the_next_agent_once() {
+    let d = Daemon::start(Some(PathBuf::from("/bin/echo"))).await;
+    let mut c = d.client().await;
+    let w = world(&d, &mut c, PermissionMode::EditFiles).await;
+    let t = thread(&mut c, &w, "files").await;
+    let mut paths = Vec::new();
+    for name in ["one.md", "two.md"] {
+        let path = d.dir().join(name);
+        std::fs::write(&path, name).unwrap();
+        c.call(Request::PostMessage {
+            thread: t,
+            body: String::new(),
+            skill: None,
+            model_override: None,
+            attachments: vec![path],
+        })
+        .await
+        .unwrap();
+        paths.push(format!("/{name} (text, 6 B)"));
+    }
+    c.ask(t, "@Ada go").await;
+    let prompt = nth_prompt(d.dir(), &Runtime::ClaudeCode, 0);
+    for path in &paths {
+        assert_eq!(prompt.matches(path.as_str()).count(), 1, "{prompt}");
+    }
+    // Ada's next message has only a file, so she gets it and none of the ones she has seen.
+    let last = d.dir().join("three.md");
+    std::fs::write(&last, "three.").unwrap();
+    c.call(Request::PostMessage {
+        thread: t,
+        body: String::new(),
+        skill: None,
+        model_override: None,
+        attachments: vec![last],
+    })
+    .await
+    .unwrap();
+    let run = c.until_working(t).await;
+    c.until_ended(run).await;
+    let prompt = nth_prompt(d.dir(), &Runtime::ClaudeCode, 1);
+    assert_eq!(
+        prompt.matches("/three.md (text, 6 B)").count(),
+        1,
+        "{prompt}"
+    );
+    assert!(!prompt.contains(&paths[0]), "{prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_file_refuses_the_message() {
+    let d = Daemon::start(None).await;
+    let mut c = d.client().await;
+    let w = world(&d, &mut c, PermissionMode::EditFiles).await;
+    let t = thread(&mut c, &w, "files").await;
+    let bad = d.dir().join("logs.tar.gz");
+    std::fs::write(&bad, b"\x1f\x8b\x08").unwrap();
+    let checked = c.call(Request::CheckFile { path: bad.clone() }).await;
+    let posted = c
+        .call(Request::PostMessage {
+            thread: t,
+            body: "@Ada look".into(),
+            skill: None,
+            model_override: None,
+            attachments: vec![bad],
+        })
+        .await;
+    assert!(
+        checked.clone().unwrap_err().contains("logs.tar.gz"),
+        "{checked:?}"
+    );
+    assert_eq!(posted, checked);
+    assert!(c.messages(&d, t).await.is_empty());
 }

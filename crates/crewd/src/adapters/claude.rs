@@ -59,7 +59,7 @@ impl RuntimeAdapter for ClaudeAdapter {
         if let Some(bin) = &req.bins.claude {
             inv.bin = bin.clone();
         }
-        if let Some(root) = req.read_only_root {
+        for root in req.read_only_root.into_iter().chain(req.files_dir) {
             inv.add_read_only_dir(root);
         }
         inv.make_lean(&lean(
@@ -238,6 +238,7 @@ mod tests {
             context: &context,
             extra_allowed: &[],
             read_only_root: None,
+            files_dir: None,
             project_root: Some(&tmp.join("main")),
             bins: &CliBins::default(),
             tools: &tools,

@@ -859,6 +859,7 @@ fn a_long_branch_keeps_the_runtime_mark_inside_the_card(cx: &mut TestAppContext)
         body: "@Forge say hi".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     });
     let (window, _ws) = open(cx, home.path());
     let mark = || {

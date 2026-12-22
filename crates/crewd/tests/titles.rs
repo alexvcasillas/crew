@@ -308,6 +308,7 @@ impl World {
                 body: body.into(),
                 skill: None,
                 model_override: None,
+                attachments: vec![],
             })
             .await
             .unwrap();

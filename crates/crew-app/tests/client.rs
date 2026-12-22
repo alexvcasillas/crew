@@ -193,6 +193,7 @@ fn post(client: &ClientHandle, thread: ThreadId) {
             body: "@Forge read a.txt".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         },
     );
 }

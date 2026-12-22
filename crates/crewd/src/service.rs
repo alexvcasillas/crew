@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::attachment::Attachment;
 use crew_core::claude::{CrewContext, McpWiring, Teammate};
 use crew_core::event::{Event, RunStatus, ToolKind};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
@@ -31,6 +32,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use uuid::Uuid;
 
 use crate::adapters::{Invocation, RunRequest, adapter_for};
+use crate::attachments::with_files;
 use crate::build_folders::for_repo;
 use crate::codex_runner::Hooks;
 use crate::overview::{ChangeCache, LiveEdit};
@@ -734,6 +736,25 @@ impl Service {
             Request::AgentProfile { agent } => self.agent_profile(agent).await,
             Request::RunJobNow { job } => json(self.run_job_now(job).await?),
             Request::TestJob { job } => json(self.test_job(job).await?),
+            Request::CheckFile { path } => {
+                json(blocking(move || crate::attachments::check_file(&path)).await?)
+            }
+            Request::PostMessage {
+                thread,
+                body,
+                skill,
+                model_override,
+                attachments,
+            } if !attachments.is_empty() => {
+                let dir = self.attachments_of(thread);
+                let files = blocking(move || crate::attachments::store(&dir, &attachments)).await?;
+                let posted =
+                    self.post_as(thread, Author::You, &body, skill, model_override, &files);
+                if posted.is_err() {
+                    crate::attachments::discard(&files);
+                }
+                json(posted?)
+            }
             other => self.handle_now(other),
         }
     }
@@ -914,7 +935,9 @@ impl Service {
                 body,
                 skill,
                 model_override,
+                attachments: _,
             } => json(self.post_message(thread, &body, skill, model_override)?),
+            Request::CheckFile { .. } => unreachable!("handled in `handle`"),
             Request::SetSkillShown {
                 runtime,
                 source,
@@ -2168,7 +2191,7 @@ impl Service {
         skill: Option<SkillRef>,
         model_override: Option<String>,
     ) -> Result<MessageId, String> {
-        self.post_as(thread, Author::You, body, skill, model_override)
+        self.post_as(thread, Author::You, body, skill, model_override, &[])
     }
 
     /// [`Service::post_message`] by `author`: crewd posts as `Author::System` to wake an agent.
@@ -2179,6 +2202,7 @@ impl Service {
         body: &str,
         skill: Option<SkillRef>,
         model_override: Option<String>,
+        files: &[Attachment],
     ) -> Result<MessageId, String> {
         let model_override = tidy_model_override(model_override)?;
         let (id, title_run) = {
@@ -2234,8 +2258,14 @@ impl Service {
                     ));
                 }
             }
-            let id = self
-                .add_message(&mut db, thread, author, body, None)
+            let id = db
+                .store
+                .in_transaction(|store| {
+                    let id = store.add_message(thread, author, body, None)?;
+                    store.add_attachments(id, files)?;
+                    Ok(id)
+                })
+                .and_then(|id| self.publish_message(&mut db, thread, id))
                 .map_err(|e| e.to_string())?;
             let title_run = if earlier.is_empty() {
                 self.start_title(&mut db, thread, body)
@@ -3060,6 +3090,12 @@ impl Service {
         if this.compact && previous.is_none() {
             return Err(StoreError::Invalid(crate::context::NO_SESSION.into()));
         }
+        let attached = match &pending {
+            Some(p) if !job_run && !this.compact => db.store.message(p.message)?.attachments,
+            _ => Vec::new(),
+        };
+        let view_image = self.0.crew_mcp.is_some() && spec.runtime != Runtime::Codex;
+        let prompt = with_files(&job.prompt, &attached, view_image);
         // Read now, so a message taken back or edited since is told as it is.
         let fresh = match &pending {
             _ if job_run => job.prompt.clone(),
@@ -3069,12 +3105,17 @@ impl Service {
                     .into_iter()
                     .take_while(|m| m.id != p.message)
                     .collect();
-                match render_context(&earlier, &agents) {
-                    context if context.is_empty() => job.prompt.clone(),
-                    context => format!("{context}\n\n{}", job.prompt),
+                match render_context(&earlier, &agents, view_image) {
+                    context if context.is_empty() => prompt.clone(),
+                    context => format!("{context}\n\n{prompt}"),
                 }
             }
-            None => with_context(&db.store.messages(job.thread)?, &agents, &job.prompt),
+            None => with_context(
+                &db.store.messages(job.thread)?,
+                &agents,
+                &prompt,
+                view_image,
+            ),
         };
         // After a shell test run, the agent's next prompt says to use the tool.
         let reminder = (!this.compact)
@@ -3097,7 +3138,7 @@ impl Service {
                 );
                 Some((
                     run.session_id,
-                    remind(with_context(&missed, &agents, &job.prompt)),
+                    remind(with_context(&missed, &agents, &prompt, view_image)),
                 ))
             }
             None => None,
@@ -3132,8 +3173,9 @@ impl Service {
             approve_drafts: db.store.ai_approval().unwrap_or(false),
             checks,
             block,
-            view_image: spec.runtime != Runtime::Codex,
+            view_image,
         });
+        let files_dir = Some(self.attachments_of(job.thread)).filter(|dir| dir.is_dir());
         let context = CrewContext {
             review: reviewing.map(|r| crew_core::claude::command::Reviewing {
                 number: r.number,
@@ -3168,6 +3210,7 @@ impl Service {
                 context: &context,
                 extra_allowed,
                 read_only_root: read_only_root.as_deref(),
+                files_dir: files_dir.as_deref(),
                 project_root: Some(&project.root),
                 bins: &self.0.bins,
                 tools: &db.store.agent_tools(job.agent)?,
@@ -3177,6 +3220,7 @@ impl Service {
             .map_err(|e| StoreError::Invalid(e.to_string()))?;
         if let Invocation::Codex(codex, _) = &mut inv {
             codex.compact = this.compact;
+            codex.images = crate::attachments::native_images(&attached);
         }
         Ok((spec.name, inv))
     }
@@ -3781,8 +3825,9 @@ fn with_context(
     messages: &[crew_core::store::StoredMessage],
     agents: &[(AgentId, AgentSpec)],
     prompt: &str,
+    view_image: bool,
 ) -> String {
-    let context = render_context(messages, agents);
+    let context = render_context(messages, agents, view_image);
     let repeated = messages
         .iter()
         .rev()
@@ -3800,6 +3845,7 @@ fn with_context(
 fn render_context(
     messages: &[crew_core::store::StoredMessage],
     agents: &[(AgentId, AgentSpec)],
+    view_image: bool,
 ) -> String {
     messages
         .iter()
@@ -3815,7 +3861,7 @@ fn render_context(
                     .map(|(_, spec)| spec.name.as_str())
                     .unwrap_or("Agent"),
             };
-            format!("{who}: {}", m.body)
+            format!("{who}: {}", with_files(&m.body, &m.attachments, view_image))
         })
         .collect::<Vec<_>>()
         .join("\n")

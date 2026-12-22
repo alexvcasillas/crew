@@ -1476,6 +1476,7 @@ impl Workspace {
                             body: text.clone(),
                             skill: skill.clone(),
                             model_override: model_override.clone(),
+                            attachments: vec![],
                         })
                         .await;
                     let back = if still_here {
@@ -1503,6 +1504,7 @@ impl Workspace {
                             body: text.clone(),
                             skill: skill.clone(),
                             model_override: model_override.clone(),
+                            attachments: vec![],
                         })
                         .await;
                     if posted.is_ok() {

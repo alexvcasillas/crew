@@ -302,6 +302,7 @@ impl Client {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();

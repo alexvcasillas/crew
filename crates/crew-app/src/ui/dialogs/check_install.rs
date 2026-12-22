@@ -319,6 +319,7 @@ impl Workspace {
                         body,
                         skill: None,
                         model_override: None,
+                        attachments: vec![],
                     })
                     .await
                     .map(|_| thread),

@@ -312,6 +312,7 @@ async fn blocked(c: &mut Client, thread: ThreadId, body: &str) -> (StoredApprova
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -393,6 +394,7 @@ async fn a_blocked_call_asks_you_and_allow_retries_it_once() {
         body: "@Forge again".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -492,6 +494,7 @@ async fn only_auto_agents_get_blocked_cards() {
         body: "@Scout clean up BLOCK".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -713,6 +716,7 @@ async fn a_later_run_of_the_agent_makes_a_stopped_call_stale() {
         body: "@Scout have a look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -733,6 +737,7 @@ async fn a_later_run_of_the_agent_makes_a_stopped_call_stale() {
         body: "@Forge carry on".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -773,6 +778,7 @@ async fn only_a_real_safety_check_refusal_makes_a_card() {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();

@@ -19,6 +19,7 @@ fn hold_a_run(s: &Setup, cx: &mut TestAppContext, window: AnyWindowHandle, threa
         body: "@Forge take a look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     });
     wait_until(cx, "1 working", |cx| {
         label_of(cx, window, "thread-live-count").is_some_and(|l| l.starts_with("1 working"))

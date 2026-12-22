@@ -58,6 +58,7 @@ impl Queued {
             body: "@Forge wait".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -94,6 +95,7 @@ impl Queued {
                 body: body.into(),
                 skill: None,
                 model_override: None,
+                attachments: vec![],
             })
             .await;
         let seen = self.c.until(|m| is_status(m, RunStatus::Queued)).await;

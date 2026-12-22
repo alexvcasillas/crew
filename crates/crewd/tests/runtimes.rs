@@ -619,6 +619,7 @@ esac
             body: "@Forge look".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();

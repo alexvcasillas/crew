@@ -144,8 +144,11 @@ impl RuntimeAdapter for GeminiAdapter {
                 allow.push(rule);
             }
         }
+        if let Some(dir) = req.files_dir {
+            allow.push(format!("read_file({})", dir.display()));
+        }
         let mut deny = Vec::new();
-        if let Some(root) = req.read_only_root {
+        for root in req.read_only_root.into_iter().chain(req.files_dir) {
             deny.push(format!("write_file({})", root.display()));
         }
         for command in req.mcp.iter().flat_map(|m| &m.block) {

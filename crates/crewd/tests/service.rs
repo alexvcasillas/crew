@@ -347,6 +347,7 @@ async fn mention_starts_run_and_agent_replies() {
             body: "@Forge fix it".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await;
 
@@ -430,6 +431,7 @@ async fn usage_gets_the_window_remembered_for_its_model() {
                 body: body.into(),
                 skill: None,
                 model_override: None,
+                attachments: vec![],
             })
             .await;
         let seen = c
@@ -501,6 +503,7 @@ async fn agent_cli_gets_the_run_id() {
             body: "@Forge go".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await;
     c.until(|m| {
@@ -539,6 +542,7 @@ async fn unknown_mention_posts_system_message() {
         body: "hey @Nobody".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -568,6 +572,7 @@ async fn late_subscriber_gets_backlog_from_seq_0() {
         body: "@Forge fix it".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -631,6 +636,7 @@ async fn client_disconnect_keeps_run_alive() {
         body: "@Forge fix it".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -663,6 +669,7 @@ async fn stop_all_stops_running_and_queued() {
             body: "@Forge wait".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -755,6 +762,7 @@ async fn second_daemon_refuses_and_leaves_runs_alone() {
         body: "@Forge wait".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -805,6 +813,7 @@ async fn failed_spawn_does_not_get_resumed() {
         body: "@Forge first".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -826,6 +835,7 @@ async fn failed_spawn_does_not_get_resumed() {
         body: "@Forge second".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -867,6 +877,7 @@ async fn reply_in_thread_resumes_agent_session() {
         body: "hello".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -876,6 +887,7 @@ async fn reply_in_thread_resumes_agent_session() {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -919,6 +931,7 @@ async fn runs_get_crew_mcp_when_it_exists() {
         body: "@Forge look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -999,6 +1012,7 @@ async fn runs_hear_their_crew_context_in_one_system_prompt() {
         body: "@Scout look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1072,6 +1086,7 @@ async fn runs_get_the_compact_window_of_their_model() {
             body: body.into(),
             skill: None,
             model_override: model.map(str::to_string),
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -1106,6 +1121,7 @@ async fn read_only_runs_get_handoff_but_no_prompt_tool() {
         body: "@Scout look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1141,6 +1157,7 @@ async fn runs_go_without_crew_mcp_when_it_is_missing() {
         body: "@Forge look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1187,6 +1204,7 @@ async fn queued_run_is_listed_and_can_be_stopped() {
         body: "@Forge wait".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1197,6 +1215,7 @@ async fn queued_run_is_listed_and_can_be_stopped() {
         body: "@Forge later".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1256,6 +1275,7 @@ async fn resumed_agent_hears_what_it_missed() {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -1399,6 +1419,7 @@ for line in open({frames:?}):
         body: "@Forge build".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1500,6 +1521,7 @@ async fn stopped_run_still_posts_its_answer() {
         body: "@Forge look at it".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1551,6 +1573,7 @@ async fn run_stopped_by_its_limit_still_posts_its_answer() {
         body: "@Forge look at it".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1581,6 +1604,7 @@ async fn run_stopped_before_it_answered_posts_no_answer() {
         body: "@Forge wait".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1614,6 +1638,7 @@ async fn unmentioned_reply_goes_to_the_last_agent() {
         body: "hello".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1627,6 +1652,7 @@ async fn unmentioned_reply_goes_to_the_last_agent() {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -1656,6 +1682,7 @@ async fn unmentioned_reply_waits_while_an_agent_works() {
         body: "@Forge wait".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1665,6 +1692,7 @@ async fn unmentioned_reply_waits_while_an_agent_works() {
         body: "one more thing".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1722,6 +1750,7 @@ async fn a_run_that_ends_with_background_work_says_it_stopped() {
         body: "@Forge check it".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1958,6 +1987,7 @@ async fn the_kept_servers_file_goes_when_the_run_ends() {
             body: "@Forge go".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await;
     c.until(|m| {

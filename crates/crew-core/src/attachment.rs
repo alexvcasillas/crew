@@ -8,6 +8,8 @@ use crate::ids::AttachmentId;
 
 pub const MAX_FILES: usize = 10;
 pub const MAX_BYTES: u64 = 25_000_000;
+/// No image over this is decoded.
+pub const MAX_PIXELS: u64 = 50_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

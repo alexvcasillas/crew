@@ -358,6 +358,7 @@ async fn ask_forge(c: &mut Client, thread: ThreadId, body: &str) -> RunId {
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();

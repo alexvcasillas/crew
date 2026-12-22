@@ -1,5 +1,6 @@
 pub mod adapters;
 mod approvals;
+mod attachments;
 mod background;
 mod build_folders;
 mod channels;

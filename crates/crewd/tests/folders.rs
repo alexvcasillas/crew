@@ -350,6 +350,7 @@ async fn post(c: &mut Client, thread: ThreadId, body: &str) {
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -587,7 +588,17 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
         scripts.path(),
         &[("api/a.txt", "api change"), ("web/new.txt", "web file")],
     );
-    post(&mut c, thread, "@Forge fix it").await;
+    let notes = scripts.path().join("notes.md");
+    std::fs::write(&notes, "notes").unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: "@Forge fix it".into(),
+        skill: None,
+        model_override: None,
+        attachments: vec![notes],
+    })
+    .await
+    .unwrap();
     until_run(&mut c, thread, RunStatus::Done).await;
 
     let folder = real(&d.home).join("worktrees/platform/fix-login");
@@ -615,8 +626,13 @@ async fn own_copy_of_a_folder_of_repos_works_per_repo() {
 
     let (cwd, args) = calls(scripts.path()).pop().unwrap();
     assert_eq!(PathBuf::from(cwd), real(&folder));
-    let at = args.iter().position(|a| a == "--add-dir").unwrap();
-    assert_eq!(PathBuf::from(&args[at + 1]), root);
+    let files = real(&d.home).join("attachments").join(thread.to_string());
+    let settings = args.iter().position(|a| a == "--settings").unwrap();
+    for dir in [&root, &files] {
+        let dir = dir.display().to_string();
+        assert!(args.windows(2).any(|w| w[0] == "--add-dir" && w[1] == dir));
+        assert!(args[settings + 1].contains(&format!("Write(/{dir}/**)")));
+    }
 
     let changes: ThreadChanges = c.ok(Request::ThreadDiff { thread }).await;
     let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();

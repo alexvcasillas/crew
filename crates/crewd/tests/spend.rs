@@ -218,6 +218,7 @@ async fn post(c: &mut Client, thread: ThreadId, body: &str, n: usize) {
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();

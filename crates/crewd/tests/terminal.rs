@@ -356,6 +356,7 @@ async fn crew_run_session(c: &mut Client, project: ProjectId) -> String {
         body: "@Forge read it".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();

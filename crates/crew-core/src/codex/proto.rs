@@ -142,6 +142,9 @@ pub enum UserInput {
         name: String,
         path: String,
     },
+    LocalImage {
+        path: String,
+    },
 }
 
 impl UserInput {

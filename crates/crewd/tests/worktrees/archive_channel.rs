@@ -334,6 +334,7 @@ async fn an_archived_channel_takes_no_new_work() {
             body: "@Forge go".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap_err();
