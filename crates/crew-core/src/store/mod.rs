@@ -20,8 +20,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agent::{AgentSpec, AgentTools, Runtime};
+use crate::attachment::{Attachment, AttachmentKind};
 use crate::event::{Event, RunStatus, Spend};
-use crate::ids::{AgentId, ApprovalId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId};
+use crate::ids::{
+    AgentId, ApprovalId, AttachmentId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId,
+};
 use crate::policy::HandoffPolicy;
 use crate::project_kind::{ProjectKind, WorkMode};
 
@@ -41,7 +44,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
 pub const ARCHIVED: &str = "That channel is archived.";
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 31;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -73,6 +76,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v28.sql"),
     include_str!("migrate_v29.sql"),
     include_str!("migrate_v30.sql"),
+    include_str!("migrate_v31.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -231,6 +235,8 @@ pub struct StoredMessage {
     /// Changed while its run was queued.
     #[serde(default)]
     pub edited: bool,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 /// Deleted agents stay, so their past messages and runs can still name them.
@@ -1645,18 +1651,60 @@ impl Store {
             "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY ord"
         ))?;
         let rows = stmt.query_map([t.to_string()], message_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut messages: Vec<StoredMessage> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut files: HashMap<MessageId, Vec<Attachment>> = HashMap::new();
+        for (message, file) in self.attachments("m.thread_id = ?1", t.to_string())? {
+            files.entry(message).or_default().push(file);
+        }
+        if !files.is_empty() {
+            for m in &mut messages {
+                m.attachments = files.remove(&m.id).unwrap_or_default();
+            }
+        }
+        Ok(messages)
     }
 
     pub fn message(&self, id: MessageId) -> Result<StoredMessage> {
-        self.conn
+        let mut message = self
+            .conn
             .query_row(
                 &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
                 [id.to_string()],
                 message_row,
             )
             .optional()?
-            .ok_or(StoreError::NotFound("message"))
+            .ok_or(StoreError::NotFound("message"))?;
+        let files = self.attachments("m.id = ?1", id.to_string())?;
+        message.attachments = files.into_iter().map(|(_, file)| file).collect();
+        Ok(message)
+    }
+
+    fn attachments(&self, of: &str, id: String) -> Result<Vec<(MessageId, Attachment)>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT a.message_id, a.id, a.name, a.path, a.size, a.kind
+             FROM attachments a JOIN messages m ON m.id = a.message_id WHERE {of} ORDER BY a.ord"
+        ))?;
+        let rows = stmt.query_map([id], attachment_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_attachments(&self, message: MessageId, files: &[Attachment]) -> Result<()> {
+        for (ord, file) in files.iter().enumerate() {
+            self.conn.execute(
+                "INSERT INTO attachments (id, message_id, name, path, size, kind, ord)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    file.id.to_string(),
+                    message.to_string(),
+                    file.name,
+                    file.path.to_string_lossy(),
+                    file.size as i64,
+                    file.kind.as_str(),
+                    ord as i64
+                ],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn edit_message(&self, id: MessageId, body: &str) -> Result<()> {
@@ -2434,5 +2482,18 @@ fn message_row(r: &Row) -> rusqlite::Result<StoredMessage> {
         quiet: r.get(7)?,
         job_message: r.get(8)?,
         edited: r.get(10)?,
+        attachments: vec![],
     })
+}
+
+/// Its message's id, then the attachment.
+fn attachment_row(r: &Row) -> rusqlite::Result<(MessageId, Attachment)> {
+    let attachment = Attachment {
+        id: AttachmentId(uuid_col(r, 1)?),
+        name: r.get(2)?,
+        path: PathBuf::from(r.get::<_, String>(3)?),
+        size: r.get::<_, i64>(4)? as u64,
+        kind: AttachmentKind::parse(&r.get::<_, String>(5)?),
+    };
+    Ok((MessageId(uuid_col(r, 0)?), attachment))
 }
