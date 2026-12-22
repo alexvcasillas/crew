@@ -35,7 +35,7 @@ pub(crate) const PLAIN_REPLY: Duration = Duration::from_secs(50);
 /// Asked for on top of a check's limit when Crew raises a CLI's MCP timeout.
 pub(crate) const MCP_TIMEOUT_MARGIN: u64 = 30;
 const TERM_GRACE: Duration = Duration::from_secs(2);
-const READER_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const READER_GRACE: Duration = Duration::from_secs(2);
 const UNDELIVERED_FOR: Duration = Duration::from_secs(3600);
 
 type Key = (ThreadId, String, Option<String>);
