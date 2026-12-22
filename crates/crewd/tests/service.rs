@@ -1892,7 +1892,14 @@ async fn a_server_file_left_by_a_crash_goes_at_startup() {
     std::fs::write(&other, "mine").unwrap();
     let _ = std::fs::remove_file(&sock);
     let server = start(home.clone());
-    wait(sock).await;
+    wait(sock.clone()).await;
+    // The socket takes connections before the cleanup, but answers only after it.
+    let mut c = Client::raw(&sock).await;
+    c.call(Request::Hello {
+        version: PROTO_VERSION,
+    })
+    .await
+    .unwrap();
     assert!(!file.exists(), "{} survived a restart", file.display());
     assert!(other.exists());
     server.abort();

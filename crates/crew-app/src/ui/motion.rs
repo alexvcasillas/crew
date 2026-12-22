@@ -32,7 +32,7 @@ pub fn play<E: IntoElement + 'static>(
     let f = {
         let (run, dur, easing) = (run.clone(), animation.duration, animation.easing.clone());
         move |el, t| {
-            let held = super::common::test_motion::held_progress(&run, dur);
+            let held = super::common::test_motion::held_progress(&run, dur, t);
             f(el, held.map_or(t, |p| easing(p)))
         }
     };

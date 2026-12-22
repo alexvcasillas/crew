@@ -1,6 +1,7 @@
 pub mod catalog;
 mod rows;
 
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -79,6 +80,8 @@ pub(super) struct Palette {
     home: Option<ProjectId>,
     all_projects: bool,
     selected: usize,
+    /// The row you moved to. Results can land after that and move it.
+    picked: Option<Target>,
     expanded: HashSet<SectionKind>,
     commands: Vec<CommandEntry>,
     remote: Option<Remote>,
@@ -116,6 +119,7 @@ impl Palette {
             home,
             all_projects: home.is_none(),
             selected: 0,
+            picked: None,
             expanded: HashSet::new(),
             commands: commands(),
             remote: None,
@@ -158,6 +162,7 @@ impl Palette {
         }
         self.query = query;
         self.selected = 0;
+        self.picked = None;
         self.expanded.clear();
         self.reveal = true;
         self.schedule_search(cx);
@@ -261,6 +266,7 @@ impl Palette {
         }
         self.all_projects = !self.all_projects;
         self.selected = 0;
+        self.picked = None;
         self.reveal = true;
         self.schedule_search(cx);
         cx.notify();
@@ -296,18 +302,39 @@ impl Palette {
         self.sections(cx).into_iter().flat_map(|s| s.rows).collect()
     }
 
+    /// Where the highlighted row is now. `None` if the row you picked is gone.
+    fn position<R: Borrow<Row>>(&self, rows: &[R]) -> Option<usize> {
+        let Some(picked) = &self.picked else {
+            return Some(self.selected);
+        };
+        // A thread can be in two sections, so the row it was on comes first.
+        let here = rows.get(self.selected);
+        if here.is_some_and(|r| r.borrow().target.same(picked)) {
+            return Some(self.selected);
+        }
+        rows.iter().position(|r| r.borrow().target.same(picked))
+    }
+
+    fn selected_row(&self, cx: &App) -> Option<Row> {
+        let mut rows = self.rows(cx);
+        let at = self.position(&rows).filter(|&at| at < rows.len())?;
+        Some(rows.swap_remove(at))
+    }
+
     fn select_by(&mut self, step: isize, cx: &mut Context<Self>) {
-        let len = self.rows(cx).len();
-        if len == 0 {
+        let rows = self.rows(cx);
+        if rows.is_empty() {
             return;
         }
-        self.selected = (self.selected as isize + step).rem_euclid(len as isize) as usize;
+        let from = self.position(&rows).unwrap_or(self.selected) as isize;
+        self.selected = (from + step).rem_euclid(rows.len() as isize) as usize;
+        self.picked = Some(rows[self.selected].target.clone());
         self.reveal = true;
         cx.notify();
     }
 
-    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows(cx).into_iter().nth(self.selected) {
+    pub(super) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.selected_row(cx) {
             self.perform(row.target, window, cx);
         }
     }
@@ -340,8 +367,7 @@ impl Palette {
 
     /// ⌘C on a file row copies its full path; elsewhere the field copies.
     fn copy_path(&mut self, cx: &mut Context<Self>) {
-        let row = self.rows(cx).into_iter().nth(self.selected);
-        let path = match row.map(|r| r.target) {
+        let path = match self.selected_row(cx).map(|r| r.target) {
             Some(Target::File(hit)) => self.ws.upgrade().and_then(|ws| ws.read(cx).file_path(&hit)),
             _ => None,
         };
@@ -451,6 +477,7 @@ impl Palette {
             row_text(row)
         };
         let target = row.target.clone();
+        let hovered = target.clone();
         div()
             .id(("palette-row", pos))
             .flex()
@@ -482,9 +509,12 @@ impl Palette {
             .children(text)
             .children(keys)
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                if this.pointer_moved(e.position) && this.selected != pos {
-                    this.selected = pos;
-                    cx.notify();
+                if this.pointer_moved(e.position) {
+                    this.picked = Some(hovered.clone());
+                    if this.selected != pos {
+                        this.selected = pos;
+                        cx.notify();
+                    }
                 }
             }))
             .on_click(
@@ -689,7 +719,14 @@ impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = self.sections(cx);
         let count: usize = sections.iter().map(|s| s.rows.len()).sum();
-        self.selected = self.selected.min(count.saturating_sub(1));
+        let rows: Vec<&Row> = sections.iter().flat_map(|s| &s.rows).collect();
+        let at = self.position(&rows).unwrap_or(self.selected);
+        let at = at.min(count.saturating_sub(1));
+        self.reveal |= at != self.selected;
+        self.selected = at;
+        if self.picked.is_some() {
+            self.picked = rows.get(at).map(|r| r.target.clone());
+        }
         let mut list = div()
             .id("palette-list")
             .flex()

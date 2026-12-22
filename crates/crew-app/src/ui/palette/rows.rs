@@ -56,6 +56,18 @@ pub enum Target {
     ShowAll(SectionKind),
 }
 
+impl Target {
+    /// Whether both open the same thing. A file's changes can come and go between searches.
+    pub fn same(&self, other: &Target) -> bool {
+        match (self, other) {
+            (Target::File(a), Target::File(b)) => {
+                (a.project, a.thread, &a.path) == (b.project, b.thread, &b.path)
+            }
+            _ => self == other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lead {
     Dot(&'static str),
