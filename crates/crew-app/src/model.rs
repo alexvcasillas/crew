@@ -19,6 +19,8 @@ use crew_core::store::{
 };
 use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
 
+use crate::check_tags::{CheckTags, Tag};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     Connected,
@@ -107,6 +109,7 @@ pub use crew_core::edits::{PatchMark, changed_lines, patch_lines, patch_marks};
 struct EventLog {
     events: Vec<LoggedEvent>,
     seen: HashSet<(RunId, u64)>,
+    checks: HashMap<RunId, CheckTags>,
 }
 
 pub const TERMINAL_ITEMS_MAX: usize = 2000;
@@ -394,6 +397,9 @@ impl State {
                 if let Some(log) = self.logs.get_mut(&thread)
                     && log.seen.insert((run, seq))
                 {
+                    if let Event::Check { check } = &event {
+                        log.checks.entry(run).or_default().add(check);
+                    }
                     log.events.push(LoggedEvent::new(run, seq, event));
                 }
             }
@@ -1067,6 +1073,15 @@ impl State {
         self.logs
             .get(&thread)
             .map_or(&[], |log| log.events.as_slice())
+    }
+
+    /// The tags under `run`'s reply, one per check.
+    pub fn check_tags(&self, thread: ThreadId, run: RunId) -> Vec<Tag> {
+        self.logs
+            .get(&thread)
+            .and_then(|log| log.checks.get(&run))
+            .map(CheckTags::tags)
+            .unwrap_or_default()
     }
 
     /// Pending approvals, oldest first.
