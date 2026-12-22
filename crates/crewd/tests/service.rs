@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::agent::{AgentSpec, CompactAt, PermissionMode, Runtime};
 use crew_core::claude::parse_line;
 use crew_core::event::{Event, RunStatus};
 use crew_core::ids::{AgentId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
@@ -237,6 +237,7 @@ fn forge() -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 20,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -1021,6 +1022,64 @@ async fn runs_hear_their_crew_context_in_one_system_prompt() {
          \n\
          Be brief."
     );
+}
+
+/// The window follows the model the run uses, not the agent's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_get_the_compact_window_of_their_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("windows");
+    let script = dir.path().join("claude-window.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"${{CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}}\" >> '{}'\nexec '{}' '{}'\n",
+            log.display(),
+            fake("claude_ok.sh").display(),
+            fixture("read_file.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let d = Daemon::start_with(4, script, None).await;
+    let mut c = d.client().await;
+    let (_, threads) = setup(&mut c, &dir.path().join("repo"), 1).await;
+    let thread = threads[0];
+    c.call(Request::Subscribe { thread }).await.unwrap();
+    let opus = |name: &str, compact_at| AgentSpec {
+        name: name.into(),
+        model: "opus".into(),
+        compact_at,
+        ..forge()
+    };
+    for spec in [
+        opus("Plain", None),
+        opus("Own", Some(CompactAt::Cli)),
+        opus("Picked", Some(CompactAt::Tokens(300_000))),
+    ] {
+        let _: AgentId = c.ok(Request::CreateAgent { spec }).await;
+    }
+    for (body, model) in [
+        ("@Plain go", None),
+        ("@Plain go", Some("haiku")),
+        ("@Own go", None),
+        ("@Picked go", Some("haiku")),
+    ] {
+        c.call(Request::PostMessage {
+            thread,
+            body: body.into(),
+            skill: None,
+            model_override: model.map(str::to_string),
+        })
+        .await
+        .unwrap();
+        c.until(|m| is_status(m, RunStatus::Done)).await;
+    }
+    let windows = std::fs::read_to_string(&log).unwrap();
+    let windows: Vec<&str> = windows.lines().collect();
+    // Crew adds nothing for Own, so it keeps whatever this test was started with.
+    let inherited = std::env::var("CLAUDE_CODE_AUTO_COMPACT_WINDOW").unwrap_or("unset".into());
+    assert_eq!(windows, ["200000", "120000", &inherited, "300000"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

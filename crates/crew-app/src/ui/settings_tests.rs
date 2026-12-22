@@ -165,7 +165,7 @@ fn editing_an_agent_changes_its_next_run(cx: &mut TestAppContext) {
     let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let forge = w.agents[0];
-    let (window, ws) = open_tall(cx, home.path());
+    let (window, ws) = open_sized_tall(cx, home.path(), 1440., 2600.);
     wait_until(cx, "the agent", |cx| {
         ws.read_with(cx, |ws, _| ws.state().agent(forge).is_some())
     });
@@ -837,7 +837,7 @@ fn duplicate_copies_what_you_typed_and_permission_changes(cx: &mut TestAppContex
     let _daemon = Daemon::start_with(home.path().to_path_buf(), fake_claude(tmp.path(), "exit 0"));
     let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
     let forge = w.agents[0];
-    let (window, ws) = open_tall(cx, home.path());
+    let (window, ws) = open_sized_tall(cx, home.path(), 1440., 2600.);
     wait_until(cx, "the runtimes", |cx| {
         ws.read_with(cx, |ws, _| {
             !ws.runtimes.is_empty() && ws.state().agent(forge).is_some()

@@ -275,6 +275,14 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 events
             }
             "hook_started" | "hook_response" | "thinking_tokens" | "commands_changed" => vec![],
+            // A subagent's is about its own context.
+            "compact_boundary" if v.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+                let size = |key| v.pointer(key).and_then(Value::as_u64);
+                vec![Event::Compacted {
+                    before: size("/compact_metadata/pre_tokens"),
+                    after: size("/compact_metadata/post_tokens"),
+                }]
+            }
             "permission_denied" if !str_at(&v, "tool_name").is_empty() => {
                 vec![Event::PermissionDenied {
                     tool: str_at(&v, "tool_name").to_string(),

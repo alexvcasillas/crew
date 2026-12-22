@@ -1701,6 +1701,7 @@ pub(crate) mod tests {
                 handoff_budget: None,
                 max_run_minutes: 20,
                 effort: None,
+                compact_at: None,
             },
             created_at: 1,
             deleted_at: None,

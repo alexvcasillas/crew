@@ -412,6 +412,21 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::Agents,
         Scope::Agent,
+        "field-agent-compact",
+        "Compact at",
+        &[
+            "compact",
+            "compaction",
+            "tokens",
+            "limit",
+            "summary",
+            "context",
+        ],
+        &[],
+    ),
+    entry(
+        Page::Agents,
+        Scope::Agent,
         "field-agent-context",
         "Context per turn",
         &["context", "tokens", "per turn", "bare", "window"],
@@ -769,6 +784,7 @@ pub fn current_value(
             }
             level
         }),
+        "field-agent-compact" => agent.and_then(crate::ui::settings::compact_at::current),
         "field-agent-permission" => agent.map(|a| {
             match a.permission_mode {
                 PermissionMode::EditFiles => "Edit files",

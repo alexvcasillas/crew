@@ -787,6 +787,7 @@ async fn hand_made(c: &mut support::Client, name: &str) -> AgentId {
             handoff_budget: None,
             max_run_minutes: 0,
             effort: None,
+            compact_at: None,
         },
     })
     .await

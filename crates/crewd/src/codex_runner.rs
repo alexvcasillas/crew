@@ -76,6 +76,8 @@ pub struct CodexInvocation {
     pub model: String,
     /// The reasoning effort of each turn; `None` keeps Codex's own.
     pub effort: Option<String>,
+    /// In tokens; `None` keeps Codex's own limit.
+    pub compact_at: Option<u64>,
     pub permission_mode: PermissionMode,
     pub developer_instructions: String,
     pub prompt: String,
@@ -99,6 +101,12 @@ impl CodexInvocation {
             args.extend([
                 "-c".into(),
                 format!("projects={{{key}={{trust_level=\"trusted\"}}}}"),
+            ]);
+        }
+        if let Some(tokens) = self.compact_at {
+            args.extend([
+                "-c".into(),
+                format!("model_auto_compact_token_limit={tokens}"),
             ]);
         }
         if let Some(mcp) = &self.mcp {
@@ -744,6 +752,7 @@ mod tests {
             model: "gpt-test".into(),
             permission_mode: mode,
             effort: None,
+            compact_at: None,
             developer_instructions: "Be brief.".into(),
             prompt: "go".into(),
             skill: None,
@@ -766,6 +775,17 @@ mod tests {
                 "-c",
                 r#"projects={"/work/my.repo \"x\""={trust_level="trusted"}}"#
             ]
+        );
+    }
+
+    #[test]
+    fn the_compact_limit_is_a_setting_of_the_run() {
+        let mut i = inv(PermissionMode::EditFiles);
+        assert_eq!(i.args(), ["app-server"]);
+        i.compact_at = Some(150_000);
+        assert_eq!(
+            i.args(),
+            ["app-server", "-c", "model_auto_compact_token_limit=150000"]
         );
     }
 

@@ -13,6 +13,7 @@ use super::approval_card::outside_sandbox;
 use super::common::{clean_line, spinner};
 use super::markdown_view::{DocKey, render_doc};
 use super::run_card::{Answer, DecidedAsk, OUTSIDE_TAG, StepState, match_asks, relative};
+use super::settings::compact_at::sizes;
 use super::workspace::Workspace;
 use crate::model::{LoggedEvent, PatchMark, patch_marks};
 use crate::theme::color;
@@ -21,6 +22,7 @@ use crate::theme::scale::{self, code_family, ui_px};
 pub const OUTPUT_LINES: usize = 12;
 pub const DIFF_LINES: usize = 12;
 pub const PATCH_LINES: usize = 20;
+const COMPACTED: &str = "Compacted the conversation";
 const PATCH_MAX_HEIGHT: f32 = 480.;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +91,8 @@ pub enum ActivityRow {
         check: Box<CheckRun>,
         before: Option<i64>,
     },
+    /// The CLI summed up the conversation, with its sizes when it gave them.
+    Compacted(Option<String>),
     /// The model the run used for its message alone, and its agent's own.
     Model {
         model: String,
@@ -251,6 +255,9 @@ fn rows_of(events: &[LoggedEvent], run: RunId) -> Vec<ActivityRow> {
             Event::Usage { .. } => {}
             // What a run spent shows in today's runs.
             Event::Spend { .. } | Event::PlanLimits { .. } => {}
+            Event::Compacted { before, after } => {
+                rows.push(ActivityRow::Compacted(sizes(*before, *after)))
+            }
             Event::Image { caption, .. } => {
                 rows.push(ActivityRow::Note(format!("Attached a picture: {caption}")))
             }
@@ -497,6 +504,19 @@ impl Workspace {
                 div()
                     .text_color(color("text-secondary"))
                     .child(text.clone())
+                    .into_any_element(),
+            ),
+            ActivityRow::Compacted(sizes) => (
+                IconName::Minimize,
+                "text-tertiary",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_x(ui_px(8.))
+                    .text_color(color("text-tertiary"))
+                    .child(COMPACTED)
+                    .children(sizes.clone())
                     .into_any_element(),
             ),
             ActivityRow::Skill { .. } | ActivityRow::Model { .. } => unreachable!(),
@@ -984,6 +1004,8 @@ pub fn row_label(row: &ActivityRow) -> String {
         }
         ActivityRow::Error(message) => message.clone(),
         ActivityRow::Note(text) => text.clone(),
+        ActivityRow::Compacted(None) => COMPACTED.to_string(),
+        ActivityRow::Compacted(Some(sizes)) => format!("{COMPACTED} {sizes}"),
         ActivityRow::Check { check, before } => {
             let t = super::check_rows::check_text(check, *before, super::common::now_ms());
             format!("{} {}", t.title, t.sub)
@@ -1246,6 +1268,27 @@ mod tests {
             reason: None,
         };
         assert_eq!(super::row_label(&denied), "Not allowed: Bash");
+    }
+
+    #[test]
+    fn a_compaction_is_one_line_with_the_sizes_it_gave() {
+        let run = RunId::new();
+        let compacted = |seq, before, after| at(run, seq, Event::Compacted { before, after });
+        let events = [
+            compacted(1, Some(168_090), Some(28_502)),
+            compacted(2, None, None),
+        ];
+        let labels: Vec<String> = activity_rows(&events, run)
+            .iter()
+            .map(super::row_label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Compacted the conversation 168k → 29k tokens",
+                "Compacted the conversation"
+            ]
+        );
     }
 
     #[test]

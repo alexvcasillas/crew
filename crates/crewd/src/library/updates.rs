@@ -102,6 +102,7 @@ pub(crate) fn spec_of(
         handoff_budget: None,
         max_run_minutes: DEFAULT_MAX_RUN_MINUTES,
         effort: None,
+        compact_at: None,
     }
 }
 

@@ -56,6 +56,7 @@ fn grok_is_pickable_with_its_models(cx: &mut TestAppContext) {
     assert!(shows(cx, window, "Grok Signed in (selected)"));
     assert!(shows(cx, window, GROK_MID_RUN));
     assert!(!has(cx, window, "agent-tools"));
+    assert!(!has(cx, window, "field-agent-compact"));
     assert!(has(cx, window, "agent-model-grok-4.7-build-fast"));
     assert!(has(cx, window, "agent-model-grok-4.6"));
     click(cx, window, "agent-model-grok-4.7-build-fast");

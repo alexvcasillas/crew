@@ -379,6 +379,7 @@ async fn init_demo(c: &mut Client) -> Result<()> {
                     handoff_budget: None,
                     max_run_minutes: crew_core::agent::DEFAULT_MAX_RUN_MINUTES,
                     effort: None,
+                    compact_at: None,
                 },
             })
             .await?;
@@ -454,6 +455,7 @@ fn event_line(event: &Event) -> Option<String> {
         }),
         Event::SessionStarted { model, .. } => Some(format!("started ({model})")),
         Event::SkillsListed { .. } | Event::Spend { .. } | Event::PlanLimits { .. } => None,
+        Event::Compacted { .. } => Some("compacted the conversation".into()),
         Event::Image { caption, .. } => Some(format!("attached a picture: {caption}")),
         Event::Check { check } => Some(format!("ran {}", check.name)),
         Event::Thinking { .. } => Some("thinking…".into()),
@@ -960,6 +962,7 @@ async fn run(cli: Cli) -> Result<()> {
                 handoff_budget: a.budget,
                 max_run_minutes: a.max_minutes,
                 effort: None,
+                compact_at: None,
             };
             let _: AgentId = c.ask(Request::CreateAgent { spec }).await?;
             Ok(())

@@ -288,6 +288,7 @@ fn forge(mode: PermissionMode) -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 20,
         effort: None,
+        compact_at: None,
     }
 }
 

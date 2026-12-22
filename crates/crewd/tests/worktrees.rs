@@ -324,6 +324,7 @@ fn agent(name: &str, mode: PermissionMode) -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 20,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -1272,6 +1273,7 @@ async fn time_limit_starts_after_setup() {
     let quick = AgentSpec {
         max_run_minutes: 1,
         effort: None,
+        compact_at: None,
         ..agent("Quick", PermissionMode::EditFiles)
     };
     let _: AgentId = c.ok(Request::CreateAgent { spec: quick }).await;
