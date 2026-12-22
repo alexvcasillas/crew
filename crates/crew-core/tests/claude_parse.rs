@@ -559,6 +559,10 @@ fn a_result_that_spent_nothing_gives_no_spend() {
     let events = parser
         .parse(r#"{"type":"result","subtype":"success","num_turns":0,"result":"","usage":{}}"#);
     assert_eq!(spent(&events), None);
+    let events = parser.parse(
+        r#"{"type":"result","subtype":"success","num_turns":0,"result":"","total_cost_usd":0,"usage":{},"modelUsage":{}}"#,
+    );
+    assert_eq!(spent(&events), None);
 }
 
 #[test]

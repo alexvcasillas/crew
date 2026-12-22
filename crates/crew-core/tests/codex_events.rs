@@ -493,6 +493,36 @@ fn token_usage_becomes_what_the_run_spent() {
     assert_eq!(spent(again), None);
 }
 
+/// On resume Codex first repeats the last count, under the old turn's id.
+#[test]
+fn a_resumed_codex_run_leaves_out_the_count_from_before_it() {
+    let turn = "00000000-0000-4000-8000-000000000004";
+    for (name, input, cached, output) in [
+        ("file_change_interrupt.jsonl", 34616, 34176, 207),
+        ("mcp_tool_call.jsonl", 75550, 57344, 107),
+    ] {
+        let mut t = CodexTranslator::new();
+        t.turn_started(turn);
+        let spent = translate(&mut t, &fixture(name))
+            .into_iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Spend { spend } => Some(spend),
+                _ => None,
+            });
+        assert_eq!(
+            spent,
+            Some(Spend {
+                input_tokens: input - cached,
+                output_tokens: output,
+                cache_read_tokens: cached,
+                ..Spend::default()
+            }),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn rate_limits_become_plan_limits() {
     let mut t = CodexTranslator::new();

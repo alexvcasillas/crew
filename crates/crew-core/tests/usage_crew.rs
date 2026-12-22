@@ -2,7 +2,7 @@ use std::path::Path;
 
 use chrono::NaiveTime;
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
-use crew_core::event::Spend;
+use crew_core::event::{Event, Spend};
 use crew_core::ids::{AgentId, ChannelId, RunId, ThreadId};
 use crew_core::schedule::Repeat;
 use crew_core::store::{FileStat, Missed, NewJob, OnAsk, Store, Tell, UsageChunk};
@@ -407,6 +407,44 @@ fn a_run_with_a_log_ignores_its_record() {
     assert_eq!(s.crew.from_record_runs, 0);
     assert_eq!(s.crew.from_record_micros, 0);
     assert!(!s.agents[0].from_record);
+}
+
+#[test]
+fn a_resumed_session_counts_once_from_its_records_or_its_log() {
+    let mut w = World::new();
+    let report = |r, n: u64| {
+        let spend = Spend {
+            input_tokens: 1000 * n,
+            cost_micros: Some(5_000 * n),
+            ..Spend::default()
+        };
+        w.store.save_reported_spend(r, &spend).unwrap();
+        w.store.append_event(r, &Event::Spend { spend }).unwrap();
+    };
+    for n in 1..=3 {
+        let start = T0 + n as i64 * HOUR_MS;
+        report(w.run(w.ada, "s", start, Some(start + 1)), n);
+    }
+    let s = w.summary(1);
+    assert_eq!(s.crew.cost_micros, 15_000);
+    assert_eq!(s.totals.cost_micros, 15_000);
+    assert_eq!(s.totals.tokens.input, 3000);
+    assert_eq!(s.totals.sessions, 1);
+    assert_eq!(s.crew.from_record_runs, 3);
+
+    w.put(
+        Tool::Claude,
+        "s",
+        "claude-opus-5",
+        T0 + HOUR_MS,
+        input(3000),
+    );
+    let s = w.summary(1);
+    assert_eq!(s.crew.cost_micros, 15_000);
+    assert_eq!(s.totals.cost_micros, 15_000);
+    assert_eq!(s.totals.tokens.input, 3000);
+    assert_eq!(s.totals.sessions, 1);
+    assert_eq!(s.crew.from_record_runs, 0);
 }
 
 #[test]

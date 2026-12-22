@@ -519,6 +519,7 @@ impl<'a> Driver<'a> {
             }
             Err(_) => return driven(End::Gone, false, None),
         };
+        self.translator.turn_started(&started.turn);
         let session =
             self.translator
                 .session_started(&started.thread, &started.model, &started.cwd);

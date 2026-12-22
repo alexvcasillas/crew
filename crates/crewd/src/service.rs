@@ -3194,7 +3194,7 @@ impl Service {
                 self.remember_window(&model, context_window);
             }
             if let Event::Spend { spend } = &event
-                && let Err(e) = self.db().store.set_run_spend(run, spend)
+                && let Err(e) = self.db().store.save_reported_spend(run, spend)
             {
                 log(format!("couldn't save what run {run} spent: {e}"));
             }
