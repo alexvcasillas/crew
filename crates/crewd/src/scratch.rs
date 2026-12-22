@@ -168,7 +168,7 @@ pub(crate) struct ScratchFolder {
 }
 
 /// Threads with a run working or queued.
-fn busy_threads(db: &Db) -> HashSet<ThreadId> {
+pub(crate) fn busy_threads(db: &Db) -> HashSet<ThreadId> {
     [RunStatus::Working, RunStatus::Queued]
         .into_iter()
         .flat_map(|status| {

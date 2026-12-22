@@ -1071,6 +1071,8 @@ impl Service {
         );
         {
             let mut db = self.db();
+            // Before the note, which has the app draw the thread again.
+            self.drop_files_after_merge(&db, pr.thread, &pr.repo);
             if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
                 log(format!(
                     "couldn't tell thread {} of its cleanup: {e}",

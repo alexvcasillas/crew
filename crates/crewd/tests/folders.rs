@@ -356,6 +356,24 @@ async fn post(c: &mut Client, thread: ThreadId, body: &str) {
     .unwrap();
 }
 
+/// Posts a message with one file in `thread` and returns the thread's attachments folder.
+async fn post_file(c: &mut Client, d: &Daemon, thread: ThreadId, body: &str) -> PathBuf {
+    let notes = d.tmp.path().join("notes.md");
+    std::fs::write(&notes, "notes").unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: body.into(),
+        skill: None,
+        model_override: None,
+        attachments: vec![notes],
+    })
+    .await
+    .unwrap();
+    let dir = d.home.join("attachments").join(thread.to_string());
+    assert!(dir.is_dir());
+    dir
+}
+
 async fn until_run(c: &mut Client, thread: ThreadId, want: RunStatus) -> StoredRun {
     let seen = c
         .until(|m| {

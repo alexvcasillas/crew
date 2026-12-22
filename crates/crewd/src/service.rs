@@ -1678,6 +1678,7 @@ impl Service {
         if drop_job {
             self.delete_thread_job(&mut db, thread)?;
         }
+        self.drop_files(&db, thread);
         drop(db);
         self.forget_thread_snapshots(thread);
         // A review's checkout goes with it.
@@ -2211,6 +2212,10 @@ impl Service {
             db.store
                 .ensure_thread_live(thread)
                 .map_err(|e| e.to_string())?;
+            // A cleanup may have run since they were stored.
+            if files.iter().any(|f| !f.path.is_file()) {
+                return Err("Couldn't keep the files. Send the message again.".into());
+            }
             let earlier = db.store.messages(thread).map_err(|e| e.to_string())?;
             let agents = db.store.agents().map_err(|e| e.to_string())?;
 
@@ -3477,6 +3482,9 @@ impl Service {
             .store
             .thread(thread)
             .is_ok_and(|t| t.archived_at.is_some());
+        if archived {
+            self.drop_files(&db, thread);
+        }
         drop(db);
         drop(state);
         if grok && ((done && reached) || used_up) {

@@ -1,19 +1,23 @@
-//! Files sent with a message: checked, then copied to `<home>/attachments/<thread>/<batch>/`.
+//! Files sent with a message: cloned to `<home>/attachments/<thread>/<batch>/` and checked there.
 //! Nothing here unpacks or converts one.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crew_core::attachment::{
     Attachment, AttachmentKind, MAX_BYTES, MAX_FILES, MAX_PIXELS, size_text,
 };
 use crew_core::ids::{AttachmentId, ThreadId};
+use crew_core::store::{Cleanup, PrState};
 use crew_proto::CheckedFile;
+use nix::sys::stat::FileFlag;
 use uuid::Uuid;
 
-use crate::service::{Service, log};
+use crate::scratch::busy_threads;
+use crate::service::{Db, Service, log};
 
 const MAX_UNPACKED: u64 = 200_000_000;
 /// Over this, a zip may not unpack to more than `MAX_RATIO` times its size.
@@ -37,6 +41,30 @@ impl Service {
             .join("attachments")
             .join(thread.to_string())
     }
+
+    /// Kept while a run in the thread is working or queued.
+    pub(crate) fn drop_files(&self, db: &Db, thread: ThreadId) {
+        let dir = self.attachments_of(thread);
+        if dir.exists() && !busy_threads(db).contains(&thread) {
+            remove(&dir);
+        }
+    }
+
+    /// After the cleanup of `repo`: drops the files unless another repo or a newer worktree still
+    /// needs them.
+    pub(crate) fn drop_files_after_merge(&self, db: &Db, thread: ThreadId, repo: &str) {
+        let freed = db.store.thread(thread).is_ok_and(|t| t.worktree.is_none());
+        let others_done = db.store.thread_prs_of(thread).is_ok_and(|prs| {
+            prs.iter().all(|pr| {
+                pr.repo == repo
+                    || pr.state == PrState::Closed
+                    || matches!(pr.cleanup, Some(Cleanup::Done { .. }))
+            })
+        });
+        if freed && others_done {
+            self.drop_files(db, thread);
+        }
+    }
 }
 
 /// `body`, then the files sent with it. Without any it is just `body`.
@@ -53,7 +81,11 @@ pub(crate) fn with_files(body: &str, files: &[Attachment], view_image: bool) -> 
             list += &format!("\n- {} (no longer available)", file.name);
         }
     }
-    if view_image && files.iter().any(|f| is_picture(&f.path)) {
+    if view_image
+        && files
+            .iter()
+            .any(|f| is_picture(&f.path) && f.path.is_file())
+    {
         list += "\nLook at PNG and JPEG images with view_image first. Open the full file only for detail.";
     }
     match body.trim() {
@@ -88,11 +120,13 @@ fn decodable(path: &Path) -> bool {
 }
 
 pub(crate) fn check_file(path: &Path) -> Result<CheckedFile, String> {
-    let (_, name, size) = open(path)?;
+    let name = name_of(path);
+    let (file, size) = open(path, &name)?;
+    check_content(&file, &name, size)?;
     Ok(CheckedFile { name, size })
 }
 
-/// Copies the files into a new folder in `dir`, all or none.
+/// Clones the files into a new folder in `dir`, all or none.
 pub(crate) fn store(dir: &Path, paths: &[PathBuf]) -> Result<Vec<Attachment>, String> {
     if paths.len() > MAX_FILES {
         return Err(format!("Up to {MAX_FILES} files per message."));
@@ -111,9 +145,16 @@ pub(crate) fn store(dir: &Path, paths: &[PathBuf]) -> Result<Vec<Attachment>, St
 }
 
 fn store_one(batch: &Path, path: &Path) -> Result<Attachment, String> {
-    let (mut from, wanted, _) = open(path)?;
-    let (name, path, mut to) = create(batch, &wanted)?;
-    let size = copy(&mut from, &mut to, &wanted)?;
+    let wanted = name_of(path);
+    let (from, _) = open(path, &wanted)?;
+    let (name, path) = free_name(batch, &wanted)?;
+    // Through the open handle, so another file can't take its place. `std::fs::copy` clones where
+    // the disk can, and the clone keeps the original's mode and Finder lock.
+    std::fs::copy(format!("/dev/fd/{}", from.as_raw_fd()), &path)
+        .and_then(|_| Ok(nix::unistd::chflags(&path, FileFlag::empty())?))
+        .and_then(|()| std::fs::set_permissions(&path, Permissions::from_mode(0o600)))
+        .map_err(|e| format!("Couldn't copy {wanted}: {e}"))?;
+    let size = keep(&path, &wanted)?;
     Ok(Attachment {
         id: AttachmentId::new(),
         kind: AttachmentKind::of(&name),
@@ -121,6 +162,13 @@ fn store_one(batch: &Path, path: &Path) -> Result<Attachment, String> {
         size,
         path,
     })
+}
+
+/// Checks a stored copy, which nobody else writes to, and returns its size.
+fn keep(path: &Path, name: &str) -> Result<u64, String> {
+    let (file, size) = open(path, name)?;
+    check_content(&file, name, size)?;
+    Ok(size)
 }
 
 /// Files of one [`store`], for a message that wasn't kept after all.
@@ -136,47 +184,33 @@ fn remove(batch: &Path) {
     }
 }
 
-/// A new file for `name`, numbered when the folder has one by that name.
-fn create(batch: &Path, name: &str) -> Result<(String, PathBuf, File), String> {
+/// A path in the folder for `name`, numbered when it has one by that name.
+fn free_name(batch: &Path, name: &str) -> Result<(String, PathBuf), String> {
     let (stem, ext) = split_ext(name);
-    for n in 1..=MAX_FILES {
-        let name = match n {
+    (1..=MAX_FILES)
+        .map(|n| match n {
             1 => name.to_string(),
             _ => format!("{stem} ({n}){ext}"),
-        };
-        let path = batch.join(&name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(file) => return Ok((name, path, file)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("Couldn't keep {name}: {e}")),
-        }
-    }
-    Err(format!("Couldn't keep {name}."))
-}
-
-fn copy(from: &mut File, to: &mut File, name: &str) -> Result<u64, String> {
-    let failed = |e: std::io::Error| format!("Couldn't copy {name}: {e}");
-    from.seek(SeekFrom::Start(0)).map_err(failed)?;
-    let size = std::io::copy(&mut from.take(MAX_BYTES + 1), to).map_err(failed)?;
-    if size > MAX_BYTES {
-        return Err(too_big(name));
-    }
-    Ok(size)
+        })
+        .map(|name| (batch.join(&name), name))
+        .find(|(path, _)| {
+            path.symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        })
+        .map(|(path, name)| (name, path))
+        .ok_or_else(|| format!("Couldn't keep {name}."))
 }
 
 fn too_big(name: &str) -> String {
     format!("{name} is over {} MB.", MAX_BYTES / 1_000_000)
 }
 
-/// The file at `path` once it passed every check, with its cleaned name and size. The caller reads
-/// this same handle, so another file can't take its place.
-fn open(path: &Path) -> Result<(File, String, u64), String> {
-    let name = safe_name(&path.file_name().unwrap_or_default().to_string_lossy());
+fn name_of(path: &Path) -> String {
+    safe_name(&path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// The plain file at `path`, open, and its size.
+fn open(path: &Path, name: &str) -> Result<(File, u64), String> {
     let unread = |_| format!("Can't read {name}.");
     let file = OpenOptions::new()
         .read(true)
@@ -195,10 +229,9 @@ fn open(path: &Path) -> Result<(File, String, u64), String> {
     }
     let size = meta.len();
     if size > MAX_BYTES {
-        return Err(too_big(&name));
+        return Err(too_big(name));
     }
-    check_content(&file, &name, size)?;
-    Ok((file, name, size))
+    Ok((file, size))
 }
 
 fn check_content(file: &File, name: &str, size: u64) -> Result<(), String> {
@@ -372,7 +405,10 @@ fn safe_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+    use crew_core::store::{Author, Store};
 
     use super::*;
 
@@ -571,14 +607,44 @@ mod tests {
         let path = tmp.path().join("big.csv");
         File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
         assert_eq!(check_file(&path).unwrap_err(), "big.csv is over 25 MB.");
-        // One that grew since it was measured stops at the limit too.
-        let mut from = File::open(&path).unwrap();
-        let copied = copy(
-            &mut from,
-            &mut File::create(tmp.path().join("copy")).unwrap(),
-            "big.csv",
+        let home = tmp.path().join("thread");
+        assert_eq!(
+            store(&home, std::slice::from_ref(&path)).unwrap_err(),
+            "big.csv is over 25 MB."
         );
-        assert_eq!(copied.unwrap_err(), "big.csv is over 25 MB.");
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+        // One that grew meanwhile is caught on the stored copy.
+        assert_eq!(
+            keep(&path, "mine.csv").unwrap_err(),
+            "mine.csv is over 25 MB."
+        );
+    }
+
+    #[test]
+    fn a_locked_file_is_stored_unlocked() {
+        use nix::sys::stat::FileFlag;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("locked.txt");
+        std::fs::write(&path, "x").unwrap();
+        nix::unistd::chflags(&path, FileFlag::UF_IMMUTABLE).unwrap();
+        let home = tmp.path().join("thread");
+        let stored = store(&home, std::slice::from_ref(&path));
+        nix::unistd::chflags(&path, FileFlag::empty()).unwrap();
+        discard(&stored.unwrap());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_dangerous_file_is_not_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.txt");
+        std::fs::write(&path, b"\x7fELF\x02").unwrap();
+        let home = tmp.path().join("thread");
+        assert_eq!(
+            store(&home, &[path]).unwrap_err(),
+            "a.txt is a program or an installer."
+        );
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
     }
 
     #[test]
@@ -695,13 +761,70 @@ mod tests {
     fn a_missing_copy_is_told() {
         let file = Attachment {
             id: AttachmentId::new(),
-            name: "gone.pdf".into(),
-            path: "/nowhere/gone.pdf".into(),
+            name: "gone.png".into(),
+            path: "/nowhere/gone.png".into(),
             size: 1,
-            kind: AttachmentKind::Pdf,
+            kind: AttachmentKind::Image,
         };
         let text = with_files("", &[file], true);
-        assert!(text.ends_with("- gone.pdf (no longer available)"), "{text}");
+        assert!(text.ends_with("- gone.png (no longer available)"), "{text}");
         assert!(!text.contains("view_image"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_threads_files_go_alone_and_never_under_a_queued_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store_db = Store::open_in_memory().unwrap();
+        let project = store_db.create_project("demo", tmp.path(), "main").unwrap();
+        let channel = store_db.create_channel(project, "general").unwrap();
+        let thread = store_db.create_thread(channel, "work").unwrap();
+        let other = store_db.create_thread(channel, "other").unwrap();
+        let agent = store_db
+            .create_agent(&AgentSpec {
+                name: "Forge".into(),
+                role: String::new(),
+                runtime: Runtime::ClaudeCode,
+                model: "sonnet".into(),
+                instructions: String::new(),
+                permission_mode: PermissionMode::Auto,
+                allowed_tools: vec![],
+                handoff_policy: None,
+                handoff_budget: None,
+                max_run_minutes: 0,
+                effort: None,
+                compact_at: None,
+            })
+            .unwrap();
+        let svc = Service::new(
+            store_db,
+            1,
+            Default::default(),
+            tmp.path().join("worktrees"),
+            None,
+            Duration::from_secs(60),
+            64,
+        );
+        let path = tmp.path().join("a.txt");
+        std::fs::write(&path, "x").unwrap();
+        let files = store(&svc.attachments_of(thread), std::slice::from_ref(&path)).unwrap();
+        let others = store(&svc.attachments_of(other), &[path]).unwrap();
+
+        let run = svc.db().store.create_run(thread, agent).unwrap();
+        svc.drop_files(&svc.db(), thread);
+        assert!(files[0].path.is_file(), "removed under a queued run");
+        svc.db()
+            .store
+            .set_run_status(run, crew_core::event::RunStatus::Done)
+            .unwrap();
+        svc.drop_files(&svc.db(), thread);
+        assert!(!svc.attachments_of(thread).exists());
+        assert!(others[0].path.is_file());
+
+        // A cleanup between storing the files and saving the message.
+        let posted = svc.post_as(thread, Author::You, "", None, None, &files);
+        assert_eq!(
+            posted.unwrap_err(),
+            "Couldn't keep the files. Send the message again."
+        );
     }
 }
