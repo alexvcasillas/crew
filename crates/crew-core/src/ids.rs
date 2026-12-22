@@ -51,6 +51,10 @@ id_type!(
     MessageId
 );
 id_type!(
+    /// Identifies a file sent with a message.
+    AttachmentId
+);
+id_type!(
     /// Identifies a scheduled job.
     JobId
 );

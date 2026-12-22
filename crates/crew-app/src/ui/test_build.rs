@@ -204,6 +204,7 @@ impl Workspace {
             body: body.clone(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         };
         if let Some(thread) = thread {
             self.request(post(thread), window, cx);

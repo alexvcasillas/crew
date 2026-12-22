@@ -375,7 +375,7 @@ fn a_folder_already_added_offers_to_open_it(cx: &mut TestAppContext) {
     });
 }
 
-fn drop_path(
+pub(super) fn drop_path(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     path: &Path,

@@ -1,6 +1,7 @@
 //! `view_image`: the agent's own smaller copy of a picture. The person's
 //! attachments stay full size.
 
+use crew_core::attachment::MAX_PIXELS;
 use crew_core::checks::{CheckRun, CheckRunKind, CheckState, Reading, image_tokens};
 use crew_core::ids::{RunId, ThreadId};
 use crew_core::text::base64;
@@ -22,6 +23,12 @@ pub(crate) fn shrink(
 ) -> Result<ViewedImage, String> {
     let unreadable = |e: image::ImageError| format!("Couldn't read the picture: {e}");
     let format = image::guess_format(bytes).map_err(unreadable)?;
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(unreadable)?;
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(format!("The picture is too big to open: {w}×{h}."));
+    }
     let mut img = image::load_from_memory_with_format(bytes, format).map_err(unreadable)?;
     let (ow, oh) = img.dimensions();
     if let Some(c) = crop {

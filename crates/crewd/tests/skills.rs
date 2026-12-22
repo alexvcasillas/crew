@@ -399,6 +399,7 @@ async fn post(w: &mut World, body: &str, skill: Option<SkillRef>, model: Option<
         body: body.into(),
         skill,
         model_override: model.map(String::from),
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -694,6 +695,7 @@ async fn a_skill_needs_an_agent_of_its_runtime() {
             body: "@Ada go".into(),
             skill: Some(skill.clone()),
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap_err();
@@ -704,6 +706,7 @@ async fn a_skill_needs_an_agent_of_its_runtime() {
             body: "go".into(),
             skill: Some(skill),
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap_err();
@@ -730,6 +733,7 @@ async fn an_odd_model_override_is_refused_and_nothing_is_saved() {
                 body: "@Ada go".into(),
                 skill: None,
                 model_override: Some(odd.into()),
+                attachments: vec![],
             })
             .await
             .unwrap_err();
@@ -843,6 +847,7 @@ async fn a_skill_picked_for_one_agent_runs_with_it_alone() {
             body: "@Cody the sync changes".into(),
             skill: Some(skill),
             model_override: Some("opus".into()),
+            attachments: vec![],
         })
         .await;
     let seen =

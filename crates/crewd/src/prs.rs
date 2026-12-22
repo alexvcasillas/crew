@@ -1071,6 +1071,8 @@ impl Service {
         );
         {
             let mut db = self.db();
+            // Before the note, which has the app draw the thread again.
+            self.drop_files_after_merge(&db, pr.thread, &pr.repo);
             if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
                 log(format!(
                     "couldn't tell thread {} of its cleanup: {e}",
@@ -1435,7 +1437,7 @@ impl Service {
             return false;
         };
         let body = format!("@{agent} {}", what.join(" "));
-        if let Err(e) = self.post_as(pr.thread, Author::System, &body, None, None) {
+        if let Err(e) = self.post_as(pr.thread, Author::System, &body, None, None, &[]) {
             log(format!("couldn't wake {agent} for #{}: {e}", pr.number));
             return false;
         }

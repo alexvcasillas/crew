@@ -385,9 +385,28 @@ async fn post(c: &mut Client, thread: ThreadId, body: &str) {
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
+}
+
+/// Posts a message with one file in `thread` and returns the thread's attachments folder.
+async fn post_file(c: &mut Client, d: &Daemon, thread: ThreadId, body: &str) -> PathBuf {
+    let notes = d.home.with_file_name("notes.md");
+    std::fs::write(&notes, "notes").unwrap();
+    c.call(Request::PostMessage {
+        thread,
+        body: body.into(),
+        skill: None,
+        model_override: None,
+        attachments: vec![notes],
+    })
+    .await
+    .unwrap();
+    let dir = d.home.join("attachments").join(thread.to_string());
+    assert!(dir.is_dir());
+    dir
 }
 
 async fn thread_of(c: &mut Client, s: &Setup) -> StoredThread {
@@ -901,10 +920,19 @@ async fn archiving_after_a_run_removes_its_scratch() {
     let d = Daemon::start(scratch_script(scripts.path())).await;
     let mut c = d.client().await;
     let s = setup(&d, &mut c).await;
-    post(&mut c, s.thread, "@Forge fix it").await;
+    let files = post_file(&mut c, &d, s.thread, "@Forge fix it").await;
     c.until_status(RunStatus::Done).await;
     let tmpdir = noted_tmpdir(scripts.path()).await;
     assert!(tmpdir.join("target/out").is_file());
+
+    let other: ThreadId = c
+        .ok(Request::CreateThread {
+            channel: s.channel,
+            title: "Other".into(),
+            first_line: false,
+        })
+        .await;
+    let others = post_file(&mut c, &d, other, "").await;
 
     c.call(Request::ArchiveThread {
         thread: s.thread,
@@ -913,6 +941,8 @@ async fn archiving_after_a_run_removes_its_scratch() {
     .await
     .unwrap();
     until_gone(&tmpdir).await;
+    assert!(!files.exists());
+    assert!(others.is_dir(), "another thread's files stay");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -921,7 +951,7 @@ async fn archiving_during_a_run_keeps_its_scratch_until_the_run_ends() {
     let d = Daemon::start(gated_scratch_script(scripts.path())).await;
     let mut c = d.client().await;
     let s = setup(&d, &mut c).await;
-    post(&mut c, s.thread, "@Forge fix it").await;
+    let files = post_file(&mut c, &d, s.thread, "@Forge fix it").await;
     let tmpdir = noted_tmpdir(scripts.path()).await;
 
     c.call(Request::ArchiveThread {
@@ -940,10 +970,12 @@ async fn archiving_during_a_run_keeps_its_scratch_until_the_run_ends() {
     assert!(err.contains("Stop"), "{err}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(tmpdir.join("target/out").is_file(), "removed mid-run");
+    assert!(files.is_dir(), "removed mid-run");
 
     std::fs::write(scripts.path().join("go"), "").unwrap();
     c.until_status(RunStatus::Done).await;
     until_gone(&tmpdir).await;
+    until_gone(&files).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

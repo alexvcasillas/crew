@@ -1776,6 +1776,7 @@ pub(crate) mod tests {
             quiet: false,
             job_message: false,
             edited: false,
+            attachments: vec![],
         }
     }
 

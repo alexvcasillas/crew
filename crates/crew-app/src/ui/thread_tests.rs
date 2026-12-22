@@ -43,6 +43,7 @@ impl World {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         });
     }
 }
@@ -937,6 +938,7 @@ fn each_run_sits_under_the_message_that_asked_for_it(cx: &mut TestAppContext) {
                 body: (*body).into(),
                 skill: None,
                 model_override: None,
+                attachments: vec![],
             })
         })
         .collect();
@@ -1053,6 +1055,7 @@ fn the_queued_line_sits_close_under_its_message_on_a_tint(cx: &mut TestAppContex
                 body: (*body).into(),
                 skill: None,
                 model_override: None,
+                attachments: vec![],
             })
         })
         .collect();
@@ -1113,6 +1116,7 @@ fn a_note_between_keeps_the_queued_line_in_its_place(cx: &mut TestAppContext) {
         body: "@Sun @Forge look at this".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     });
     let run_of = |cx: &mut TestAppContext, agent: AgentId| {
         ws.read_with(cx, |ws, _| {
@@ -1182,6 +1186,7 @@ fn each_reply_lands_under_the_message_it_answers(cx: &mut TestAppContext) {
                 body: (*body).into(),
                 skill: None,
                 model_override: None,
+                attachments: vec![],
             })
         })
         .collect();

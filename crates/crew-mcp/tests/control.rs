@@ -228,6 +228,7 @@ async fn a_tool_sends_its_request_after_the_hello() {
             body: "@Forge fix it".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         }]
     );
 
@@ -392,6 +393,7 @@ async fn a_thread_is_read_as_its_messages() {
             quiet: false,
             job_message: Default::default(),
             edited: false,
+            attachments: vec![],
         },
     };
     let history = vec![

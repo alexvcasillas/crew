@@ -57,6 +57,7 @@ fn message_at(
         quiet: false,
         job_message: false,
         edited: false,
+        attachments: vec![],
     }
 }
 

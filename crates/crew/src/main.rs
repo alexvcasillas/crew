@@ -813,6 +813,7 @@ async fn run(cli: Cli) -> Result<()> {
                     body: body.join(" "),
                     skill: None,
                     model_override: None,
+                    attachments: vec![],
                 })
                 .await?;
             Ok(())

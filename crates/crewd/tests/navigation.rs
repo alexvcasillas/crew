@@ -260,6 +260,7 @@ impl Client {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -826,6 +827,7 @@ async fn removing_a_project_drops_its_queue_and_keeps_its_files() {
             body: "@Forge again".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         },
         Request::CreateThread {
             channel: general,

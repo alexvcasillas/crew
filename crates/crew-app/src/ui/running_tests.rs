@@ -58,6 +58,7 @@ fn post(w: &World, thread: ThreadId, body: &str) {
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     });
 }
 

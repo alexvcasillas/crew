@@ -37,6 +37,7 @@ impl Queue {
                     body: (*body).into(),
                     skill: None,
                     model_override: None,
+                    attachments: vec![],
                 })
             })
             .collect();

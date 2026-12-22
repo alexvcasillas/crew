@@ -521,6 +521,7 @@ impl Workspace {
             body: format!("@{agent} continue where you stopped."),
             skill: None,
             model_override: None,
+            attachments: vec![],
         });
         self.spawn_request(window, cx, async move |_, _| {
             answer.await.map(drop).map_err(|e| (e, None))

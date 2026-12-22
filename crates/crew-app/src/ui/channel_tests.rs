@@ -298,6 +298,7 @@ fn busy(cx: &mut TestAppContext) -> (Busy, AnyWindowHandle, Entity<Workspace>) {
             body: "@Forge write them".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         },
     );
     let _: MessageId = ask(
@@ -307,6 +308,7 @@ fn busy(cx: &mut TestAppContext) -> (Busy, AnyWindowHandle, Entity<Workspace>) {
             body: "@Scout bump them".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         },
     );
     run_of(cx, &ws, working, forge, RunStatus::Working);
@@ -455,6 +457,7 @@ fn sort_by_created_puts_the_newest_thread_first(cx: &mut TestAppContext) {
             body: "a note for later".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         },
     );
     wait_until(cx, "latest activity first", |cx| {

@@ -82,6 +82,8 @@ pub struct CodexInvocation {
     pub developer_instructions: String,
     pub prompt: String,
     pub skill: Option<(String, String)>,
+    /// Sent with the turn, as Codex has no `view_image` of Crew's.
+    pub images: Vec<PathBuf>,
     /// The thread to continue, if any. If Codex no longer has it, a new
     /// thread starts with `prompt`.
     pub resume: Option<Resume>,
@@ -244,6 +246,9 @@ impl CodexInvocation {
                 path: path.clone(),
             });
         }
+        input.extend(self.images.iter().map(|path| UserInput::LocalImage {
+            path: path.to_string_lossy().into_owned(),
+        }));
         input
     }
 
@@ -782,6 +787,7 @@ mod tests {
             skill: None,
             resume: None,
             compact: false,
+            images: Vec::new(),
             mcp: None,
             env: Vec::new(),
             trusted: None,

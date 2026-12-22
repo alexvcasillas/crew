@@ -332,6 +332,7 @@ async fn start_forge_with(c: &mut Client, thread: ThreadId, body: &str) -> RunId
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1090,6 +1091,7 @@ async fn a_handoff_waiting_for_a_slot_runs_when_one_frees() {
         body: "@Forge also WAIT".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1128,6 +1130,7 @@ async fn a_run_waiting_on_you_keeps_its_slot_through_several_asks() {
             body: "@Forge also WAIT".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();

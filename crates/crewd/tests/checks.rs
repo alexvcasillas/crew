@@ -283,6 +283,7 @@ async fn setup(d: &Daemon, c: &mut Client, wait_done: bool) -> Setup {
         body: "@Forge hello".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -1119,6 +1120,7 @@ async fn post_and_wait(c: &mut Client, thread: ThreadId, body: &str, n: usize) {
         body: body.into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();

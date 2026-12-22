@@ -520,6 +520,10 @@ const REMOVED: &str = "PR #7 merged into development · worktree and branch remo
 #[tokio::test(flavor = "multi_thread")]
 async fn a_watched_merge_cleans_up() {
     let mut w = World::start().await;
+    let files = post_file(&mut w.c, &w.d, w.thread, "").await;
+    until_run(&mut w.c, w.thread, RunStatus::Done).await;
+    let other = new_thread(&mut w.c, w.channel, "other").await;
+    let others = post_file(&mut w.c, &w.d, other, "").await;
     w.push();
     let head = w.head();
     w.open_then_merged("development", &head).await;
@@ -534,6 +538,8 @@ async fn a_watched_merge_cleans_up() {
         system_notes(&seen)
     );
     assert!(!w.wt.path.exists());
+    assert!(!files.exists());
+    assert!(others.is_dir(), "another thread's files stay");
     assert_eq!(w.branches(), "", "the branch and what is remembered of it");
     assert_eq!(
         stored_thread(&mut w.c, w.channel, w.thread).await.worktree,
@@ -548,12 +554,15 @@ async fn a_watched_merge_cleans_up() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pr_first_seen_merged_is_left() {
     let mut w = World::start().await;
+    let files = post_file(&mut w.c, &w.d, w.thread, "").await;
+    until_run(&mut w.c, w.thread, RunStatus::Done).await;
     w.push();
     w.set_pr(7, "MERGED", "development", &w.head());
     w.check().await;
     let pr = w.told().await;
     assert_eq!(pr.cleanup, None);
     assert!(w.wt.path.exists());
+    assert!(files.is_dir());
 
     let answer: CleanUpAnswer =
         w.c.ok(Request::CleanUp {
@@ -563,6 +572,7 @@ async fn a_pr_first_seen_merged_is_left() {
         .await;
     assert_eq!(answer.blocked, None);
     assert!(!w.wt.path.exists());
+    assert!(!files.exists());
     assert_eq!(w.branches(), "");
     let (pr, _) = w.settled().await;
     assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })));
@@ -757,6 +767,8 @@ async fn the_setting_off_leaves_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worktree_removed_by_hand_still_loses_its_branch() {
     let mut w = World::start().await;
+    let files = post_file(&mut w.c, &w.d, w.thread, "").await;
+    until_run(&mut w.c, w.thread, RunStatus::Done).await;
     w.push();
     let head = w.head();
     w.open_then_merged("development", &head).await;
@@ -768,12 +780,14 @@ async fn a_worktree_removed_by_hand_still_loses_its_branch() {
     .await
     .unwrap();
     assert!(!w.wt.path.exists());
+    assert!(files.is_dir(), "the work goes on after a discard");
     assert_ne!(w.branches(), "");
 
     w.check().await;
     let (pr, seen) = w.settled().await;
     assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
     assert_eq!(w.branches(), "");
+    assert!(!files.exists());
     assert!(system_notes(&seen).iter().any(|n| n == REMOVED));
 }
 
@@ -872,7 +886,7 @@ async fn open_pr_for_a_folder_leaves_out_a_repo_with_nothing_to_push() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_repo_of_a_folder_is_cleaned_alone() {
     let Folder {
-        d: _d,
+        d,
         mut c,
         scripts,
         root,
@@ -884,7 +898,7 @@ async fn one_repo_of_a_folder_is_cleaned_alone() {
         scripts.path(),
         &[("api/a.txt", "api change"), ("web/new.txt", "web file")],
     );
-    post(&mut c, thread, "@Forge fix it").await;
+    let files = post_file(&mut c, &d, thread, "@Forge fix it").await;
     until_run(&mut c, thread, RunStatus::Done).await;
     let wt = stored_thread(&mut c, channel, thread)
         .await
@@ -921,6 +935,7 @@ async fn one_repo_of_a_folder_is_cleaned_alone() {
     assert!(matches!(pr.cleanup, Some(Cleanup::Done { .. })), "{pr:?}");
     assert!(!wt.path.join("api").exists());
     assert!(wt.path.join("web").exists(), "web's is still open");
+    assert!(files.is_dir(), "web still needs them");
     let left = stored_thread(&mut c, channel, thread)
         .await
         .worktree
@@ -935,6 +950,23 @@ async fn one_repo_of_a_folder_is_cleaned_alone() {
         git(&root.join("web"), &["branch", "--list", &wt.branch]),
         ""
     );
+
+    set_pr_in(
+        &state,
+        "web",
+        &wt.branch,
+        7,
+        "MERGED",
+        "development",
+        &heads[1],
+    );
+    c.call(Request::CheckPrs).await.unwrap();
+    c.until(
+        |m| matches!(m, ServerMsg::ThreadPrChanged { pr } if pr.repo == "web" && pr.cleanup.is_some()),
+    )
+    .await;
+    assert!(!wt.path.exists());
+    assert!(!files.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

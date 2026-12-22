@@ -124,13 +124,16 @@ impl RuntimeAdapter for GrokAdapter {
                 crew_core::claude::command::block_rule(command),
             ]);
         }
-        if let Some(root) = req.read_only_root {
+        for root in req.read_only_root.into_iter().chain(req.files_dir) {
             args.extend(["--deny".into(), format!("Edit({}/**)", root.display())]);
             args.extend(["--deny".into(), format!("Write({}/**)", root.display())]);
         }
         let mut allowed: Vec<String> = spec.allowed_tools.clone();
         if req.mcp.is_some() {
             allowed.push(format!("MCPTool({CREW_SERVER}__*)"));
+        }
+        if let Some(dir) = req.files_dir {
+            allowed.push(format!("Read({}/**)", dir.display()));
         }
         let mut retry = Vec::new();
         for rule in req.extra_allowed {
@@ -684,6 +687,7 @@ mod tests {
             context: &context,
             extra_allowed: &[],
             read_only_root: None,
+            files_dir: None,
             project_root: None,
             bins: &crate::service::CliBins::default(),
             tools: &tools,

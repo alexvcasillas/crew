@@ -54,6 +54,8 @@ pub struct RunRequest<'a> {
     pub context: &'a CrewContext,
     pub extra_allowed: &'a [String],
     pub read_only_root: Option<&'a Path>,
+    /// The files sent in the thread: the agent may read them, never write there.
+    pub files_dir: Option<&'a Path>,
     /// The project's own folder, when `cwd` is a worktree of it.
     pub project_root: Option<&'a Path>,
     pub bins: &'a CliBins,

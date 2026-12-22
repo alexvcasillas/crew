@@ -415,6 +415,7 @@ async fn one_run(c: &mut Client, root: &Path) -> ThreadId {
         body: "@Forge go".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -879,8 +880,8 @@ fn usage_options_from_env_follow_the_folder_rules() {
 }
 
 #[test]
-fn the_protocol_version_is_30() {
-    assert_eq!(PROTO_VERSION, 30);
+fn the_protocol_version_is_31() {
+    assert_eq!(PROTO_VERSION, 31);
 }
 
 /// A `security` that never answers, as when macOS waits on a Keychain

@@ -155,6 +155,7 @@ fn a_handoff_run_and_its_reply_sit_under_the_message_that_started_it(cx: &mut Te
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
     };
     let first = post("@Forge one WAIT");

@@ -49,11 +49,14 @@ async fn archiving_a_channel_frees_clean_worktrees_and_keeps_every_branch() {
     let mut c = d.client().await;
     let s = setup(&d, &mut c).await;
     let mut app = app_client(&d).await;
-    channel(&mut c, s.project, "ops").await;
+    let ops = channel(&mut c, s.project, "ops").await;
+    let elsewhere = thread(&mut c, ops, "Elsewhere").await;
+    let others = post_file(&mut c, &d, elsewhere, "").await;
     let tidy = thread(&mut c, s.channel, "Tidy").await;
     let notes = thread(&mut c, s.channel, "Notes").await;
+    let mut files = Vec::new();
     for t in [s.thread, tidy, notes] {
-        post(&mut c, t, "@Forge fix it").await;
+        files.push(post_file(&mut c, &d, t, "@Forge fix it").await);
         c.until_status(RunStatus::Done).await;
     }
     let wts = d.home.join("worktrees/demo");
@@ -65,6 +68,8 @@ async fn archiving_a_channel_frees_clean_worktrees_and_keeps_every_branch() {
     // `notes` keeps its uncommitted file.
 
     archive(&mut c, s.channel, false).await.unwrap();
+    assert!(files.iter().all(|dir| !dir.exists()));
+    assert!(others.is_dir(), "another channel's files stay");
     let seen = app
         .until(|m| matches!(m, ServerMsg::ChannelArchived { channel } if channel.id == s.channel))
         .await;
@@ -151,7 +156,7 @@ async fn a_working_run_is_stopped_only_when_asked() {
     let mut c = d.client().await;
     let s = setup(&d, &mut c).await;
     channel(&mut c, s.project, "ops").await;
-    post(&mut c, s.thread, "@Forge wait").await;
+    let files = post_file(&mut c, &d, s.thread, "@Forge wait").await;
     c.until(|m| {
         matches!(
             m,
@@ -178,7 +183,10 @@ async fn a_working_run_is_stopped_only_when_asked() {
             .is_none()
     );
 
+    assert!(files.is_dir());
+
     archive(&mut c, s.channel, true).await.unwrap();
+    until_gone(&files).await;
     let working: Vec<crew_core::store::StoredRun> = c
         .ok(Request::ListRuns {
             status: Some(RunStatus::Working),
@@ -334,6 +342,7 @@ async fn an_archived_channel_takes_no_new_work() {
             body: "@Forge go".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap_err();

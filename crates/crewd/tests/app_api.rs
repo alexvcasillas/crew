@@ -289,6 +289,7 @@ async fn subscribe_all_sees_status_across_threads_without_events() {
             body: "@Forge look".into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -498,6 +499,7 @@ async fn update_agent_changes_next_run_args() {
         body: "@Forge look".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -562,6 +564,7 @@ async fn delete_agent_refused_while_running() {
         body: "@Forge wait".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -609,6 +612,7 @@ async fn delete_agent_refused_while_running() {
         body: "@Forge again".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();

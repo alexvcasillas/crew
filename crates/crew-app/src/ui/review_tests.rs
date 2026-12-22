@@ -685,6 +685,7 @@ fn an_agents_draft_shows_on_its_line(cx: &mut TestAppContext) {
         body: format!("@{} review this", agent),
         skill: None,
         model_override: None,
+        attachments: vec![],
     });
     let mut run = None;
     wait_until(cx, "a run", |cx| {

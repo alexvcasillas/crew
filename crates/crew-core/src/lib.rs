@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod attachment;
 pub mod build_folders;
 pub mod checks;
 pub mod claude;

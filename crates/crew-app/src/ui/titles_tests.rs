@@ -169,6 +169,7 @@ fn a_title_shimmers_while_it_is_generated_then_comes_in(cx: &mut TestAppContext)
         body: "@Forge second one".into(),
         skill: None,
         model_override: None,
+        attachments: vec![],
     });
     wait_until(cx, "the card's title to be generated", |cx| {
         description_of(cx, window, card.clone()).as_deref() == Some("Generating a title")

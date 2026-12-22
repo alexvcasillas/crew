@@ -299,6 +299,7 @@ impl Client {
             body: body.into(),
             skill: None,
             model_override: None,
+            attachments: vec![],
         })
         .await
         .unwrap();
@@ -739,6 +740,7 @@ async fn gemini_lean_settings() {
             agent: None,
         }),
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();
@@ -895,6 +897,7 @@ async fn a_turn_after_a_skill_still_has_crews_tools() {
             agent: None,
         }),
         model_override: None,
+        attachments: vec![],
     })
     .await
     .unwrap();

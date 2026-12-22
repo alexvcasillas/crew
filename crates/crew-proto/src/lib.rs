@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 30;
+pub const PROTO_VERSION: u32 = 31;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -146,7 +146,8 @@ pub enum Request {
     /// Posts a message. With `skill`, the run it starts runs that skill on
     /// the called agent, which must use the skill's runtime. With
     /// `model_override`, that one run uses the model instead of the
-    /// agent's own, which stays as it is.
+    /// agent's own, which stays as it is. crewd checks and copies the files
+    /// at `attachments` first, and refuses the message if it can't take one.
     PostMessage {
         thread: ThreadId,
         body: String,
@@ -154,6 +155,13 @@ pub enum Request {
         skill: Option<SkillRef>,
         #[serde(default)]
         model_override: Option<String>,
+        #[serde(default)]
+        attachments: Vec<PathBuf>,
+    },
+    /// Whether a message may carry the file. Answered with a [`CheckedFile`],
+    /// or refused with the reason to show.
+    CheckFile {
+        path: PathBuf,
     },
     Subscribe {
         thread: ThreadId,
@@ -1741,6 +1749,12 @@ pub struct ImageCrop {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedFile {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewedImage {
     /// `image/jpeg` or `image/png`.
     pub mime: String,
@@ -2952,6 +2966,7 @@ mod tests {
                     agent: Some(AgentId::new()),
                 }),
                 model_override: Some("opus".into()),
+                attachments: vec![],
             },
             Request::Skills {
                 project: ProjectId::new(),
@@ -2975,8 +2990,9 @@ mod tests {
             Request::PostMessage {
                 skill,
                 model_override,
+                attachments,
                 ..
-            } => assert!(skill.is_none() && model_override.is_none()),
+            } => assert!(skill.is_none() && model_override.is_none() && attachments.is_empty()),
             other => panic!("{other:?}"),
         }
         let project = ProjectId::new();
