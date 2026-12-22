@@ -11,6 +11,7 @@ pub mod method {
     pub const SKILLS_LIST: &str = "skills/list";
     pub const THREAD_START: &str = "thread/start";
     pub const THREAD_RESUME: &str = "thread/resume";
+    pub const THREAD_COMPACT_START: &str = "thread/compact/start";
     pub const TURN_START: &str = "turn/start";
     pub const TURN_INTERRUPT: &str = "turn/interrupt";
 

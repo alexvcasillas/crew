@@ -450,6 +450,7 @@ async fn usage_gets_the_window_remembered_for_its_model() {
                             Event::Usage {
                                 context_tokens,
                                 context_window,
+                                ..
                             },
                         ..
                     } => Some((*context_tokens, *context_window)),
@@ -1745,6 +1746,8 @@ async fn a_run_that_ends_with_background_work_says_it_stopped() {
     );
 }
 
+#[path = "service/context.rs"]
+mod context;
 #[path = "service/queued.rs"]
 mod queued;
 

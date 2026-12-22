@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crew_core::agent::Runtime;
-use crew_core::event::{Event, RunStatus};
+use crew_core::event::RunStatus;
 use crew_core::ids::{ProjectId, RunId, ThreadId};
 use crew_core::store::StoredRun;
 use crew_proto::ThreadChanges;
@@ -180,24 +180,6 @@ fn events_per_run(events: &[LoggedEvent]) -> Vec<(RunId, usize)> {
     counts
 }
 
-/// `None` until the run reported any usage.
-pub(super) fn context_label(events: &[LoggedEvent], run: RunId) -> Option<String> {
-    let (tokens, window) = events.iter().rev().find_map(|e| match &e.event {
-        Event::Usage {
-            context_tokens,
-            context_window,
-        } if e.run == run => Some((*context_tokens, *context_window)),
-        _ => None,
-    })?;
-    Some(match window.filter(|w| *w > 0) {
-        Some(window) => {
-            let pct = (u128::from(tokens) * 100 / u128::from(window)).min(100);
-            format!("Context {pct}%")
-        }
-        None => format!("{}k tokens", (tokens + 500) / 1000),
-    })
-}
-
 pub(super) fn run_state(run: &StoredRun) -> (String, &'static str) {
     let took = || elapsed(run.took_ms().unwrap_or(0));
     match run.status {
@@ -277,6 +259,7 @@ impl Workspace {
             .count();
 
         self.sync_picker(choices, shown, window, cx);
+        self.sync_context(cx);
 
         match shown {
             Some(run) if self.inspector.rows_from != Some((run, count_of(run))) => {
@@ -727,7 +710,7 @@ impl Workspace {
             shown.map(|run| (run.status.clone(), &run.runtime)),
             agent_runtime.as_ref(),
         );
-        let context = shown.and_then(|run| context_label(self.state().events(thread), run.id));
+        let context = self.render_context(cx);
         div()
             .flex()
             .flex_col()
@@ -786,15 +769,8 @@ impl Workspace {
                                 .child(branch),
                         )
                     })
-                    .when_some(context, |footer, text| {
-                        footer.child(div().flex_1()).child(
-                            div()
-                                .id("context-usage")
-                                .flex_none()
-                                .aria_label(text.clone())
-                                .child(text)
-                                .test_support(),
-                        )
+                    .when_some(context, |footer, context| {
+                        footer.child(div().flex_1()).child(context)
                     }),
             )
     }
@@ -978,7 +954,7 @@ fn plain_top_files(root: &std::path::Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{context_label, events_per_run, merge_changes, run_labels};
+    use super::{events_per_run, merge_changes, run_labels};
     use crate::model::LoggedEvent;
     use crate::ui::run_card::FileChange;
     use crew_core::event::Event;
@@ -1010,6 +986,7 @@ mod tests {
             ord: 0,
             after: None,
             spend: Default::default(),
+            compact: false,
         };
         assert_eq!(
             super::run_state(&run).0,
@@ -1043,38 +1020,6 @@ mod tests {
         let events = [at(r1, 1), at(r2, 1), at(r1, 2)];
         assert_eq!(events_per_run(&events), [(r1, 2), (r2, 1)]);
     }
-    #[test]
-    fn context_label_reads_the_latest_usage_of_the_run() {
-        let (r1, r2) = (RunId::new(), RunId::new());
-        let usage = |run, seq, tokens, window| {
-            LoggedEvent::new(
-                run,
-                seq,
-                Event::Usage {
-                    context_tokens: tokens,
-                    context_window: window,
-                },
-            )
-        };
-        assert_eq!(context_label(&[], r1), None);
-        let events = [
-            usage(r1, 1, 41_500, None),
-            usage(r2, 1, 1, Some(10)),
-            usage(r1, 2, 41_499, None),
-        ];
-        assert_eq!(context_label(&events, r1).as_deref(), Some("41k tokens"));
-        let events = [
-            usage(r1, 1, 41_500, None),
-            usage(r1, 2, 250_000, Some(1_000_000)),
-        ];
-        assert_eq!(context_label(&events, r1).as_deref(), Some("Context 25%"));
-        // Rounded down, and never over 100.
-        let events = [usage(r1, 1, 99_999, Some(100_000))];
-        assert_eq!(context_label(&events, r1).as_deref(), Some("Context 99%"));
-        let events = [usage(r1, 1, 120_000, Some(100_000))];
-        assert_eq!(context_label(&events, r1).as_deref(), Some("Context 100%"));
-    }
-
     #[test]
     fn run_labels_stay_unique() {
         let (a, b, c) = (RunId::new(), RunId::new(), RunId::new());

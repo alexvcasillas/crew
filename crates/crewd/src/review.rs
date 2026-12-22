@@ -1,5 +1,5 @@
 use crew_core::ids::{ChannelId, ThreadId};
-use crew_core::store::{Author, PrState, RunFilter, StoredProject, ThreadReview};
+use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
 use crew_core::{build_folders, worktree};
 use crew_proto::{
     CheckState, FindingsTarget, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges,
@@ -822,13 +822,8 @@ fn findings_target(
             )
         })?;
     let agent = store
-        .runs(RunFilter {
-            status: None,
-            thread: Some(author),
-        })
+        .last_worked(author)
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .max_by_key(|r| r.started_at)
         .and_then(|r| store.agent(r.agent).ok())
         .map(|a| a.spec.name)
         .ok_or("No agent has worked in the thread that opened this PR.")?;

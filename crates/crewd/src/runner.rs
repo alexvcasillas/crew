@@ -364,10 +364,12 @@ async fn read_events(
 ) {
     let mut reader = BufReader::new(stdout);
     let mut receiver_alive = true;
+    let mut compacted = false;
     while let Some(line) = next_line(&mut reader).await {
         for event in parser.parse(&line) {
+            compacted |= matches!(event, Event::Compacted { .. });
             if let Event::TurnEnd { ok, .. } = &event
-                && !(event.is_empty_turn_end() && counts_turns(&line))
+                && !(event.is_empty_turn_end() && counts_turns(&line) && !compacted)
             {
                 turn_ok.store(*ok, Ordering::SeqCst);
                 turn_ended.notify_one();
@@ -380,7 +382,7 @@ async fn read_events(
 }
 
 /// A resumed session first prints a result with no turns for leftovers from before; that isn't the end
-/// of this run's turn. Without the field there is no telling them apart, so every result counts.
+/// of this run's turn. After a compaction it is: `/compact` takes no turns. Without the field there is no telling them apart, so every result counts.
 fn counts_turns(line: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line)
         .is_ok_and(|v| v.get("num_turns").is_some_and(serde_json::Value::is_u64))

@@ -131,6 +131,8 @@ impl GeminiStream {
             events.push(Event::Usage {
                 context_tokens: spend.input_total(),
                 context_window: None,
+                cache_ttl: None,
+                at: None,
             });
         }
         match str_at(step, "/step_type") {

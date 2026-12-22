@@ -41,7 +41,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
 pub const ARCHIVED: &str = "That channel is archived.";
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -71,6 +71,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v26.sql"),
     include_str!("migrate_v27.sql"),
     include_str!("migrate_v28.sql"),
+    include_str!("migrate_v29.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -312,6 +313,33 @@ pub struct StoredThread {
     pub archived_at: Option<i64>,
     #[serde(default)]
     pub title_source: TitleSource,
+    #[serde(default)]
+    pub fresh_starts: Vec<FreshStart>,
+}
+
+impl StoredThread {
+    /// The `ord` of the agent's last run before it was told to start fresh here.
+    pub fn fresh_after(&self, agent: AgentId) -> Option<i64> {
+        self.fresh_starts
+            .iter()
+            .find(|f| f.agent == agent)
+            .map(|f| f.after)
+    }
+}
+
+/// The agent's runs up to `after` are never resumed in the thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreshStart {
+    pub agent: AgentId,
+    pub after: i64,
+}
+
+/// What the first call of a new session read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartingContext {
+    /// Unix milliseconds.
+    pub started_at: i64,
+    pub tokens: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -376,6 +404,9 @@ pub struct StoredRun {
     /// What it spent so far, as the runtime last reported.
     #[serde(default)]
     pub spend: Spend,
+    /// It only compacts the agent's session, for no message.
+    #[serde(default)]
+    pub compact: bool,
 }
 
 impl StoredRun {
@@ -1710,6 +1741,116 @@ impl Store {
         Ok(())
     }
 
+    pub fn create_compact_run(&self, t: ThreadId, a: AgentId) -> Result<RunId> {
+        let id = self.create_run(t, a)?;
+        self.conn.execute(
+            "UPDATE runs SET compact = 1 WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        Ok(id)
+    }
+
+    /// The thread's latest run that wasn't only a Compact.
+    pub fn last_worked(&self, t: ThreadId) -> Result<Option<StoredRun>> {
+        let row = self
+            .conn
+            .query_row(
+                &format!(
+                    "{RUN_COLUMNS} WHERE thread_id = ?1 AND compact = 0
+                     ORDER BY started_at DESC, ord DESC LIMIT 1"
+                ),
+                [t.to_string()],
+                read_run,
+            )
+            .optional()?;
+        row.transpose()
+    }
+
+    /// The agent's latest run in the thread whose session `runtime` can continue: it really started
+    /// one. After Start fresh there is none until a message starts one; a job's run doesn't count.
+    pub fn resumable_run(
+        &self,
+        t: ThreadId,
+        a: AgentId,
+        runtime: &Runtime,
+    ) -> Result<Option<StoredRun>> {
+        const STARTED: &str = r#"thread_id = ?1 AND agent_id = ?2 AND runtime = ?3
+            AND ord > ?4 AND session_id <> '' AND compact = 0
+            AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = runs.id
+                        AND e.body LIKE '{"type":"session_started"%')"#;
+        let after = self.thread(t)?.fresh_after(a);
+        let row = self
+            .conn
+            .query_row(
+                &format!(
+                    "{RUN_COLUMNS} WHERE {STARTED}
+                       AND (?5 OR ord >= (SELECT MIN(ord) FROM runs
+                                          WHERE job_id IS NULL AND {STARTED}))
+                     ORDER BY ord DESC LIMIT 1"
+                ),
+                params![
+                    t.to_string(),
+                    a.to_string(),
+                    runtime_text(runtime)?,
+                    after.unwrap_or(-1),
+                    after.is_none()
+                ],
+                read_run,
+            )
+            .optional()?;
+        row.transpose()
+    }
+
+    /// `after` is the `ord` of the agent's last run here; `None` takes it back.
+    pub fn set_fresh_start(&self, t: ThreadId, a: AgentId, after: Option<i64>) -> Result<()> {
+        let mut starts = self.thread(t)?.fresh_starts;
+        starts.retain(|f| f.agent != a);
+        starts.extend(after.map(|after| FreshStart { agent: a, after }));
+        self.conn.execute(
+            "UPDATE threads SET fresh_starts = ?2 WHERE id = ?1",
+            params![t.to_string(), serde_json::to_string(&starts)?],
+        )?;
+        Ok(())
+    }
+
+    /// Of the agent's latest new sessions: the last of each day, newest first, up to three days.
+    pub fn starting_contexts(&self, a: AgentId) -> Result<Vec<StartingContext>> {
+        let mut runs = self.conn.prepare(
+            "SELECT id, started_at, date(started_at / 1000, 'unixepoch', 'localtime') FROM runs
+             WHERE agent_id = ?1 AND session_id <> '' AND compact = 0
+               AND NOT EXISTS (SELECT 1 FROM runs p
+                               WHERE p.session_id = runs.session_id AND p.ord < runs.ord)
+             ORDER BY started_at DESC LIMIT 100",
+        )?;
+        let mut usage = self.conn.prepare(
+            r#"SELECT body FROM events WHERE run_id = ?1 AND body LIKE '{"type":"usage"%'
+               ORDER BY seq LIMIT 1"#,
+        )?;
+        let mut rows = runs.query([a.to_string()])?;
+        let mut found: Vec<StartingContext> = Vec::new();
+        let mut last_day = String::new();
+        while found.len() < 3
+            && let Some(row) = rows.next()?
+        {
+            let day: String = row.get(2)?;
+            if day == last_day {
+                continue;
+            }
+            let body: Option<String> = usage
+                .query_row([row.get::<_, String>(0)?], |r| r.get(0))
+                .optional()?;
+            let Some(body) = body else { continue };
+            if let Event::Usage { context_tokens, .. } = serde_json::from_str(&body)? {
+                found.push(StartingContext {
+                    started_at: row.get(1)?,
+                    tokens: context_tokens,
+                });
+                last_day = day;
+            }
+        }
+        Ok(found)
+    }
+
     pub fn create_retry_run(&self, t: ThreadId, a: AgentId, of: RunId) -> Result<RunId> {
         let id = self.create_run(t, a)?;
         self.conn.execute(
@@ -2146,7 +2287,7 @@ fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
 
 const THREAD_COLUMNS: &str = "SELECT id, channel_id, title, created_at, worktree_path,
      worktree_branch, worktree_base, handoff_policy, handoff_budget, handoffs_used,
-     worktree_ready, archived_at, worktree_repos, title_source FROM threads";
+     worktree_ready, archived_at, worktree_repos, title_source, fresh_starts FROM threads";
 
 fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
     let path: Option<String> = r.get(4)?;
@@ -2173,13 +2314,16 @@ fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
         handoffs_used: r.get(9)?,
         archived_at: r.get(11)?,
         title_source: TitleSource::parse(&r.get::<_, String>(13)?),
+        fresh_starts: Vec::new(),
     };
+    let fresh: String = r.get(14)?;
     let policy: Option<String> = r.get(7)?;
     let repos: String = r.get(12)?;
     Ok((|| {
         let repos: Vec<RepoWorktree> = serde_json::from_str(&repos)?;
         Ok(StoredThread {
             handoff_policy: parse_policy(policy)?,
+            fresh_starts: serde_json::from_str(&fresh)?,
             worktree: thread
                 .worktree
                 .clone()
@@ -2197,7 +2341,8 @@ const RUN_COLUMNS: &str =
     "SELECT id, thread_id, agent_id, session_id, status, started_at, ended_at, runtime,
      waiting_for, skill, model_override, message_id, job_id, found, summary, missed,
      awake_ms, ord, COALESCE(handed_from, retry_of),
-     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros
+     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros,
+     compact
      FROM runs";
 
 fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
@@ -2244,6 +2389,7 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
                 cost_micros: r.get::<_, Option<i64>>(23)?.map(|n| n.max(0) as u64),
             }
         },
+        compact: r.get(24)?,
     };
     let runtime: String = r.get(7)?;
     Ok(parse_status(&status).and_then(|status| {

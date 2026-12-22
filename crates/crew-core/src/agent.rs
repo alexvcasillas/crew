@@ -51,6 +51,11 @@ impl Runtime {
         matches!(self, Runtime::ClaudeCode | Runtime::Codex)
     }
 
+    /// Whether it compacts a session when asked. Grok and agy do only in their own apps.
+    pub fn compacts(&self) -> bool {
+        matches!(self, Runtime::ClaudeCode | Runtime::Codex)
+    }
+
     /// Whether Crew can run agents with it yet.
     pub fn runs(&self) -> bool {
         matches!(
@@ -119,6 +124,37 @@ pub fn compact_at_for(spec: &AgentSpec) -> Option<u64> {
         (Runtime::Grok | Runtime::Gemini, _) | (_, Some(CompactAt::Cli)) => None,
         (_, Some(CompactAt::Tokens(tokens))) => Some(tokens),
         (runtime, None) => default_compact_at(runtime, &spec.model),
+    }
+}
+
+/// Whether `reported`, the model a CLI says it runs, is the `picked` one. True when there is nothing
+/// to tell by.
+pub fn runs_model(runtime: &Runtime, picked: &str, reported: &str) -> bool {
+    fn plain(model: &str) -> String {
+        let model = model.split('[').next().unwrap_or_default();
+        model.trim().to_ascii_lowercase()
+    }
+    let (picked, reported) = (plain(picked), plain(reported));
+    if picked.is_empty() || reported.is_empty() || picked == reported {
+        return true;
+    }
+    if *runtime != Runtime::ClaudeCode {
+        return false;
+    }
+    let family = |model: &str| {
+        ["fable", "opus", "sonnet", "haiku"]
+            .into_iter()
+            .find(|f| model.contains(f))
+    };
+    match (family(&picked), family(&reported)) {
+        (Some(a), Some(b)) if a == b => {
+            // An alias such as `opus` has no version.
+            !picked.contains(|c: char| c.is_ascii_digit())
+                || picked.contains(&reported)
+                || reported.contains(&picked)
+        }
+        (Some(_), Some(_)) => false,
+        _ => true,
     }
 }
 
@@ -200,6 +236,39 @@ pub struct AgentTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picked_model_is_matched_with_the_one_reported() {
+        for (runtime, picked, reported, same) in [
+            (Runtime::ClaudeCode, "opus", "claude-opus-5-6", true),
+            (Runtime::ClaudeCode, "sonnet[1m]", "claude-sonnet-5-6", true),
+            (
+                Runtime::ClaudeCode,
+                "claude-haiku-4-5",
+                "claude-haiku-4-5-20251001",
+                true,
+            ),
+            (
+                Runtime::ClaudeCode,
+                "claude-opus-4-6",
+                "claude-opus-5-6",
+                false,
+            ),
+            (Runtime::ClaudeCode, "haiku", "claude-opus-5-6", false),
+            // Nothing to tell by.
+            (Runtime::ClaudeCode, "", "claude-opus-5-6", true),
+            (Runtime::ClaudeCode, "best", "claude-opus-5-6", true),
+            (Runtime::Codex, "gpt-6", "gpt-6", true),
+            (Runtime::Codex, "gpt-6", "gpt-6-mini", false),
+            (Runtime::Codex, "gpt-6", "", true),
+        ] {
+            assert_eq!(
+                runs_model(&runtime, picked, reported),
+                same,
+                "{picked} {reported}"
+            );
+        }
+    }
 
     #[test]
     fn auto_mode_reads_and_writes_as_auto() {

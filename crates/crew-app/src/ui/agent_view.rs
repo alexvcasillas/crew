@@ -663,7 +663,7 @@ impl Workspace {
             let token = match state.thread_status(id) {
                 ThreadStatus::NeedsYou => "warning",
                 ThreadStatus::Working => "accent-blue",
-                _ => match state.thread_runs(id).last().map(|r| r.status.clone()) {
+                _ => match state.last_worked(id).map(|r| r.status.clone()) {
                     Some(RunStatus::Done) => "success",
                     Some(RunStatus::Failed) => "danger",
                     _ => "text-tertiary",
@@ -849,6 +849,7 @@ mod tests {
                 ord: 0,
                 after: None,
                 spend: Default::default(),
+                compact: false,
             },
             ms: 1,
             files: 0,

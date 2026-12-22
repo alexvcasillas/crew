@@ -1428,6 +1428,31 @@ impl World {
         review
     }
 
+    /// Quill worked here before Forge, and its session is compacted now.
+    async fn compact_quill(&mut self) {
+        let thread = self.thread;
+        for body in ["@Quill look", "@Forge go on"] {
+            post(&mut self.c, thread, body).await;
+            until_run(&mut self.c, thread, RunStatus::Done).await;
+        }
+        let agents: Vec<crew_core::store::StoredAgent> = self
+            .c
+            .ok(Request::ListAgents {
+                include_deleted: false,
+            })
+            .await;
+        let agent = agents.iter().find(|a| a.spec.name == "Quill").unwrap().id;
+        self.c
+            .call(Request::CompactContext { thread, agent })
+            .await
+            .unwrap();
+        assert!(
+            until_run(&mut self.c, thread, RunStatus::Done)
+                .await
+                .compact
+        );
+    }
+
     async fn said(&mut self, thread: ThreadId, starts: &str) -> crew_core::store::StoredMessage {
         let seen = self
             .c
@@ -1451,6 +1476,7 @@ async fn findings_go_to_the_thread_that_opened_the_pr() {
     w.check().await;
     w.told().await;
     let review = w.review_own_pr(7).await;
+    w.compact_quill().await;
 
     w.c.call(Request::SendFindings { thread: review })
         .await
@@ -1600,6 +1626,7 @@ async fn auto_fix_wakes_the_agent_and_stops_after_three_tries() {
     w.c.until(|m| matches!(m, ServerMsg::ThreadPrChanged { pr } if pr.watch.auto_fix))
         .await;
 
+    w.compact_quill().await;
     w.set_view7(&[("check", "FAILURE")], &[], false);
     w.check().await;
     let sha7 = w.head()[..7].to_string();

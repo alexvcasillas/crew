@@ -1139,7 +1139,7 @@ impl Service {
             .store
             .agent(job.agent)
             .is_ok_and(|a| a.spec.permission_mode.edits());
-        if !writes {
+        if !writes || db.store.run(job.run).is_ok_and(|r| r.compact) {
             return None;
         }
         let thread = db.store.thread(job.thread).ok()?;

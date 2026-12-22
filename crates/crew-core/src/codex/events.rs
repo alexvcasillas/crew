@@ -266,12 +266,20 @@ impl CodexTranslator {
     /// latest request and already holds the cached tokens.
     fn token_usage(&mut self, usage: &Value, earlier: bool) -> Vec<Event> {
         let mut events = Vec::new();
-        if let Some(tokens) = usage.pointer("/last/inputTokens").and_then(Value::as_u64) {
+        // A compaction reports no input, only the size it left.
+        let last = |key| usage.pointer(key).and_then(Value::as_u64);
+        let size = match last("/last/inputTokens") {
+            Some(0) => last("/last/totalTokens"),
+            input => input,
+        };
+        if let Some(tokens) = size {
             let window = usage.get("modelContextWindow").and_then(Value::as_u64);
             if self.usage.replace((tokens, window)) != Some((tokens, window)) {
                 events.push(Event::Usage {
                     context_tokens: tokens,
                     context_window: window,
+                    cache_ttl: None,
+                    at: None,
                 });
             }
         }

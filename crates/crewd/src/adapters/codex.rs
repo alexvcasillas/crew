@@ -80,6 +80,7 @@ impl RuntimeAdapter for CodexAdapter {
                 prompt: req.prompt,
                 skill: req.skill.map(|s| (s.name, s.path)),
                 resume: req.resume.map(|(thread, prompt)| Resume { thread, prompt }),
+                compact: false,
                 mcp: req.mcp,
                 env: Vec::new(),
                 trusted: Some(trusted),

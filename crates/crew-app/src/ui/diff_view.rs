@@ -866,7 +866,7 @@ impl Workspace {
                 Author::Agent(a) => Some(a),
                 _ => None,
             });
-        let ran = state.thread_runs(thread).last().map(|r| r.agent);
+        let ran = state.last_worked(thread).map(|r| r.agent);
         edited.or(replied).or(ran)
     }
 

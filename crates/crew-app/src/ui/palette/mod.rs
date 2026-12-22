@@ -287,6 +287,7 @@ impl Palette {
             card: ws.card_for_shortcuts().is_some(),
             pending_request: thread.is_some_and(|t| !state.pending_approvals(t).is_empty()),
             open_thread: thread.is_some(),
+            meter: thread.and_then(|_| ws.shown_meter()),
             value: &value,
         })
     }

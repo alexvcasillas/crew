@@ -451,7 +451,9 @@ fn token_usage_becomes_context_usage() {
         translate(&mut t, &[update(18888, 258400)])[..1],
         [Event::Usage {
             context_tokens: 18888,
-            context_window: Some(258400)
+            context_window: Some(258400),
+            cache_ttl: None,
+            at: None,
         }]
     );
     // The same numbers again add nothing.
@@ -587,4 +589,26 @@ fn a_compaction_is_reported_once_without_sizes() {
             after: None
         }]
     );
+}
+
+#[test]
+fn a_compaction_counts_what_it_left() {
+    let mut t = CodexTranslator::new();
+    let update = msg(json!({"method": "thread/tokenUsage/updated", "params": {
+    "threadId": TID, "turnId": "t",
+    "tokenUsage": {
+        "total": {"inputTokens": 13500, "totalTokens": 13600},
+        "last": {"inputTokens": 0, "totalTokens": 15809},
+        "modelContextWindow": 258400
+    }}}));
+    assert!(matches!(
+        translate(&mut t, &[update])[..],
+        [
+            Event::Usage {
+                context_tokens: 15809,
+                ..
+            },
+            ..
+        ]
+    ));
 }

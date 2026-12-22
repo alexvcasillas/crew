@@ -779,6 +779,124 @@ async fn a_later_run_resumes_the_codex_thread() {
     assert!(runs.iter().all(|r| r.session_id == TID), "{runs:?}");
 }
 
+/// What Codex 0.179.0 sends for `thread/compact/start` on a resumed thread, up to its turn's start.
+fn compacting() -> Vec<Value> {
+    let usage = |turn: &str, input: u64| {
+        notify(
+            "thread/tokenUsage/updated",
+            json!({"threadId": TID, "turnId": turn, "tokenUsage": {
+                "total": {"inputTokens": 30000, "outputTokens": 50, "totalTokens": 30050},
+                "last": {"inputTokens": input, "outputTokens": 0, "totalTokens": 15809},
+                "modelContextWindow": 258400}}),
+        )
+    };
+    let mut steps = opening("thread/resume", json!({"threadId": TID}));
+    steps.truncate(6);
+    steps.extend([
+        usage("turn-1", 30000),
+        json!({"expect": "thread/compact/start", "as": "compact", "match": {"threadId": TID}}),
+        json!({"respond": "compact", "result": {}}),
+        notify(
+            "turn/started",
+            json!({"threadId": TID, "turn": {"id": "turn-2"}}),
+        ),
+        usage("turn-2", 0),
+    ]);
+    steps
+}
+
+async fn compact_forge(c: &mut Client, thread: ThreadId) -> RunId {
+    let runs: Vec<StoredRun> = c.ok(Request::ListRuns { status: None }).await;
+    let agent = runs[0].agent;
+    c.call(Request::CompactContext { thread, agent })
+        .await
+        .unwrap();
+    let runs: Vec<StoredRun> = c.ok(Request::ListRuns { status: None }).await;
+    runs.iter().find(|r| r.compact).unwrap().id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_compacts_its_thread_when_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut first = start();
+    first.extend(finish("First."));
+    scenario(dir, 1, first);
+    let mut second = compacting();
+    second.extend([
+        item(
+            "item/completed",
+            json!({"type": "contextCompaction", "id": "c-1"}),
+        ),
+        notify(
+            "turn/completed",
+            json!({"threadId": TID, "turn": {"id": "turn-2", "status": "completed", "items": []}}),
+        ),
+    ]);
+    scenario(dir, 2, second);
+    let d = Daemon::start(codex_script(dir, 0), None).await;
+    let mut c = d.client().await;
+    let thread = setup(&mut c, &d.tmp.path().join("repo"), PermissionMode::ReadOnly).await;
+    let run = ask_forge(&mut c, thread, "@Forge one").await;
+    c.until_ended(run).await;
+
+    let run = compact_forge(&mut c, thread).await;
+    let seen = c.until_ended(run).await;
+    assert_eq!(status_of(&seen), RunStatus::Done, "{seen:#?}");
+    assert!(messages(dir, 2).iter().all(|m| m["method"] != "turn/start"));
+    let events = events_of(&seen, run);
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Compacted { .. })),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Spend { .. })),
+        "the earlier turn's: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Usage {
+            context_tokens: 15809,
+            ..
+        }
+    )));
+    assert!(agent_texts(&seen).is_empty() && system_texts(&seen).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_compaction_is_stopped_by_its_own_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut first = start();
+    first.extend(finish("First."));
+    scenario(dir, 1, first);
+    let mut second = compacting();
+    second.extend([
+        json!({"expect": "turn/interrupt", "match": {"threadId": TID, "turnId": "turn-2"}}),
+        notify(
+            "turn/completed",
+            json!({"threadId": TID, "turn": {"id": "turn-2", "status": "interrupted", "items": []}}),
+        ),
+    ]);
+    scenario(dir, 2, second);
+    let d = Daemon::start(codex_script(dir, 0), None).await;
+    let mut c = d.client().await;
+    let thread = setup(&mut c, &d.tmp.path().join("repo"), PermissionMode::ReadOnly).await;
+    let run = ask_forge(&mut c, thread, "@Forge one").await;
+    c.until_ended(run).await;
+
+    let run = compact_forge(&mut c, thread).await;
+    c.until(|m| {
+        matches!(m, ServerMsg::Event { run: r, event: Event::Usage { context_tokens: 15809, .. }, .. } if *r == run)
+    })
+    .await;
+    c.call(Request::StopRun { run }).await.unwrap();
+    let seen = c.until_ended(run).await;
+    assert_eq!(status_of(&seen), RunStatus::Stopped, "{seen:#?}");
+    let stop = messages(dir, 2);
+    assert_eq!(find(&stop, "turn/interrupt")["params"]["turnId"], "turn-2");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_interrupts_then_kills_a_codex_that_ignores_it() {
     let tmp = tempfile::tempdir().unwrap();
