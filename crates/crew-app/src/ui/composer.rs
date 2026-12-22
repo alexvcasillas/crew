@@ -12,6 +12,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::attach::{AttachedFile, Files, Incoming};
 use super::common::{monogram, provider_icon};
 use super::mention_menu::{MentionAgent, matching, mention_at};
 use super::runs_with::{
@@ -127,6 +128,7 @@ pub struct Outgoing {
     pub skill_key: Option<String>,
     /// The skill and choices as picked, to put back if the send fails.
     pub picked: Option<Box<Picked>>,
+    pub files: Vec<AttachedFile>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +146,7 @@ pub enum ComposerEvent {
     Cancel,
     OpenAgentSettings,
     EditLastQueued,
+    Attach(Vec<Incoming>),
     /// The pull request field holds this: look it up.
     LookUpPr(String),
     /// Start a review of the pull request `pr`, with `message` as your
@@ -239,6 +242,8 @@ pub struct Composer {
     review_agent: Option<String>,
     /// Start was asked for while the lookup ran: it starts once found.
     start_when_found: bool,
+    pub(super) files: Files,
+    placeholder: &'static str,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -273,6 +278,8 @@ impl Composer {
             lookup_wait: None,
             review_agent: None,
             start_when_found: false,
+            files: Files::default(),
+            placeholder: REPLY_PLACEHOLDER,
             input,
             agents: Vec::new(),
             project: String::new(),
@@ -413,13 +420,23 @@ impl Composer {
         self.mode
     }
 
-    pub fn set_mode(&mut self, mode: ComposerMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_mode(&mut self, mode: ComposerMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
-            self.input.update(cx, |input, cx| {
-                input.set_placeholder(mode.placeholder(), window, cx)
-            });
             cx.notify();
+        }
+    }
+
+    fn sync_placeholder(&mut self, dropping: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = if dropping {
+            "Drop to attach"
+        } else {
+            self.mode.placeholder()
+        };
+        if self.placeholder != wanted {
+            self.placeholder = wanted;
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(wanted, window, cx));
         }
     }
 
@@ -481,6 +498,7 @@ impl Composer {
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
+        self.set_file_error(None, cx);
         let input = self.input.read(cx);
         // Deleting the chip drops the skill; undo bringing the chip back
         // brings the skill back, with who and what was picked for it.
@@ -611,14 +629,19 @@ impl Composer {
         if self.reviewing() {
             return self.start_review(cx);
         }
-        let outgoing = match self.runs_with(cx) {
-            None if text.is_empty() => return,
+        if self.files.checking > 0 {
+            self.files.send_when_checked = true;
+            return;
+        }
+        let mut outgoing = match self.runs_with(cx) {
+            None if text.is_empty() && self.files().is_empty() => return,
             None => Outgoing {
                 text,
                 skill: None,
                 model_override: None,
                 skill_key: None,
                 picked: None,
+                files: vec![],
             },
             Some((skill, runs)) => {
                 let Some(agent) = runs.agent() else {
@@ -641,9 +664,11 @@ impl Composer {
                     model_override,
                     skill_key: Some(skill.key()),
                     picked: self.picked().map(Box::new),
+                    files: vec![],
                 }
             }
         };
+        outgoing.files = self.take_files();
         cx.emit(ComposerEvent::Send(outgoing));
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -796,7 +821,7 @@ impl Composer {
     }
 
     /// Whether this is a new thread set to review a pull request.
-    fn reviewing(&self) -> bool {
+    pub(super) fn reviewing(&self) -> bool {
         self.kind == ThreadKind::Review && self.mode != ComposerMode::Reply
     }
 
@@ -871,12 +896,16 @@ impl Composer {
         if self.reviewing() {
             return matches!(self.lookup, Lookup::Found(_));
         }
-        !self.text(cx).trim().is_empty() || self.skill.is_some()
+        !self.text(cx).trim().is_empty() || self.skill.is_some() || !self.files().is_empty()
     }
 
     fn start_review(&mut self, cx: &mut Context<Self>) {
         if !self.reviewing() || self.busy {
             return;
+        }
+        if !self.files().is_empty() || self.files.checking > 0 {
+            let why = "A review can't take files. Remove them first.";
+            return self.set_file_error(Some(why.into()), cx);
         }
         // Still looking it up: it starts as soon as it is found.
         if matches!(self.lookup, Lookup::Looking(_)) {
@@ -1019,7 +1048,11 @@ impl Composer {
     }
 
     fn edit_last_queued(&mut self, cx: &mut Context<Self>) {
-        if self.mode == ComposerMode::Reply && self.skill.is_none() && self.text(cx).is_empty() {
+        if self.mode == ComposerMode::Reply
+            && self.skill.is_none()
+            && self.text(cx).is_empty()
+            && self.files().is_empty()
+        {
             cx.emit(ComposerEvent::EditLastQueued);
         } else {
             cx.propagate();
@@ -1093,7 +1126,9 @@ impl Composer {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dropping = self.files.dropping && cx.has_active_drag();
+        self.sync_placeholder(dropping, window, cx);
         let menu = match (&self.mention, &self.slash) {
             (Some(m), _) => Some(
                 self.render_mention_menu(&m.query, m.selected, cx)
@@ -1143,6 +1178,12 @@ impl Render for Composer {
                     .into_any_element(),
             );
         }
+        let files = self.render_files(cx);
+        // The "Runs with" row stands in for the footer that has the hint.
+        let file_error = (self.mode == ComposerMode::Reply && runs_row.is_some())
+            .then(|| self.render_file_error())
+            .flatten()
+            .map(|error| div().flex().px(ui_px(8.)).pb(scale::row(8.)).child(error));
         let footer = match self.mode {
             ComposerMode::Reply if runs_row.is_some() => None,
             ComposerMode::Reply => Some(self.render_reply_footer(cx).into_any_element()),
@@ -1155,13 +1196,28 @@ impl Render for Composer {
             .flex()
             .flex_col()
             .border_1()
-            .border_color(color(if new_thread {
+            .border_color(color(if new_thread || dropping {
                 "accent-blue"
             } else {
                 "border-200"
             }))
             .rounded(ui_px(8.))
-            .bg(color("bg-100"))
+            .bg(color(if dropping { "info-subtle" } else { "bg-100" }))
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let over = e.bounds.contains(&e.event.position);
+                    if this.files.dropping != over {
+                        this.files.dropping = over;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.attach(
+                    paths.paths().iter().cloned().map(Incoming::Path).collect(),
+                    cx,
+                );
+            }))
             .key_context(context)
             .on_action(cx.listener(|this, _: &MentionUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &MentionDown, _, cx| this.move_selection(1, cx)))
@@ -1181,6 +1237,7 @@ impl Render for Composer {
             .when(new_thread, |c| c.child(self.render_with(cx)))
             .children(empty_switch)
             .children(review_field)
+            .children(files)
             .child(
                 div()
                     .id("composer-input")
@@ -1194,8 +1251,13 @@ impl Render for Composer {
                     })
                     .child({
                         let runtime = chip_runtime.unwrap_or(Runtime::ClaudeCode);
+                        let this = cx.weak_entity();
                         Textarea::new(&self.input)
                             .appearance(false)
+                            .on_paste(move |item, _, cx| {
+                                this.update(cx, |this, cx| this.paste(item, cx))
+                                    .unwrap_or(false)
+                            })
                             .token(move |token, _, _| {
                                 skill_chip(
                                     "composer-skill",
@@ -1210,6 +1272,7 @@ impl Render for Composer {
             )
             .children(note)
             .children(runs_row)
+            .children(file_error)
             .children(footer)
             .children(menu.map(|menu| deferred(menu).with_priority(1)))
             .test_support()
@@ -1231,20 +1294,36 @@ impl Composer {
 
     fn render_at_slash(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.slash_menu_shown();
-        div().flex().flex_none().child(self.render_at(cx)).child(
-            Button::new("composer-slash")
-                .ghost()
-                .small()
-                .w(ui_px(FOOTER_BUTTON))
-                .label("/")
-                .when(open, |b| {
-                    b.bg(color("surface-300")).text_color(color("text-primary"))
-                })
-                .tooltip("Insert a skill")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.start_slash(window, cx);
-                })),
-        )
+        div()
+            .flex()
+            .flex_none()
+            .child(self.render_at(cx))
+            .child(
+                Button::new("composer-slash")
+                    .ghost()
+                    .small()
+                    .w(ui_px(FOOTER_BUTTON))
+                    .label("/")
+                    .when(open, |b| {
+                        b.bg(color("surface-300")).text_color(color("text-primary"))
+                    })
+                    .tooltip("Insert a skill")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_slash(window, cx);
+                    })),
+            )
+            // A review takes no files.
+            .when(!self.reviewing(), |row| {
+                row.child(
+                    Button::new("composer-attach")
+                        .ghost()
+                        .small()
+                        .w(ui_px(FOOTER_BUTTON))
+                        .icon(Icon::default().data(PAPERCLIP).size(ui_px(14.)))
+                        .tooltip("Attach files")
+                        .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+                )
+            })
     }
 
     fn render_reply_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1255,16 +1334,7 @@ impl Composer {
             .px(ui_px(8.))
             .pb(scale::row(8.))
             .child(self.render_at_slash(cx))
-            .child(
-                // Not disabled, which would fade it; it only says what is coming.
-                Button::new("composer-attach")
-                    .ghost()
-                    .small()
-                    .w(ui_px(FOOTER_BUTTON))
-                    .icon(Icon::default().data(PAPERCLIP).size(ui_px(14.)))
-                    .tooltip("Attachments are coming soon."),
-            )
-            .child(
+            .child(self.render_file_error().unwrap_or_else(|| {
                 div()
                     .id("composer-hint")
                     .flex_1()
@@ -1275,8 +1345,9 @@ impl Composer {
                     .when_some(self.hint.clone(), |hint, text| {
                         hint.aria_label(text.clone()).child(text)
                     })
-                    .test_support(),
-            )
+                    .test_support()
+                    .into_any_element()
+            }))
             .child(
                 Button::new("composer-send")
                     .primary()
@@ -1354,7 +1425,13 @@ impl Composer {
                 .render_review_footer("new-thread-start", cx)
                 .into_any_element();
         }
-        let branch = branch_preview(&self.text(cx));
+        let mut text = self.text(cx);
+        if text.trim().is_empty()
+            && let Some(file) = self.files().first()
+        {
+            text = file.name.clone();
+        }
+        let branch = branch_preview(&text);
         let line = format!(
             "Starts in a new worktree on branch {branch} off {}",
             self.base
@@ -1376,7 +1453,7 @@ impl Composer {
             .border_t_1()
             .border_color(color("border-100"))
             .child(self.render_at_slash(cx))
-            .child(
+            .child(self.render_file_error().unwrap_or_else(|| {
                 div()
                     .id("new-thread-branch")
                     .flex()
@@ -1393,8 +1470,9 @@ impl Composer {
                     .child(mono(branch))
                     .child("off")
                     .child(mono(self.base.clone()))
-                    .test_support(),
-            )
+                    .test_support()
+                    .into_any_element()
+            }))
             .child(
                 Button::new("new-thread-cancel")
                     .ghost()
@@ -1439,7 +1517,7 @@ impl Composer {
             .border_t_1()
             .border_color(color("border-100"))
             .child(self.render_at_slash(cx))
-            .child(
+            .child(self.render_file_error().unwrap_or_else(|| {
                 div()
                     .id("new-review-line")
                     .flex_1()
@@ -1450,8 +1528,9 @@ impl Composer {
                     .text_color(color("text-tertiary"))
                     .aria_label(line.clone())
                     .child(line)
-                    .test_support(),
-            )
+                    .test_support()
+                    .into_any_element()
+            }))
             .when(self.mode == ComposerMode::NewThread, |row| {
                 row.child(
                     Button::new("new-thread-cancel")
@@ -1497,7 +1576,7 @@ impl Composer {
             .pt(scale::row(6.))
             .pb(scale::row(8.))
             .child(self.render_at_slash(cx))
-            .child(
+            .child(self.render_file_error().unwrap_or_else(|| {
                 div()
                     .id("empty-composer-base")
                     .flex()
@@ -1517,8 +1596,9 @@ impl Composer {
                             .text_size(scale::mono(12.))
                             .child(self.base.clone()),
                     )
-                    .test_support(),
-            )
+                    .test_support()
+                    .into_any_element()
+            }))
             .child(
                 Button::new("empty-start")
                     .primary()

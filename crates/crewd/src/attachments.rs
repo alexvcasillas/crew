@@ -204,7 +204,7 @@ fn open(path: &Path) -> Result<(File, String, u64), String> {
 fn check_content(file: &File, name: &str, size: u64) -> Result<(), String> {
     let unread = |_| format!("Can't read {name}.");
     let mut head = Vec::new();
-    let mut start = file;
+    let start = file;
     start.take(512).read_to_end(&mut head).map_err(unread)?;
     // The longest a zip's end record can be. A disk image ends in a 512-byte one.
     let mut tail = vec![0; size.min(22 + 0xffff) as usize];

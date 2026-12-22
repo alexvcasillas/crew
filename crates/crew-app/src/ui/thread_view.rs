@@ -136,7 +136,7 @@ impl Workspace {
             match editor {
                 Some(editor) => items.push(editor),
                 None => {
-                    let mut row = self.render_message(message, &names);
+                    let mut row = self.render_message(message, &names, cx);
                     if let Some(action) = self.message_action(message, undoable, cx) {
                         row = row.group(format!("message-{}", message.id)).child(action);
                     }
@@ -453,7 +453,7 @@ impl Workspace {
             .child(self.composer.clone())
     }
 
-    fn render_message(&self, message: &StoredMessage, names: &[String]) -> Stateful<Div> {
+    fn render_message(&self, message: &StoredMessage, names: &[String], cx: &App) -> Stateful<Div> {
         let state = self.state();
         let id = message.id;
         let mut time = clock(message.created_at);
@@ -532,6 +532,15 @@ impl Workspace {
                     .to_string();
             }
             body
+        };
+        let body = if message.attachments.is_empty() {
+            body
+        } else {
+            let blank = label.trim().is_empty();
+            div()
+                .when(!blank, |d| d.child(body))
+                .child(super::attach::render_sent_files(&message.attachments, cx))
+                .into_any_element()
         };
         // A job's setup and edits, and a job's run that found something,
         // are tagged.

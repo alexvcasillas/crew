@@ -13,6 +13,7 @@ use gpui_kit::component::select::SelectState;
 use gpui_kit::*;
 
 use super::approval_card::BriefEditor;
+use super::attach::AttachedFile;
 use super::channel_view::ChannelView;
 use super::common::{RollMemory, now_ms, rolling_text, runtime_chip};
 use super::composer::{Composer, ComposerEvent, ComposerMode};
@@ -95,6 +96,8 @@ pub struct Workspace {
     /// Put back with the text if the send fails.
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
+    sent_files: HashMap<DraftKey, Vec<AttachedFile>>,
+    pub(super) draft_files: HashMap<DraftKey, Vec<AttachedFile>>,
     creating: Option<ChannelId>,
     open_pending: Option<ThreadId>,
     pub(super) terminal: Option<TerminalView>,
@@ -252,6 +255,9 @@ impl Workspace {
                 this.rearm_context(cx);
             }
         });
+        cx.background_executor()
+            .spawn(async { super::attach::clean_old_pastes() })
+            .detach();
         let (client, events) = client::spawn(conn.clone());
         let composer = cx.new(|cx| Composer::new(window, cx));
         let composer_events =
@@ -266,6 +272,9 @@ impl Workspace {
                     }
                     ComposerEvent::Cancel => this.cancel_new_thread(window, cx),
                     ComposerEvent::EditLastQueued => this.edit_last_queued(window, cx),
+                    ComposerEvent::Attach(files) => {
+                        this.attach_files(files.clone(), window, cx);
+                    }
                     ComposerEvent::LookUpPr(pr) => this.look_up_pr(pr.clone(), cx),
                     ComposerEvent::StartReview { pr, message } => {
                         this.start_review(pr.clone(), message.clone(), window, cx);
@@ -339,6 +348,8 @@ impl Workspace {
             hovered_queued: None,
             queued_edit: None,
             sent_picks: HashMap::new(),
+            sent_files: HashMap::new(),
+            draft_files: HashMap::new(),
             draft_picks: HashMap::new(),
             creating: None,
             open_pending: hooks.review.or(hooks.open_thread),
@@ -740,7 +751,7 @@ impl Workspace {
         if !removed.is_empty() || archived {
             self.leave_removed(&removed, window, cx);
         }
-        self.sync_composer_mode(window, cx);
+        self.sync_composer_mode(cx);
         self.sync_settings(window, cx);
         self.sync(cx);
         self.sync_inspector(window, cx);
@@ -1066,7 +1077,7 @@ impl Workspace {
             self.save_recents(cx);
         }
         self.reset_channel_view(channel, window, cx);
-        self.sync_composer_mode(window, cx);
+        self.sync_composer_mode(cx);
         if self.composer_mode() != ComposerMode::Empty {
             // The composer isn't shown, so its shortcuts go to the view.
             self.focus.focus(window, cx);
@@ -1104,7 +1115,7 @@ impl Workspace {
         if self.recents.opened_thread(thread) {
             self.save_recents(cx);
         }
-        self.sync_composer_mode(window, cx);
+        self.sync_composer_mode(cx);
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
         self.load_draft(window, cx);
@@ -1199,7 +1210,7 @@ impl Workspace {
         self.stash_draft(cx);
         self.close_thread(cx);
         self.nav.drafting = true;
-        self.sync_composer_mode(window, cx);
+        self.sync_composer_mode(cx);
         // A new thread starts as a task: a review named elsewhere, or
         // in another channel, doesn't carry over.
         self.composer.update(cx, |composer, cx| {
@@ -1218,10 +1229,12 @@ impl Workspace {
         if let Some(channel) = self.nav.channel {
             self.drafts.remove(&DraftKey::NewThread(channel));
         }
-        self.composer
-            .update(cx, |composer, cx| composer.set_text("", window, cx));
+        self.composer.update(cx, |composer, cx| {
+            composer.set_text("", window, cx);
+            super::attach::discard(composer.take_files());
+        });
         self.nav.drafting = false;
-        self.sync_composer_mode(window, cx);
+        self.sync_composer_mode(cx);
         self.focus.focus(window, cx);
         self.sync(cx);
         cx.notify();
@@ -1243,23 +1256,26 @@ impl Workspace {
     }
 
     /// A first message you were writing in an empty channel that gets a thread meanwhile stays.
-    fn sync_composer_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_composer_mode(&mut self, cx: &mut Context<Self>) {
         let was = self.composer.read(cx).mode();
         let mut mode = self.composer_mode();
         if was == ComposerMode::Empty
             && mode == ComposerMode::Reply
             && self.nav.thread.is_none()
             && self.terminal.is_none()
-            && !self.composer.read(cx).text(cx).trim().is_empty()
+            && {
+                let composer = self.composer.read(cx);
+                !composer.text(cx).trim().is_empty() || !composer.files().is_empty()
+            }
         {
             self.nav.drafting = true;
             mode = ComposerMode::NewThread;
         }
         self.composer
-            .update(cx, |composer, cx| composer.set_mode(mode, window, cx));
+            .update(cx, |composer, cx| composer.set_mode(mode, cx));
     }
 
-    fn draft_key(&self) -> Option<DraftKey> {
+    pub(super) fn draft_key(&self) -> Option<DraftKey> {
         match (self.nav.thread, self.nav.channel) {
             (Some(thread), _) => Some(DraftKey::Thread(thread)),
             (None, Some(channel))
@@ -1278,6 +1294,10 @@ impl Workspace {
                 Some(picked) => self.draft_picks.insert(key, picked),
                 None => self.draft_picks.remove(&key),
             };
+            let files = self.composer.read(cx).files().to_vec();
+            if !files.is_empty() {
+                self.draft_files.insert(key, files);
+            }
             let text = self.composer.read(cx).text(cx);
             if text.is_empty() {
                 self.drafts.remove(&key);
@@ -1293,8 +1313,12 @@ impl Workspace {
             .and_then(|key| self.drafts.remove(&key))
             .unwrap_or_default();
         let picked = key.and_then(|key| self.draft_picks.remove(&key));
+        let files = key
+            .and_then(|key| self.draft_files.remove(&key))
+            .unwrap_or_default();
         self.composer.update(cx, |composer, cx| {
             composer.set_text(&text, window, cx);
+            composer.set_files(files, cx);
             if let Some(picked) = picked {
                 composer.restore_pick(picked, window, cx);
             }
@@ -1304,6 +1328,7 @@ impl Workspace {
     /// crewd took the message sent from `key`: its skill leads Recent.
     fn sent(&mut self, key: DraftKey, skill_key: Option<String>, cx: &mut Context<Self>) {
         self.sent_picks.remove(&key);
+        super::attach::discard(self.sent_files.remove(&key).unwrap_or_default());
         if let Some(used) = skill_key
             && self.recents.used_skill(&used)
         {
@@ -1312,34 +1337,45 @@ impl Workspace {
         }
     }
 
-    /// Unless you have written something else there since.
+    /// Unless you have written something else there since. Whether files came
+    /// back into the message box.
     fn restore_draft(
         &mut self,
         key: DraftKey,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.draft_key() == Some(key) {
             let empty = {
                 let composer = self.composer.read(cx);
-                composer.text(cx).trim().is_empty() && composer.skill().is_none()
+                composer.text(cx).trim().is_empty()
+                    && composer.skill().is_none()
+                    && composer.files().is_empty()
             };
             if empty {
                 let picked = self.sent_picks.remove(&key);
+                let files = self.sent_files.remove(&key).unwrap_or_default();
+                let with_files = !files.is_empty();
                 self.composer.update(cx, |composer, cx| {
                     composer.set_text(&text, window, cx);
+                    composer.set_files(files, cx);
                     if let Some(picked) = picked {
                         composer.restore_pick(picked, window, cx);
                     }
                 });
+                return with_files;
             }
         } else {
             self.drafts.entry(key).or_insert(text);
             if let Some(picked) = self.sent_picks.remove(&key) {
                 self.draft_picks.entry(key).or_insert(picked);
             }
+            if let Some(files) = self.sent_files.remove(&key) {
+                self.draft_files.entry(key).or_insert(files);
+            }
         }
+        false
     }
 
     /// Into the thread's message box, after what is there.
@@ -1347,6 +1383,7 @@ impl Workspace {
         &mut self,
         thread: ThreadId,
         text: String,
+        files: Vec<AttachedFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1354,6 +1391,8 @@ impl Workspace {
         let joined = |before: &str| {
             if before.trim().is_empty() {
                 text.clone()
+            } else if text.trim().is_empty() {
+                before.to_string()
             } else {
                 format!("{before}\n\n{text}")
             }
@@ -1362,9 +1401,11 @@ impl Workspace {
             let text = joined(&self.composer.read(cx).text(cx));
             self.composer.update(cx, |composer, cx| {
                 composer.set_text(&text, window, cx);
+                composer.add_files(files, cx);
                 composer.focus(window, cx);
             });
         } else {
+            self.draft_files.entry(key).or_default().extend(files);
             let text = joined(self.drafts.get(&key).map_or("", String::as_str));
             self.drafts.insert(key, text);
         }
@@ -1424,12 +1465,16 @@ impl Workspace {
             model_override,
             skill_key,
             picked,
+            files,
         } = out;
         // Kept until crewd takes the message, to put back if it doesn't.
         match picked {
             Some(picked) => self.sent_picks.insert(key, *picked),
             None => self.sent_picks.remove(&key),
         };
+        let first_file = files.first().map(|f| f.name.clone());
+        let attachments: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
+        self.sent_files.insert(key, files);
         match key {
             DraftKey::NewThread(channel) => {
                 if self.creating.is_some() {
@@ -1438,10 +1483,11 @@ impl Workspace {
                 self.creating = Some(channel);
                 // The thread may land before its answer: stay on its draft.
                 self.nav.drafting = true;
-                self.sync_composer_mode(window, cx);
+                self.sync_composer_mode(cx);
                 self.sync(cx);
                 let title = match &skill {
                     Some(skill) if text.trim().is_empty() => format!("/{}", skill.name),
+                    None if text.trim().is_empty() => thread_title(&first_file.unwrap_or_default()),
                     _ => thread_title(&text),
                 };
                 self.spawn_request(window, cx, async move |this, cx| {
@@ -1476,7 +1522,7 @@ impl Workspace {
                             body: text.clone(),
                             skill: skill.clone(),
                             model_override: model_override.clone(),
-                            attachments: vec![],
+                            attachments,
                         })
                         .await;
                     let back = if still_here {
@@ -1489,6 +1535,9 @@ impl Workspace {
                         Err(_) => {
                             if let Some(picked) = this.sent_picks.remove(&key) {
                                 this.sent_picks.insert(back, picked);
+                            }
+                            if let Some(files) = this.sent_files.remove(&key) {
+                                this.sent_files.insert(back, files);
                             }
                         }
                     })
@@ -1504,7 +1553,7 @@ impl Workspace {
                             body: text.clone(),
                             skill: skill.clone(),
                             model_override: model_override.clone(),
-                            attachments: vec![],
+                            attachments,
                         })
                         .await;
                     if posted.is_ok() {
@@ -1822,10 +1871,16 @@ impl Workspace {
             let result = work(this.clone(), cx).await;
             this.update_in(cx, |this, window, cx| {
                 if let Err((error, text)) = result {
-                    if let Some((key, text)) = text {
-                        this.restore_draft(key, text, window, cx);
+                    if let Some((key, text)) = text
+                        && this.restore_draft(key, text, window, cx)
+                    {
+                        this.last_error = Some(error.clone().into());
+                        this.composer.update(cx, |composer, cx| {
+                            composer.set_file_error(Some(error), cx);
+                        });
+                    } else {
+                        this.show_error(error, window, cx);
                     }
-                    this.show_error(error, window, cx);
                 }
                 this.requests.remove(&id);
             })

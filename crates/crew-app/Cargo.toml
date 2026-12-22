@@ -11,6 +11,7 @@ crew-core = { path = "../crew-core" }
 crew-library = { path = "../crew-library" }
 crew-proto = { path = "../crew-proto" }
 futures = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 pulldown-cmark = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

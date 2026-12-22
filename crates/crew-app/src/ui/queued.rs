@@ -239,7 +239,7 @@ impl Workspace {
                         if ours {
                             this.close_queued_edit(window, cx);
                         }
-                        this.put_back(thread, body, window, cx);
+                        this.put_back(thread, body, vec![], window, cx);
                     }
                     Err(_) => {
                         if let Some(edit) = this.queued_edit.as_mut().filter(|_| ours) {
@@ -270,6 +270,14 @@ impl Workspace {
         let Some(thread) = self.state().run(run).map(|r| r.thread) else {
             return;
         };
+        // Looked up now: the message is gone once crewd answers.
+        let files = self
+            .state()
+            .run(run)
+            .and_then(|r| r.message)
+            .and_then(|id| self.state().messages(thread).iter().find(|m| m.id == id))
+            .map(|m| m.attachments.iter().map(Into::into).collect())
+            .unwrap_or_default();
         let answer = self.client.request(Request::TakeBack { run });
         self.spawn_request(window, cx, async move |this, cx| {
             let body = answer
@@ -277,7 +285,7 @@ impl Workspace {
                 .and_then(|v| serde_json::from_value::<String>(v).map_err(|e| e.to_string()))
                 .map_err(|e| (e, None))?;
             this.update_in(cx, |this, window, cx| {
-                this.put_back(thread, body, window, cx);
+                this.put_back(thread, body, files, window, cx);
             })
             .ok();
             Ok(())

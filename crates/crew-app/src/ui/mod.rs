@@ -1,6 +1,7 @@
 mod activity;
 mod agent_view;
 mod approval_card;
+mod attach;
 mod changes;
 mod channel_view;
 mod check_rows;
@@ -59,6 +60,8 @@ mod agent_autosave_tests;
 mod agent_tools_tests;
 #[cfg(test)]
 mod appearance_tests;
+#[cfg(test)]
+mod attach_tests;
 #[cfg(test)]
 mod auto_tests;
 #[cfg(test)]
