@@ -490,6 +490,7 @@ pub(crate) fn summarise(
         let own = runs_of.remove(&thread.id).unwrap_or_default();
         let bars: Vec<RunBar> = own
             .iter()
+            .filter(|r| !r.compact)
             .map(|r| RunBar {
                 status: r.status.clone(),
                 ms: run_ms(r, now),
@@ -517,7 +518,7 @@ pub(crate) fn summarise(
         let summary = ThreadSummary {
             thread: thread.id,
             messages: act.map_or(0, |a| a.messages),
-            agent_ms: bars.iter().map(|b| b.ms).sum(),
+            agent_ms: own.iter().map(|r| run_ms(r, now)).sum(),
             runs: bars,
             handoffs: thread.handoffs_used,
             participants,

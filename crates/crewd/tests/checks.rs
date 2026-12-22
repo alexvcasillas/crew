@@ -209,6 +209,7 @@ fn agent(name: &str) -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 0,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -1344,6 +1345,32 @@ async fn install_runs_shown_command_in_project_folder() {
         .collect();
     assert!(lines.contains(&"Packages: +3".to_string()), "{lines:?}");
     assert!(lines.contains(&"Trying the Tests check once with the new report…".to_string()));
+}
+
+#[tokio::test]
+async fn install_shows_output_that_arrives_after_the_command_exits() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c, true).await;
+    jest_project(&repo(&d).await);
+    script(
+        &d.dir().join("bin/pnpm"),
+        r#"if [ "$1" = add ]; then (sleep 0.3; echo "+ jest-junit 16.0.0") & fi"#,
+    );
+    c.call(Request::SubscribeAll).await.unwrap();
+    let installed: crew_proto::Installed = c
+        .ok(Request::InstallSuggestion {
+            project: s.project,
+            id: "tests:jest-junit".into(),
+            command: add_jest_junit(),
+        })
+        .await;
+    assert!(installed.ok, "{installed:?}");
+    c.settle().await;
+    assert!(c.pending.iter().any(|m| matches!(
+        m,
+        ServerMsg::InstallProgress { line, .. } if line == "+ jest-junit 16.0.0"
+    )));
 }
 
 #[tokio::test]

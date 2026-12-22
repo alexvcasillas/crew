@@ -19,6 +19,8 @@ use crew_core::store::{
 };
 use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
 
+use crate::check_tags::{CheckTags, Tag};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     Connected,
@@ -107,6 +109,7 @@ pub use crew_core::edits::{PatchMark, changed_lines, patch_lines, patch_marks};
 struct EventLog {
     events: Vec<LoggedEvent>,
     seen: HashSet<(RunId, u64)>,
+    checks: HashMap<RunId, CheckTags>,
 }
 
 pub const TERMINAL_ITEMS_MAX: usize = 2000;
@@ -394,6 +397,9 @@ impl State {
                 if let Some(log) = self.logs.get_mut(&thread)
                     && log.seen.insert((run, seq))
                 {
+                    if let Event::Check { check } = &event {
+                        log.checks.entry(run).or_default().add(check);
+                    }
                     log.events.push(LoggedEvent::new(run, seq, event));
                 }
             }
@@ -1077,6 +1083,15 @@ impl State {
             .map_or(&[], |log| log.events.as_slice())
     }
 
+    /// The tags under `run`'s reply, one per check.
+    pub fn check_tags(&self, thread: ThreadId, run: RunId) -> Vec<Tag> {
+        self.logs
+            .get(&thread)
+            .and_then(|log| log.checks.get(&run))
+            .map(CheckTags::tags)
+            .unwrap_or_default()
+    }
+
     /// Pending approvals, oldest first.
     pub fn needs_you(&self) -> Vec<NeedsYou<'_>> {
         sorted(
@@ -1301,7 +1316,7 @@ impl State {
     ) -> Option<&StoredRun> {
         self.runs
             .values()
-            .filter(|r| r.thread == thread && known(r.agent))
+            .filter(|r| r.thread == thread && !r.compact && known(r.agent))
             .max_by_key(|r| (r.ord, r.id.0))
     }
 
@@ -1387,6 +1402,11 @@ impl State {
             .collect()
     }
 
+    /// The thread's latest run that wasn't only a Compact.
+    pub fn last_worked(&self, thread: ThreadId) -> Option<&StoredRun> {
+        self.thread_runs(thread).into_iter().rfind(|r| !r.compact)
+    }
+
     /// The thread's latest run that may have changed files: its agent can
     /// edit, or it made an edit that worked. Needs the thread watched to
     /// see edits.
@@ -1409,7 +1429,7 @@ impl State {
             let edits = self
                 .agent(run.agent)
                 .is_some_and(|a| a.spec.permission_mode != PermissionMode::ReadOnly);
-            edits || edited(run.id)
+            !run.compact && (edits || edited(run.id))
         })
     }
 
@@ -1556,7 +1576,7 @@ impl State {
             let at = r.ended_at.unwrap_or(r.started_at).max(r.started_at);
             f.activity = f.activity.max(at);
             let order = (r.started_at, r.id.0.as_u128());
-            if latest.get(&r.thread).is_none_or(|l| order > *l) {
+            if !r.compact && latest.get(&r.thread).is_none_or(|l| order > *l) {
                 latest.insert(r.thread, order);
                 f.last_run = Some(r.status.clone());
                 f.runtime = Some(r.runtime.clone());
@@ -1692,10 +1712,11 @@ pub(crate) mod tests {
             handoffs_used: 0,
             archived_at: None,
             title_source: Default::default(),
+            fresh_starts: Vec::new(),
         }
     }
 
-    fn agent(name: &str) -> StoredAgent {
+    pub(crate) fn agent(name: &str) -> StoredAgent {
         StoredAgent {
             id: AgentId::new(),
             spec: AgentSpec {
@@ -1710,13 +1731,14 @@ pub(crate) mod tests {
                 handoff_budget: None,
                 max_run_minutes: 20,
                 effort: None,
+                compact_at: None,
             },
             created_at: 1,
             deleted_at: None,
         }
     }
 
-    fn run(thread: ThreadId, status: RunStatus, started_at: i64) -> StoredRun {
+    pub(crate) fn run(thread: ThreadId, status: RunStatus, started_at: i64) -> StoredRun {
         StoredRun {
             id: RunId::new(),
             thread,
@@ -1738,10 +1760,11 @@ pub(crate) mod tests {
             ord: 0,
             after: None,
             spend: Default::default(),
+            compact: false,
         }
     }
 
-    fn message(thread: ThreadId, body: &str, created_at: i64) -> StoredMessage {
+    pub(crate) fn message(thread: ThreadId, body: &str, created_at: i64) -> StoredMessage {
         StoredMessage {
             id: crew_core::ids::MessageId::new(),
             thread,
@@ -1781,7 +1804,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn status(run: &StoredRun) -> ServerMsg {
+    pub(crate) fn status(run: &StoredRun) -> ServerMsg {
         ServerMsg::RunStatus {
             thread: run.thread,
             run: run.id,
@@ -1800,7 +1823,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn one_thread() -> (State, StoredProject, StoredChannel, StoredThread) {
+    pub(crate) fn one_thread() -> (State, StoredProject, StoredChannel, StoredThread) {
         let p = project(1);
         let c = channel(p.id);
         let t = thread(c.id, "fix the login", 1);
@@ -2434,6 +2457,37 @@ pub(crate) mod tests {
                 state.apply(status(&moved(r, RunStatus::Stopped)));
             }
         }
+    }
+
+    #[test]
+    fn a_compact_run_isnt_the_one_a_reply_goes_to() {
+        let (mut state, _, _, t) = one_thread();
+        let (forge, scout) = (AgentId::new(), AgentId::new());
+        let first = asked(t.id, forge, None, 1);
+        let compact = StoredRun {
+            compact: true,
+            ..asked(t.id, scout, None, 2)
+        };
+        state.apply(status(&first));
+        state.apply(status(&compact));
+        let last = state.last_made_run(t.id, |_| true).map(|r| r.id);
+        assert_eq!(last, Some(first.id));
+    }
+
+    #[test]
+    fn a_failed_compact_isnt_how_the_thread_ended() {
+        let (mut state, _, _, t) = one_thread();
+        let done = run(t.id, RunStatus::Done, 10);
+        let compact = |status| StoredRun {
+            compact: true,
+            ..run(t.id, status, 20)
+        };
+        state.apply(status(&done));
+        state.apply(status(&compact(RunStatus::Failed)));
+        assert_eq!(state.thread_facts()[&t.id].last_run, Some(RunStatus::Done));
+        assert_eq!(state.last_worked(t.id).map(|r| r.id), Some(done.id));
+        state.apply(status(&compact(RunStatus::Working)));
+        assert_eq!(state.thread_facts()[&t.id].status, ThreadStatus::Working);
     }
 
     #[test]

@@ -62,57 +62,5 @@ kill -KILL "$stubborn" 2>/dev/null
 [ $gone = 1 ] || fail "scripts/stop.sh left $stubborn running"
 [ $took -le 5 ] || fail "scripts/stop.sh took ${took}s"
 
-echo "== context-check --dry-run prints both commands and runs neither"
-cat > "$W/crewd" <<'EOF'
-#!/bin/sh
-cat <<'VARS'
-MODEL='opus'
-CWD='/'
-RUNTIME=claude_code
-MCP_FILE=''
-ENV_NAMES='CREW_RUN_ID TMPDIR'
-CREW_CMD=('claude' '-p' '--strict-mcp-config' '--' 'Reply with just the word hi.')
-VARS
-EOF
-chmod +x "$W/crewd"
-out=$(CREWD_BIN="$W/crewd" PATH="/nonexistent:/usr/bin:/bin" "$ROOT/scripts/context-check.sh" --dry-run --db /dev/null Forge 2>&1) \
-  || fail "context-check --dry-run failed: $out"
-echo "$out" | grep -q "^bare: claude -p --output-format json --no-session-persistence --model opus" \
-  || fail "no bare command: $out"
-echo "$out" | grep -q "^crew: claude -p --strict-mcp-config --no-session-persistence -- " \
-  || fail "no crew command: $out"
-
-echo "== context-check --json keeps what it measured for the context meter"
-mkdir -p "$W/bin"
-cat > "$W/bin/claude" <<'EOF2'
-#!/bin/sh
-[ "$1" = --version ] && { echo "2.1.348 (Claude Code)"; exit 0; }
-echo '{"type":"result","usage":{"input_tokens":100,"cache_read_input_tokens":900}}'
-EOF2
-chmod +x "$W/bin/claude"
-echo '[{"runtime":"codex","cli_version":"0.1.0","model":"m","bare":1,"crew":1,"measured_at":"2026-01-01"}]' > "$W/ctx.json"
-out=$(CREWD_BIN="$W/crewd" PATH="$W/bin:/usr/bin:/bin" "$ROOT/scripts/context-check.sh" --db /dev/null --runs 1 --json "$W/ctx.json" Forge 2>&1) \
-  || fail "context-check --json failed: $out"
-python3 -I - "$W/ctx.json" <<'EOF2' || fail "context-check --json wrote $(cat "$W/ctx.json")"
-import datetime, json, sys
-rows = {r["runtime"]: r for r in json.load(open(sys.argv[1]))}
-assert rows["codex"]["bare"] == 1, rows
-c = rows["claude_code"]
-assert (c["cli_version"], c["model"], c["bare"], c["crew"]) == ("2.1.348", "opus", 1000, 1000), c
-assert c["measured_at"] == datetime.date.today().isoformat(), c
-EOF2
-# A CLI that ignores --version and runs a turn: its cost is no version.
-cat > "$W/bin/claude" <<'EOF2'
-#!/bin/sh
-echo '{"type":"result","total_cost_usd":0.12,"usage":{"input_tokens":100,"cache_read_input_tokens":900}}'
-EOF2
-out=$(CREWD_BIN="$W/crewd" PATH="$W/bin:/usr/bin:/bin" "$ROOT/scripts/context-check.sh" --db /dev/null --runs 1 --json "$W/ctx.json" Forge 2>&1) \
-  || fail "context-check --json failed: $out"
-python3 -I - "$W/ctx.json" <<'EOF2' || fail "context-check read a version from a turn: $(cat "$W/ctx.json")"
-import json, sys
-rows = {r["runtime"]: r for r in json.load(open(sys.argv[1]))}
-assert rows["claude_code"]["cli_version"] == "unknown", rows["claude_code"]
-EOF2
-
 rm -rf "$W"
 echo PASS

@@ -27,9 +27,9 @@ use super::settings::projects::{PickFolder, native_file_picker, native_picker};
 use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
 use crate::app::{
-    AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, NewThread,
-    OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads, ShowUsage,
-    StopAll, TryPrsTogether,
+    AddProject, ApproveLatest, ArchiveThread, BackToChannel, CompactContext, NewScheduledJob,
+    NewThread, OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads,
+    ShowUsage, StartFresh, StopAll, TryPrsTogether,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -123,6 +123,7 @@ pub struct Workspace {
     pub(super) open_inputs: HashSet<ApprovalId>,
     pub(super) deciding: HashSet<ApprovalId>,
     /// Until you do, it follows the window's width.
+    pub(super) context: super::context::ContextPopover,
     pub(super) inspector_open: Option<bool>,
     pub(super) inspector_shown: bool,
     pub(super) review: Option<Review>,
@@ -248,6 +249,7 @@ impl Workspace {
             if window.is_window_active() {
                 crate::app::follow_reduce_motion(cx);
                 this.check_prs(cx);
+                this.rearm_context(cx);
             }
         });
         let (client, events) = client::spawn(conn.clone());
@@ -363,6 +365,7 @@ impl Workspace {
             editing: None,
             open_inputs: HashSet::new(),
             deciding: HashSet::new(),
+            context: super::context::ContextPopover::new(cx.focus_handle()),
             inspector_open: None,
             inspector_shown: false,
             review: None,
@@ -1385,6 +1388,7 @@ impl Workspace {
             self.nav.thread_viewed.insert(open, super::common::now_ms());
             self.unwatch_thread(open);
             self.inspector.reset();
+            self.context.close();
             self.job_run_shown = None;
             self.editing = None;
         }
@@ -1639,7 +1643,9 @@ impl Workspace {
             .map(|c| c.project);
         let last = state
             .all_runs()
-            .filter(|r| project.is_some() && state.thread_project(r.thread) == project)
+            .filter(|r| {
+                !r.compact && project.is_some() && state.thread_project(r.thread) == project
+            })
             .max_by_key(|r| r.started_at)
             .and_then(|r| state.agent(r.agent))
             .map(|a| a.spec.name.clone());
@@ -1982,6 +1988,12 @@ impl Render for Workspace {
                     this.archive_selected(window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &CompactContext, window, cx| {
+                    this.compact_context(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &StartFresh, window, cx| this.start_fresh(window, cx)))
             .on_action(cx.listener(|this, _: &StopAll, window, cx| this.stop_all(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowRunning, window, cx| this.show_running(window, cx)),

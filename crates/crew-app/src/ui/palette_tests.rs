@@ -94,7 +94,10 @@ fn cmd_k_opens_with_recent_and_actions(cx: &mut TestAppContext) {
         rows(cx, window),
         [
             ("fix the login".into(), "#general".into()),
-            ("demo".into(), tmp.path().join("repo").display().to_string()),
+            (
+                "demo".into(),
+                super::title_bar::home_relative(&tmp.path().join("repo"))
+            ),
             ("general".into(), "demo · 0 active".into()),
             ("Forge".into(), "Forge things · claude · haiku".into()),
             ("New thread in #general".into(), String::new()),
@@ -985,7 +988,10 @@ fn empty_query_is_unchanged(cx: &mut TestAppContext) {
         rows(cx, window),
         [
             ("fix the login".into(), "#general".into()),
-            ("demo".into(), tmp.path().join("repo").display().to_string()),
+            (
+                "demo".into(),
+                super::title_bar::home_relative(&tmp.path().join("repo"))
+            ),
             ("general".into(), "demo · 0 active".into()),
             ("New thread in #general".into(), String::new()),
             ("Open Running now".into(), "0 running · 0 needs you".into()),

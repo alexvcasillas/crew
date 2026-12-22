@@ -71,6 +71,8 @@ pub struct StreamParser {
     quoted: HashMap<String, String>,
     model: String,
     last_tokens: Option<u64>,
+    /// From the run's latest cache write.
+    cache_ttl: Option<u32>,
 }
 
 impl StreamParser {
@@ -174,7 +176,9 @@ impl StreamParser {
         if v.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) {
             return None;
         }
-        let tokens = context_tokens(v.pointer("/message/usage")?)?;
+        let usage = v.pointer("/message/usage")?;
+        self.cache_ttl = cache_ttl(usage).or(self.cache_ttl);
+        let tokens = context_tokens(usage)?;
         if self.last_tokens == Some(tokens) {
             return None;
         }
@@ -182,6 +186,8 @@ impl StreamParser {
         Some(Event::Usage {
             context_tokens: tokens,
             context_window: None,
+            cache_ttl: self.cache_ttl,
+            at: None,
         })
     }
 
@@ -196,6 +202,8 @@ impl StreamParser {
         Some(Event::Usage {
             context_tokens: tokens,
             context_window: window,
+            cache_ttl: self.cache_ttl,
+            at: None,
         })
     }
 
@@ -275,6 +283,14 @@ pub fn parse_line(line: &str) -> Vec<Event> {
                 events
             }
             "hook_started" | "hook_response" | "thinking_tokens" | "commands_changed" => vec![],
+            // A subagent's is about its own context.
+            "compact_boundary" if v.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+                let size = |key| v.pointer(key).and_then(Value::as_u64);
+                vec![Event::Compacted {
+                    before: size("/compact_metadata/pre_tokens"),
+                    after: size("/compact_metadata/post_tokens"),
+                }]
+            }
             "permission_denied" if !str_at(&v, "tool_name").is_empty() => {
                 vec![Event::PermissionDenied {
                     tool: str_at(&v, "tool_name").to_string(),
@@ -409,6 +425,21 @@ fn context_tokens(usage: &Value) -> Option<u64> {
         + n("cache_read_input_tokens").unwrap_or(0)
         + n("cache_creation_input_tokens").unwrap_or(0);
     Some(total)
+}
+
+/// How long what the call wrote to the cache lasts, in seconds; the shorter one when it wrote both kinds.
+fn cache_ttl(usage: &Value) -> Option<u32> {
+    let wrote = |kind: &str| {
+        let written = usage.get("cache_creation").and_then(|c| c.get(kind));
+        written.and_then(Value::as_u64).unwrap_or(0) > 0
+    };
+    if wrote("ephemeral_5m_input_tokens") {
+        Some(5 * 60)
+    } else if wrote("ephemeral_1h_input_tokens") {
+        Some(60 * 60)
+    } else {
+        None
+    }
 }
 
 fn denial_key(v: &Value) -> (Option<String>, String, Value) {

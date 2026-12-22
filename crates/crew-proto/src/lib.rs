@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 27;
+pub const PROTO_VERSION: u32 = 30;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -210,6 +210,26 @@ pub enum Request {
         runtime: Runtime,
         #[serde(default)]
         project: Option<ProjectId>,
+    },
+    /// Starts a run that only compacts the agent's session in the thread. This and `StartFresh` are
+    /// refused while the agent has a run working or queued there. All three are answered with null.
+    CompactContext {
+        thread: ThreadId,
+        agent: AgentId,
+    },
+    /// The agent's next run in the thread opens a new session.
+    StartFresh {
+        thread: ThreadId,
+        agent: AgentId,
+    },
+    /// Refused once a run started since.
+    UndoStartFresh {
+        thread: ThreadId,
+        agent: AgentId,
+    },
+    /// Answered with a `Vec<StartingContext>`: the latest new session of each of up to three days.
+    StartingContext {
+        agent: AgentId,
     },
     /// Answered with the agent's [`AgentTools`].
     AgentTools {
@@ -3078,6 +3098,25 @@ mod tests {
             serde_json::from_value::<Request>(bare).unwrap(),
             Request::LibraryIndex { refresh: false }
         );
+    }
+
+    #[test]
+    fn context_messages_round_trip() {
+        let (thread, agent) = (ThreadId::new(), AgentId::new());
+        for (req, name) in [
+            (Request::CompactContext { thread, agent }, "compact_context"),
+            (Request::StartFresh { thread, agent }, "start_fresh"),
+            (
+                Request::UndoStartFresh { thread, agent },
+                "undo_start_fresh",
+            ),
+            (Request::StartingContext { agent }, "starting_context"),
+        ] {
+            let msg = ClientMsg::Request { id: 1, req };
+            let json = serde_json::to_string(&msg).unwrap();
+            assert!(json.contains(&format!("\"type\":\"{name}\"")), "{json}");
+            assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), msg);
+        }
     }
 
     #[test]

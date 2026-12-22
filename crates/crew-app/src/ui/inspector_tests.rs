@@ -1045,8 +1045,8 @@ fn footer_shows_how_full_the_context_is(cx: &mut TestAppContext) {
     w.post("@Forge look");
     run_of(cx, &ws, w.thread, w.agents[0], RunStatus::Done);
     click(cx, window, "inspector-tab-activity");
-    // 40,807 of 200,000 is 20%.
+    // Haiku's Compact at, not its window.
     wait_until(cx, "the context in the footer", |cx| {
-        label_of(cx, window, "context-usage").as_deref() == Some("Context 20%")
+        label_of(cx, window, "context-usage").as_deref() == Some("Context 41k of 120k")
     });
 }

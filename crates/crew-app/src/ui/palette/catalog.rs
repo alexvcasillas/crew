@@ -5,8 +5,9 @@ use crew_core::store::TitleMode;
 use gpui_kit::{Action, App, OperatingSystem};
 
 use crate::app::{
-    AddProject, ApproveLatest, ArchiveThread, BackToChannel, NewScheduledJob, RenameThread,
-    ShowScheduled, StopAll, TryPrsTogether, ZoomIn, ZoomOut, bindings as app_bindings,
+    AddProject, ApproveLatest, ArchiveThread, BackToChannel, CompactContext, NewScheduledJob,
+    RenameThread, ShowScheduled, StartFresh, StopAll, TryPrsTogether, ZoomIn, ZoomOut,
+    bindings as app_bindings,
 };
 use crate::prefs::{Density, LineHeight, SidebarMode};
 use crate::theme::scale;
@@ -412,9 +413,24 @@ static SETTINGS: &[SettingEntry] = &[
     entry(
         Page::Agents,
         Scope::Agent,
+        "field-agent-compact",
+        "Compact at",
+        &[
+            "compact",
+            "compaction",
+            "tokens",
+            "limit",
+            "summary",
+            "context",
+        ],
+        &[],
+    ),
+    entry(
+        Page::Agents,
+        Scope::Agent,
         "field-agent-context",
-        "Context per turn",
-        &["context", "tokens", "per turn", "bare", "window"],
+        "Starting context",
+        &["context", "tokens", "per turn", "session", "window"],
         &[],
     ),
     entry(
@@ -560,6 +576,8 @@ pub enum Needs {
     PendingRequest,
     ActiveRun,
     OpenThread,
+    Compactable,
+    Context,
 }
 
 pub struct CommandEntry {
@@ -634,6 +652,20 @@ pub fn commands() -> Vec<CommandEntry> {
         keys: None,
         action: Box::new(TryPrsTogether),
         needs: Needs::Nothing,
+    });
+    commands.push(CommandEntry {
+        label: "Compact context",
+        sub: "",
+        keys: None,
+        action: Box::new(CompactContext),
+        needs: Needs::Compactable,
+    });
+    commands.push(CommandEntry {
+        label: "Start fresh",
+        sub: "",
+        keys: None,
+        action: Box::new(StartFresh),
+        needs: Needs::Context,
     });
     commands.push(CommandEntry {
         label: "New scheduled job…",
@@ -769,6 +801,7 @@ pub fn current_value(
             }
             level
         }),
+        "field-agent-compact" => agent.and_then(crate::ui::settings::compact_at::current),
         "field-agent-permission" => agent.map(|a| {
             match a.permission_mode {
                 PermissionMode::EditFiles => "Edit files",

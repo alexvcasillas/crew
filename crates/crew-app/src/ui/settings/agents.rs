@@ -1,12 +1,13 @@
 use crew_core::agent::{
-    AgentSpec, AgentTools, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime, auto_supported,
-    effort_levels,
+    AgentSpec, AgentTools, CompactAt, DEFAULT_MAX_RUN_MINUTES, PermissionMode, Runtime,
+    auto_supported, effort_levels,
 };
 use std::collections::HashMap;
 use std::time::Duration;
 
 use crew_core::ids::AgentId;
 use crew_core::policy::HandoffPolicy;
+use crew_core::store::StartingContext;
 use crew_proto::{McpServerInfo, McpSource, ModelInfo, Request, RuntimeInfo};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,11 +18,13 @@ use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::compact_at::{self, Pick};
 use super::runtimes::runtime_state;
 use super::{control, editor_field, form_error, help, segment, segmented};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
 use crate::ui::common::{monogram, provider_icon, runtime_badge, runtime_chip, switch};
+use crate::ui::context::{bar, rounded};
 use crate::ui::workspace::Workspace;
 
 pub const MODELS: [(&str, &str); 3] = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
@@ -164,6 +167,8 @@ pub struct AgentForm {
     /// In minutes. 0 is no limit.
     pub max_minutes: u32,
     pub effort: Option<String>,
+    pub compact: Pick,
+    pub compact_custom: Entity<InputState>,
     pub error: Option<String>,
     pub saving: bool,
     pub saved: bool,
@@ -174,15 +179,18 @@ pub struct AgentForm {
     pub tools: Option<AgentTools>,
     pub servers: Vec<McpServerInfo>,
     tools_task: Option<Task<()>>,
+    /// `None` until crewd answers.
+    pub starting: Option<Vec<StartingContext>>,
     pub checks: Option<crew_core::checks::AgentChecks>,
 }
 
 pub const NOT_FOUND: &str = "Not found on this Mac";
-pub const USER_PLUGINS: &str = "Your plugins and hooks";
+const USER_PLUGINS: &str = "Plugins, skills and hooks";
+pub const CONNECTOR_NOTE: &str = "Turning on one also loads the names of the others";
+pub const NO_SESSIONS: &str = "No sessions yet";
 
-pub fn lean_help(name: &str) -> String {
-    format!("Lean by default: {name} only gets what's on here.")
-}
+/// How connectors are named in tool names.
+const CONNECTOR: &str = "claude_ai_";
 
 pub const AUTO_NEEDS: &str = "Auto needs Opus 4.6, Sonnet 4.6, Haiku 5.5 or newer.";
 
@@ -234,55 +242,6 @@ pub fn steering_line(runtime: &Runtime) -> Option<&'static str> {
     }
 }
 
-/// One row of `scripts/context-check.sh`: a lean Crew turn against a bare CLI turn.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct ContextRecord {
-    pub runtime: Runtime,
-    pub cli_version: String,
-    pub model: String,
-    pub bare: u64,
-    pub crew: u64,
-    /// `YYYY-MM-DD`.
-    pub measured_at: String,
-}
-
-impl ContextRecord {
-    /// What the script last wrote to `assets/context-check.json`.
-    pub fn bundled() -> &'static [ContextRecord] {
-        static RECORDS: std::sync::LazyLock<Vec<ContextRecord>> = std::sync::LazyLock::new(|| {
-            serde_json::from_str(include_str!("../../../assets/context-check.json"))
-                .unwrap_or_default()
-        });
-        &RECORDS
-    }
-}
-
-/// The agent's context per turn, from the last measured lean turn, next to a bare one. `kept` is
-/// how many of the user's servers and plugins it keeps, which nobody measured.
-pub fn context_meter(runtime: &Runtime, records: &[ContextRecord], kept: usize) -> String {
-    let cli = runtime.cli();
-    let Some(r) = records.iter().find(|r| r.runtime == *runtime) else {
-        return format!("Not measured yet for {cli}. scripts/context-check.sh measures it.");
-    };
-    let k = |n: u64| crate::ui::usage::short_tokens(n);
-    let day = chrono::NaiveDate::parse_from_str(&r.measured_at, "%Y-%m-%d").map_or_else(
-        |_| r.measured_at.clone(),
-        |d| d.format("%b %-d").to_string(),
-    );
-    let mut text = format!(
-        "About {} tokens a turn, against {} for a bare {cli} turn. Measured {day} with {cli} {}.",
-        k(r.crew),
-        k(r.bare),
-        r.cli_version
-    );
-    if kept > 0 {
-        text.push_str(&format!(
-            " The {kept} servers and plugins it keeps add more, not measured."
-        ));
-    }
-    text
-}
-
 pub fn blank_spec() -> AgentSpec {
     AgentSpec {
         name: String::new(),
@@ -296,6 +255,7 @@ pub fn blank_spec() -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: DEFAULT_MAX_RUN_MINUTES,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -312,6 +272,8 @@ pub struct Draft<'a> {
     pub budget: &'a str,
     pub max_minutes: u32,
     pub effort: Option<&'a str>,
+    pub compact: Pick,
+    pub compact_custom: &'a str,
 }
 
 pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
@@ -330,6 +292,7 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
     if d.permission == PermissionMode::Auto && !auto_allowed(&d.runtime, model) {
         return Err(AUTO_NEEDS.into());
     }
+    let compact_at = compact_at::to_save(d.compact, d.compact_custom, &d.runtime)?;
     Ok(AgentSpec {
         name: name.to_string(),
         role: d.role.trim().to_string(),
@@ -349,6 +312,7 @@ pub fn build_spec(d: &Draft<'_>, taken: &[&str]) -> Result<AgentSpec, String> {
             .effort
             .filter(|e| effort_levels(&d.runtime).contains(e))
             .map(str::to_string),
+        compact_at,
     })
 }
 
@@ -526,6 +490,8 @@ struct Fields {
     budget: String,
     max_minutes: u32,
     effort: Option<String>,
+    compact: Pick,
+    compact_custom: String,
 }
 
 impl Fields {
@@ -565,6 +531,11 @@ impl Fields {
                 .unwrap_or_default(),
             max_minutes: spec.max_run_minutes,
             effort: spec.effort.clone(),
+            compact: Pick::of(spec),
+            compact_custom: match spec.compact_at {
+                Some(CompactAt::Tokens(n)) => compact_at::tokens_text(n),
+                _ => String::new(),
+            },
         }
     }
 }
@@ -592,6 +563,7 @@ impl AgentForm {
             cx,
         );
         let budget = input(f.budget, "3", cx);
+        let compact_custom = input(f.compact_custom, "250k", cx);
         let instructions = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(6)
@@ -608,6 +580,17 @@ impl AgentForm {
             .into_iter()
             .map(|input| cx.subscribe(input, move |this, _, event, cx| edited(this, event, cx)))
             .collect();
+        edits.push(
+            cx.subscribe(&compact_custom, move |this, input, event, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(form) = this.agent_form_mut()
+                    && form.compact_custom == input
+                {
+                    form.compact = Pick::Custom;
+                }
+                edited(this, event, cx)
+            }),
+        );
         edits.push(cx.subscribe(&instructions, move |this, _, event, cx| {
             edited(this, event, cx)
         }));
@@ -625,6 +608,8 @@ impl AgentForm {
             budget,
             max_minutes: f.max_minutes,
             effort: f.effort,
+            compact: f.compact,
+            compact_custom,
             error: None,
             saving: false,
             saved: editing.is_some(),
@@ -634,6 +619,7 @@ impl AgentForm {
             tools: None,
             servers: Vec::new(),
             tools_task: None,
+            starting: None,
             checks: None,
         }
     }
@@ -653,6 +639,8 @@ impl AgentForm {
             budget: text(&self.budget),
             max_minutes: self.max_minutes,
             effort: self.effort.clone(),
+            compact: self.compact,
+            compact_custom: text(&self.compact_custom),
         }
     }
 
@@ -682,6 +670,8 @@ impl AgentForm {
                 budget: &f.budget,
                 max_minutes: f.max_minutes,
                 effort: f.effort.as_deref(),
+                compact: f.compact,
+                compact_custom: &f.compact_custom,
             },
             taken,
         )
@@ -811,14 +801,17 @@ impl Workspace {
             project: None,
         });
         let checks = self.client.request(Request::AgentChecks { agent });
+        let starting = self.client.request(Request::StartingContext { agent });
         let task = cx.spawn(async move |this, cx| {
             let (tools, servers, checks) = (tools.await, servers.await, checks.await);
+            let starting = starting.await;
             this.update(cx, |this, cx| {
                 let Some(form) = this.agent_form_mut().filter(|f| f.editing == Some(agent)) else {
                     return;
                 };
                 form.tools = tools.ok().and_then(|v| serde_json::from_value(v).ok());
                 form.checks = checks.ok().and_then(|v| serde_json::from_value(v).ok());
+                form.starting = starting.ok().and_then(|v| serde_json::from_value(v).ok());
                 form.servers = servers
                     .ok()
                     .and_then(|v| serde_json::from_value(v).ok())
@@ -901,6 +894,13 @@ impl Workspace {
         if let Some(agent) = editing {
             self.load_agent_tools(agent, runtime, cx);
         }
+        // The number may be too low for this CLI, and then nothing saves.
+        let refused = self
+            .agent_form_mut()
+            .is_some_and(|form| form.compact_error(cx).is_some());
+        if refused {
+            self.highlight_field("field-agent-compact", cx);
+        }
     }
 
     fn set_effort(&mut self, effort: Option<&'static str>, cx: &mut Context<Self>) {
@@ -948,11 +948,13 @@ impl Workspace {
             .map(|a| a.spec.name.as_str())
             .collect();
         let spec = form.spec(&taken, models_of(&self.runtimes, &Runtime::Codex), cx);
+        let compact_error = form.compact_error(cx);
         let spec = match spec {
             Ok(spec) => spec,
             Err(error) => {
                 if let Some(form) = self.agent_form_mut() {
-                    form.error = Some(error);
+                    // Compact at shows its own under the field.
+                    form.error = Some(error).filter(|e| Some(e) != compact_error.as_ref());
                 }
                 cx.notify();
                 return;
@@ -1037,6 +1039,7 @@ impl Workspace {
             .map(|a| a.spec.name.as_str())
             .collect();
         let spec = form.spec(&taken, models_of(&self.runtimes, &Runtime::Codex), cx);
+        let compact_error = form.compact_error(cx);
         let Some(form) = self.agent_form_mut() else {
             return;
         };
@@ -1047,7 +1050,7 @@ impl Workspace {
         let spec = match spec {
             Ok(spec) => spec,
             Err(error) => {
-                form.error = Some(error);
+                form.error = Some(error).filter(|e| Some(e) != compact_error.as_ref());
                 return;
             }
         };
@@ -1415,13 +1418,8 @@ impl Workspace {
             .iter()
             .find(|(m, ..)| *m == form.permission)
             .map_or("", |(_, _, l)| l);
-        let model = form.other_model.read(cx).value().trim().to_string();
-        let model = if model.is_empty() {
-            form.model.clone()
-        } else {
-            model
-        };
-        let auto_ok = auto_allowed(&form.runtime, &model);
+        let auto_ok = auto_allowed(&form.runtime, &form.picked_model(cx));
+        let compact_error = form.compact_error(cx);
         let this = cx.entity().downgrade();
         let permission = Button::new("agent-permission")
             .outline()
@@ -1545,7 +1543,7 @@ impl Workspace {
                                         .primary()
                                         .small()
                                         .label("Save agent")
-                                        .disabled(!usable || form.saving)
+                                        .disabled(!usable || form.saving || compact_error.is_some())
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_agent(window, cx);
                                         })),
@@ -1605,6 +1603,15 @@ impl Workspace {
                         Some(effort_help(&form.runtime)).filter(|h| !h.is_empty()),
                         self.render_effort(form, cx),
                     ))
+                    .children(self.render_compact_at(form, cx).map(|field| {
+                        editor_field(
+                            &jump,
+                            "field-agent-compact",
+                            "Compact at",
+                            Some(compact_at::HELP),
+                            field,
+                        )
+                    }))
                     .child(editor_field(
                         &jump,
                         "field-agent-instructions",
@@ -1661,33 +1668,25 @@ impl Workspace {
                             self.render_agent_screenshots(form, cx),
                         ))
                     })
+                    .child(editor_field(
+                        &jump,
+                        "field-agent-context",
+                        "Starting context",
+                        Some(&format!(
+                            "What {} reads on every call before your message. From its own threads.",
+                            if name.trim().is_empty() { "the agent" } else { name.trim() }
+                        )),
+                        render_starting_context(form),
+                    ))
                     .when(form.editing.is_some(), |col| {
                         col.child(editor_field(
                             &jump,
                             "field-agent-mcp",
                             "Tools and connectors",
-                            None,
-                            self.render_agent_tools(form, &name, cx),
+                            Some("Only what's on here is loaded."),
+                            self.render_agent_tools(form, cx),
                         ))
                     })
-                    .child(editor_field(
-                        &jump,
-                        "field-agent-context",
-                        "Context per turn",
-                        None,
-                        {
-                            let kept = form
-                                .tools
-                                .as_ref()
-                                .map_or(0, |t| t.mcp_servers.len() + usize::from(t.user_plugins));
-                            let text = context_meter(&form.runtime, ContextRecord::bundled(), kept);
-                            div()
-                                .id("agent-context-meter")
-                                .aria_label(text.clone())
-                                .child(help(text))
-                                .test_support()
-                        },
-                    ))
                     .child(editor_field(
                         &jump,
                         "field-agent-handoffs",
@@ -1765,28 +1764,19 @@ impl Workspace {
             .test_support()
     }
 
-    fn render_agent_tools(
-        &self,
-        form: &AgentForm,
-        name: &str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let col = div().flex().flex_col().gap(ui_px(8.)).child(
-            div()
-                .id("agent-lean-help")
-                .aria_label(lean_help(name.trim()))
-                .child(help(lean_help(name.trim())))
-                .test_support(),
-        );
+    fn render_agent_tools(&self, form: &AgentForm, cx: &mut Context<Self>) -> impl IntoElement {
+        let col = div().flex().flex_col().gap(ui_px(8.));
         let Some(tools) = &form.tools else {
             return col.child(help("Loading…"));
         };
-        let row = |id: String, label: String, detail: &str, on: bool| {
-            let from = div()
-                .id(SharedString::from(format!("{id}-from")))
-                .aria_label(detail.to_string())
-                .child(help(detail.to_string()))
-                .test_support();
+        let row = |id: String, label: String, detail: Option<&'static str>, on: bool| {
+            let from = detail.map(|detail| {
+                div()
+                    .id(SharedString::from(format!("{id}-from")))
+                    .aria_label(detail)
+                    .child(help(detail))
+                    .test_support()
+            });
             div()
                 .id(SharedString::from(id))
                 .flex()
@@ -1799,50 +1789,82 @@ impl Workspace {
                 .aria_description(if on { "on" } else { "off" })
                 .child(switch(on))
                 .child(label)
-                .child(from)
+                .children(from)
                 .test_support()
         };
-        let mut names: Vec<(String, String)> = form
+        let group = |id: &'static str, label: &'static str, note: Option<&'static str>| {
+            div()
+                .id(id)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(ui_px(8.))
+                .when(id != "agent-tools-connectors", |g| g.mt(scale::row(6.)))
+                .aria_label(label)
+                .child(div().font_weight(weight(FontWeight::MEDIUM)).child(label))
+                .children(note.map(help))
+                .test_support()
+        };
+        let known = form
             .servers
             .iter()
             .filter(|s| s.source != McpSource::Project)
             .map(|s| {
                 let from = match &s.source {
-                    McpSource::Project => "this project".to_string(),
-                    McpSource::User => "your settings".to_string(),
-                    McpSource::Plugin(id) => {
-                        format!("plugin {}", id.split('@').next().unwrap_or(id))
-                    }
-                    McpSource::Connector => "claude.ai connector".to_string(),
+                    McpSource::Plugin(_) => Some("plugin"),
+                    McpSource::Connector => None,
+                    McpSource::Project | McpSource::User => Some("your settings"),
                 };
-                (s.name.clone(), from)
+                (s.name.clone(), from, s.source == McpSource::Connector)
+            });
+        let gone = tools
+            .mcp_servers
+            .iter()
+            .filter(|kept| {
+                !form
+                    .servers
+                    .iter()
+                    .any(|s| s.name == **kept && s.source != McpSource::Project)
             })
-            .collect();
-        for kept in &tools.mcp_servers {
-            if !names.iter().any(|(n, _)| n == kept) {
-                names.push((kept.clone(), NOT_FOUND.to_string()));
+            .map(|kept| (kept.clone(), Some(NOT_FOUND), kept.starts_with(CONNECTOR)));
+        let (connectors, servers): (Vec<_>, Vec<_>) = known.chain(gone).partition(|s| s.2);
+        let mut col = col;
+        for (id, label, note, rows) in [
+            (
+                "agent-tools-connectors",
+                "claude.ai connectors",
+                Some(CONNECTOR_NOTE),
+                connectors,
+            ),
+            ("agent-tools-servers", "Servers on this Mac", None, servers),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            col = col.child(group(id, label, note));
+            for (server, from, _) in rows {
+                let on = tools.mcp_servers.contains(&server);
+                let shown = shown_name(&server, form);
+                let key = SharedString::from(server.clone());
+                col = col.child(
+                    row(format!("agent-mcp-{server}"), shown, from, on).on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_mcp_server(key.clone(), cx)),
+                    ),
+                );
             }
         }
-        let col = names.into_iter().fold(col, |col, (server, from)| {
-            let on = tools.mcp_servers.contains(&server);
-            let key = SharedString::from(server.clone());
-            col.child(
-                row(format!("agent-mcp-{server}"), server, &from, on).on_click(
-                    cx.listener(move |this, _, _, cx| this.toggle_mcp_server(key.clone(), cx)),
-                ),
+        col.child(group("agent-tools-setup", "Your setup", None))
+            .child(
+                row(
+                    "agent-user-plugins".into(),
+                    USER_PLUGINS.into(),
+                    None,
+                    tools.user_plugins,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.change_agent_tools(|t| t.user_plugins = !t.user_plugins, cx)
+                })),
             )
-        });
-        col.child(
-            row(
-                "agent-user-plugins".into(),
-                USER_PLUGINS.into(),
-                "skills, plugins and hooks from your own setup",
-                tools.user_plugins,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.change_agent_tools(|t| t.user_plugins = !t.user_plugins, cx)
-            })),
-        )
     }
 
     fn render_effort(&self, form: &AgentForm, cx: &mut Context<Self>) -> AnyElement {
@@ -2152,13 +2174,105 @@ fn runtime_card(id: impl Into<SharedString>, selected: bool, enabled: bool) -> S
         )
 }
 
+fn render_starting_context(form: &AgentForm) -> AnyElement {
+    let days = match &form.starting {
+        Some(days) => days.as_slice(),
+        None if form.editing.is_some() => return help("Loading…").into_any_element(),
+        None => &[],
+    };
+    let Some(latest) = days.first() else {
+        return div()
+            .id("agent-starting-context")
+            .aria_label(NO_SESSIONS)
+            .child(help(NO_SESSIONS))
+            .test_support()
+            .into_any_element();
+    };
+    let title = format!("{} tokens", rounded(latest.tokens));
+    let most = days.iter().map(|d| d.tokens).max().unwrap_or(1).max(1);
+    let today = chrono::Local::now().date_naive();
+    let rows = days.iter().enumerate().map(|(ix, d)| {
+        let day = day_label(d.started_at, today);
+        let tokens = rounded(d.tokens);
+        div()
+            .id(("agent-starting-day", ix))
+            .flex()
+            .items_center()
+            .gap(ui_px(12.))
+            .text_size(scale::text(12.))
+            .aria_label(format!("{day}: {tokens} tokens"))
+            .child(
+                div()
+                    .flex_none()
+                    .w(ui_px(48.))
+                    .text_color(color("text-secondary"))
+                    .child(day),
+            )
+            .child(
+                bar(
+                    d.tokens as f32 / most as f32,
+                    if ix == 0 { "success" } else { "text-tertiary" },
+                )
+                .w(ui_px(220.)),
+            )
+            .child(tokens)
+            .test_support()
+    });
+    div()
+        .id("agent-starting-context")
+        .flex()
+        .flex_col()
+        .gap(scale::row(6.))
+        .aria_label(title.clone())
+        .child(
+            div()
+                .text_size(scale::text(20.))
+                .font_weight(weight(FontWeight::MEDIUM))
+                .child(title),
+        )
+        .children(rows)
+        .test_support()
+        .into_any_element()
+}
+
+/// A connector or a plugin's server without the prefix of its tool name.
+fn shown_name(server: &str, form: &AgentForm) -> String {
+    if let Some(name) = server.strip_prefix(CONNECTOR) {
+        return name.replace('_', " ");
+    }
+    let source = form.servers.iter().find(|s| s.name == server);
+    source
+        .and_then(|s| match &s.source {
+            McpSource::Plugin(id) => {
+                let plugin = id.split('@').next().unwrap_or(id);
+                server.strip_prefix(&format!("plugin_{plugin}_"))
+            }
+            _ => None,
+        })
+        .unwrap_or(server)
+        .to_string()
+}
+
+fn day_label(at: i64, today: chrono::NaiveDate) -> String {
+    use chrono::{Local, TimeZone as _};
+    let Some(day) = Local.timestamp_millis_opt(at).single() else {
+        return String::new();
+    };
+    if day.date_naive() == today {
+        "Today".into()
+    } else {
+        day.format("%b %-d").to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTO_NEEDS, ClaudeCheck, ContextRecord, Draft, EffortChoice, GEMINI_EFFORT, GEMINI_MID_RUN,
-        GROK_MID_RUN, build_spec, check_name, claude_check, context_meter, default_codex_model,
-        effort_choice, runtime_usable, split_tools, steering_line,
+        AUTO_NEEDS, ClaudeCheck, Draft, EffortChoice, GEMINI_EFFORT, GEMINI_MID_RUN, GROK_MID_RUN,
+        build_spec, check_name, claude_check, default_codex_model, effort_choice, runtime_usable,
+        split_tools, steering_line,
     };
+    use crate::ui::settings::compact_at::Pick;
     use crew_core::agent::{PermissionMode, Runtime};
     use crew_proto::{ModelInfo, RuntimeInfo};
 
@@ -2176,6 +2290,8 @@ mod tests {
             budget: "",
             max_minutes: 0,
             effort: None,
+            compact: Pick::Default,
+            compact_custom: "",
         }
     }
 
@@ -2416,34 +2532,5 @@ mod tests {
         }
         assert_eq!(steering_line(&Runtime::Grok), Some(GROK_MID_RUN));
         assert_eq!(steering_line(&Runtime::Gemini), Some(GEMINI_MID_RUN));
-    }
-
-    #[test]
-    fn context_meter_compares_with_bare_turn() {
-        let records = vec![ContextRecord {
-            runtime: Runtime::Gemini,
-            cli_version: "1.5.22".into(),
-            model: "gemini-4-hydrogen-low".into(),
-            bare: 10_600,
-            crew: 6_400,
-            measured_at: "2026-12-18".into(),
-        }];
-        assert_eq!(
-            context_meter(&Runtime::Gemini, &records, 0),
-            "About 6.4k tokens a turn, against 10.6k for a bare agy turn. Measured Dec 18 with agy 1.5.22."
-        );
-        assert_eq!(
-            context_meter(&Runtime::Gemini, &records, 2),
-            "About 6.4k tokens a turn, against 10.6k for a bare agy turn. Measured Dec 18 with agy 1.5.22. The 2 servers and plugins it keeps add more, not measured."
-        );
-        assert_eq!(
-            context_meter(&Runtime::Grok, &records, 0),
-            "Not measured yet for grok. scripts/context-check.sh measures it."
-        );
-        assert!(
-            ContextRecord::bundled()
-                .iter()
-                .all(|r| r.bare > 0 && r.crew > 0)
-        );
     }
 }

@@ -74,11 +74,13 @@ impl RuntimeAdapter for CodexAdapter {
                 cwd: req.cwd,
                 model: spec.model.clone(),
                 effort: crew_core::agent::effort_for(spec).map(str::to_string),
+                compact_at: crew_core::agent::compact_at_for(spec),
                 permission_mode: spec.permission_mode.clone(),
                 developer_instructions,
                 prompt: req.prompt,
                 skill: req.skill.map(|s| (s.name, s.path)),
                 resume: req.resume.map(|(thread, prompt)| Resume { thread, prompt }),
+                compact: false,
                 mcp: req.mcp,
                 env: Vec::new(),
                 trusted: Some(trusted),
@@ -143,6 +145,7 @@ mod tests {
             handoff_budget: None,
             max_run_minutes: 0,
             effort: None,
+            compact_at: None,
         };
         let context = CrewContext {
             project: "demo".into(),

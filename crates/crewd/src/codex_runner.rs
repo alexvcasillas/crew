@@ -76,6 +76,8 @@ pub struct CodexInvocation {
     pub model: String,
     /// The reasoning effort of each turn; `None` keeps Codex's own.
     pub effort: Option<String>,
+    /// In tokens; `None` keeps Codex's own limit.
+    pub compact_at: Option<u64>,
     pub permission_mode: PermissionMode,
     pub developer_instructions: String,
     pub prompt: String,
@@ -83,6 +85,8 @@ pub struct CodexInvocation {
     /// The thread to continue, if any. If Codex no longer has it, a new
     /// thread starts with `prompt`.
     pub resume: Option<Resume>,
+    /// Only compacts the thread in `resume`.
+    pub compact: bool,
     pub mcp: Option<McpWiring>,
     pub env: Vec<(String, String)>,
     /// The folder Codex trusts for this run: the project's own, as Codex trusts a worktree's repo.
@@ -99,6 +103,12 @@ impl CodexInvocation {
             args.extend([
                 "-c".into(),
                 format!("projects={{{key}={{trust_level=\"trusted\"}}}}"),
+            ]);
+        }
+        if let Some(tokens) = self.compact_at {
+            args.extend([
+                "-c".into(),
+                format!("model_auto_compact_token_limit={tokens}"),
             ]);
         }
         if let Some(mcp) = &self.mcp {
@@ -388,6 +398,7 @@ struct Driven {
 
 struct Started {
     thread: String,
+    /// Empty until Codex names it, as it does a compaction's only in `turn/started`.
     turn: String,
     model: String,
     cwd: String,
@@ -409,7 +420,7 @@ async fn start_turn(conn: &CodexConn, inv: &CodexInvocation) -> Result<Started, 
                 .await
             {
                 Ok(opened) => Some((opened, resume.prompt.as_str())),
-                Err(e) if thread_missing(&e) => {
+                Err(e) if thread_missing(&e) && !inv.compact => {
                     crate::service::log(format!(
                         "Codex no longer has thread {}, starting a new one",
                         resume.thread
@@ -430,12 +441,20 @@ async fn start_turn(conn: &CodexConn, inv: &CodexInvocation) -> Result<Started, 
         }
     };
     let thread = opened.thread.id;
-    let turn: TurnStartResponse = conn
-        .call(method::TURN_START, &inv.turn_params(&thread, prompt))
-        .await?;
+    let turn = if inv.compact {
+        let params = json!({"threadId": thread});
+        conn.call::<_, Value>(method::THREAD_COMPACT_START, &params)
+            .await?;
+        String::new()
+    } else {
+        conn.call::<_, TurnStartResponse>(method::TURN_START, &inv.turn_params(&thread, prompt))
+            .await?
+            .turn
+            .id
+    };
     Ok(Started {
         thread,
-        turn: turn.turn.id,
+        turn,
         model: Some(opened.model)
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| inv.model.clone()),
@@ -499,7 +518,7 @@ impl<'a> Driver<'a> {
             _ = stop_rx.wait_for(|stop| *stop) => return driven(End::Stopped, true, None),
             status = child.wait() => return driven(End::Gone, false, status.ok()),
         };
-        let started = match started {
+        let mut started = match started {
             Ok(started) => started,
             Err(CodexError::Rpc { message, .. }) => {
                 let msg = format!("Codex refused to start the turn: {message}");
@@ -511,6 +530,11 @@ impl<'a> Driver<'a> {
             }
             Err(_) => return driven(End::Gone, false, None),
         };
+        // Any name tells the counts Codex repeats from earlier turns apart.
+        self.translator.turn_started(match started.turn.as_str() {
+            "" => "unnamed",
+            turn => turn,
+        });
         let session =
             self.translator
                 .session_started(&started.thread, &started.model, &started.cwd);
@@ -550,6 +574,15 @@ impl<'a> Driver<'a> {
                             ..
                         }) => {
                             self.files.remove(&f.id);
+                        }
+                        ServerNotification::Raw(v)
+                            if started.turn.is_empty() && v["method"] == "turn/started" =>
+                        {
+                            started.turn = v["params"]["turn"]["id"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string();
+                            self.translator.turn_started(&started.turn);
                         }
                         _ => {}
                     }
@@ -743,10 +776,12 @@ mod tests {
             model: "gpt-test".into(),
             permission_mode: mode,
             effort: None,
+            compact_at: None,
             developer_instructions: "Be brief.".into(),
             prompt: "go".into(),
             skill: None,
             resume: None,
+            compact: false,
             mcp: None,
             env: Vec::new(),
             trusted: None,
@@ -765,6 +800,17 @@ mod tests {
                 "-c",
                 r#"projects={"/work/my.repo \"x\""={trust_level="trusted"}}"#
             ]
+        );
+    }
+
+    #[test]
+    fn the_compact_limit_is_a_setting_of_the_run() {
+        let mut i = inv(PermissionMode::EditFiles);
+        assert_eq!(i.args(), ["app-server"]);
+        i.compact_at = Some(150_000);
+        assert_eq!(
+            i.args(),
+            ["app-server", "-c", "model_auto_compact_token_limit=150000"]
         );
     }
 

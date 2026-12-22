@@ -12,6 +12,10 @@ pub const MCP_SERVER: &str = "crew_run";
 
 pub const APPROVE_TOOL: &str = "mcp__crew_run__approve";
 
+/// Beats the flag, `/autocompact` and the `autoCompactWindow` setting, but an `env` block in the
+/// user's settings.json can replace it. A CLI too old for it ignores it.
+pub const COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
 /// Every wired agent may use it.
 pub const HANDOFF_TOOL: &str = "mcp__crew_run__handoff";
 pub const ATTACH_TOOL: &str = "mcp__crew_run__attach_image";
@@ -696,12 +700,13 @@ pub fn build_claude(
     args.push("--".into());
     args.push(prompt.to_string());
     // Claude Code reads its MCP tool timeout in milliseconds.
-    let env = mcp
+    let timeout = mcp
         .as_ref()
         .and_then(|m| m.checks)
-        .map(|secs| ("MCP_TOOL_TIMEOUT".to_string(), (secs * 1000).to_string()))
-        .into_iter()
-        .collect();
+        .map(|secs| ("MCP_TOOL_TIMEOUT".to_string(), (secs * 1000).to_string()));
+    let window = crate::agent::compact_at_for(agent)
+        .map(|tokens| (COMPACT_WINDOW.to_string(), tokens.to_string()));
+    let env = timeout.into_iter().chain(window).collect();
     ClaudeInvocation {
         bin: claude_bin_from(std::env::var_os("CREW_CLAUDE_BIN")),
         args,
@@ -728,6 +733,7 @@ mod tests {
             handoff_budget: None,
             max_run_minutes: 20,
             effort: None,
+            compact_at: None,
         }
     }
 

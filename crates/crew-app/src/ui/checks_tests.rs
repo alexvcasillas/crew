@@ -909,7 +909,7 @@ fn message_chips_show_check_results(cx: &mut TestAppContext) {
     p.send(cx, 1, tests.clone());
     tests.state = CheckState::Failed;
     tests.failures = 2;
-    p.send(cx, 2, tests);
+    p.send(cx, 2, tests.clone());
     let mut build = p.check("Build", CheckState::Passed);
     build.key = "build-1".into();
     p.send(cx, 3, build);
@@ -926,10 +926,56 @@ fn message_chips_show_check_results(cx: &mut TestAppContext) {
         label_of(cx, p.window, format!("check-chip-{}-{i}", p.run))
     };
     wait_until(cx, "the chips", |cx| chip(cx, 0).is_some());
-    assert_eq!(chip(cx, 0).as_deref(), Some("Tests: 2 failed"));
-    assert_eq!(chip(cx, 1).as_deref(), Some("Build passed"));
-    assert_eq!(chip(cx, 2).as_deref(), Some("Lint · from cache"));
+    assert_eq!(
+        chip(cx, 0).as_deref(),
+        Some("Tests: 2 failed, show in Activity")
+    );
+    assert_eq!(
+        chip(cx, 1).as_deref(),
+        Some("Build passed, show in Activity")
+    );
+    assert_eq!(
+        chip(cx, 2).as_deref(),
+        Some("Lint passed, show in Activity")
+    );
     assert_eq!(chip(cx, 3), None, "a shell run gets no chip");
+
+    for i in 0..60 {
+        let mut other = p.check("Build", CheckState::Passed);
+        other.key = format!("build-{}", i + 2);
+        p.send(cx, 6 + i, other);
+    }
+    tests.key = "tests-2".into();
+    tests.state = CheckState::Passed;
+    tests.failures = 0;
+    p.send(cx, 70, tests);
+    wait_until(cx, "the later pass", |cx| {
+        chip(cx, 0).as_deref() == Some("Tests passed, show in Activity")
+    });
+    assert_eq!(chip(cx, 3), None, "still one tag per check");
+
+    let shown = |cx: &mut TestAppContext, key: &str| {
+        let ix = p.row_of(cx, key);
+        has(cx, p.window, ("check-title", ix))
+    };
+    p.ws.update(cx, |ws, cx| {
+        ws.inspector_open = Some(false);
+        ws.inspector.list.scroll_to(gpui_kit::ListOffset::default());
+        cx.notify();
+    });
+    wait_until(cx, "Activity shut", |cx| {
+        !has(cx, p.window, "inspector-tab-activity")
+    });
+    click(cx, p.window, format!("check-chip-{}-0", p.run));
+    wait_until(cx, "the tests' row", |cx| shown(cx, "tests-2"));
+
+    p.ws.update(cx, |ws, cx| {
+        ws.inspector.list.scroll_to(gpui_kit::ListOffset::default());
+        cx.notify();
+    });
+    wait_until(cx, "the top", |cx| !shown(cx, "tests-2"));
+    press(cx, p.window, "enter");
+    wait_until(cx, "the row again", |cx| shown(cx, "tests-2"));
 }
 
 fn open_agent(

@@ -400,6 +400,7 @@ async fn one_run(c: &mut Client, root: &Path) -> ThreadId {
         handoff_budget: None,
         max_run_minutes: 0,
         effort: None,
+        compact_at: None,
     };
     let _: crew_core::ids::AgentId = c.ok(Request::CreateAgent { spec }).await;
     let thread: ThreadId = c
@@ -878,8 +879,8 @@ fn usage_options_from_env_follow_the_folder_rules() {
 }
 
 #[test]
-fn the_protocol_version_is_27() {
-    assert_eq!(PROTO_VERSION, 27);
+fn the_protocol_version_is_30() {
+    assert_eq!(PROTO_VERSION, 30);
 }
 
 /// A `security` that never answers, as when macOS waits on a Keychain

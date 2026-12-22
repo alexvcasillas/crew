@@ -174,6 +174,7 @@ async fn start_long_run(c: &mut Client, dir: &Path) -> ThreadId {
                 handoff_budget: None,
                 max_run_minutes: 20,
                 effort: None,
+                compact_at: None,
             },
         })
         .await;

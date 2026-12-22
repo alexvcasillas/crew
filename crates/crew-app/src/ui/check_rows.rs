@@ -1,18 +1,18 @@
 //! A check Crew ran for an agent, or one it ran in its shell, as an Activity
-//! row and as a chip under the agent's message.
+//! row and in a tag under the agent's message.
 
 use crew_core::checks::{CheckRun, CheckRunKind, CheckState, Reading, reminded_note};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crew_core::event::Event;
 use crew_core::ids::RunId;
 
-use super::common::elapsed;
+use super::activity::ActivityRow;
+use super::common::{elapsed, link};
 use super::settings::checks::approx;
 use super::workspace::Workspace;
-use crate::model::LoggedEvent;
+use crate::check_tags::Tag;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
@@ -168,71 +168,65 @@ fn minutes(secs: u64) -> String {
     }
 }
 
-/// The chip under an agent's message: "Tests: 2 failed", "Build passed",
-/// "Lint · from cache".
-pub fn chip_text(c: &CheckRun) -> Option<(String, &'static str)> {
-    if c.kind != CheckRunKind::Check || c.state == CheckState::Running {
-        return None;
-    }
-    let name = &c.name;
-    Some(if c.cached {
-        (format!("{name} · from cache"), "text-secondary")
-    } else if c.cant_start.is_some() {
-        (format!("{name}: couldn't start"), "danger")
-    } else {
-        match c.state {
-            CheckState::Failed if c.failures > 0 => {
-                (format!("{name}: {} failed", c.failures), "danger")
-            }
-            CheckState::Failed => (format!("{name} failed"), "danger"),
-            CheckState::Stopped => (format!("{name} stopped"), "warning"),
-            _ => (format!("{name} passed"), "success"),
-        }
-    })
-}
-
-/// The run's finished checks, the latest of each, in the order they ran.
-pub(super) fn chips_of(events: &[LoggedEvent], run: RunId) -> Vec<(String, &'static str)> {
-    let mut last: Vec<(&str, &CheckRun)> = Vec::new();
-    for e in events.iter().filter(|e| e.run == run) {
-        if let Event::Check { check } = &e.event {
-            match last.iter_mut().find(|(k, _)| *k == check.key) {
-                Some(slot) => slot.1 = check,
-                None => last.push((&check.key, check)),
-            }
-        }
-    }
-    last.into_iter().filter_map(|(_, c)| chip_text(c)).collect()
-}
-
-pub(super) fn render_chips(run: RunId, chips: Vec<(String, &'static str)>) -> AnyElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(ui_px(6.))
-        .children(chips.into_iter().enumerate().map(|(i, (text, token))| {
-            div()
-                .id(SharedString::from(format!("check-chip-{run}-{i}")))
-                .flex()
-                .items_center()
-                .gap(ui_px(5.))
-                .px(ui_px(8.))
-                .py(ui_px(2.))
-                .rounded(ui_px(10.))
-                .border_1()
-                .border_color(color("border-100"))
-                .bg(color("surface-100"))
-                .text_size(scale::text(11.5))
-                .text_color(color("text-secondary"))
-                .child(div().size(ui_px(6.)).rounded_full().bg(color(token)))
-                .aria_label(text.clone())
-                .child(text)
-                .test_support()
-        }))
-        .into_any_element()
-}
-
 impl Workspace {
+    /// A reply's tags. Each opens Activity at the check run that decided it.
+    pub(super) fn render_check_tags(
+        &self,
+        run: RunId,
+        tags: Vec<Tag>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(ui_px(6.))
+            .children(tags.into_iter().enumerate().map(|(i, tag)| {
+                let Tag { text, token, key } = tag;
+                link(SharedString::from(format!("check-chip-{run}-{i}")))
+                    .flex()
+                    .items_center()
+                    .gap(ui_px(5.))
+                    .px(ui_px(8.))
+                    .py(ui_px(2.))
+                    .rounded(ui_px(10.))
+                    .border_1()
+                    .border_color(color("border-100"))
+                    .bg(color("surface-100"))
+                    .text_size(scale::text(11.5))
+                    .text_color(color("text-secondary"))
+                    .hover(|s| s.border_color(color("border-200")))
+                    .accessibility_label(format!("{text}, show in Activity"))
+                    .child(div().size(ui_px(6.)).rounded_full().bg(color(token)))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_check_run(run, &key, window, cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    fn show_check_run(
+        &mut self,
+        run: RunId,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspector_open = Some(true);
+        self.show_job_run(run, window, cx);
+        let row = self
+            .inspector
+            .rows
+            .iter()
+            .position(|r| matches!(r, ActivityRow::Check { check, .. } if check.key == key));
+        if let Some(item_ix) = row {
+            self.inspector.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
     pub(super) fn render_activity_check(
         &self,
         ix: usize,
@@ -430,7 +424,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_text, chip_text, failure_lines};
+    use super::{check_text, failure_lines};
     use crew_core::checks::{CheckRun, CheckRunKind, CheckState, Reading};
     use crew_core::ids::{ProjectId, RunId, ThreadId};
 
@@ -486,11 +480,6 @@ mod tests {
         c.name = "Lint".into();
         let t = check_text(&c, Some(1_000_000 - 180_000), 0);
         assert_eq!(t.title, "Lint: same as 3 min ago");
-        assert_eq!(chip_text(&c).unwrap().0, "Lint · from cache");
-        assert_eq!(
-            chip_text(&run(CheckState::Failed)).unwrap().0,
-            "Tests: 2 failed"
-        );
     }
 
     #[test]

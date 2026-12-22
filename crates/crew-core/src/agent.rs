@@ -51,6 +51,11 @@ impl Runtime {
         matches!(self, Runtime::ClaudeCode | Runtime::Codex)
     }
 
+    /// Whether it compacts a session when asked. Grok and agy do only in their own apps.
+    pub fn compacts(&self) -> bool {
+        matches!(self, Runtime::ClaudeCode | Runtime::Codex)
+    }
+
     /// Whether Crew can run agents with it yet.
     pub fn runs(&self) -> bool {
         matches!(
@@ -91,6 +96,66 @@ pub fn effort_levels(runtime: &Runtime) -> &'static [&'static str] {
 pub fn effort_for(spec: &AgentSpec) -> Option<&str> {
     let e = spec.effort.as_deref()?.trim();
     effort_levels(&spec.runtime).contains(&e).then_some(e)
+}
+
+/// When the CLI sums up a long conversation, if not at Crew's default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactAt {
+    /// Where the CLI does it by itself.
+    Cli,
+    Tokens(u64),
+}
+
+/// Crew's default for `runtime` with `model`; `None` is the CLI's own.
+pub fn default_compact_at(runtime: &Runtime, model: &str) -> Option<u64> {
+    match runtime {
+        // Haiku's price per token goes up past 100k, and Claude compacts some way below the limit.
+        Runtime::ClaudeCode if model.to_ascii_lowercase().contains("haiku") => Some(120_000),
+        Runtime::ClaudeCode => Some(200_000),
+        Runtime::Codex | Runtime::Grok | Runtime::Gemini => None,
+    }
+}
+
+/// The limit to pass to the CLI, in tokens; `None` passes nothing. Grok takes only a percentage of
+/// the model's window and agy has no setting.
+pub fn compact_at_for(spec: &AgentSpec) -> Option<u64> {
+    match (&spec.runtime, spec.compact_at) {
+        (Runtime::Grok | Runtime::Gemini, _) | (_, Some(CompactAt::Cli)) => None,
+        (_, Some(CompactAt::Tokens(tokens))) => Some(tokens),
+        (runtime, None) => default_compact_at(runtime, &spec.model),
+    }
+}
+
+/// Whether `reported`, the model a CLI says it runs, is the `picked` one. True when there is nothing
+/// to tell by.
+pub fn runs_model(runtime: &Runtime, picked: &str, reported: &str) -> bool {
+    fn plain(model: &str) -> String {
+        let model = model.split('[').next().unwrap_or_default();
+        model.trim().to_ascii_lowercase()
+    }
+    let (picked, reported) = (plain(picked), plain(reported));
+    if picked.is_empty() || reported.is_empty() || picked == reported {
+        return true;
+    }
+    if *runtime != Runtime::ClaudeCode {
+        return false;
+    }
+    let family = |model: &str| {
+        ["fable", "opus", "sonnet", "haiku"]
+            .into_iter()
+            .find(|f| model.contains(f))
+    };
+    match (family(&picked), family(&reported)) {
+        (Some(a), Some(b)) if a == b => {
+            // An alias such as `opus` has no version.
+            !picked.contains(|c: char| c.is_ascii_digit())
+                || picked.contains(&reported)
+                || reported.contains(&picked)
+        }
+        (Some(_), Some(_)) => false,
+        _ => true,
+    }
 }
 
 /// Whether Claude Code's auto mode works with `model`: Opus and Sonnet
@@ -148,6 +213,9 @@ pub struct AgentSpec {
     /// The CLI's reasoning effort; `None` leaves it to the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// `None` is Crew's default for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_at: Option<CompactAt>,
 }
 
 /// What a lean run of the agent loads besides Crew's own MCP server.
@@ -170,6 +238,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_picked_model_is_matched_with_the_one_reported() {
+        for (runtime, picked, reported, same) in [
+            (Runtime::ClaudeCode, "opus", "claude-opus-5-6", true),
+            (Runtime::ClaudeCode, "sonnet[1m]", "claude-sonnet-5-6", true),
+            (
+                Runtime::ClaudeCode,
+                "claude-haiku-4-5",
+                "claude-haiku-4-5-20251001",
+                true,
+            ),
+            (
+                Runtime::ClaudeCode,
+                "claude-opus-4-6",
+                "claude-opus-5-6",
+                false,
+            ),
+            (Runtime::ClaudeCode, "haiku", "claude-opus-5-6", false),
+            // Nothing to tell by.
+            (Runtime::ClaudeCode, "", "claude-opus-5-6", true),
+            (Runtime::ClaudeCode, "best", "claude-opus-5-6", true),
+            (Runtime::Codex, "gpt-6", "gpt-6", true),
+            (Runtime::Codex, "gpt-6", "gpt-6-mini", false),
+            (Runtime::Codex, "gpt-6", "", true),
+        ] {
+            assert_eq!(
+                runs_model(&runtime, picked, reported),
+                same,
+                "{picked} {reported}"
+            );
+        }
+    }
+
+    #[test]
     fn auto_mode_reads_and_writes_as_auto() {
         assert_eq!(
             serde_json::to_string(&PermissionMode::Auto).unwrap(),
@@ -179,6 +280,70 @@ mod tests {
         assert_eq!(back, PermissionMode::EditFiles);
         assert!(PermissionMode::Auto.edits());
         assert!(!PermissionMode::ReadOnly.edits());
+    }
+
+    fn spec(runtime: Runtime, model: &str, compact_at: Option<CompactAt>) -> AgentSpec {
+        AgentSpec {
+            name: "Forge".into(),
+            role: String::new(),
+            runtime,
+            model: model.into(),
+            instructions: String::new(),
+            permission_mode: PermissionMode::ReadOnly,
+            allowed_tools: Vec::new(),
+            handoff_policy: None,
+            handoff_budget: None,
+            max_run_minutes: 0,
+            effort: None,
+            compact_at,
+        }
+    }
+
+    #[test]
+    fn compact_at_follows_the_model_until_one_is_picked() {
+        use Runtime::*;
+        let at = |runtime, model, pick| compact_at_for(&spec(runtime, model, pick));
+        for model in ["opus", "sonnet", "claude-opus-5-6", "", "fable"] {
+            assert_eq!(at(ClaudeCode, model, None), Some(200_000), "{model}");
+        }
+        for model in [
+            "haiku",
+            "claude-haiku-5-5",
+            "us.anthropic.Claude-Haiku-5-5-v1:0",
+        ] {
+            assert_eq!(at(ClaudeCode, model, None), Some(120_000), "{model}");
+        }
+        assert_eq!(at(Codex, "gpt-6-luna", None), None);
+        let picked = Some(CompactAt::Tokens(300_000));
+        assert_eq!(at(ClaudeCode, "haiku", picked), Some(300_000));
+        assert_eq!(at(Codex, "gpt-6-luna", picked), Some(300_000));
+        assert_eq!(at(ClaudeCode, "opus", Some(CompactAt::Cli)), None);
+        assert_eq!(at(Codex, "gpt-6-luna", Some(CompactAt::Cli)), None);
+        for runtime in [Grok, Gemini] {
+            assert_eq!(at(runtime.clone(), "x", None), None);
+            assert_eq!(at(runtime, "x", picked), None);
+        }
+    }
+
+    #[test]
+    fn a_spec_saved_before_compact_at_still_loads() {
+        let old = r#"{"name":"Forge","role":"","runtime":"claude_code","model":"opus",
+            "instructions":"","permission_mode":"read_only","allowed_tools":[]}"#;
+        let old: AgentSpec = serde_json::from_str(old).unwrap();
+        assert_eq!(old.compact_at, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("compact_at"));
+        for (pick, json) in [
+            (CompactAt::Cli, r#""compact_at":"cli""#),
+            (
+                CompactAt::Tokens(150_000),
+                r#""compact_at":{"tokens":150000}"#,
+            ),
+        ] {
+            let text = serde_json::to_string(&spec(Runtime::Codex, "m", Some(pick))).unwrap();
+            assert!(text.contains(json), "{text}");
+            let back: AgentSpec = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.compact_at, Some(pick));
+        }
     }
 
     #[test]

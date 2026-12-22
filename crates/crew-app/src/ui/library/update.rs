@@ -11,7 +11,7 @@ use gpui_kit::*;
 use super::decode;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
-use crate::ui::motion::{after, ease_out_cubic, stagger};
+use crate::ui::motion::{after, ease_out_cubic, play, stagger};
 use crate::ui::workspace::Workspace;
 
 pub const TITLE: &str = "The library has a newer version";
@@ -613,21 +613,20 @@ impl Workspace {
                 None => measured.into_any_element(),
                 Some(_) => {
                     let from = self.update_height.get();
-                    record_slide("update-collapse", from);
-                    div()
-                        .id("update-collapse")
-                        .overflow_hidden()
-                        .child(measured)
-                        .test_support()
-                        .with_animation(
-                            "update-collapse-run",
-                            Animation::new(COLLAPSE).with_easing(ease_out_cubic),
-                            move |d, t| {
-                                record_phase("update-collapse", t);
-                                d.h(px(from * (1. - t))).opacity(1. - t)
-                            },
-                        )
-                        .into_any_element()
+                    play(
+                        "update-collapse-run",
+                        div()
+                            .id("update-collapse")
+                            .overflow_hidden()
+                            .child(measured)
+                            .test_support(),
+                        Animation::new(COLLAPSE).with_easing(ease_out_cubic),
+                        move |d, t| {
+                            record_phase("update-collapse", t);
+                            d.h(px(from * (1. - t))).opacity(1. - t)
+                        },
+                    )
+                    .into_any_element()
                 }
             }
         })
@@ -641,15 +640,6 @@ fn record_phase(key: &str, t: f32) {
 
 #[cfg(not(test))]
 fn record_phase(_: &str, _: f32) {}
-
-#[cfg(test)]
-fn record_slide(key: &str, from: f32) {
-    crate::ui::common::test_motion::SLIDES
-        .with(|s| s.borrow_mut().insert(key.to_string(), (from, 0.)));
-}
-
-#[cfg(not(test))]
-fn record_slide(_: &str, _: f32) {}
 
 fn fold_row(n: usize) -> AnyElement {
     div()

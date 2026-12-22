@@ -234,6 +234,7 @@ fn agent(name: &str, mode: PermissionMode) -> AgentSpec {
         handoff_budget: None,
         max_run_minutes: 0,
         effort: None,
+        compact_at: None,
     }
 }
 
@@ -397,6 +398,31 @@ async fn a_blocked_call_asks_you_and_allow_retries_it_once() {
     .unwrap();
     let calls = until_logged(d.dir(), 3).await;
     assert_eq!(flag(&calls[2], "--settings"), None);
+}
+
+#[tokio::test]
+async fn a_compact_leaves_a_blocked_call_waiting() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let thread = setup(&d, &mut c).await;
+
+    let (approval, run) = blocked(&mut c, thread, "@Forge clean up BLOCK").await;
+    c.until_done(run).await;
+    let agent = c.runs(thread).await[0].agent;
+    c.call(Request::CompactContext { thread, agent })
+        .await
+        .unwrap();
+    let compact = c.runs(thread).await.into_iter().find(|r| r.compact);
+    c.until_done(compact.unwrap().id).await;
+    let pending: Vec<StoredApproval> = c
+        .ok(Request::ListApprovals {
+            thread: Some(thread),
+        })
+        .await;
+    assert_eq!(
+        pending.iter().map(|a| a.id).collect::<Vec<_>>(),
+        [approval.id]
+    );
 }
 
 #[tokio::test]

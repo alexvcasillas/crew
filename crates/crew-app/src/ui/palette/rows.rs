@@ -14,6 +14,7 @@ use crate::app::{
 };
 use crate::model::{State, ThreadStatus};
 use crate::recents::Recents;
+use crate::ui::context::Meter;
 use crate::ui::settings::page_name;
 
 /// Rows a section shows before "Show all {n}".
@@ -155,6 +156,7 @@ pub struct Inputs<'a> {
     pub card: bool,
     pub pending_request: bool,
     pub open_thread: bool,
+    pub meter: Option<Meter>,
     pub value: &'a dyn Fn(&SettingEntry, Option<Item>) -> Option<String>,
 }
 
@@ -565,10 +567,16 @@ fn local_commands(i: &Inputs, query: &str) -> Vec<Row> {
             Needs::PendingRequest => i.pending_request,
             Needs::ActiveRun => live,
             Needs::OpenThread => i.open_thread,
+            Needs::Compactable => i.meter.as_ref().is_some_and(Meter::can_compact),
+            Needs::Context => i.meter.as_ref().is_some_and(Meter::can_start_fresh),
         })
         .filter_map(|(n, c)| {
             let sub = if c.action.partial_eq(&ShowScheduled) {
                 format!("{} on", i.state.jobs_on())
+            } else if matches!(c.needs, Needs::Compactable | Needs::Context) {
+                i.meter
+                    .as_ref()
+                    .map_or_else(String::new, |m| m.name.clone())
             } else {
                 c.sub.to_string()
             };
@@ -634,6 +642,11 @@ fn local_settings(i: &Inputs, query: &str) -> Vec<Row> {
             Scope::Agent => {
                 for a in &agents {
                     if entry.field == "field-agent-tools" && a.spec.runtime != Runtime::ClaudeCode {
+                        continue;
+                    }
+                    if entry.field == "field-agent-compact"
+                        && matches!(a.spec.runtime, Runtime::Grok | Runtime::Gemini)
+                    {
                         continue;
                     }
                     // Its model choices are Claude's: another runtime's

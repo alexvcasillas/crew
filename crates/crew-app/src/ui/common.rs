@@ -51,12 +51,14 @@ pub fn now_ms() -> i64 {
 pub(crate) mod test_motion {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::time::Duration;
+
+    use gpui_kit::ElementId;
 
     thread_local! {
         pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
         pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
-        /// Where each slide starts and ends, by key: what it plays, whatever the clock did.
-        pub(crate) static SLIDES: RefCell<HashMap<String, (f32, f32)>> = RefCell::new(HashMap::new());
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
         pub(crate) static ROLLS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
         /// Each rolling slot drawn: its bounds, what it clips to, and the
         /// band from the digits' cap height down to their baseline.
@@ -68,6 +70,32 @@ pub(crate) mod test_motion {
         pub bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
         pub clip: gpui_kit::Bounds<gpui_kit::Pixels>,
         pub digits: gpui_kit::Bounds<gpui_kit::Pixels>,
+    }
+
+    #[derive(Default)]
+    struct Held {
+        now: Duration,
+        starts: HashMap<ElementId, Duration>,
+    }
+
+    /// From here on, animations started with `motion::play` move only by `advance`.
+    pub(crate) fn hold() {
+        HELD.with(|h| *h.borrow_mut() = Some(Held::default()));
+    }
+
+    /// False when the clock isn't held.
+    pub(crate) fn advance(by: Duration) -> bool {
+        HELD.with(|h| h.borrow_mut().as_mut().map(|h| h.now += by).is_some())
+    }
+
+    /// How far `run` is, 0 to 1, from the first frame that drew it.
+    pub(crate) fn held_progress(run: &ElementId, dur: Duration) -> Option<f32> {
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            let h = h.as_mut()?;
+            let start = *h.starts.entry(run.clone()).or_insert(h.now);
+            Some(((h.now - start).as_secs_f32() / dur.as_secs_f32()).min(1.))
+        })
     }
 
     pub(super) fn record(id: &str, phase: f32) {

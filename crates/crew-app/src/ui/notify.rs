@@ -135,6 +135,9 @@ impl Workspace {
             let Some(r) = self.state().run(run) else {
                 continue;
             };
+            if r.compact && r.status == RunStatus::Done {
+                continue;
+            }
             let job = r.job.and_then(|j| self.state().job(j));
             if job.is_some_and(|job| {
                 quiet_job_run(crate::model::State::job_run_found(job, r), &r.status)

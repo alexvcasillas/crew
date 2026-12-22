@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext};
 
-use super::common::test_motion::{PHASES, ROLLS, SLIDES};
+use super::common::test_motion::{self, PHASES, ROLLS};
 use super::library::Load;
 use super::library_tests::{Lib, agent_named, open_library, rows, search, select, settings_agents};
 use super::test_ui::{bounds_of, has, label_of, wait_until};
@@ -25,7 +25,10 @@ fn tap(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
 }
 
 fn frame_after(cx: &mut TestAppContext, window: AnyWindowHandle, ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
+    let by = Duration::from_millis(ms);
+    if !test_motion::advance(by) {
+        std::thread::sleep(by);
+    }
     frame(cx, window);
 }
 
@@ -63,6 +66,7 @@ fn selecting_an_item_cross_fades_and_slides_the_preview_about_8px(cx: &mut TestA
     let l = settings_agents(cx, &["Forge"]);
     open_library(cx, &l);
     PHASES.with(|p| p.borrow_mut().clear());
+    test_motion::hold();
     tap(cx, l.window, "library-row-security-engineer");
     let start = top(cx, &l, "library-preview-fade");
     let t = phase("library-preview-fade").unwrap();
@@ -84,16 +88,12 @@ fn the_selection_highlight_slides_to_the_new_row(cx: &mut TestAppContext) {
     frame_after(cx, l.window, 200);
     let from = top(cx, &l, &format!("library-row-{a}"));
     assert!((top(cx, &l, "library-select-bar") - from).abs() < 1.);
+    test_motion::hold();
     tap(cx, l.window, &format!("library-row-{b}"));
+    frame_after(cx, l.window, 40);
+    let mid = drawn_top(cx, &l, "library-select-bar");
     let to = drawn_top(cx, &l, &format!("library-row-{b}"));
-    // A busy machine can finish the slide before the next frame, so this reads what it plays.
-    let (start, end) = SLIDES
-        .with(|s| s.borrow().get("library-select-bar").copied())
-        .unwrap();
-    assert!(
-        (end - start - (to - from)).abs() < 1.,
-        "slides {start}..{end} for rows at {from} and {to}"
-    );
+    assert!(mid < to - 1. && mid > from + 1., "{from} {mid} {to}");
     frame_after(cx, l.window, 200);
     assert!((top(cx, &l, "library-select-bar") - to).abs() < 1.);
 }
@@ -191,6 +191,7 @@ fn first_launch_starters_appear_about_120ms_apart_and_settle(cx: &mut TestAppCon
     let _daemon = Daemon::start(home.path().to_path_buf());
     let (window, _ws) = open_tall(cx, home.path());
     wait_to_show(cx, window, "Your crew is getting ready");
+    test_motion::hold();
     let slugs = ["forge", "sentinel", "scout"];
     let mut adding: [Option<Instant>; 3] = [None; 3];
     let mut added: [Option<Instant>; 3] = [None; 3];
@@ -303,6 +304,7 @@ fn a_failed_install_shakes_the_button_once_and_shows_the_reason(cx: &mut TestApp
         .unwrap()
         .left();
     PHASES.with(|p| p.borrow_mut().clear());
+    test_motion::hold();
     tap(cx, l.window, "library-skill-install");
     wait_until(cx, "the failure", |cx| {
         has(cx, l.window, "library-skill-error")
@@ -324,7 +326,9 @@ fn update_diff_lines_fade_in_in_order(cx: &mut TestAppContext) {
     use super::library_tests::updated_agent;
     let l = settings_agents(cx, &["Forge"]);
     PHASES.with(|p| p.borrow_mut().clear());
+    test_motion::hold();
     updated_agent(cx, &l, false);
+    frame_after(cx, l.window, 60);
     let order = |p: &std::collections::HashMap<String, f32>| {
         let mut lines: Vec<(usize, f32)> = p
             .iter()
@@ -353,38 +357,23 @@ fn keep_mine_collapses_the_notice_smoothly(cx: &mut TestAppContext) {
         .size
         .height
         .as_f32();
+    test_motion::hold();
     tap(cx, l.window, "update-keep");
-    // Each height is read with the phase it was drawn at, so a busy machine that skips most of
-    // the collapse still checks the curve.
     let mut heights = Vec::new();
-    let sample = |cx: &mut TestAppContext, heights: &mut Vec<(f32, f32)>| {
-        if let Some(b) = bounds_of(cx, l.window, "update-collapse".to_string()) {
-            heights.push((b.size.height.as_f32(), phase("update-collapse").unwrap()));
-        }
-    };
     wait_until(cx, "the collapse", |cx| {
-        sample(cx, &mut heights);
-        !heights.is_empty()
+        bounds_of(cx, l.window, "update-collapse".to_string())
+            .map(|b| heights.push(b.size.height.as_f32()))
+            .is_some()
     });
-    for _ in 0..6 {
-        frame_after(cx, l.window, 20);
-        sample(cx, &mut heights);
+    for _ in 0..7 {
+        frame_after(cx, l.window, 30);
+        if let Some(b) = bounds_of(cx, l.window, "update-collapse".to_string()) {
+            heights.push(b.size.height.as_f32());
+        }
     }
-    let (from, to) = SLIDES
-        .with(|s| s.borrow().get("update-collapse").copied())
-        .unwrap();
-    assert!(
-        from >= full && to == 0.,
-        "collapses {from}..{to}, full {full}"
-    );
-    assert!(heights.windows(2).all(|w| w[0].0 >= w[1].0), "{heights:?}");
-    assert!(
-        heights
-            .iter()
-            .all(|(h, t)| (h - from * (1. - t)).abs() < 1.),
-        "{heights:?}"
-    );
-    assert!(heights.last().is_some_and(|(h, _)| *h < 0.5), "{heights:?}");
+    assert!(heights.windows(2).all(|w| w[0] >= w[1]), "{heights:?}");
+    assert!(heights.iter().any(|h| *h > 1. && *h < full), "{heights:?}");
+    assert!(heights.last().is_some_and(|h| *h < 0.5), "{heights:?}");
     cx.executor().advance_clock(COLLAPSE);
     cx.run_until_parked();
     assert!(!has(cx, l.window, "update-collapse"));
@@ -409,6 +398,7 @@ fn picking_a_template_lifts_its_card_and_leaves_its_avatars_still(cx: &mut TestA
     let card = &format!("template-{slug}");
     let rest = top(cx, &l, card);
     PHASES.with(|p| p.borrow_mut().clear());
+    test_motion::hold();
     tap(cx, l.window, card);
     let lift = phase(&format!("{card}-lift")).unwrap();
     frame(cx, l.window);

@@ -57,6 +57,8 @@ fn the_bundled_table_loads() {
     let t = PriceTable::bundled();
     assert!(t.price("claude-opus-5").is_some());
     assert!(t.price("gpt-5.6-sol").is_some());
+    assert!(t.price("claude-opus-5-6").is_some());
+    assert!(t.price("claude-sonnet-5-6").is_some());
 }
 
 #[test]

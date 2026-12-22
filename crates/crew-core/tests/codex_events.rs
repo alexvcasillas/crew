@@ -451,7 +451,9 @@ fn token_usage_becomes_context_usage() {
         translate(&mut t, &[update(18888, 258400)])[..1],
         [Event::Usage {
             context_tokens: 18888,
-            context_window: Some(258400)
+            context_window: Some(258400),
+            cache_ttl: None,
+            at: None,
         }]
     );
     // The same numbers again add nothing.
@@ -491,6 +493,36 @@ fn token_usage_becomes_what_the_run_spent() {
     // The same total again adds nothing.
     let again = translate(&mut t, &[update([6500, 4200, 160], [1500, 1200, 60])]);
     assert_eq!(spent(again), None);
+}
+
+/// On resume Codex first repeats the last count, under the old turn's id.
+#[test]
+fn a_resumed_codex_run_leaves_out_the_count_from_before_it() {
+    let turn = "00000000-0000-4000-8000-000000000004";
+    for (name, input, cached, output) in [
+        ("file_change_interrupt.jsonl", 34616, 34176, 207),
+        ("mcp_tool_call.jsonl", 75550, 57344, 107),
+    ] {
+        let mut t = CodexTranslator::new();
+        t.turn_started(turn);
+        let spent = translate(&mut t, &fixture(name))
+            .into_iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Spend { spend } => Some(spend),
+                _ => None,
+            });
+        assert_eq!(
+            spent,
+            Some(Spend {
+                input_tokens: input - cached,
+                output_tokens: output,
+                cache_read_tokens: cached,
+                ..Spend::default()
+            }),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -536,4 +568,47 @@ fn another_buckets_rate_limits_are_left_out() {
         }}}),
     );
     assert!(translate(&mut t, &[other]).is_empty());
+}
+
+#[test]
+fn a_compaction_is_reported_once_without_sizes() {
+    let mut t = CodexTranslator::new();
+    let compaction = json!({"type": "contextCompaction", "id": "c1"});
+    let events = translate(
+        &mut t,
+        &[
+            item("item/started", compaction.clone()),
+            item("item/completed", compaction),
+            msg(json!({"method": "thread/compacted", "params": {"threadId": TID, "turnId": "t"}})),
+        ],
+    );
+    assert_eq!(
+        events,
+        [Event::Compacted {
+            before: None,
+            after: None
+        }]
+    );
+}
+
+#[test]
+fn a_compaction_counts_what_it_left() {
+    let mut t = CodexTranslator::new();
+    let update = msg(json!({"method": "thread/tokenUsage/updated", "params": {
+    "threadId": TID, "turnId": "t",
+    "tokenUsage": {
+        "total": {"inputTokens": 13500, "totalTokens": 13600},
+        "last": {"inputTokens": 0, "totalTokens": 15809},
+        "modelContextWindow": 258400
+    }}}));
+    assert!(matches!(
+        translate(&mut t, &[update])[..],
+        [
+            Event::Usage {
+                context_tokens: 15809,
+                ..
+            },
+            ..
+        ]
+    ));
 }

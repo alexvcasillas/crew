@@ -427,6 +427,8 @@ fn usage(tokens: u64, window: Option<u64>) -> Event {
     Event::Usage {
         context_tokens: tokens,
         context_window: window,
+        cache_ttl: None,
+        at: None,
     }
 }
 
@@ -559,6 +561,10 @@ fn a_result_that_spent_nothing_gives_no_spend() {
     let events = parser
         .parse(r#"{"type":"result","subtype":"success","num_turns":0,"result":"","usage":{}}"#);
     assert_eq!(spent(&events), None);
+    let events = parser.parse(
+        r#"{"type":"result","subtype":"success","num_turns":0,"result":"","total_cost_usd":0,"usage":{},"modelUsage":{}}"#,
+    );
+    assert_eq!(spent(&events), None);
 }
 
 #[test]
@@ -594,4 +600,52 @@ fn a_rate_limit_event_without_windows_gives_nothing() {
     let line =
         json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}).to_string();
     assert!(parse_line(&line).is_empty());
+}
+
+#[test]
+fn a_compact_boundary_gives_its_sizes() {
+    let line = |rest: &str| {
+        parse_line(&format!(
+            r#"{{"type":"system","subtype":"compact_boundary","session_id":"s"{rest}}}"#
+        ))
+    };
+    let compacted = |before, after| vec![Event::Compacted { before, after }];
+    assert_eq!(
+        line(r#","compact_metadata":{"trigger":"auto","pre_tokens":168090,"post_tokens":28502}"#),
+        compacted(Some(168_090), Some(28_502))
+    );
+    assert_eq!(
+        line(r#","compact_metadata":{"trigger":"auto","pre_tokens":168090}"#),
+        compacted(Some(168_090), None)
+    );
+    assert_eq!(line(""), compacted(None, None));
+    let subagent = line(r#","parent_tool_use_id":"toolu_1""#);
+    assert!(matches!(subagent.as_slice(), [Event::Raw { .. }]));
+}
+
+#[test]
+fn the_cache_lasts_as_long_as_the_latest_write_says() {
+    let call = |input: u64, h1: u64, m5: u64| {
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[],"usage":{
+            "input_tokens":input,"cache_read_input_tokens":0,"cache_creation_input_tokens":h1 + m5,
+            "cache_creation":{"ephemeral_1h_input_tokens":h1,"ephemeral_5m_input_tokens":m5}}}})
+        .to_string()
+    };
+    let ttls = |lines: &[String]| {
+        let mut parser = StreamParser::new();
+        lines
+            .iter()
+            .flat_map(|l| parser.parse(l))
+            .filter_map(|e| match e {
+                Event::Usage { cache_ttl, .. } => Some(cache_ttl),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ttls(&[call(1, 9, 0)]), [Some(3600)]);
+    assert_eq!(ttls(&[call(1, 0, 9)]), [Some(300)]);
+    assert_eq!(ttls(&[call(1, 5, 4)]), [Some(300)], "the shorter one");
+    // A call that wrote nothing keeps what the run said before.
+    assert_eq!(ttls(&[call(1, 9, 0), call(20, 0, 0)]), [Some(3600); 2]);
+    assert_eq!(ttls(&[call(1, 0, 0)]), [None]);
 }

@@ -20,13 +20,24 @@ fn record(key: &str, t: f32) {
 #[cfg(not(test))]
 fn record(_: &str, _: f32) {}
 
-#[cfg(test)]
-fn record_slide(key: &str, from: f32, to: f32) {
-    super::common::test_motion::SLIDES.with(|s| s.borrow_mut().insert(key.to_string(), (from, to)));
+/// `with_animation`, on a clock tests can hold: GPUI times animations by the real one.
+pub fn play<E: IntoElement + 'static>(
+    run: impl Into<ElementId>,
+    el: E,
+    animation: Animation,
+    f: impl Fn(E, f32) -> E + 'static,
+) -> AnimationElement<E> {
+    let run = run.into();
+    #[cfg(test)]
+    let f = {
+        let (run, dur, easing) = (run.clone(), animation.duration, animation.easing.clone());
+        move |el, t| {
+            let held = super::common::test_motion::held_progress(&run, dur);
+            f(el, held.map_or(t, |p| easing(p)))
+        }
+    };
+    el.with_animation(run, animation, f)
 }
-
-#[cfg(not(test))]
-fn record_slide(_: &str, _: f32, _: f32) {}
 
 /// Fades `el` in while it rises `dy` px into place, without moving anything around it. `run`
 /// names one play: a new value plays it again. `key` names its phase in tests.
@@ -38,8 +49,9 @@ pub fn fade_slide<E: Styled + IntoElement + 'static>(
     dur: Duration,
 ) -> AnimationElement<E> {
     let key = key.into();
-    el.with_animation(
+    play(
         run,
+        el,
         Animation::new(dur).with_easing(ease_out_cubic),
         move |el, t| {
             record(&key, t);
@@ -58,9 +70,9 @@ pub fn slide_between<E: Styled + IntoElement + 'static>(
     dur: Duration,
 ) -> AnimationElement<E> {
     let key = key.into();
-    record_slide(&key, from, to);
-    el.with_animation(
+    play(
         run,
+        el,
         Animation::new(dur).with_easing(ease_out_cubic),
         move |el, t| {
             record(&key, t);
@@ -80,7 +92,7 @@ pub fn shake<E: Styled + IntoElement + 'static>(
     el: E,
 ) -> AnimationElement<E> {
     let key = key.into();
-    el.with_animation(run, Animation::new(SHAKE), move |el, t| {
+    play(run, el, Animation::new(SHAKE), move |el, t| {
         record(&key, t);
         el.relative().left(px(shake_offset(t)))
     })
@@ -103,7 +115,7 @@ pub fn after<E: Styled + IntoElement + 'static>(
     let key = key.into();
     let total = delay + dur;
     let lead = delay.as_secs_f32() / total.as_secs_f32();
-    el.with_animation(run, Animation::new(total), move |el, t| {
+    play(run, el, Animation::new(total), move |el, t| {
         let local = ease_out_cubic(((t - lead) / (1. - lead)).clamp(0., 1.));
         record(&key, local);
         f(el, local)

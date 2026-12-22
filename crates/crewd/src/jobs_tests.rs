@@ -225,6 +225,7 @@ fn setup_full(open: impl FnOnce(&Path) -> Store, wired: bool) -> Setup {
                 handoff_budget: None,
                 max_run_minutes: 0,
                 effort: None,
+                compact_at: None,
             })
             .unwrap();
         (c, a)
@@ -291,6 +292,7 @@ impl Setup {
                 handoff_budget: None,
                 max_run_minutes: 0,
                 effort: None,
+                compact_at: None,
             })
             .unwrap();
         let mut new = self.new_job("everything");

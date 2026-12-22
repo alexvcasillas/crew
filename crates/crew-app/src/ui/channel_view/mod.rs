@@ -758,7 +758,7 @@ impl Workspace {
             .collect();
         // Once per redraw, not once per thread.
         let mut latest: HashMap<ThreadId, &crew_core::store::StoredRun> = HashMap::new();
-        for run in state.all_runs() {
+        for run in state.all_runs().filter(|r| !r.compact) {
             let newer = latest
                 .get(&run.thread)
                 .is_none_or(|known| (run.started_at, run.id.0) > (known.started_at, known.id.0));

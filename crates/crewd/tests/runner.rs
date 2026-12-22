@@ -573,12 +573,36 @@ async fn build_caps(priority: AgentPriority, env: Vec<(String, String)>, cwd: Pa
     std::fs::read_to_string(out).unwrap()
 }
 
+/// Crew keeps a `CARGO_BUILD_JOBS` it was started with, so a test of what it sets by itself runs
+/// again in a process without one. True when it did.
+fn reran_without_cargo_jobs(test: &str) -> bool {
+    if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
+        return false;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact"])
+        .env_remove("CARGO_BUILD_JOBS")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    true
+}
+
 fn half_the_cores() -> usize {
     (std::thread::available_parallelism().unwrap().get() / 2).max(1)
 }
 
 #[tokio::test]
 async fn lower_caps_only_cargo_jobs_at_half_the_cores_and_keeps_set_values() {
+    if reran_without_cargo_jobs("lower_caps_only_cargo_jobs_at_half_the_cores_and_keeps_set_values")
+    {
+        return;
+    }
     let n = half_the_cores();
     let seen = build_caps(
         AgentPriority::Lower,
@@ -604,6 +628,9 @@ async fn lower_caps_only_cargo_jobs_at_half_the_cores_and_keeps_set_values() {
 
 #[tokio::test]
 async fn a_projects_own_cargo_jobs_setting_is_kept() {
+    if reran_without_cargo_jobs("a_projects_own_cargo_jobs_setting_is_kept") {
+        return;
+    }
     for config in ["[build]\njobs = 3\n", "build.jobs = 4\n"] {
         let project = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(project.path().join(".cargo")).unwrap();

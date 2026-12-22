@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
-use crew_core::store::{Author, Cleanup, PrState, PrWatch, RunFilter, StoredProject, ThreadPr};
+use crew_core::store::{Author, Cleanup, PrState, PrWatch, StoredProject, ThreadPr};
 use crew_core::worktree;
 use crew_proto::{
     CheckState, CleanUpAnswer, GhStatus, MergeMethod, Mergeable, PrAction, PrDetails, ReviewState,
@@ -1421,12 +1421,9 @@ impl Service {
         let agent = {
             let db = self.db();
             db.store
-                .runs(RunFilter {
-                    status: None,
-                    thread: Some(pr.thread),
-                })
+                .last_worked(pr.thread)
                 .ok()
-                .and_then(|runs| runs.into_iter().max_by_key(|r| r.started_at))
+                .flatten()
                 .and_then(|r| db.store.agent(r.agent).ok())
                 .map(|a| a.spec.name)
         };

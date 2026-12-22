@@ -102,6 +102,7 @@ pub(super) fn run(job: &StoredJob, status: RunStatus, found: Option<bool>, ago: 
         ord: 0,
         after: None,
         spend: Default::default(),
+        compact: false,
     }
 }
 

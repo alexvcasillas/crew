@@ -28,7 +28,7 @@ pub(crate) fn thread_state(runs: &[StoredRun], needs_you: bool) -> ThreadState {
     if let Some(r) = runs.iter().find(|r| r.status == RunStatus::Queued) {
         return ThreadState::Queued { agent: r.agent };
     }
-    match runs.last().map(|r| &r.status) {
+    match runs.iter().rfind(|r| !r.compact).map(|r| &r.status) {
         None | Some(RunStatus::Queued | RunStatus::Working) => ThreadState::Idle,
         Some(RunStatus::Done) => ThreadState::Done,
         Some(RunStatus::Failed) => ThreadState::Failed,
@@ -381,6 +381,7 @@ mod tests {
             ord: 0,
             after: None,
             spend: Default::default(),
+            compact: false,
         }
     }
 
@@ -412,5 +413,11 @@ mod tests {
             thread_state(&[run(RunStatus::Failed, a)], false),
             ThreadState::Failed
         );
+        let compact = StoredRun {
+            compact: true,
+            ..run(RunStatus::Failed, b)
+        };
+        let done = run(RunStatus::Done, a);
+        assert_eq!(thread_state(&[done, compact], false), ThreadState::Done);
     }
 }

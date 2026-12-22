@@ -3,6 +3,7 @@ pub mod agents;
 pub mod appearance;
 pub mod checks;
 pub mod colour_picker;
+pub mod compact_at;
 pub mod disk;
 pub mod general;
 pub mod limits;
@@ -297,14 +298,28 @@ impl Workspace {
             }
             _ => false,
         };
+        if !shown {
+            if let Some(view) = self.settings.as_mut() {
+                view.drop_highlight();
+            }
+            cx.notify();
+            return;
+        }
+        self.highlight_field(field, cx);
+        match entry.page {
+            Page::Agents => self.focus_agent_field(field, window, cx),
+            Page::Projects => self.focus_project_field(field, window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Scrolls a field of the open page into view and tints it for a moment.
+    pub(super) fn highlight_field(&mut self, field: &'static str, cx: &mut Context<Self>) {
         let Some(view) = self.settings.as_mut() else {
             return;
         };
         view.drop_highlight();
-        if !shown {
-            cx.notify();
-            return;
-        }
         let start = cx.background_executor().now();
         view.highlight = Some((field, start));
         view.scroll_to_highlight.set(true);
@@ -333,11 +348,6 @@ impl Workspace {
                 cx.background_executor().timer(left.min(FADE_FRAME)).await;
             }
         }));
-        match entry.page {
-            Page::Agents => self.focus_agent_field(field, window, cx),
-            Page::Projects => self.focus_project_field(field, window, cx),
-            _ => {}
-        }
         cx.notify();
     }
 
@@ -729,7 +739,7 @@ pub(super) fn editor_field(
     jump: &Jump,
     id: &'static str,
     label: &'static str,
-    help: Option<&'static str>,
+    help: Option<&str>,
     content: impl IntoElement,
 ) -> impl IntoElement + Styled {
     field_row(jump, id, label, help, content, true)
@@ -739,7 +749,7 @@ fn field_row(
     jump: &Jump,
     id: &'static str,
     label: &'static str,
-    help: Option<&'static str>,
+    help: Option<&str>,
     content: impl IntoElement,
     stacks: bool,
 ) -> impl IntoElement + Styled {
@@ -766,7 +776,7 @@ fn field_row(
                         div()
                             .text_size(scale::text(12.))
                             .text_color(color("text-tertiary"))
-                            .child(help),
+                            .child(help.to_string()),
                     )
                 }),
         )

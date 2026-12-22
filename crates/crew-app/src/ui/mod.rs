@@ -7,6 +7,9 @@ mod check_rows;
 mod common;
 pub mod composer;
 mod connect;
+pub(crate) mod context;
+#[cfg(test)]
+mod context_tests;
 #[cfg(debug_assertions)]
 mod dev_hooks;
 pub(crate) mod dialogs;

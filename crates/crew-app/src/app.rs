@@ -51,6 +51,12 @@ actions!(
         /// Try the open project's PRs together in one test build. No
         /// shortcut; the palette runs it.
         TryPrsTogether,
+        /// Compact the shown agent's context in the open thread. No
+        /// shortcut; the palette runs it.
+        CompactContext,
+        /// Give the shown agent a new session in the open thread. No
+        /// shortcut; the palette runs it.
+        StartFresh,
     ]
 );
 
@@ -135,6 +141,7 @@ pub fn init(crew_home: &Path, cx: &mut App) {
     // ⌘+ too, which the shortcuts list shows as one row with ⌘=.
     cx.bind_keys([KeyBinding::new("cmd-+", ZoomIn, Some("!Input"))]);
     cx.bind_keys(crate::ui::composer::bindings());
+    cx.bind_keys(crate::ui::context::bindings());
     cx.bind_keys(crate::ui::diff_view::bindings());
     cx.bind_keys(crate::ui::running_view::bindings());
     cx.bind_keys(crate::ui::settings::bindings());
