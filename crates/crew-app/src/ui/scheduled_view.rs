@@ -168,6 +168,9 @@ fn awake_note() -> String {
 
 impl Workspace {
     pub(super) fn show_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.show_scheduled(window, cx)) {
+            return;
+        }
         self.leave_pages(cx);
         self.leave_for_terminal(cx);
         self.scheduled = Some(ScheduledView {
@@ -182,7 +185,8 @@ impl Workspace {
     /// When you last looked at `thread`, in Unix ms. The thread open now
     /// counts as read.
     pub(super) fn thread_seen(&self, thread: ThreadId) -> i64 {
-        if self.nav.thread == Some(thread) && self.scheduled.is_none() {
+        let open = self.nav.thread == Some(thread) && self.scheduled.is_none();
+        if open || self.windows.of(thread).is_some() {
             return i64::MAX;
         }
         self.nav.thread_viewed.get(&thread).copied().unwrap_or(0)

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use crew_core::event::RunStatus;
@@ -10,6 +11,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::SelectState;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::approval_card::BriefEditor;
@@ -27,10 +29,11 @@ use super::service_control::ServiceAction;
 use super::settings::projects::{PickFolder, native_file_picker, native_picker};
 use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
+use super::thread_window::{Concerns, Kind, PrActing, Shared, Unsent, Waiting, Windows};
 use crate::app::{
-    AddProject, ApproveLatest, ArchiveThread, BackToChannel, CompactContext, NewScheduledJob,
-    NewThread, OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads,
-    ShowUsage, StartFresh, StopAll, TryPrsTogether,
+    AddProject, ApproveLatest, ArchiveThread, BackToChannel, CloseWindow, CompactContext,
+    NewScheduledJob, NewThread, OpenInWindow, OpenSettings, RenameThread, Search, ShowRunning,
+    ShowScheduled, ShowThreads, ShowUsage, StartFresh, StopAll, TryPrsTogether,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -66,7 +69,7 @@ pub(super) struct Nav {
     /// Messages in the open thread when last drawn, to scroll on new ones.
     seen_messages: usize,
     /// The thread was just opened: show its end whatever the scroll.
-    stick_to_bottom: bool,
+    pub(super) stick_to_bottom: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,17 +88,22 @@ const NEAR_BOTTOM: f32 = 40.;
 
 pub struct Workspace {
     pub(super) conn: ConnectionConfig,
-    state: State,
+    pub(super) kind: Kind,
+    pub(super) windows: Windows,
+    /// The one copy, shared by every window. Changed only through [`Self::change_state`].
+    pub(super) state: Rc<State>,
     pub(super) client: ClientHandle,
-    _client_events: Task<()>,
+    _client_events: Option<Task<()>>,
     pub(super) starting: bool,
     pub(super) composer: Entity<Composer>,
     _composer_events: Subscription,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     pub(super) nav: Nav,
     drafts: HashMap<DraftKey, String>,
     pub(super) hovered_queued: Option<RunId>,
     pub(super) queued_edit: Option<super::queued::QueuedEdit>,
+    /// From windows that closed, until the thread opens again.
+    half_written: HashMap<ThreadId, super::half_written::HalfWritten>,
     /// Put back with the text if the send fails.
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
@@ -109,13 +117,17 @@ pub struct Workspace {
     palette_pending: Option<String>,
     pub(super) setting_pending: Option<(String, Option<String>)>,
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
-    ticker: Option<Task<()>>,
+    pub(super) ticker: Option<Task<()>>,
+    /// Not hidden, minimized or fully covered.
+    pub(super) visible: bool,
+    /// Of a thread's window, as macOS lists it.
+    pub(super) window_title: String,
     pub(in crate::ui) rolled: RefCell<RollMemory>,
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
     pub(super) ai_approval_refused: bool,
     ui_control: Option<crate::ui_control::UiControl>,
-    pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
+    pub(super) pr_acting: Waiting<PrActing>,
     next_request: u64,
     pub(super) service_task: Option<Task<()>>,
     /// A dev build starts the crewd beside it instead.
@@ -128,7 +140,7 @@ pub struct Workspace {
     pub(super) docs: DocCache,
     pub(super) editing: Option<BriefEditor>,
     pub(super) open_inputs: HashSet<ApprovalId>,
-    pub(super) deciding: HashSet<ApprovalId>,
+    pub(super) deciding: Waiting<ApprovalId>,
     /// Until you do, it follows the window's width.
     pub(super) context: super::context::ContextPopover,
     pub(super) inspector_open: Option<bool>,
@@ -243,6 +255,44 @@ impl Workspace {
     }
 
     pub fn new(conn: ConnectionConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.background_executor()
+            .spawn(async { super::attach::clean_old_pastes() })
+            .detach();
+        let (client, events) = client::spawn(conn.clone());
+        let shared = Shared {
+            kind: Kind::Main,
+            windows: Windows::default(),
+            state: Rc::default(),
+            client,
+            editors: crate::editor::detect_installed(),
+            runtimes: Vec::new(),
+            deciding: Waiting::default(),
+            pr_acting: Waiting::default(),
+        };
+        shared
+            .windows
+            .set_main(window.window_handle(), cx.weak_entity());
+        let mut this = Self::build(conn, shared, dev_hooks(), window, cx);
+        this._client_events = Some(Self::take_in_events(events, window, cx));
+        this.bundled_crewd = std::env::current_exe()
+            .ok()
+            .and_then(|exe| crate::launchd::bundled_crewd(&exe));
+        if this.bundled_crewd.is_some() {
+            // Loads crewd's LaunchAgent, which starts it if needed.
+            cx.defer_in(window, |this, window, cx| {
+                this.service(ServiceAction::Start, window, cx)
+            });
+        }
+        this
+    }
+
+    pub(super) fn build(
+        conn: ConnectionConfig,
+        shared: Shared,
+        hooks: StartupHooks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let appearance = cx.observe_global_in::<Appearance>(window, |this, window, cx| {
             this.remeasure_lists();
             this.sync_font_selects(window, cx);
@@ -259,10 +309,15 @@ impl Workspace {
                 this.rearm_context(cx);
             }
         });
-        cx.background_executor()
-            .spawn(async { super::attach::clean_old_pastes() })
+        let this = cx.weak_entity();
+        window
+            .observe_window_visibility(move |visibility, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.visibility_changed(visibility.is_visible(), window, cx)
+                })
+                .ok();
+            })
             .detach();
-        let (client, events) = client::spawn(conn.clone());
         let composer = cx.new(|cx| Composer::new(window, cx));
         let composer_events =
             cx.subscribe_in(
@@ -284,15 +339,27 @@ impl Workspace {
                         this.start_review(pr.clone(), message.clone(), window, cx);
                     }
                     ComposerEvent::OpenAgentSettings => {
-                        this.open_settings(Page::Agents, window, cx);
-                        this.new_agent(window, cx);
+                        let open =
+                            |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                                this.open_settings(Page::Agents, window, cx);
+                                this.new_agent(window, cx);
+                            };
+                        if !this.in_main(cx, open) {
+                            open(this, window, cx);
+                        }
                     }
                 },
             );
+        let closing = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         let editor_choice = crate::editor::load_choice(&conn.crew_home);
         let recents = Recents::load(&conn.crew_home);
         let seen = crate::seen::Seen::load(&conn.crew_home);
-        let editors = crate::editor::detect_installed();
+        let editors = shared.editors;
         let editor_select = cx.new(|cx| {
             let (labels, ix) = editor_items(editor_choice.as_deref(), &editors);
             SelectState::new(labels, ix, window, cx)
@@ -301,18 +368,8 @@ impl Workspace {
         let channel_view = ChannelView::new(window, cx);
         let sidebar = super::sidebar::Sidebar::new(&conn.crew_home, window, cx);
         let notify_prefs = crate::prefs::NotifyPrefs::load(&conn.crew_home);
-        let hooks = dev_hooks();
-        let bundled_crewd = std::env::current_exe()
-            .ok()
-            .and_then(|exe| crate::launchd::bundled_crewd(&exe));
         if hooks.scheduled {
             cx.defer_in(window, |this, window, cx| this.show_scheduled(window, cx));
-        }
-        if bundled_crewd.is_some() {
-            // Loads crewd's LaunchAgent, which starts it if needed.
-            cx.defer_in(window, |this, window, cx| {
-                this.service(ServiceAction::Start, window, cx)
-            });
         }
         // Window-wide shortcuts such as Stop all need a focused element
         // inside the workspace, even before anything is clicked.
@@ -334,9 +391,11 @@ impl Workspace {
             .focus(window, cx);
         Self {
             conn,
-            state: State::default(),
-            client,
-            _client_events: Self::take_in_events(events, window, cx),
+            kind: shared.kind,
+            windows: shared.windows,
+            state: shared.state,
+            client: shared.client,
+            _client_events: None,
             starting: false,
             composer,
             _composer_events: composer_events,
@@ -351,6 +410,7 @@ impl Workspace {
             drafts: HashMap::new(),
             hovered_queued: None,
             queued_edit: None,
+            half_written: HashMap::new(),
             sent_picks: HashMap::new(),
             draft_files: HashMap::new(),
             draft_picks: HashMap::new(),
@@ -364,15 +424,17 @@ impl Workspace {
             setting_pending: hooks.setting,
             job_form_pending: hooks.job_form,
             ticker: None,
+            visible: window.is_visible(),
+            window_title: String::new(),
             rolled: RefCell::default(),
             requests: HashMap::new(),
             cleaning: HashSet::new(),
             ai_approval_refused: false,
-            pr_acting: HashSet::new(),
+            pr_acting: shared.pr_acting,
             ui_control: None,
             next_request: 0,
             service_task: None,
-            bundled_crewd,
+            bundled_crewd: None,
             auto_restarted: false,
             last_error: None,
             last_notice: None,
@@ -380,7 +442,7 @@ impl Workspace {
             docs: DocCache::default(),
             editing: None,
             open_inputs: HashSet::new(),
-            deciding: HashSet::new(),
+            deciding: shared.deciding,
             context: super::context::ContextPopover::new(cx.focus_handle()),
             inspector_open: None,
             inspector_shown: false,
@@ -399,7 +461,7 @@ impl Workspace {
             job_folds_open: HashSet::new(),
             job_run_shown: None,
             stopping_all: false,
-            runtimes: Vec::new(),
+            runtimes: shared.runtimes,
             runtimes_task: None,
             runtimes_checking: false,
             updates_checking: false,
@@ -500,8 +562,25 @@ impl Workspace {
         &self.state
     }
 
-    pub(super) fn state_mut(&mut self) -> &mut State {
-        &mut self.state
+    /// The other windows give their handles back first, so the one copy changes in place.
+    pub(super) fn change_state<R>(
+        &mut self,
+        cx: &mut App,
+        change: impl FnOnce(&mut State) -> R,
+    ) -> R {
+        let others = self.windows.others(self.kind);
+        if !others.is_empty() {
+            let none = Rc::new(State::default());
+            for other in &others {
+                other.update(cx, |ws, _| ws.state = none.clone()).ok();
+            }
+        }
+        let state = Rc::get_mut(&mut self.state).expect("only windows hold the state");
+        let result = change(state);
+        for other in &others {
+            other.update(cx, |ws, _| ws.state = self.state.clone()).ok();
+        }
+        result
     }
 
     #[cfg(test)]
@@ -626,7 +705,9 @@ impl Workspace {
         let mut job_runs_ended = Vec::new();
         let mut prs_changed = false;
         let mut usage_changed = false;
+        let mut concerns = Concerns::default();
         for event in events {
+            concerns.add(&event);
             usage_changed |= matches!(
                 event,
                 ClientEvent::Msg(crew_proto::ServerMsg::UsageChanged { .. })
@@ -706,7 +787,12 @@ impl Workspace {
             {
                 self.upgrade_said(msg);
             }
-            event.apply_to(&mut self.state);
+            self.change_state(cx, |state| event.apply_to(state));
+        }
+        self.tell_windows(&concerns, cx);
+        let open = self.nav.thread;
+        if !concerns.wider && !open.is_some_and(|t| concerns.thread(t, &self.state)) {
+            return;
         }
         if connected {
             self.load_plan_limits(cx);
@@ -739,6 +825,7 @@ impl Workspace {
                 self.open_first_launch(cx);
             }
             self.page_opened(window, cx);
+            self.reopen_windows(window, cx);
             self.preload_all = Some(self.preload_overviews(cx));
         }
         // Today's runs change when one ends, and may have while away.
@@ -765,7 +852,7 @@ impl Workspace {
         self.open_if_known(window, cx);
         let open = self.terminal.as_ref().map(|t| t.session.as_str());
         if terminal_gone && open.is_some_and(|id| self.state.terminal_session(id).is_none()) {
-            self.close_terminal();
+            self.close_terminal(cx);
         }
         self.sync_terminal();
         cx.notify();
@@ -785,7 +872,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|t| self.state.terminal_session(&t.session).is_none())
         {
-            self.close_terminal();
+            self.close_terminal(cx);
         }
         if self
             .review
@@ -866,7 +953,7 @@ impl Workspace {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.state.set_channel_agents(channel, agents);
+                this.change_state(cx, |s| s.set_channel_agents(channel, agents));
                 this.sync(cx);
                 cx.notify();
             })
@@ -881,7 +968,7 @@ impl Workspace {
         agents: Vec<AgentId>,
         cx: &mut Context<Self>,
     ) {
-        self.state.set_channel_agents(channel, agents);
+        self.change_state(cx, |s| s.set_channel_agents(channel, agents));
         self.sync(cx);
     }
 
@@ -901,8 +988,10 @@ impl Workspace {
     }
 
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
-        self.save_seen(cx);
-        self.sync_ui_control(cx);
+        if self.kind == Kind::Main {
+            self.save_seen(cx);
+            self.sync_ui_control(cx);
+        }
         self.sync_earlier(cx);
         let project = self
             .nav
@@ -1038,8 +1127,9 @@ impl Workspace {
                     .is_some_and(|p| !super::folder::writers(&self.state, p).is_empty())
         });
         // Both sidebars show how long runs have worked.
-        let sidebar_ticks = !self.state.working_runs().is_empty();
-        if working.is_empty() && !folder_ticks && !sidebar_ticks && !self.scheduled_ticks() {
+        let sidebar_ticks = self.kind == Kind::Main && !self.state.working_runs().is_empty();
+        let ticks = !working.is_empty() || folder_ticks || sidebar_ticks || self.scheduled_ticks();
+        if !ticks || !self.visible {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {
@@ -1052,9 +1142,11 @@ impl Workspace {
             }));
         }
 
-        self.sync_channel(cx);
-        self.sync_page(cx);
-        self.sync_thread_summaries(cx);
+        if self.kind == Kind::Main {
+            self.sync_channel(cx);
+            self.sync_page(cx);
+            self.sync_thread_summaries(cx);
+        }
 
         let messages = self.nav.thread.map_or(0, |t| self.state.messages(t).len());
         if messages != self.nav.seen_messages {
@@ -1068,13 +1160,17 @@ impl Workspace {
         }
     }
 
-    pub fn watch_thread(&mut self, thread: ThreadId) {
-        self.state.watch(thread);
+    pub fn watch_thread(&mut self, thread: ThreadId, cx: &mut App) {
+        self.change_state(cx, |s| s.watch(thread));
         self.client.watch_thread(thread);
     }
 
-    pub fn unwatch_thread(&mut self, thread: ThreadId) {
-        self.state.unwatch(thread);
+    /// Unless its own window shows it now.
+    pub fn unwatch_thread(&mut self, thread: ThreadId, cx: &mut App) {
+        if self.windows.of(thread).is_some() {
+            return;
+        }
+        self.change_state(cx, |s| s.unwatch(thread));
         self.client.unwatch_thread(thread);
     }
 
@@ -1084,6 +1180,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| {
+            ws.select_channel(channel, window, cx)
+        }) {
+            return;
+        }
         self.stash_draft(cx);
         self.close_thread(cx);
         self.page = None;
@@ -1111,6 +1212,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_window_of(thread, cx, move |ws, window, cx| {
+            ws.open_thread(thread, window, cx);
+        }) {
+            return;
+        }
+        if self.own_thread().is_some() {
+            self.composer
+                .update(cx, |composer, cx| composer.focus(window, cx));
+            return;
+        }
         self.stash_draft(cx);
         self.page = None;
         self.scheduled = None;
@@ -1120,7 +1231,7 @@ impl Workspace {
             .insert(thread, super::common::now_ms());
         if self.nav.thread != Some(thread) {
             self.close_thread(cx);
-            self.watch_thread(thread);
+            self.watch_thread(thread, cx);
             self.nav.thread = Some(thread);
             self.channel_view.selected = Some(thread);
             self.nav.seen_messages = 0;
@@ -1138,6 +1249,9 @@ impl Workspace {
             .update(cx, |composer, cx| composer.focus(window, cx));
         self.load_draft(window, cx);
         self.sync(cx);
+        if let Some(half) = self.half_written.remove(&thread) {
+            self.go_on_writing(thread, half, window, cx);
+        }
         cx.notify();
     }
 
@@ -1154,6 +1268,15 @@ impl Workspace {
 
     /// Every way to a thread, channel, agent or project from the palette goes through here.
     pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = match place {
+            Place::Thread(thread) => self.in_window_of(thread, cx, move |ws, window, cx| {
+                ws.open_place(place, window, cx);
+            }),
+            _ => self.in_main(cx, move |ws, window, cx| ws.open_place(place, window, cx)),
+        };
+        if elsewhere {
+            return;
+        }
         self.leave_pages(cx);
         match place {
             Place::Thread(thread) => self.open_thread(thread, window, cx),
@@ -1222,6 +1345,9 @@ impl Workspace {
     }
 
     pub(super) fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.new_thread(window, cx)) {
+            return;
+        }
         if self.nav.channel.is_none() {
             return;
         }
@@ -1310,6 +1436,46 @@ impl Workspace {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn take_unsent(&mut self, thread: ThreadId) -> Unsent {
+        let key = DraftKey::Thread(thread);
+        let repos: Vec<String> = self
+            .repo_messages
+            .keys()
+            .filter(|(t, _)| *t == thread)
+            .map(|(_, repo)| repo.clone())
+            .collect();
+        Unsent {
+            text: self.drafts.remove(&key),
+            picked: self.draft_picks.remove(&key),
+            files: self.draft_files.remove(&key).unwrap_or_default(),
+            commit: self.commit_messages.remove(&thread),
+            repos: repos
+                .into_iter()
+                .filter_map(|repo| {
+                    let saved = self.repo_messages.remove(&(thread, repo.clone()))?;
+                    Some((repo, saved))
+                })
+                .collect(),
+            viewed: self.viewed.remove(&thread),
+            half: self.half_written.remove(&thread),
+        }
+    }
+
+    pub(super) fn keep_unsent(&mut self, thread: ThreadId, unsent: Unsent) {
+        let key = DraftKey::Thread(thread);
+        self.drafts.extend(unsent.text.map(|t| (key, t)));
+        self.draft_picks.extend(unsent.picked.map(|p| (key, p)));
+        if !unsent.files.is_empty() {
+            self.draft_files.insert(key, unsent.files);
+        }
+        self.commit_messages
+            .extend(unsent.commit.map(|m| (thread, m)));
+        self.repo_messages
+            .extend(unsent.repos.into_iter().map(|(r, m)| ((thread, r), m)));
+        self.viewed.extend(unsent.viewed.map(|v| (thread, v)));
+        self.half_written.extend(unsent.half.map(|h| (thread, h)));
     }
 
     pub(super) fn stash_draft(&mut self, cx: &mut Context<Self>) {
@@ -1415,6 +1581,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.windows.of(thread).is_some() && self.own_thread() != Some(thread) {
+            self.with_window_of(thread, cx, move |ws, window, cx| {
+                ws.put_back(thread, text, files, window, cx);
+            });
+            return;
+        }
         let key = DraftKey::Thread(thread);
         let joined = |before: &str| {
             if before.trim().is_empty() {
@@ -1471,13 +1643,13 @@ impl Workspace {
         });
     }
 
-    pub(super) fn close_thread(&mut self, cx: &App) {
+    pub(super) fn close_thread(&mut self, cx: &mut App) {
         self.leave_reply_draft();
-        self.close_terminal();
+        self.close_terminal(cx);
         self.drop_review(cx);
         if let Some(open) = self.nav.thread.take() {
             self.nav.thread_viewed.insert(open, super::common::now_ms());
-            self.unwatch_thread(open);
+            self.unwatch_thread(open, cx);
             self.inspector.reset();
             self.context.close();
             self.job_run_shown = None;
@@ -1505,10 +1677,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let client = self.client.clone();
-        let Some(key) = self.draft_key() else {
+        if let Some(key) = self.draft_key() {
+            self.send_from(key, out, window, cx);
+        }
+    }
+
+    /// The main window sends for all: it outlives the others, so a message crewd refuses comes
+    /// back even if its window closed meanwhile.
+    fn send_from(
+        &mut self,
+        key: DraftKey,
+        out: super::composer::Outgoing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.kind != Kind::Main {
+            self.by_main(cx, move |main, window, cx| {
+                main.send_from(key, out, window, cx);
+            });
             return;
-        };
+        }
+        let client = self.client.clone();
         let super::composer::Outgoing {
             text,
             skill,
@@ -1691,7 +1880,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.state.replace_plan_limits(reports, asked_at);
+                this.change_state(cx, |s| s.replace_plan_limits(reports, asked_at));
                 cx.notify();
             });
         })
@@ -1707,7 +1896,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.state.set_usage_limits(view);
+                this.change_state(cx, |s| s.set_usage_limits(view));
                 cx.notify();
             });
         })
@@ -1768,7 +1957,7 @@ impl Workspace {
         self.ui_control = None;
         if on {
             let path = crate::ui_control::socket_path(&self.conn.crew_home);
-            match crate::ui_control::start(path, cx) {
+            match crate::ui_control::start(path, self.windows.clone(), cx) {
                 Ok(listening) => self.ui_control = Some(listening),
                 Err(e) => eprintln!("crew: couldn't open the control socket: {e}"),
             }
@@ -1897,7 +2086,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.expect_channel_handoff(channel, (policy, budget));
+        self.change_state(cx, |s| s.expect_channel_handoff(channel, (policy, budget)));
         let answer = self.client.request(Request::SetChannelHandoff {
             channel,
             policy,
@@ -1907,7 +2096,7 @@ impl Workspace {
             let result = answer.await.map(drop);
             if result.is_err() {
                 this.update(cx, |this, cx| {
-                    this.state.drop_channel_handoff(channel);
+                    this.change_state(cx, |s| s.drop_channel_handoff(channel));
                     cx.notify();
                 })
                 .ok();
@@ -1924,20 +2113,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.expect_thread_handoff(thread, (policy, budget));
+        self.change_state(cx, |s| s.expect_thread_handoff(thread, (policy, budget)));
         let answer = self.client.request(Request::SetThreadHandoff {
             thread,
             policy,
             budget,
         });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await.map(drop);
             if result.is_err() {
-                this.update(cx, |this, cx| {
-                    this.state.drop_thread_handoff(thread);
+                windows.answer(kind, cx, move |this, _, cx| {
+                    this.change_state(cx, |s| s.drop_thread_handoff(thread));
                     cx.notify();
-                })
-                .ok();
+                });
             }
             result.map_err(|e| (e, None))
         });
@@ -1958,26 +2147,51 @@ impl Workspace {
     ) {
         let id = self.next_request;
         self.next_request += 1;
+        let (windows, kind) = (self.windows.clone(), self.kind);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = work(this.clone(), cx).await;
-            this.update_in(cx, |this, window, cx| {
-                if let Err((error, draft)) = result {
-                    if let Some((key, text, files)) = draft
-                        && this.restore_draft(key, text, files, window, cx)
-                    {
-                        this.last_error = Some(error.clone().into());
-                        this.composer.update(cx, |composer, cx| {
-                            composer.set_file_error(Some(error), cx);
-                        });
-                    } else {
-                        this.show_error(error, window, cx);
-                    }
-                }
-                this.requests.remove(&id);
-            })
-            .ok();
+            if let Err((error, draft)) = result {
+                windows.answer(kind, cx, move |this, window, cx| {
+                    this.request_failed(error, draft, window, cx);
+                });
+            }
+            this.update(cx, |this, _| this.requests.remove(&id)).ok();
         });
-        self.requests.insert(id, task);
+        match self.kind {
+            Kind::Main => drop(self.requests.insert(id, task)),
+            // Its window may close first.
+            Kind::Thread(_) => task.detach(),
+        }
+    }
+
+    fn request_failed(
+        &mut self,
+        error: String,
+        draft: Option<(DraftKey, String, Vec<AttachedFile>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((key @ DraftKey::Thread(thread), ..)) = draft
+            && self.windows.of(thread).is_some()
+            && self.kind == Kind::Main
+        {
+            let picked = self.sent_picks.remove(&key);
+            self.with_window_of(thread, cx, move |ws, window, cx| {
+                ws.sent_picks.extend(picked.map(|p| (key, p)));
+                ws.request_failed(error, draft, window, cx);
+            });
+            return;
+        }
+        if let Some((key, text, files)) = draft
+            && self.restore_draft(key, text, files, window, cx)
+        {
+            self.last_error = Some(error.clone().into());
+            self.composer.update(cx, |composer, cx| {
+                composer.set_file_error(Some(error), cx);
+            });
+        } else {
+            self.show_error(error, window, cx);
+        }
     }
 
     pub(super) fn show_error(
@@ -1986,6 +2200,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let hidden = self.kind == Kind::Main && self.windows.main_hidden();
+        if hidden && let Some(thread) = self.windows.shown().first() {
+            self.with_window_of(*thread, cx, |ws, window, cx| {
+                ws.show_error(error, window, cx);
+            });
+            return;
+        }
         self.last_error = Some(error.clone().into());
         window.push_notification(Notification::error(error), cx);
     }
@@ -2053,7 +2274,7 @@ pub(super) fn near_bottom(offset: f32, max: f32) -> bool {
 }
 
 #[derive(Default)]
-struct StartupHooks {
+pub(super) struct StartupHooks {
     open_thread: Option<ThreadId>,
     review: Option<ThreadId>,
     running: bool,
@@ -2125,13 +2346,23 @@ impl Render for Workspace {
             .nav
             .thread
             .is_some_and(|t| self.state.thread_job(t).is_some());
-        self.inspector_shown = if job_thread {
+        self.inspector_shown = if self.kind != Kind::Main {
+            self.inspector_open == Some(true)
+        } else if job_thread {
             wide || self.inspector_open == Some(true)
         } else {
             self.inspector_open.unwrap_or(wide)
         };
-        self.refresh_channel_rows(cx);
-        self.refresh_sidebars(cx);
+        if self.kind == Kind::Main {
+            self.refresh_channel_rows(cx);
+            self.refresh_sidebars(cx);
+        }
+        let title_bar = match self.own_thread() {
+            Some(thread) if self.review.is_none() => self.render_own_title_bar(thread, cx),
+            _ => self
+                .render_title_bar(window.viewport_size().width, cx)
+                .into_any_element(),
+        };
         let root = div().id("workspace");
         self.add_project_drop_target(root, cx)
             .key_context("Workspace")
@@ -2153,6 +2384,20 @@ impl Render for Workspace {
                     this.compact_context(window, cx)
                 }),
             )
+            .when(self.closes_by_key(), |root| {
+                root.on_action(
+                    cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+                )
+            })
+            .when(self.thread_to_move_out().is_some(), |root| {
+                root.on_action(cx.listener(|this, _: &OpenInWindow, window, cx| {
+                    if !window.has_active_dialog(cx)
+                        && let Some(thread) = this.thread_to_move_out()
+                    {
+                        this.open_in_window(thread, window, cx);
+                    }
+                }))
+            })
             .on_action(cx.listener(|this, _: &StartFresh, window, cx| this.start_fresh(window, cx)))
             .on_action(cx.listener(|this, _: &StopAll, window, cx| this.stop_all(window, cx)))
             .on_action(
@@ -2190,7 +2435,7 @@ impl Render for Workspace {
             .text_size(scale::text(13.))
             .font_weight(weight(FontWeight::NORMAL))
             .line_height(scale::relative_line())
-            .child(self.render_title_bar(window.viewport_size().width, cx))
+            .child(title_bar)
             .child(if self.settings.is_some() {
                 self.render_settings(cx)
             } else if self.running.is_some() {
@@ -2204,7 +2449,7 @@ impl Render for Workspace {
             } else {
                 self.render_body(cx)
             })
-            .child(self.render_status_bar(cx))
+            .children((self.kind == Kind::Main).then(|| self.render_status_bar(cx)))
     }
 }
 
@@ -2214,7 +2459,7 @@ impl Workspace {
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.render_sidebar(cx))
+            .children((self.kind == Kind::Main).then(|| self.render_sidebar(cx)))
             .child(
                 div()
                     .id("main")
@@ -2255,6 +2500,9 @@ impl Workspace {
     }
 
     fn show_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.show_threads(window, cx)) {
+            return;
+        }
         self.close_settings(window, cx);
         self.close_running(window, cx);
         if self.scheduled.take().is_some() {

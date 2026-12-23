@@ -30,6 +30,10 @@ actions!(
         BackToChannel,
         /// Approve the newest request in the open thread (⌘↵).
         ApproveLatest,
+        /// Open the open thread, else the selected card, in its own window (⌥⌘O).
+        OpenInWindow,
+        /// Close the window (⌘W).
+        CloseWindow,
         /// Rename the selected thread card (⌘R).
         RenameThread,
         /// Archive the selected thread card (⌘⌫).
@@ -105,6 +109,8 @@ pub fn bindings() -> Vec<Shortcut> {
         shortcut("cmd-3", ShowUsage, "Usage"),
         shortcut("cmd-[", BackToChannel, "Back to channel"),
         shortcut("cmd-enter", ApproveLatest, "Approve the newest request"),
+        shortcut("alt-cmd-o", OpenInWindow, "Open in its own window"),
+        shortcut("cmd-w", CloseWindow, "Close window"),
         outside_text("cmd-r", RenameThread, "Rename thread"),
         outside_text("cmd-backspace", ArchiveThread, "Archive thread"),
         outside_text("cmd-=", ZoomIn, "Bigger"),
@@ -120,7 +126,10 @@ fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quit Crew", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("New thread", NewThread)]),
+        Menu::new("File").items([
+            MenuItem::action("New thread", NewThread),
+            MenuItem::action("Open in its own window", OpenInWindow),
+        ]),
         Menu::new("View").items([
             MenuItem::action("Threads", ShowThreads),
             MenuItem::action("Running now", ShowRunning),
@@ -209,7 +218,8 @@ pub fn run() {
             cx.new(|cx| Workspace::new(conn, window, cx))
         })
         .expect("failed to open the Crew window");
-        crate::ui::listen_to_notifications(&window, cx);
+        crate::ui::listen_to_notifications(&window.1, cx);
+        crate::ui::listen_to_dock(&window.1, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -259,6 +269,8 @@ mod tests {
                 "cmd-3",
                 "cmd-[",
                 "cmd-enter",
+                "alt-cmd-o",
+                "cmd-w",
                 "cmd-r",
                 "cmd-backspace",
                 "cmd-=",

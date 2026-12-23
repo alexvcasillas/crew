@@ -839,6 +839,9 @@ impl Render for Palette {
 
 impl Workspace {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.open_palette(window, cx)) {
+            return;
+        }
         if let Some(palette) = &self.palette {
             let input = palette.read(cx).input.clone();
             input.update(cx, |input, cx| input.focus(window, cx));

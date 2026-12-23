@@ -213,6 +213,9 @@ fn count_files(dir: &Path) -> u32 {
 
 impl Workspace {
     pub(crate) fn open_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.open_add_project(window, cx)) {
+            return;
+        }
         self.show_dialog(
             DialogKind::AddProject(Box::new(AddProject {
                 picked: None,

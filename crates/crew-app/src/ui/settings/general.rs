@@ -142,14 +142,14 @@ impl Workspace {
         if self.state().titles() == titles {
             return;
         }
-        self.state_mut().expect_titles(titles);
+        self.change_state(cx, |s| s.expect_titles(titles));
         let answer = self.client.request(Request::SetTitleSettings { titles });
         self.spawn_request(window, cx, async move |this, cx| {
             let Err(error) = answer.await else {
                 return Ok(());
             };
             this.update(cx, |this, cx| {
-                this.state_mut().drop_titles();
+                this.change_state(cx, |s| s.drop_titles());
                 cx.notify();
             })
             .ok();
@@ -168,14 +168,14 @@ impl Workspace {
         if self.state().agent_priority() == priority {
             return;
         }
-        self.state_mut().expect_agent_priority(priority);
+        self.change_state(cx, |s| s.expect_agent_priority(priority));
         let answer = self.client.request(Request::SetAgentPriority { priority });
         self.spawn_request(window, cx, async move |this, cx| {
             let Err(error) = answer.await else {
                 return Ok(());
             };
             this.update(cx, |this, cx| {
-                this.state_mut().drop_agent_priority();
+                this.change_state(cx, |s| s.drop_agent_priority());
                 cx.notify();
             })
             .ok();
@@ -239,14 +239,14 @@ impl Workspace {
         if self.state().pr_settings() == settings {
             return;
         }
-        self.state_mut().expect_pr_settings(settings);
+        self.change_state(cx, |s| s.expect_pr_settings(settings));
         let answer = self.client.request(Request::SetPrSettings { settings });
         self.spawn_request(window, cx, async move |this, cx| {
             let Err(error) = answer.await else {
                 return Ok(());
             };
             this.update(cx, |this, cx| {
-                this.state_mut().drop_pr_settings();
+                this.change_state(cx, |s| s.drop_pr_settings());
                 cx.notify();
             })
             .ok();
@@ -300,14 +300,14 @@ impl Workspace {
         if self.state().live_limits() == on {
             return;
         }
-        self.state_mut().expect_live_limits(on);
+        self.change_state(cx, |s| s.expect_live_limits(on));
         let answer = self.client.request(Request::SetLiveLimits { on });
         self.spawn_request(window, cx, async move |this, cx| {
             let Err(error) = answer.await else {
                 return Ok(());
             };
             this.update(cx, |this, cx| {
-                this.state_mut().drop_live_limits();
+                this.change_state(cx, |s| s.drop_live_limits());
                 cx.notify();
             })
             .ok();

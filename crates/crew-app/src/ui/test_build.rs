@@ -117,7 +117,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.state_mut().replace_test_builds(builds);
+                this.change_state(cx, |s| s.replace_test_builds(builds));
                 cx.notify();
             });
         })
@@ -126,6 +126,9 @@ impl Workspace {
 
     /// For the project on screen, else the only repo project; with several, the dialog asks.
     pub(super) fn try_prs_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.try_prs_here(window, cx)) {
+            return;
+        }
         let state = self.state();
         let repos: Vec<ProjectId> = state
             .projects()

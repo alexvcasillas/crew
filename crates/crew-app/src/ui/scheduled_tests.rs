@@ -109,7 +109,7 @@ pub(super) fn run(job: &StoredJob, status: RunStatus, found: Option<bool>, ago: 
 pub(super) fn send(cx: &mut TestAppContext, ws: &Entity<Workspace>, msgs: Vec<ServerMsg>) {
     ws.update(cx, |ws, cx| {
         for msg in msgs {
-            ws.state_mut().apply(msg);
+            ws.change_state(cx, |s| s.apply(msg));
         }
         cx.notify();
     });

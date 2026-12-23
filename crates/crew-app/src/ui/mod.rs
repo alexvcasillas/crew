@@ -18,6 +18,7 @@ pub mod diff_view;
 mod first_launch;
 mod folder;
 mod from_reply;
+mod half_written;
 mod images;
 mod inspector;
 mod job_panel;
@@ -49,6 +50,7 @@ mod terminal_view;
 mod test_build;
 mod thread_settings;
 mod thread_view;
+mod thread_window;
 mod title_bar;
 mod usage;
 pub mod workspace;
@@ -144,6 +146,10 @@ mod themes_tests;
 #[cfg(test)]
 mod thread_tests;
 #[cfg(test)]
+mod thread_window_tests;
+#[cfg(test)]
+mod thread_window_unsent_tests;
+#[cfg(test)]
 mod threads_sidebar_tests;
 #[cfg(test)]
 mod titles_tests;
@@ -154,6 +160,8 @@ mod usage_tests;
 
 pub use crate::app::run;
 pub use notify::listen_to_notifications;
+pub(crate) use thread_window::Windows;
+pub use thread_window::listen_to_dock;
 
 pub fn title_bar_height() -> gpui_kit::Pixels {
     crate::theme::scale::chrome(title_bar::TITLE_BAR_HEIGHT)

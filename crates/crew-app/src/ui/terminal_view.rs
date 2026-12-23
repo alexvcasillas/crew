@@ -190,6 +190,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let to_open = session.clone();
+        if self.in_main(cx, move |ws, window, cx| {
+            ws.open_terminal(to_open, window, cx)
+        }) {
+            return;
+        }
         self.running = None;
         self.flush_agent_save(cx);
         self.settings = None;
@@ -198,7 +204,7 @@ impl Workspace {
             return;
         }
         self.leave_for_terminal(cx);
-        self.state_mut().watch_terminal(&session);
+        self.change_state(cx, |s| s.watch_terminal(&session));
         self.client.watch_terminal(session.clone());
         self.terminal = Some(TerminalView::new(session));
         self.sync_terminal();
@@ -206,9 +212,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn close_terminal(&mut self) {
+    pub(super) fn close_terminal(&mut self, cx: &mut App) {
         if let Some(open) = self.terminal.take() {
-            self.state_mut().unwatch_terminal(&open.session);
+            self.change_state(cx, |s| s.unwatch_terminal(&open.session));
             self.client.unwatch_terminal(open.session);
         }
     }

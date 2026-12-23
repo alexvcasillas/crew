@@ -796,7 +796,7 @@ impl Workspace {
         if window.has_active_dialog(cx) {
             return None;
         }
-        self.card_for_shortcuts()
+        self.own_thread().or_else(|| self.card_for_shortcuts())
     }
 
     /// [`Self::shortcut_card`], dialogs aside: what ⌘R and ⌘⌫ from the palette act on once it closes.

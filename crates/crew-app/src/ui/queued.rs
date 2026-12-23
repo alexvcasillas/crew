@@ -220,9 +220,11 @@ impl Workspace {
             run,
             body: body.clone(),
         });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let answer = answer.await;
-            this.update_in(cx, |this, window, cx| {
+            let result = answer.clone().map(drop).map_err(|e| (e, None));
+            windows.answer(kind, cx, move |this, window, cx| {
                 let ours = this.queued_edit.as_ref().is_some_and(|e| e.input == input);
                 let started = |this: &Self| {
                     this.state()
@@ -241,18 +243,40 @@ impl Workspace {
                         }
                         this.put_back(thread, body, vec![], window, cx);
                     }
-                    Err(_) => {
-                        if let Some(edit) = this.queued_edit.as_mut().filter(|_| ours) {
-                            edit.saving = false;
-                        }
-                    }
+                    Err(_) => match this.queued_edit.as_mut().filter(|_| ours) {
+                        Some(edit) => edit.saving = false,
+                        None => this.put_back(thread, body, vec![], window, cx),
+                    },
                 }
                 cx.notify();
-            })
-            .ok();
-            answer.map(drop).map_err(|e| (e, None))
+            });
+            result
         });
         cx.notify();
+    }
+
+    /// `None` while it is being saved: then the answer decides where the text goes.
+    pub(super) fn unsaved_queued_edit(
+        &self,
+        thread: ThreadId,
+        cx: &App,
+    ) -> Option<(RunId, String)> {
+        let edit = self.queued_edit.as_ref()?;
+        (edit.thread == thread && !edit.saving)
+            .then(|| (edit.run, edit.input.read(cx).value().to_string()))
+    }
+
+    pub(super) fn set_queued_edit(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit) = &self.queued_edit {
+            edit.input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            super::half_written::cursor_to_end(&edit.input, cx);
+        }
     }
 
     fn close_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,7 +290,7 @@ impl Workspace {
         self.close_queued_edit(window, cx);
     }
 
-    fn take_back(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn take_back(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(thread) = self.state().run(run).map(|r| r.thread) else {
             return;
         };
@@ -279,15 +303,15 @@ impl Workspace {
             .map(|m| m.attachments.iter().map(Into::into).collect())
             .unwrap_or_default();
         let answer = self.client.request(Request::TakeBack { run });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let body = answer
                 .await
                 .and_then(|v| serde_json::from_value::<String>(v).map_err(|e| e.to_string()))
                 .map_err(|e| (e, None))?;
-            this.update_in(cx, |this, window, cx| {
+            windows.answer(kind, cx, move |this, window, cx| {
                 this.put_back(thread, body, files, window, cx);
-            })
-            .ok();
+            });
             Ok(())
         });
     }

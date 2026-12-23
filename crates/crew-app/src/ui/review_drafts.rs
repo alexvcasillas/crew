@@ -4,7 +4,7 @@ use crew_core::ids::{DraftId, ThreadId};
 use crew_core::store::ReviewDraft;
 use crew_proto::{Request, ReviewVerdict, Side};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{MoveToEnd, Textarea, TextareaState};
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -150,7 +150,7 @@ impl Workspace {
         );
     }
 
-    fn open_draft_editor(
+    pub(super) fn open_draft_editor(
         &mut self,
         spot: DraftSpot,
         text: String,
@@ -170,7 +170,7 @@ impl Workspace {
                 .default_value(text)
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        window.dispatch_action(Box::new(MoveToEnd), cx);
+        super::half_written::cursor_to_end(&input, cx);
         review.draft_input = input;
         self.rebuild_review_rows(cx);
     }
@@ -182,7 +182,7 @@ impl Workspace {
         self.rebuild_review_rows(cx);
     }
 
-    fn save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(review) = self.review.as_ref() else {
             return;
         };
@@ -200,15 +200,18 @@ impl Workspace {
             .map(|r| r.repo.clone())
             .unwrap_or_default();
         let req = match spot.editing {
-            Some(draft) => Request::EditDraft { draft, body },
+            Some(draft) => Request::EditDraft {
+                draft,
+                body: body.clone(),
+            },
             None => Request::AddDraft {
                 thread,
                 repo,
-                path: spot.path,
+                path: spot.path.clone(),
                 line: spot.line,
                 side: Side::Right,
-                reply_to: spot.reply_to,
-                body,
+                reply_to: spot.reply_to.clone(),
+                body: body.clone(),
             },
         };
         if let Some(review) = self.review.as_mut() {
@@ -219,7 +222,7 @@ impl Workspace {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.rebuild_review_rows(cx);
-        self.send_draft_request(req, cx);
+        self.send_draft(req, Some((spot, body)), cx);
     }
 
     /// AI control's clicks may not approve unless you let AI approve.
@@ -270,16 +273,36 @@ impl Workspace {
     }
 
     fn send_draft_request(&mut self, req: Request, cx: &mut Context<Self>) {
+        self.send_draft(req, None, cx);
+    }
+
+    /// Refused, what was `written` goes back to its editor, or else to the message box.
+    fn send_draft(
+        &mut self,
+        req: Request,
+        written: Option<(DraftSpot, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread) = self.review.as_ref().map(|r| r.thread) else {
+            return;
+        };
         let answer = self.client.request(req);
-        cx.spawn(async move |this, cx| {
-            let result = answer.await;
-            this.update(cx, |this, cx| {
-                if let Some(review) = this.review.as_mut() {
-                    review.draft_error = result.err();
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        cx.spawn(async move |_, cx| {
+            let error = answer.await.err();
+            windows.answer(kind, cx, move |this, window, cx| {
+                if error.is_some()
+                    && let Some((spot, text)) = written
+                {
+                    this.restore_comment(thread, spot, text, window, cx);
+                }
+                match (this.review.as_mut().filter(|r| r.thread == thread), error) {
+                    (Some(review), error) => review.draft_error = error,
+                    (None, Some(error)) => this.show_error(error, window, cx),
+                    (None, None) => {}
                 }
                 cx.notify();
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -424,6 +447,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(ui_px(6.))
                             .child(
                                 Button::new(("draft-approve", d))

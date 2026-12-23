@@ -1150,11 +1150,12 @@ impl State {
     }
 
     /// Messages in the channel's threads after `since` (Unix ms) that you
-    /// didn't write. Archived threads don't count.
-    pub fn unread(&self, channel: ChannelId, since: i64) -> usize {
+    /// didn't write. Archived threads don't count, and neither do `shown` ones.
+    pub fn unread(&self, channel: ChannelId, since: i64, shown: &[ThreadId]) -> usize {
         let threads = self.thread_ids(|c| c == channel);
         threads
             .iter()
+            .filter(|t| !shown.contains(t))
             .filter(|t| self.threads.get(t).is_some_and(|t| t.archived_at.is_none()))
             .flat_map(|t| self.messages(*t))
             .filter(|m| m.created_at > since && m.author != Author::You && !m.quiet)
@@ -2255,16 +2256,16 @@ pub(crate) mod tests {
             thread: t.id,
             message: reply,
         });
-        assert_eq!(state.unread(c.id, 0), 1);
+        assert_eq!(state.unread(c.id, 0, &[]), 1);
         let mut archived = t.clone();
         archived.archived_at = Some(20);
         state.apply(ServerMsg::ThreadChanged { thread: archived });
         assert!(state.threads(c.id).is_empty());
         assert_eq!(state.threads_with_archived(c.id).len(), 1);
-        assert_eq!(state.unread(c.id, 0), 0);
+        assert_eq!(state.unread(c.id, 0, &[]), 0);
         state.apply(ServerMsg::ThreadChanged { thread: t.clone() });
         assert_eq!(state.threads(c.id).len(), 1, "unarchived");
-        assert_eq!(state.unread(c.id, 0), 1);
+        assert_eq!(state.unread(c.id, 0, &[]), 1);
     }
 
     #[test]
@@ -2374,9 +2375,13 @@ pub(crate) mod tests {
                 message: m,
             });
         }
-        assert_eq!(state.unread(c.id, 0), 2, "your own message doesn't count");
-        assert_eq!(state.unread(c.id, 20), 1);
-        assert_eq!(state.unread(ChannelId::new(), 0), 0);
+        assert_eq!(
+            state.unread(c.id, 0, &[]),
+            2,
+            "your own message doesn't count"
+        );
+        assert_eq!(state.unread(c.id, 20, &[]), 1);
+        assert_eq!(state.unread(ChannelId::new(), 0, &[]), 0);
         assert_eq!(state.last_message(t.id).unwrap().body, "Forge stopped.");
     }
 

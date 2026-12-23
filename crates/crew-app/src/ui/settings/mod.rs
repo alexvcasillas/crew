@@ -252,6 +252,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| ws.open_settings(page, window, cx)) {
+            return;
+        }
         self.drop_review(cx);
         self.running = None;
         let mut view = self
@@ -614,6 +617,15 @@ impl Workspace {
     pub(super) fn choose_editor(&mut self, choice: String, cx: &mut Context<Self>) {
         if let Err(e) = editor::save_choice(&self.conn.crew_home, &choice) {
             self.last_error = Some(format!("Your editor choice wasn't saved: {e}.").into());
+        }
+        for other in self.windows.others(self.kind) {
+            let choice = choice.clone();
+            other
+                .update(cx, |other, cx| {
+                    other.editor_choice = Some(choice);
+                    cx.notify();
+                })
+                .ok();
         }
         self.editor_choice = Some(choice);
         cx.notify();

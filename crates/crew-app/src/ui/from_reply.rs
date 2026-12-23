@@ -211,6 +211,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| {
+            ws.open_reply_draft(draft, window, cx)
+        }) {
+            return;
+        }
         self.leave_pages(cx);
         self.stash_draft(cx);
         self.close_thread(cx);

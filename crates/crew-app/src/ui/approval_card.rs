@@ -188,27 +188,22 @@ impl Workspace {
         if !self.deciding.insert(approval) {
             return;
         }
+        let thread = self.state().approval(approval).map(|a| a.thread);
+        let mut edited = None;
         if self
             .editing
             .as_ref()
             .is_some_and(|e| e.approval == approval)
         {
             self.editing = None;
+            edited = thread.zip(brief.clone());
         }
         let answer = self.client.request(Request::Decide {
             approval,
             approve,
             brief,
         });
-        self.spawn_request(window, cx, async move |this, cx| {
-            let result = answer.await.map(drop);
-            if result.is_err() {
-                this.update(cx, |this, _| this.deciding.remove(&approval))
-                    .ok();
-            }
-            result.map_err(|e| (e, None))
-        });
-        cx.notify();
+        self.await_decision(approval, answer, edited, window, cx);
     }
 
     fn ask_another_way(
@@ -232,11 +227,36 @@ impl Workspace {
             return;
         }
         let answer = self.client.request(req);
-        self.spawn_request(window, cx, async move |this, cx| {
+        self.await_decision(approval, answer, None, window, cx);
+    }
+
+    /// Refused, you can answer again, and an edited brief comes back.
+    fn await_decision(
+        &mut self,
+        approval: ApprovalId,
+        answer: impl Future<Output = Result<serde_json::Value, String>> + 'static,
+        edited: Option<(ThreadId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = self.state().approval(approval).map(|a| a.thread);
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        let deciding = self.deciding.clone();
+        if let Some(thread) = thread {
+            windows.redraw(thread, cx);
+        }
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await.map(drop);
             if result.is_err() {
-                this.update(cx, |this, _| this.deciding.remove(&approval))
-                    .ok();
+                deciding.remove(&approval);
+                windows.answer(kind, cx, move |this, window, cx| {
+                    if let Some((thread, text)) = edited {
+                        this.restore_brief(thread, approval, text, window, cx);
+                    }
+                    if let Some(thread) = thread {
+                        this.windows.redraw(thread, cx);
+                    }
+                });
             }
             result.map_err(|e| (e, None))
         });
@@ -286,14 +306,14 @@ impl Workspace {
         }
     }
 
-    fn edited_brief(&self, approval: ApprovalId, cx: &App) -> Option<String> {
+    pub(super) fn edited_brief(&self, approval: ApprovalId, cx: &App) -> Option<String> {
         self.editing
             .as_ref()
             .filter(|e| e.approval == approval)
             .map(|e| e.input.read(cx).value().to_string())
     }
 
-    fn edit_brief(
+    pub(super) fn edit_brief(
         &mut self,
         approval: ApprovalId,
         brief: String,

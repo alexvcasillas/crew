@@ -522,7 +522,7 @@ impl Workspace {
             return ChannelBadge::None;
         }
         let since = self.nav.viewed.get(&channel).copied().unwrap_or(0);
-        match state.unread(channel, since) {
+        match state.unread(channel, since, &self.windows.shown()) {
             0 => ChannelBadge::None,
             n => ChannelBadge::Unread(n),
         }

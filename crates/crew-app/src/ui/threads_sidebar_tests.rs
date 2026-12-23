@@ -541,7 +541,7 @@ fn a_finished_thread_settles_from_its_row(cx: &mut TestAppContext) {
     assert!(has(cx, window, row(t)));
 
     right_click(cx, window, row(t));
-    menu_click(cx, window, 2);
+    menu_click(cx, window, 3);
     wait_label(cx, window, "threads-settled".into(), "Settled · 1");
 
     post(&b.w, t, "@Scout explain again");
