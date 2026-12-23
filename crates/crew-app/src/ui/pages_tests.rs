@@ -705,7 +705,7 @@ fn a_thread_with_a_worktree_opens_it_in_terminal(cx: &mut TestAppContext) {
     assert!(shows(cx, window, "Open worktree in terminal"));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.within("popup-menu").click(4usize, cx);
+        window.within("popup-menu").click(5usize, cx);
     })
     .unwrap();
     wait_until(cx, "Terminal", |_| opened.lock().unwrap().len() == 1);

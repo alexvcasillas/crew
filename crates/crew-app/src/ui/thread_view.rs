@@ -243,7 +243,11 @@ impl Workspace {
                     .gap(ui_px(10.))
                     .flex_grow(1.)
                     .flex_shrink(TITLE_ROW_GIVES_WAY)
-                    .flex_basis(auto())
+                    // The channel label gets only what the PR chip leaves.
+                    .flex_basis(match job_tag {
+                        Some(_) => auto(),
+                        None => (title_width + beside).into(),
+                    })
                     .min_w(title_min + beside)
                     .child(
                         div()
@@ -907,8 +911,7 @@ fn render_own_window_button(thread: ThreadId, cx: &mut Context<Workspace>) -> Bu
 /// Narrower, the status leaves the header.
 const TITLE_FLOOR: f32 = 40.;
 const LABEL_MIN: f32 = 40.;
-/// After the PR chip, the channel label and the title down to its floor,
-/// before Handoffs.
+/// After the channel label and the PR chip, before Handoffs.
 const TITLE_ROW_GIVES_WAY: f32 = 1_000.;
 /// After the PR chip, before the title row.
 const GIVES_WAY_BEFORE_TITLE: f32 = 10_000.;

@@ -505,7 +505,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let to_fill = prefill.clone();
+        let to_fill = prefill;
         if job.is_none()
             && self.in_main(cx, move |ws, window, cx| {
                 ws.open_job_form(None, to_fill, window, cx);
