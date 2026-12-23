@@ -117,7 +117,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.state_mut().replace_test_builds(builds);
+                this.change_state(cx, |s| s.replace_test_builds(builds));
                 cx.notify();
             });
         })

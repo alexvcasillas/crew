@@ -187,7 +187,7 @@ impl Workspace {
         );
         i.step = InstallStep::Running;
         i.started = Some(Instant::now());
-        self.state_mut().clear_install_lines(project, &id);
+        self.change_state(cx, |s| s.clear_install_lines(project, &id));
         if let Some(open) = self.dialog.as_mut() {
             open.error = None;
         }

@@ -464,16 +464,18 @@ fn coming_back_after_a_sleep_shows_the_cache_cold(cx: &mut TestAppContext) {
     let left = 1_500;
     ws.update(cx, |ws, cx| {
         let run = ws.state().thread_runs(w.thread)[0].id;
-        ws.state_mut().apply(ServerMsg::Event {
-            thread: w.thread,
-            run,
-            seq: 1_000,
-            event: Event::Usage {
-                context_tokens: 91_000,
-                context_window: None,
-                cache_ttl: Some(3600),
-                at: Some(now_ms() - HOUR + left),
-            },
+        ws.change_state(cx, |s| {
+            s.apply(ServerMsg::Event {
+                thread: w.thread,
+                run,
+                seq: 1_000,
+                event: Event::Usage {
+                    context_tokens: 91_000,
+                    context_window: None,
+                    cache_ttl: Some(3600),
+                    at: Some(now_ms() - HOUR + left),
+                },
+            })
         });
         cx.notify();
     });

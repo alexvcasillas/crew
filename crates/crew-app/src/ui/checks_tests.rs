@@ -675,7 +675,7 @@ impl ThreadPage {
         let ws = self.ws.clone();
         cx.update_window(self.window, |_, window, cx| {
             ws.update(cx, |ws, cx| {
-                ws.state_mut().apply(msg);
+                ws.change_state(cx, |s| s.apply(msg));
                 ws.sync_inspector(window, cx);
                 cx.notify();
             })

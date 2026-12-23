@@ -49,6 +49,7 @@ mod terminal_view;
 mod test_build;
 mod thread_settings;
 mod thread_view;
+mod thread_window;
 mod title_bar;
 mod usage;
 pub mod workspace;
@@ -143,6 +144,8 @@ mod test_ui;
 mod themes_tests;
 #[cfg(test)]
 mod thread_tests;
+#[cfg(test)]
+mod thread_window_tests;
 #[cfg(test)]
 mod threads_sidebar_tests;
 #[cfg(test)]

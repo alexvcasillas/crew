@@ -31,7 +31,7 @@ impl Workspace {
             return;
         }
         self.limits_error = None;
-        self.state_mut().expect_limits(limits);
+        self.change_state(cx, |s| s.expect_limits(limits));
         let answer = self.client.request(Request::SetLimits { limits });
         self.spawn_request(window, cx, async move |this, cx| {
             let Err(error) = answer.await else {
@@ -39,7 +39,7 @@ impl Workspace {
             };
             let inline = this
                 .update(cx, |this, cx| {
-                    this.state_mut().drop_limits();
+                    this.change_state(cx, |s| s.drop_limits());
                     cx.notify();
                     let shown = this
                         .settings

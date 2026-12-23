@@ -447,7 +447,7 @@ impl Workspace {
                     std::mem::take(&mut tab.again)
                 });
                 if let Some(scan) = scan {
-                    this.state_mut().set_usage_scan(scan);
+                    this.change_state(cx, |s| s.set_usage_scan(scan));
                 }
                 if again {
                     this.load_usage(cx);
