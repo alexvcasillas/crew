@@ -258,7 +258,7 @@ impl Service {
         let mut edits = HashMap::new();
         for run in wanted {
             let events = self
-                .with_reader(|store| store.events(run, 0))
+                .with_reader(|store| Self::readable_events(store, run))
                 .map_err(err)?;
             edits.insert(run, run_edits(events.iter().map(|(_, e)| e)));
         }

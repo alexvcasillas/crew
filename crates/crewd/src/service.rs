@@ -407,6 +407,20 @@ impl Service {
         }
     }
 
+    /// The run's events, or none when its packed ones can't be read.
+    pub(crate) fn readable_events(
+        store: &Store,
+        run: RunId,
+    ) -> Result<Vec<(u64, Event)>, StoreError> {
+        store.events(run, 0).or_else(|e| match e {
+            StoreError::PackedEvents { .. } => {
+                log(e);
+                Ok(Vec::new())
+            }
+            e => Err(e),
+        })
+    }
+
     pub(crate) fn files(&self) -> MutexGuard<'_, FileIndex> {
         self.0.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2096,7 +2110,16 @@ impl Service {
             thread: Some(thread),
         };
         for run in db.store.runs(filter)? {
-            for (seq, event) in db.store.events(run.id, 0)? {
+            let events = match db.store.events(run.id, 0) {
+                // The rest of the thread still opens. No stored event has this number.
+                Err(e @ StoreError::PackedEvents { .. }) => {
+                    log(&e);
+                    let message = e.to_string();
+                    vec![(u64::MAX, Event::Error { message })]
+                }
+                events => events?,
+            };
+            for (seq, event) in events {
                 msgs.push(ServerMsg::Event {
                     thread,
                     run: run.id,

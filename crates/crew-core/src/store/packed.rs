@@ -1,12 +1,13 @@
 //! Events of ended runs, kept as one compressed value per run instead of a row each.
 
 use std::io::{self, BufReader, Read, Write};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::{Result, Store, StoreError, uuid_col};
 use crate::ids::{AgentId, RunId};
@@ -244,6 +245,12 @@ impl Store {
         Ok(out)
     }
 
+    /// `None` for an in-memory database.
+    pub fn path(&self) -> Option<PathBuf> {
+        let path = self.conn.path().filter(|p| !p.is_empty())?;
+        Some(PathBuf::from(path))
+    }
+
     pub fn space(&self) -> Result<Space> {
         let get = |name: &str| -> Result<u64> {
             Ok(self
@@ -282,12 +289,14 @@ impl Store {
         self.checkpoint()
     }
 
-    /// Moves what the log holds into the database file and empties it. A reader in the middle of
-    /// something keeps that for the next time.
+    /// Moves what the log holds into the database file and empties it. If somebody is reading for
+    /// longer than a moment, that is left for a later one.
     pub fn checkpoint(&self) -> Result<()> {
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .optional()?;
-        Ok(())
+        self.conn.busy_timeout(Duration::from_millis(100))?;
+        let done = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        self.conn.busy_timeout(BUSY)?;
+        Ok(done?)
     }
 }

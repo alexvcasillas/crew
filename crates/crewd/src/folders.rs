@@ -474,7 +474,7 @@ impl Service {
         }
     }
 
-    fn run_edits(
+    pub(crate) fn run_edits(
         &self,
         thread: ThreadId,
         root: &Path,
@@ -486,8 +486,7 @@ impl Service {
             })?;
             let mut all = Vec::new();
             for run in runs {
-                let events: Vec<_> = store
-                    .events(run.id, 0)?
+                let events: Vec<_> = Self::readable_events(store, run.id)?
                     .into_iter()
                     .map(|(_, e)| e)
                     .collect();
