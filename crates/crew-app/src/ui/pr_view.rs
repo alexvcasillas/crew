@@ -599,14 +599,10 @@ impl Workspace {
         let answer = self.client.request(Request::UpdateReview { thread });
         self.windows.redraw(thread, cx);
         let (windows, acting) = (self.windows.clone(), self.pr_acting.clone());
-        self.spawn_request(window, cx, async move |this, cx| {
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await;
             acting.remove(&key);
             AsyncApp::update(cx, |cx| windows.redraw(thread, cx));
-            this.update(cx, |this, cx| {
-                cx.notify();
-            })
-            .ok();
             result.map(drop).map_err(|e| (e, None))
         });
         cx.notify();
