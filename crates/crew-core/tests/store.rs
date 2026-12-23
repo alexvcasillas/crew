@@ -11,7 +11,8 @@ use crew_core::schedule::Repeat;
 use crew_core::store::{
     AgentPriority, ApprovalKind, ApprovalStatus, Author, JobPatch, LibraryItem, Limits, Missed,
     NewJob, OnAsk, OriginFiles, RepoWorktree, RunFilter, Store, StoreError, StoredMessage,
-    StoredTeam, Tell, ThreadOrigin, ThreadWorktree, TitleMode, TitleModel, TitleSettings, TitleSource,
+    StoredTeam, Tell, ThreadOrigin, ThreadWorktree, TitleMode, TitleModel, TitleSettings,
+    TitleSource,
 };
 use crew_core::store::{FileStat, ScanProgress, UsageChunk};
 use crew_core::usage::{TokenCounts, Tool, UsageEvent};

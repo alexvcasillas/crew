@@ -1748,7 +1748,10 @@ impl Store {
             Some(last) => messages.truncate(last + 1),
             None => messages.retain(|m| m.created_at <= at),
         }
-        let own = messages.last().filter(|m| m.id == reply).and_then(|m| m.run);
+        let own = messages
+            .last()
+            .filter(|m| m.id == reply)
+            .and_then(|m| m.run);
         let mut started: HashMap<MessageId, bool> = HashMap::new();
         for run in self.runs(RunFilter {
             status: None,
