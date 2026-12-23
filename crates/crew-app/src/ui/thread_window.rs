@@ -91,7 +91,7 @@ fn in_reach(place: Bounds<Pixels>, screen: Bounds<Pixels>) -> bool {
 /// Crew's open windows. A window being updated can't be updated again, so calls from one into
 /// another are deferred.
 #[derive(Clone, Default)]
-pub(super) struct Windows(Rc<RefCell<Open>>);
+pub(crate) struct Windows(Rc<RefCell<Open>>);
 
 impl Windows {
     pub(super) fn set_main(&self, window: AnyWindowHandle, ws: WeakEntity<Workspace>) {
@@ -215,6 +215,20 @@ impl Windows {
                 .ok();
         });
         true
+    }
+
+    /// The threads that have a window, so what is new there is seen.
+    pub(super) fn shown(&self) -> Vec<ThreadId> {
+        self.0.borrow().threads.iter().map(|(t, _)| *t).collect()
+    }
+
+    /// The open ones by name, `main` or the thread's id: main first, then as they were opened.
+    pub(crate) fn named(&self) -> Vec<(String, AnyWindowHandle)> {
+        let open = self.0.borrow();
+        let main = open.main.iter().filter(|_| !open.main_hidden);
+        main.map(|(window, _)| ("main".to_string(), *window))
+            .chain(open.threads.iter().map(|(t, (w, _))| (t.to_string(), *w)))
+            .collect()
     }
 
     fn threads(&self) -> Vec<(ThreadId, Held)> {
@@ -675,11 +689,13 @@ impl Workspace {
                 continue;
             }
             let runtimes = self.runtimes.clone();
+            let skills = self.recents.skills.clone();
             cx.defer(move |cx| {
                 window
                     .update(cx, |_, window, cx| {
                         ws.update(cx, |ws, cx| {
                             ws.runtimes = runtimes;
+                            ws.recents.skills = skills;
                             ws.catch_up(window, cx);
                         })
                     })
@@ -713,6 +729,7 @@ impl Workspace {
             self.close_window(window, cx);
             return;
         }
+        self.sync_window_title(window);
         // It catches up once it shows.
         if !self.visible {
             return;
@@ -724,6 +741,17 @@ impl Workspace {
         self.sync_review_comments(cx);
         self.sync_review_summary(window, cx);
         cx.notify();
+    }
+
+    fn sync_window_title(&mut self, window: &mut Window) {
+        let thread = self.own_thread().and_then(|t| self.state().thread(t));
+        let Some(title) = thread.map(|t| t.title.clone()) else {
+            return;
+        };
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
     }
 
     pub(super) fn render_own_title_bar(

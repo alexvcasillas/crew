@@ -25,7 +25,7 @@ cargo build -p crewd -p crew-mcp -p crew-app
 scripts/try-ui.sh
 ```
 
-Drive it with `CREW_HOME=<work>/h target/debug/crew-mcp --control` (`ui_snapshot`, `ui_click`, `ui_screenshot`). An agent in Crew attaches what it saw to its reply with the `attach_image` tool, and the pictures show under the reply.
+Drive it with `CREW_HOME=<work>/h target/debug/crew-mcp --control` (`ui_snapshot`, `ui_click`, `ui_screenshot`; with threads in their own windows, `ui_windows` names each and `window` picks one). An agent in Crew attaches what it saw to its reply with the `attach_image` tool, and the pictures show under the reply.
 
 ## Terminal sessions
 

@@ -32,6 +32,10 @@ fn text_prop(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
+fn window_prop() -> Value {
+    text_prop("Which window, from ui_windows. The one in front if left out.")
+}
+
 fn confirm_prop() -> Value {
     text_prop("The word a first call gave you, to go ahead.")
 }
@@ -233,51 +237,57 @@ pub(crate) fn tools() -> Value {
             &["query"],
         ),
         tool(
+            "ui_windows",
+            "Crew's open windows: main, and one for each thread that has its own, named by the thread's id. Give that name as window to the other ui_ tools; without it they use the window in front.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "ui_snapshot",
             "What Crew's window shows right now: its elements with their id, label, description, value and position. Use the ids with ui_click. contains keeps the elements whose id or text has it.",
-            json!({"contains": text_prop("Only elements mentioning this."), "hidden": {"type": "boolean", "description": "Also elements scrolled out of view."}}),
+            json!({"window": window_prop(), "contains": text_prop("Only elements mentioning this."), "hidden": {"type": "boolean", "description": "Also elements scrolled out of view."}}),
             &[],
         ),
         tool(
             "ui_click",
             "Clicks an element of Crew's window, named by its id or by its exact label.",
-            json!({"id": text_prop("The element's id, from ui_snapshot."), "label": text_prop("The element's label, when it has no id of its own.")}),
+            json!({"window": window_prop(), "id": text_prop("The element's id, from ui_snapshot."), "label": text_prop("The element's label, when it has no id of its own.")}),
             &[],
         ),
         tool(
             "ui_hover",
             "Moves the pointer over an element of Crew's window, as for what shows on hover.",
-            json!({"id": text_prop("The element's id."), "label": text_prop("Or its label.")}),
+            json!({"window": window_prop(), "id": text_prop("The element's id."), "label": text_prop("Or its label.")}),
             &[],
         ),
         tool(
             "ui_scroll",
             "Scrolls an element of Crew's window, as a trackpad would. A negative dy shows what is further down.",
-            json!({"id": text_prop("The scrolling element's id."), "label": text_prop("Or its label."), "dy": {"type": "number", "description": "Pixels to scroll by."}}),
+            json!({"window": window_prop(), "id": text_prop("The scrolling element's id."), "label": text_prop("Or its label."), "dy": {"type": "number", "description": "Pixels to scroll by."}}),
             &["dy"],
         ),
         tool(
             "ui_press",
             "Presses keys in Crew's window, one after the other: \"cmd-k\", \"escape\", \"enter\", \"cmd-shift-p down down enter\".",
-            json!({"keys": text_prop("Keys, separated by spaces.")}),
+            json!({"window": window_prop(), "keys": text_prop("Keys, separated by spaces.")}),
             &["keys"],
         ),
         tool(
             "ui_type",
             "Types text where the cursor is in Crew's window. Click the field first.",
-            json!({"text": text_prop("What to type.")}),
+            json!({"window": window_prop(), "text": text_prop("What to type.")}),
             &["text"],
         ),
         tool(
             "ui_screenshot",
             "A picture of Crew's window as it is drawn now.",
-            json!({}),
+            json!({"window": window_prop()}),
             &[],
         ),
         tool(
             "ui_wait",
             "Waits until an element is on screen in Crew's window, or with gone: true until it no longer is. Gives up after timeout_ms (10 seconds unless said).",
-            json!({"id": text_prop("The element's id."), "label": text_prop("Or its label."), "gone": {"type": "boolean"}, "timeout_ms": {"type": "integer"}}),
+            json!({"window": window_prop(), "id": text_prop("The element's id."), "label": text_prop("Or its label."), "gone": {"type": "boolean"}, "timeout_ms": {"type": "integer"}}),
             &[],
         ),
         tool(
@@ -579,8 +589,30 @@ fn pointed(name: &str, args: &Value, cmd: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `cmd` for the window that `args` name.
+fn of_window(args: &Value, mut cmd: Value) -> Value {
+    if let Some(name) = args.get("window").filter(|v| !v.is_null()) {
+        cmd["window"] = name.clone();
+    }
+    cmd
+}
+
+fn windows_listed(windows: &Value) -> String {
+    let line = |w: &Value| {
+        let front = if w["front"] == true {
+            " (in front)"
+        } else {
+            ""
+        };
+        let text = |key: &str| w[key].as_str().unwrap_or("").to_string();
+        format!("{}  {}{front}", text("window"), text("title"))
+    };
+    let lines: Vec<String> = windows.as_array().into_iter().flatten().map(line).collect();
+    lines.join("\n")
+}
+
 async fn on_screen(home: &Path, args: &Value) -> Result<bool, String> {
-    let snapshot = window(home, json!({"do": "snapshot"})).await?;
+    let snapshot = window(home, of_window(args, json!({"do": "snapshot"}))).await?;
     let (id, label) = (args.get("id"), args.get("label"));
     Ok(snapshot["elements"].as_array().is_some_and(|elements| {
         elements.iter().any(|el| match (id, label) {
@@ -597,7 +629,12 @@ async fn window_tool(
     args: &Value,
 ) -> Result<(String, Option<String>), String> {
     let done = |_: Value| Ok(("Done.".to_string(), None));
+    let window = |cmd: Value| window(home, of_window(args, cmd));
     match name {
+        "ui_windows" => Ok((
+            windows_listed(&window(json!({"do": "windows"})).await?),
+            None,
+        )),
         "ui_snapshot" => {
             let mut cmd = json!({"do": "snapshot"});
             for key in ["contains", "hidden"] {
@@ -605,12 +642,12 @@ async fn window_tool(
                     cmd[key] = v.clone();
                 }
             }
-            Ok((listed(&window(home, cmd).await?), None))
+            Ok((listed(&window(cmd).await?), None))
         }
         "ui_click" | "ui_hover" => {
             let mut cmd = json!({"do": &name[3..]});
             pointed(name, args, &mut cmd)?;
-            done(window(home, cmd).await?)
+            done(window(cmd).await?)
         }
         "ui_scroll" => {
             let dy = args
@@ -620,25 +657,25 @@ async fn window_tool(
             let mut cmd = json!({"do": "scroll"});
             pointed(name, args, &mut cmd)?;
             cmd["dy"] = json!(dy as i64);
-            done(window(home, cmd).await?)
+            done(window(cmd).await?)
         }
         "ui_press" => match args.get("keys").and_then(Value::as_str) {
-            Some(keys) => done(window(home, json!({"do": "press", "keys": keys})).await?),
+            Some(keys) => done(window(json!({"do": "press", "keys": keys})).await?),
             None => Err("ui_press needs keys.".into()),
         },
         "ui_type" => match args.get("text").and_then(Value::as_str) {
-            Some(text) => done(window(home, json!({"do": "type", "text": text})).await?),
+            Some(text) => done(window(json!({"do": "type", "text": text})).await?),
             None => Err("ui_type needs text.".into()),
         },
         "ui_screenshot" => {
-            let shot = window(home, json!({"do": "screenshot"})).await?;
+            let shot = window(json!({"do": "screenshot"})).await?;
             let path = shot["path"].as_str().ok_or("The window sent no picture.")?;
             let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
             let said = format!("Saved at {path} ({} × {}).", shot["w"], shot["h"]);
             Ok((said, Some(base64(&bytes))))
         }
         "ui_wait" => {
-            let mut probe = json!({});
+            let mut probe = of_window(args, json!({}));
             pointed(name, args, &mut probe)?;
             let gone = args.get("gone").and_then(Value::as_bool) == Some(true);
             let limit = args

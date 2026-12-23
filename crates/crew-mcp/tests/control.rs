@@ -481,6 +481,7 @@ async fn the_window_tools_are_listed_and_need_the_window() {
         "ui_type",
         "ui_screenshot",
         "ui_wait",
+        "ui_windows",
     ] {
         assert!(names.contains(&tool), "{tool} in {names:?}");
     }
@@ -544,6 +545,48 @@ async fn the_window_tools_pass_on_what_they_are_told() {
     let (text, is_error) = mcp.call("ui_press", json!({})).await;
     assert!(is_error, "{text}");
     assert!(commands(&mut rx).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_is_picked_by_name() {
+    let (_tmp, home) = home();
+    let mut rx = fake_window(
+        &home,
+        Arc::new(|cmd| match cmd["do"].as_str() {
+            Some("windows") => json!({"ok": [
+                {"window": "main", "title": "Crew", "front": false},
+                {"window": "t-1", "title": "Fix the login", "front": true},
+            ]}),
+            Some("snapshot") => json!({"ok": {
+                "window": {"w": 1.0, "h": 1.0},
+                "elements": [{"id": "b"}],
+            }}),
+            _ => json!({"ok": null}),
+        }),
+    );
+    let mut mcp = Mcp::start(&home);
+    let (text, is_error) = mcp.call("ui_windows", json!({})).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(text, "main  Crew\nt-1  Fix the login (in front)");
+    commands(&mut rx);
+
+    let named = |mut args: Value| {
+        args["window"] = json!("t-1");
+        args
+    };
+    mcp.call("ui_snapshot", named(json!({}))).await;
+    mcp.call("ui_click", named(json!({"id": "b"}))).await;
+    mcp.call("ui_scroll", named(json!({"id": "b", "dy": 1})))
+        .await;
+    mcp.call("ui_press", named(json!({"keys": "enter"}))).await;
+    mcp.call("ui_type", named(json!({"text": "x"}))).await;
+    mcp.call("ui_screenshot", named(json!({}))).await;
+    mcp.call("ui_wait", named(json!({"id": "b"}))).await;
+    let sent = commands(&mut rx);
+    assert_eq!(sent.len(), 7);
+    for cmd in sent {
+        assert_eq!(cmd["window"], "t-1", "{cmd}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

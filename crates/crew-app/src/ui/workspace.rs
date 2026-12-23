@@ -118,6 +118,8 @@ pub struct Workspace {
     pub(super) ticker: Option<Task<()>>,
     /// Not hidden, minimized or fully covered.
     pub(super) visible: bool,
+    /// Of a thread's window, as macOS lists it.
+    pub(super) window_title: String,
     pub(in crate::ui) rolled: RefCell<RollMemory>,
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
@@ -418,6 +420,7 @@ impl Workspace {
             job_form_pending: hooks.job_form,
             ticker: None,
             visible: true,
+            window_title: String::new(),
             rolled: RefCell::default(),
             requests: HashMap::new(),
             cleaning: HashSet::new(),
@@ -1944,7 +1947,7 @@ impl Workspace {
         self.ui_control = None;
         if on {
             let path = crate::ui_control::socket_path(&self.conn.crew_home);
-            match crate::ui_control::start(path, cx) {
+            match crate::ui_control::start(path, self.windows.clone(), cx) {
                 Ok(listening) => self.ui_control = Some(listening),
                 Err(e) => eprintln!("crew: couldn't open the control socket: {e}"),
             }

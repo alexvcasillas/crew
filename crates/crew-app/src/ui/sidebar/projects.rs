@@ -288,13 +288,14 @@ impl Workspace {
         let selected = self.open_project() == Some(id)
             || look.hit.is_some_and(|hit| hit == self.sidebar.selected);
         let live = live_words(card.needs_you, card.working);
+        let shown = self.windows.shown();
         let unread: usize = state
             .channels(id)
             .into_iter()
             .filter(|c| self.nav.channel != Some(c.id))
             .map(|c| {
                 let since = self.nav.viewed.get(&c.id).copied().unwrap_or(0);
-                state.unread(c.id, since)
+                state.unread(c.id, since, &shown)
             })
             .sum();
         let ago = (live.is_none())

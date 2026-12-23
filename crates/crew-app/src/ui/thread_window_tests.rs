@@ -3,7 +3,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crew_core::ids::ThreadId;
-use crew_proto::Request;
+use crew_core::store::{Author, StoredMessage};
+use crew_proto::{Request, ServerMsg};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, Pixels, TestAppContext, WindowVisibility,
@@ -12,6 +13,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::attach::AttachedFile;
+use super::sidebar::ChannelBadge;
 use super::test_ui::{click, clock_moves_on, has, label_of, press, shows, type_text, wait_until};
 use super::thread_tests::{World, live_run, open_thread, world};
 use super::workspace::{Place, Workspace};
@@ -598,4 +600,120 @@ fn only_windows_that_show_tick(cx: &mut TestAppContext) {
         cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
         assert!(clock_moves_on(cx, ws, 2_000) > 0);
     }
+}
+
+#[gpui_kit::test]
+fn a_thread_with_a_window_has_nothing_unread(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    t.move_out(cx, t.w.thread);
+    t.ws.update(cx, |ws, _| {
+        ws.nav.channel = None;
+        ws.nav.viewed.clear();
+    });
+    let unread = |cx: &mut TestAppContext| {
+        t.ws.read_with(cx, |ws, _| match ws.channel_badge(t.w.channel) {
+            ChannelBadge::Unread(n) => n,
+            _ => 0,
+        })
+    };
+    answer_in(cx, &t, t.w.thread);
+    assert_eq!(unread(cx), 0);
+    answer_in(cx, &t, t.other);
+    assert_eq!(unread(cx), 1);
+}
+
+/// A finished run's answer, as crewd sends it.
+fn answer_in(cx: &mut TestAppContext, t: &Try, thread: ThreadId) {
+    t.ws.update(cx, |ws, cx| {
+        ws.change_state(cx, |state| {
+            state.apply(ServerMsg::Message {
+                thread,
+                message: StoredMessage {
+                    author: Author::System,
+                    ..crate::model::tests::message(thread, "done", 10)
+                },
+            });
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_window_is_called_as_its_thread(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, _) = t.move_out(cx, t.w.thread);
+    t.w.ask::<Value>(Request::RenameThread {
+        thread: t.w.thread,
+        title: "A better name".into(),
+    });
+    wait_until(cx, "the new name", |cx| {
+        gpui_kit::VisualTestContext::from_window(window, cx)
+            .window_title()
+            .as_deref()
+            == Some("A better name")
+    });
+}
+
+#[gpui_kit::test]
+fn the_ui_tools_pick_a_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (first, _) = t.move_out(cx, t.w.thread);
+    let (second, _) = t.move_out(cx, t.other);
+    cx.update_window(second, |_, window, _| window.activate_window())
+        .unwrap();
+    let windows = t.ws.read_with(cx, |ws, _| ws.windows.clone());
+    let ask = |cx: &mut TestAppContext, cmd: Value| {
+        let answer = cx.update(|cx| crate::ui_control::handle(&cmd, &windows, cx));
+        cx.run_until_parked();
+        answer
+    };
+    let own = t.w.thread.to_string();
+    let other = t.other.to_string();
+    let listed = |answer: Value| -> Vec<(String, bool)> {
+        let rows = answer.as_array().unwrap().iter();
+        rows.map(|w| {
+            let id = w["window"].as_str().unwrap().to_string();
+            (id, w["front"] == json!(true))
+        })
+        .collect()
+    };
+    assert_eq!(
+        listed(ask(cx, json!({"do": "windows"})).unwrap()),
+        [
+            ("main".to_string(), false),
+            (own.clone(), false),
+            (other.clone(), true)
+        ]
+    );
+
+    // The one in front, unless told.
+    ask(cx, json!({"do": "click", "id": "toggle-activity"})).unwrap();
+    assert!(has(cx, second, "inspector"));
+    assert!(!has(cx, first, "inspector"));
+    let told = json!({"do": "click", "id": "toggle-activity", "window": own});
+    ask(cx, told).unwrap();
+    assert!(has(cx, first, "inspector"));
+    let sidebar = json!({"do": "click", "id": "sidebar-switch", "window": "main"});
+    ask(cx, sidebar).unwrap();
+
+    press(cx, t.main, "cmd-w");
+    cx.run_until_parked();
+    let left = listed(ask(cx, json!({"do": "windows"})).unwrap());
+    assert_eq!(
+        left.iter().map(|(w, _)| w).collect::<Vec<_>>(),
+        [&own, &other]
+    );
+    let closed = ask(cx, json!({"do": "snapshot", "window": "main"}));
+    assert_eq!(closed.unwrap_err(), "No window main is open.");
+}
+
+#[gpui_kit::test]
+fn recent_skills_reach_every_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (_, own) = t.move_out(cx, t.w.thread);
+    t.ws.update(cx, |ws, _| ws.recents.used_skill("global:unslop"));
+    post_to(&t, t.w.thread, "news");
+    has_message(cx, &t, t.w.thread, "news");
+    cx.run_until_parked();
+    let skills = own.read_with(cx, |own, _| own.recents.skills.clone());
+    assert_eq!(skills, ["global:unslop"]);
 }

@@ -14,6 +14,8 @@ use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use crate::ui::Windows;
+
 pub const SOCKET: &str = "app-ui.sock";
 
 type Ask = (Value, std_mpsc::Sender<Value>);
@@ -38,7 +40,7 @@ impl Drop for UiControl {
 }
 
 /// Commands are handled on the UI thread.
-pub fn start(path: PathBuf, cx: &mut App) -> std::io::Result<UiControl> {
+pub(crate) fn start(path: PathBuf, windows: Windows, cx: &mut App) -> std::io::Result<UiControl> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
     // Only you: whoever reaches it can use the app as you.
@@ -49,8 +51,10 @@ pub fn start(path: PathBuf, cx: &mut App) -> std::io::Result<UiControl> {
             // The helpers this uses were made for tests and panic on
             // what they don't expect. That must not take the app down.
             let answer = cx.update(|cx| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&cmd, cx)))
-                    .unwrap_or_else(|_| Err("That didn't work on what is on screen.".into()))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle(&cmd, &windows, cx)
+                }))
+                .unwrap_or_else(|_| Err("That didn't work on what is on screen.".into()))
             });
             let _ = reply.send(match answer {
                 Ok(value) => json!({"ok": value}),
@@ -187,12 +191,43 @@ impl Drop for Restore {
     }
 }
 
-fn handle(cmd: &Value, cx: &mut App) -> Result<Value, String> {
-    let window = cx
-        .windows()
-        .first()
-        .copied()
-        .ok_or("Crew has no window open.")?;
+/// The window in front, or while another app is, the one that was.
+fn front(windows: &Windows, cx: &App) -> Option<AnyWindowHandle> {
+    let open = windows.named();
+    let in_order = cx.window_stack().unwrap_or_default().into_iter();
+    in_order
+        .chain(cx.active_window())
+        .find(|w| open.iter().any(|(_, o)| o == w))
+        .or_else(|| open.first().map(|(_, w)| *w))
+}
+
+fn picked(name: Option<&str>, windows: &Windows, cx: &App) -> Result<AnyWindowHandle, String> {
+    let Some(name) = name else {
+        return front(windows, cx).ok_or("Crew has no window open.".into());
+    };
+    let open = windows.named().into_iter();
+    open.filter(|(n, _)| n == name)
+        .map(|(_, w)| w)
+        .next()
+        .ok_or(format!("No window {name} is open."))
+}
+
+fn listed(windows: &Windows, cx: &mut App) -> Value {
+    let front = front(windows, cx);
+    let rows = windows.named().into_iter().filter_map(|(name, handle)| {
+        let title = handle
+            .update(cx, |_, window, _| window.window_title())
+            .ok()?;
+        Some(json!({"window": name, "title": title, "front": Some(handle) == front}))
+    });
+    rows.collect()
+}
+
+pub(crate) fn handle(cmd: &Value, windows: &Windows, cx: &mut App) -> Result<Value, String> {
+    if cmd["do"] == "windows" {
+        return Ok(listed(windows, cx));
+    }
+    let window = picked(cmd["window"].as_str(), windows, cx)?;
     let cmd = cmd.clone();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -273,7 +308,7 @@ fn handle(cmd: &Value, cx: &mut App) -> Result<Value, String> {
                     }))
                 }),
             other => Err(format!(
-                "No command {other:?}. There are snapshot, click, hover, scroll, press, type and screenshot."
+                "No command {other:?}. There are windows, snapshot, click, hover, scroll, press, type and screenshot."
             )),
         };
         // What the command changed is drawn before the next one looks.
