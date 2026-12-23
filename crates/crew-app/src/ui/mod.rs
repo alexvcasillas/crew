@@ -30,6 +30,7 @@ mod mention_menu;
 mod motion;
 mod notify;
 pub mod palette;
+mod pictures;
 mod pr_view;
 mod project_view;
 mod queued;

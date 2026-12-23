@@ -8,6 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 
+use super::pictures::{Look, picture};
 use super::workspace::Workspace;
 use crate::model::LoggedEvent;
 use crate::theme::color;
@@ -71,14 +72,7 @@ impl Workspace {
                         .bg(color("surface-100"))
                         .overflow_hidden()
                         .hover(|d| d.border_color(color("text-tertiary")))
-                        .child(
-                            img(PathBuf::from(&p.path))
-                                .w(ui_px(198.))
-                                .h(ui_px(123.))
-                                // Else the box takes the picture's own shape and crops it.
-                                .aspect_ratio(198. / 123.)
-                                .object_fit(ObjectFit::Contain),
-                        ),
+                        .child(picture(PathBuf::from(&p.path), 198., 123., 0., Look::Whole)),
                 )
                 .child(
                     div()
@@ -210,13 +204,13 @@ impl Workspace {
                             .border_color(color("border-200"))
                             .bg(color("surface-100"))
                             .overflow_hidden()
-                            .child(
-                                img(PathBuf::from(&shown.path))
-                                    .w(ui_px(VIEWER_W - 2.))
-                                    .h(ui_px(538.))
-                                    .aspect_ratio((VIEWER_W - 2.) / 538.)
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                            .child(picture(
+                                PathBuf::from(&shown.path),
+                                VIEWER_W - 2.,
+                                538.,
+                                0.,
+                                Look::Viewer,
+                            )),
                     )
                     .test_support(),
             )

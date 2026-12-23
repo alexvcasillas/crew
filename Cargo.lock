@@ -1285,6 +1285,7 @@ dependencies = [
  "gpui-kit",
  "gpui-pre",
  "image",
+ "memmap2",
  "nix",
  "objc2 0.6.5",
  "pulldown-cmark",

@@ -1,19 +1,18 @@
 //! Files on a message: chips in the composer, thumbnails and chips in the thread.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crew_core::attachment::{Attachment, AttachmentKind, MAX_FILES, MAX_PIXELS, size_text};
+use crew_core::attachment::{Attachment, AttachmentKind, MAX_FILES, size_text};
 use crew_core::worktree::unique_suffix;
 use crew_proto::{CheckedFile, Request};
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use image::ImageDecoder as _;
 
 use super::composer::{Composer, ComposerEvent};
+use super::pictures::{Look, forget, is_broken, picture, read_attached};
 use super::workspace::{DraftKey, Workspace};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px};
@@ -92,39 +91,6 @@ pub(super) fn clean_old_pastes() {
     }
 }
 
-fn limits() -> image::Limits {
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    limits
-}
-
-fn read_image<R: std::io::BufRead + std::io::Seek>(
-    reader: image::ImageReader<R>,
-) -> Result<image::DynamicImage, String> {
-    let mut reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
-    reader.limits(limits());
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    let (w, h) = decoder.dimensions();
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(format!("{w} × {h} is too big"));
-    }
-    let turned = decoder.orientation().ok();
-    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    if let Some(turned) = turned {
-        image.apply_orientation(turned);
-    }
-    Ok(image)
-}
-
-/// The picture at `path`, cut to fill `w` × `h`.
-pub(super) fn decode(path: &Path, w: u32, h: u32) -> Result<image::RgbaImage, String> {
-    let reader = image::ImageReader::open(path).map_err(|e| e.to_string())?;
-    let image = read_image(reader)?;
-    Ok(image
-        .resize_to_fill(w, h, image::imageops::FilterType::Triangle)
-        .into_rgba8())
-}
-
 /// Formats agents read are kept; others become PNG.
 fn write_pasted(image: &Image, n: usize) -> Result<PathBuf, String> {
     let kept = match image.format {
@@ -150,7 +116,7 @@ fn write_pasted(image: &Image, n: usize) -> Result<PathBuf, String> {
     if kept.is_some() {
         write(&image.bytes)?;
     } else {
-        let decoded = read_image(image::ImageReader::new(std::io::Cursor::new(
+        let decoded = read_attached(image::ImageReader::new(std::io::Cursor::new(
             image.bytes.as_slice(),
         )))
         .map_err(failed)?;
@@ -201,155 +167,8 @@ pub(super) fn opens(name: &str) -> bool {
         )
 }
 
-type ThumbKey = (PathBuf, u32, u32);
-
-const THUMBS_KEPT: usize = 60;
-const THUMBS_WAITING: usize = 30;
-
-/// Thumbnails at the size shown. Full pictures aren't kept.
-#[derive(Default)]
-struct Thumbs {
-    ready: HashMap<ThumbKey, (Arc<RenderImage>, Instant)>,
-    failed: HashSet<PathBuf>,
-    /// The last is decoded next: it is what you scrolled to.
-    waiting: Vec<ThumbKey>,
-    decoding: Option<ThumbKey>,
-}
-
-impl Global for Thumbs {}
-
-fn thumb(key: ThumbKey, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let thumbs = cx.default_global::<Thumbs>();
-    if let Some((image, used)) = thumbs.ready.get_mut(&key) {
-        *used = Instant::now();
-        return Some(image.clone());
-    }
-    if thumbs.failed.contains(&key.0)
-        || thumbs.decoding.as_ref() == Some(&key)
-        || thumbs.waiting.contains(&key)
-    {
-        return None;
-    }
-    thumbs.waiting.push(key);
-    if thumbs.waiting.len() > THUMBS_WAITING {
-        thumbs.waiting.remove(0);
-    }
-    decode_next(cx);
-    None
-}
-
-fn decode_next(cx: &mut App) {
-    let thumbs = cx.default_global::<Thumbs>();
-    if thumbs.decoding.is_some() {
-        return;
-    }
-    let Some(key) = thumbs.waiting.pop() else {
-        return;
-    };
-    thumbs.decoding = Some(key.clone());
-    cx.spawn(async move |cx| {
-        let (path, w, h) = key.clone();
-        let decoded = cx
-            .background_executor()
-            .spawn(async move {
-                let mut image = decode(&path, w, h)?;
-                for pixel in image.pixels_mut() {
-                    pixel.0.swap(0, 2);
-                }
-                Ok::<_, String>(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
-            })
-            .await;
-        cx.update(|cx| {
-            let thumbs = cx.default_global::<Thumbs>();
-            thumbs.decoding = None;
-            match decoded {
-                Ok(image) => {
-                    thumbs.ready.insert(key, (image, Instant::now()));
-                }
-                Err(_) => {
-                    thumbs.failed.insert(key.0);
-                }
-            }
-            drop_unused(cx);
-            decode_next(cx);
-            cx.refresh_windows();
-        });
-    })
-    .detach();
-}
-
-fn drop_unused(cx: &mut App) {
-    loop {
-        let thumbs = cx.default_global::<Thumbs>();
-        if thumbs.ready.len() <= THUMBS_KEPT {
-            return;
-        }
-        let oldest = thumbs
-            .ready
-            .iter()
-            .filter(|(_, (_, used))| used.elapsed() > Duration::from_secs(1))
-            .min_by_key(|(_, (_, used))| *used)
-            .map(|(key, _)| key.clone());
-        let Some((image, _)) = oldest.and_then(|key| thumbs.ready.remove(&key)) else {
-            return;
-        };
-        cx.drop_image(image, None);
-    }
-}
-
-/// The file may have changed since it was last attached.
-fn forget_thumb(path: &Path, cx: &mut App) {
-    let thumbs = cx.default_global::<Thumbs>();
-    thumbs.failed.remove(path);
-    let old: Vec<ThumbKey> = thumbs
-        .ready
-        .keys()
-        .filter(|k| k.0 == path)
-        .cloned()
-        .collect();
-    let images: Vec<_> = old.iter().filter_map(|k| thumbs.ready.remove(k)).collect();
-    for (image, _) in images {
-        cx.drop_image(image, None);
-    }
-}
-
 fn has_thumb(name: &str, path: &Path, cx: &App) -> bool {
-    AttachmentKind::of(name) == AttachmentKind::Image
-        && !cx
-            .try_global::<Thumbs>()
-            .is_some_and(|t| t.failed.contains(path))
-}
-
-#[cfg(test)]
-pub(super) fn thumb_shown(path: &Path, cx: &App) -> bool {
-    cx.try_global::<Thumbs>()
-        .is_some_and(|t| t.ready.keys().any(|k| k.0 == path))
-}
-
-/// Decoded only once it is on screen: a thread lays out every message.
-fn thumb_box(path: PathBuf, w: f32, h: f32, radius: f32) -> impl IntoElement {
-    canvas(
-        move |bounds, window, cx| {
-            if !window.content_mask().bounds.intersects(&bounds) {
-                return None;
-            }
-            let scale = window.scale_factor();
-            let px = |side: Pixels| ((side.as_f32() * scale).round() as u32).max(1);
-            let key = (path, px(bounds.size.width), px(bounds.size.height));
-            thumb(key, cx)
-        },
-        move |bounds, image, window, _| {
-            if let Some(image) = image {
-                let corners = Corners::all(ui_px(radius));
-                window
-                    .paint_image(bounds, bounds, corners, image, 0, false)
-                    .ok();
-            }
-        },
-    )
-    .w(ui_px(w))
-    .h(ui_px(h))
-    .flex_none()
+    AttachmentKind::of(name) == AttachmentKind::Image && !is_broken(path, cx)
 }
 
 fn chip(id: impl Into<ElementId>, thumb: bool) -> Stateful<Div> {
@@ -452,7 +271,7 @@ impl Composer {
         self.files.checking = self.files.checking.saturating_sub(1);
         match answer {
             Ok(file) => {
-                forget_thumb(&file.path, cx);
+                forget(&file.path, cx);
                 self.add_files(vec![file], cx);
             }
             Err(why) => {
@@ -564,7 +383,7 @@ impl Composer {
                     .aria_label(file.name.clone())
                     .map(|c| {
                         if thumb {
-                            c.child(thumb_box(file.path.clone(), 28., 28., 6.))
+                            c.child(picture(file.path.clone(), 28., 28., 6., Look::Cut))
                         } else {
                             c.child(file_icon())
                         }
@@ -741,7 +560,7 @@ pub(super) fn render_sent_files(files: &[Attachment], cx: &App) -> AnyElement {
                     .hover(|d| d.border_color(color("text-tertiary")))
                     .aria_label(format!("Open {}", file.name))
                     .on_click(click(file))
-                    .child(thumb_box(file.path.clone(), 160., 96., 7.))
+                    .child(picture(file.path.clone(), 160., 96., 7., Look::Cut))
                     .test_support()
             })))
         })
