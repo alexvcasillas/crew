@@ -234,6 +234,7 @@ pub async fn serve_until(
     let updates = opts.update_checks.then(|| service.watch_updates());
     let jobs = service.run_jobs();
     let pruner = service.prune_quiet();
+    let packer = service.pack_events();
     let prs = service.watch_prs();
     let (stop_terminal, terminal_stopped) = tokio::sync::oneshot::channel();
     if let Some(home) = &opts.claude_home {
@@ -282,6 +283,7 @@ pub async fn serve_until(
     }
     jobs.abort();
     pruner.abort();
+    packer.abort();
     prs.abort();
     usage.stop().await;
     drop(listener);

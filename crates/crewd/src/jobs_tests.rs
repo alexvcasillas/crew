@@ -126,7 +126,7 @@ fn codex_run() -> Vec<serde_json::Value> {
     ]
 }
 
-fn logged_calls(dir: &Path) -> Vec<Vec<String>> {
+pub(crate) fn logged_calls(dir: &Path) -> Vec<Vec<String>> {
     let text = std::fs::read_to_string(dir.join("args.log")).unwrap_or_default();
     text.split_terminator('\u{1f}')
         .map(|call| call.split_terminator('\u{1e}').map(String::from).collect())
@@ -140,7 +140,7 @@ fn prompt_of(call: &[String]) -> &str {
     &call[n - 1]
 }
 
-fn flag<'a>(call: &'a [String], flag: &str) -> Option<&'a str> {
+pub(crate) fn flag<'a>(call: &'a [String], flag: &str) -> Option<&'a str> {
     call.windows(2)
         .find(|w| w[0] == flag)
         .map(|w| w[1].as_str())
@@ -159,12 +159,12 @@ fn every_15() -> Repeat {
     }
 }
 
-struct Setup {
+pub(crate) struct Setup {
     _tmp: TempDir,
-    dir: PathBuf,
-    svc: Service,
-    channel: ChannelId,
-    agent: AgentId,
+    pub(crate) dir: PathBuf,
+    pub(crate) svc: Service,
+    pub(crate) channel: ChannelId,
+    pub(crate) agent: AgentId,
 }
 
 fn service(dir: &Path, store: Store) -> Service {
@@ -190,7 +190,7 @@ fn service_wired(dir: &Path, store: Store, crew_mcp: Option<(PathBuf, PathBuf)>)
     svc
 }
 
-fn setup_with(open: impl FnOnce(&Path) -> Store) -> Setup {
+pub(crate) fn setup_with(open: impl FnOnce(&Path) -> Store) -> Setup {
     setup_full(open, false)
 }
 
@@ -302,7 +302,7 @@ impl Setup {
         self.create(new).await
     }
 
-    async fn until_ended(&self, run: RunId) {
+    pub(crate) async fn until_ended(&self, run: RunId) {
         let started = Instant::now();
         loop {
             let status = self.svc.db().store.run(run).unwrap().status;
@@ -314,7 +314,7 @@ impl Setup {
         }
     }
 
-    async fn until_live(&self, run: RunId) {
+    pub(crate) async fn until_live(&self, run: RunId) {
         let started = Instant::now();
         while !self.svc.live_run_pids().iter().any(|(_, r)| *r == run) {
             assert!(started.elapsed() < WAIT, "run {run} never started");

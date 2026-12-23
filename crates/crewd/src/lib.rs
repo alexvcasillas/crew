@@ -21,6 +21,7 @@ pub mod lean_migration;
 mod library;
 pub mod mcp_sources;
 mod overview;
+mod pack_events;
 mod peer;
 mod power;
 mod pr_details;

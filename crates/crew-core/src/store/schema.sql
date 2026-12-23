@@ -297,3 +297,8 @@ CREATE TABLE check_runs (
 );
 CREATE INDEX check_runs_by_project ON check_runs(project, started_at);
 CREATE INDEX check_runs_by_thread ON check_runs(thread);
+CREATE TABLE packed_events (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+    last_seq INTEGER NOT NULL,
+    events BLOB NOT NULL
+);
