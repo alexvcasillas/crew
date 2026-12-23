@@ -333,6 +333,76 @@ fn what_you_wrote_goes_along_both_ways(cx: &mut TestAppContext) {
     assert_eq!(files(cx, &own), ["plan.txt"]);
 }
 
+/// `/nowhere/plan.txt` can't be read, so crewd refuses the message.
+fn refuse_a_message(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) {
+    click(cx, window, "composer-input");
+    type_text(cx, window, "read this");
+    attach(cx, ws, "plan.txt");
+    click(cx, window, "composer-send");
+}
+
+#[gpui_kit::test]
+fn a_refused_message_goes_back_to_the_threads_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    refuse_a_message(cx, window, &own);
+    wait_until(cx, "the text back in its window", |cx| {
+        text(cx, &own) == "read this"
+    });
+    assert_eq!(files(cx, &own), ["plan.txt"]);
+    assert_eq!(
+        label_of(cx, window, "composer-hint").as_deref(),
+        Some("Can't read plan.txt.")
+    );
+}
+
+#[gpui_kit::test]
+fn a_message_refused_after_its_window_closed_is_kept(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    cx.update_window(window, |_, window, cx| {
+        let composer = own.read(cx).composer.clone();
+        composer.update(cx, |c, cx| {
+            c.set_text("read this", window, cx);
+            c.set_files(
+                vec![AttachedFile {
+                    path: "/nowhere/plan.txt".into(),
+                    name: "plan.txt".into(),
+                    size: 1,
+                    pasted: false,
+                }],
+                cx,
+            );
+            c.send(window, cx);
+        });
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        own.update(cx, |own, cx| own.close_window(window, cx));
+    })
+    .unwrap();
+    wait_until(cx, "crewd's refusal", |cx| {
+        t.ws.read_with(cx, |ws, _| ws.last_error.is_some())
+    });
+    assert!(t.window_of(cx, t.w.thread).is_none());
+    t.go(cx, t.w.thread);
+    assert_eq!(text(cx, &t.ws), "read this");
+    assert_eq!(files(cx, &t.ws), ["plan.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_close_button_keeps_what_you_wrote(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, _) = t.move_out(cx, t.w.thread);
+    click(cx, window, "composer-input");
+    type_text(cx, window, "half a thought");
+    assert!(gpui_kit::VisualTestContext::from_window(window, cx).simulate_close());
+    cx.run_until_parked();
+    assert!(t.window_of(cx, t.w.thread).is_none());
+    t.go(cx, t.w.thread);
+    assert_eq!(text(cx, &t.ws), "half a thought");
+}
+
 #[gpui_kit::test]
 fn a_closed_main_window_comes_back_with_what_it_showed(cx: &mut TestAppContext) {
     let t = two_threads(cx);
@@ -727,7 +797,8 @@ fn the_ui_tools_see_what_is_new_in_a_covered_window(cx: &mut TestAppContext) {
     live_run(cx, &own, t.w.thread);
     cx.run_until_parked();
     let windows = t.ws.read_with(cx, |ws, _| ws.windows.clone());
-    let cmd = json!({"do": "snapshot", "window": t.w.thread, "contains": "Forge is working. Replies"});
+    let cmd =
+        json!({"do": "snapshot", "window": t.w.thread, "contains": "Forge is working. Replies"});
     let seen = cx
         .update(|cx| crate::ui_control::handle(&cmd, &windows, cx))
         .unwrap();
