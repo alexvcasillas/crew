@@ -307,6 +307,7 @@ impl Workspace {
                 crate::app::follow_reduce_motion(cx);
                 this.check_prs(cx);
                 this.rearm_context(cx);
+                this.rearm_ticker(cx);
             }
         });
         let this = cx.weak_entity();

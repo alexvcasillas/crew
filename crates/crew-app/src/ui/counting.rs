@@ -116,6 +116,26 @@ impl Workspace {
         });
     }
 
+    /// The timer stood still while the Mac slept.
+    pub(super) fn rearm_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker.next.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Leaves the timer as sleep does: set, but not coming. False if none was set.
+    #[cfg(test)]
+    pub(super) fn stop_ticker(&mut self) -> bool {
+        let next = self.ticker.next.as_mut();
+        next.map(|(_, timer)| *timer = Task::ready(())).is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn ticker_stopped(&self) -> bool {
+        let next = self.ticker.next.as_ref();
+        next.is_none_or(|(_, timer)| timer.is_ready())
+    }
+
     /// Whether it draws again within the next second.
     #[cfg(test)]
     pub(super) fn ticks(&self) -> bool {

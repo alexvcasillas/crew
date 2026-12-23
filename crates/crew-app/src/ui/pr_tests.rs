@@ -712,6 +712,23 @@ fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn coming_back_after_a_sleep_times_the_next_change_again(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    wait_until(cx, "a text that ages", |cx| {
+        ws.read_with(cx, |ws, _| !ws.ticker_stopped())
+    });
+    assert!(ws.update(cx, |ws, _| ws.stop_ticker()));
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.ticker_stopped()));
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| !ws.ticker_stopped()));
+}
+
+#[gpui_kit::test]
 fn a_running_checks_time_moves_on_with_no_agent_working(cx: &mut TestAppContext) {
     let s = setup();
     let (window, ws) = open_thread(cx, s.home.path(), &s.w);
