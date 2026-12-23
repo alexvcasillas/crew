@@ -1,14 +1,17 @@
 //! What GPUI has no call for: hiding one window, and a click on Crew in the Dock while windows
 //! are open.
 
+use std::cell::Cell;
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
+use block2::RcBlock;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::oneshot;
 use gpui_kit::Window;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-use objc2::{ffi, msg_send, sel};
+use objc2::{class, ffi, msg_send, sel};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// Kept, so it can be used after GPUI's window is gone.
@@ -32,6 +35,42 @@ impl NativeWindow {
     pub fn hide(&self) {
         // SAFETY: an NSWindow, and this is the main thread.
         let () = unsafe { msg_send![&*self.0, orderOut: std::ptr::null::<AnyObject>()] };
+    }
+
+    /// Resolves when macOS is done taking the window out of full screen. Listens from the call
+    /// on, not from the first poll.
+    pub fn left_full_screen(&self) -> impl Future<Output = ()> + use<> {
+        let (left, leaves) = oneshot::channel();
+        let left = Cell::new(Some(left));
+        let block = RcBlock::new(move |_: *mut AnyObject| {
+            if let Some(left) = left.take() {
+                left.send(()).ok();
+            }
+        });
+        let none = std::ptr::null::<AnyObject>();
+        // SAFETY: the types these methods take. With no queue the block runs on the main thread,
+        // where windows post, and the center keeps its own copy of it.
+        let (center, observer) = unsafe {
+            let name: Retained<AnyObject> = msg_send![
+                class!(NSString),
+                stringWithUTF8String: c"NSWindowDidExitFullScreenNotification".as_ptr()
+            ];
+            let center: Retained<AnyObject> =
+                msg_send![class!(NSNotificationCenter), defaultCenter];
+            let observer: Retained<AnyObject> = msg_send![
+                &*center,
+                addObserverForName: &*name,
+                object: &*self.0,
+                queue: none,
+                usingBlock: &*block
+            ];
+            (center, observer)
+        };
+        async move {
+            leaves.await.ok();
+            // SAFETY: what `addObserverForName:` gave.
+            let () = unsafe { msg_send![&*center, removeObserver: &*observer] };
+        }
     }
 }
 

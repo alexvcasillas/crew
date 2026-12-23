@@ -694,8 +694,20 @@ impl Workspace {
                 self.windows.0.borrow_mut().main_hidden = true;
                 let windows = self.windows.clone();
                 let native = crate::mac::NativeWindow::of(window);
+                // Hidden in full screen it would leave an empty Space.
+                let full = window.is_fullscreen();
+                let left = native
+                    .as_ref()
+                    .filter(|_| full)
+                    .map(|n| n.left_full_screen());
+                if full {
+                    window.toggle_fullscreen();
+                }
                 // macOS calls back into GPUI while it hides one, so not during an update.
                 cx.spawn(async move |_, _| {
+                    if let Some(left) = left {
+                        left.await;
+                    }
                     if let Some(native) = native.filter(|_| windows.main_hidden()) {
                         native.hide();
                     }

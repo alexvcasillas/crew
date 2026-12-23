@@ -25,6 +25,7 @@ chrono = { workspace = true }
 # The tests need it too, so every build shares one gpui-kit.
 gpui-kit = { workspace = true, features = ["test-support"] }
 gpui-pre = { workspace = true }
+block2 = "0.6.2"
 objc2 = "0.6.5"
 raw-window-handle = "0.6.2"
 nix = { workspace = true, features = ["socket"] }

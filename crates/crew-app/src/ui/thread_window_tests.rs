@@ -425,6 +425,20 @@ fn a_closed_main_window_comes_back_with_what_it_showed(cx: &mut TestAppContext) 
     assert_eq!(t.main_shows(cx), Some(t.other));
 }
 
+/// Hidden in full screen it would leave an empty Space.
+#[gpui_kit::test]
+fn the_main_window_leaves_full_screen_to_hide(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    t.move_out(cx, t.w.thread);
+    cx.update_window(t.main, |_, window, _| window.toggle_fullscreen())
+        .unwrap();
+    press(cx, t.main, "cmd-w");
+    cx.run_until_parked();
+    let full = cx.update_window(t.main, |_, window, _| window.is_fullscreen());
+    assert!(!full.unwrap());
+    assert!(t.ws.read_with(cx, |ws, _| ws.windows.main_hidden()));
+}
+
 #[gpui_kit::test]
 fn closing_the_last_window_closes_crew(cx: &mut TestAppContext) {
     let t = two_threads(cx);
