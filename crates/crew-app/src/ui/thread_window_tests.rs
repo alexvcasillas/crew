@@ -17,11 +17,11 @@ use super::sidebar::ChannelBadge;
 use super::test_ui::{click, clock_moves_on, has, label_of, press, shows, type_text, wait_until};
 use super::thread_tests::{World, live_run, open_thread, world};
 use super::workspace::{Place, Workspace};
-use crate::test_support::{Daemon, fake_claude, short_home};
+use crate::test_support::{Daemon, fake_claude, fixture, short_home};
 
 pub(super) struct Try {
     home: tempfile::TempDir,
-    _tmp: tempfile::TempDir,
+    tmp: tempfile::TempDir,
     _daemon: Daemon,
     pub(super) w: World,
     pub(super) other: ThreadId,
@@ -39,6 +39,16 @@ pub(super) fn two_threads_with_runs(cx: &mut TestAppContext) -> Try {
     try_with(
         cx,
         |home| Daemon::start_with(home.into(), fake_claude(home, "sleep 60")),
+        |_, _, _| {},
+    )
+}
+
+/// Runs finish at once, so pictures can be attached to them.
+pub(super) fn two_threads_with_pictures(cx: &mut TestAppContext) -> Try {
+    let answer = format!("cat '{}'", fixture("usage.jsonl").display());
+    try_with(
+        cx,
+        |home| Daemon::start_with(home.into(), fake_claude(home, &answer)),
         |_, _, _| {},
     )
 }
@@ -70,7 +80,7 @@ fn try_with(
     };
     Try {
         home,
-        _tmp: tmp,
+        tmp,
         _daemon: daemon,
         w,
         other,
@@ -80,6 +90,10 @@ fn try_with(
 }
 
 impl Try {
+    pub(super) fn file(&self, name: &str) -> std::path::PathBuf {
+        self.tmp.path().join(name)
+    }
+
     pub(super) fn move_out(
         &self,
         cx: &mut TestAppContext,

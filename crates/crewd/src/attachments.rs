@@ -316,6 +316,12 @@ fn check_content(file: &File, name: &str, size: u64) -> Result<(), String> {
     {
         return Err(format!("{name} is a program or an installer."));
     }
+    if (is(b"GIF87a") || is(b"GIF89a"))
+        && head.len() >= 10
+        && (u16_at(&head, 6) == 0 || u16_at(&head, 8) == 0)
+    {
+        return Err(format!("{name} is damaged: its width or height is 0."));
+    }
     let packed = [
         &b"\x1f\x8b"[..],
         b"BZh",
@@ -886,6 +892,24 @@ mod tests {
         assert_eq!(native_images(&files), [files[1].path.clone()]);
         let e = crate::view_image::shrink(&png(10_000, 10_000), None, 1000, true).unwrap_err();
         assert!(e.contains("too big"), "{e}");
+    }
+
+    #[test]
+    fn a_gif_without_a_width_or_height_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.gif");
+        for (w, h, refused) in [
+            (0u16, 5u16, true),
+            (5, 0, true),
+            (0, 0, true),
+            (5, 5, false),
+        ] {
+            let size = [w.to_le_bytes(), h.to_le_bytes()].concat();
+            std::fs::write(&path, [&b"GIF89a"[..], &size, &[0; 3]].concat()).unwrap();
+            let said = check_file(&path).err();
+            let want = "a.gif is damaged: its width or height is 0.";
+            assert_eq!(said.as_deref(), refused.then_some(want), "{w} × {h}");
+        }
     }
 
     #[test]

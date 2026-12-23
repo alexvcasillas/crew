@@ -296,6 +296,10 @@ async fn only_pictures_that_exist_are_attached() {
 
     let err = attach(&mut c, thread, &text, "x").await.unwrap_err();
     assert_eq!(err, "Only PNG and JPEG pictures can be attached.");
+    // 0 × 5.
+    std::fs::write(&text, b"GIF89a\0\0\x05\0\0\0\0").unwrap();
+    let err = attach(&mut c, thread, &text, "x").await.unwrap_err();
+    assert_eq!(err, "Only PNG and JPEG pictures can be attached.");
     let err = attach(&mut c, thread, &d.dir().join("gone.png"), "x")
         .await
         .unwrap_err();

@@ -9,7 +9,8 @@ use gpui_kit::{
 };
 
 use super::add_project_tests::drop_path;
-use super::attach::{AttachedFile, decode, middle, opens};
+use super::attach::{AttachedFile, middle, opens};
+use super::pictures::{Look, decode, decoded_of};
 use super::test_ui::{
     bounds_of, click, has, hover, label_of, open_channel, press, type_text, wait_until,
 };
@@ -129,7 +130,7 @@ fn dropped_files_are_sent_without_text_and_shown_on_the_message(cx: &mut TestApp
         Some("Open notes.md")
     );
     wait_until(cx, "the thumbnail", |cx| {
-        cx.update(|cx| super::attach::thumb_shown(&sent[0].path, cx))
+        cx.update(|cx| !decoded_of(&sent[0].path, cx).is_empty())
     });
 
     std::fs::remove_file(&sent[1].path).unwrap();
@@ -331,9 +332,10 @@ fn a_long_name_is_cut_in_the_middle() {
 #[test]
 fn thumbnails_are_cut_to_size_and_never_decode_a_huge_image() {
     let tmp = tempfile::tempdir().unwrap();
+    let cut = |path: &Path| decode(path, 80, 48, Look::Cut);
     let path = tmp.path().join("a.png");
     std::fs::write(&path, png(400, 300)).unwrap();
-    assert_eq!(decode(&path, 80, 48).unwrap().dimensions(), (80, 48));
+    assert_eq!(cut(&path).unwrap().0.dimensions(), (80, 48));
 
     // 10,000 × 10,000 by its header alone.
     let mut huge = png(1, 1);
@@ -348,7 +350,7 @@ fn thumbnails_are_cut_to_size_and_never_decode_a_huge_image() {
     }
     huge[29..33].copy_from_slice(&(!crc).to_be_bytes());
     std::fs::write(&path, &huge).unwrap();
-    let why = decode(&path, 80, 48).unwrap_err();
+    let why = cut(&path).unwrap_err();
     assert!(why.contains("too big"), "{why}");
 }
 
