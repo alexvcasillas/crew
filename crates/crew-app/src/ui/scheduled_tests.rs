@@ -888,7 +888,7 @@ fn row_states(cx: &mut TestAppContext) {
     let state = label(cx, window, format!("job-state-{a}"));
     assert!(state.starts_with("Running · 1m 1"), "{state}");
     let counter = format!("job-elapsed-{a}");
-    let (from, to) = rolled_on(cx, window, &ws, &counter, 1000).expect("the time rolls");
+    let (from, to) = rolled_on(cx, window, &counter, 1000).expect("the time rolls");
     assert!(to.starts_with("1m 1"), "{to}");
     assert_ne!(from, to);
     assert_level(cx, window, counter, format!("job-word-{a}"));

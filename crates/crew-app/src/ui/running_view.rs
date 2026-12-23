@@ -17,6 +17,7 @@ use super::common::{
     chip, clock, cut_start, dot, elapsed, monogram, now_ms, rolling_text, runtime_badge_for,
     runtime_chip, spinner, status_word,
 };
+use super::counting::running;
 use super::inspector::run_state;
 use super::run_card::summarize;
 use super::workspace::Workspace;
@@ -1174,7 +1175,7 @@ impl Workspace {
         let step_shown = step.is_some() && !matches!(kind, RowKind::Queued(_));
         match kind {
             RowKind::Working(_) => {
-                row.state = elapsed(now - run.started_at);
+                row.state = running(now - run.started_at);
                 row.rolling_from = Some(elapsed(now - run.started_at - 1000));
                 row.state_token = "accent-blue";
                 row.state_mono = true;

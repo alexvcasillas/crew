@@ -820,7 +820,7 @@ fn a_working_card_spins_and_its_popover_ticks(cx: &mut TestAppContext) {
     let status = label_of(cx, window, "project-popover-status").unwrap();
     assert!(status.contains(" · 1m "), "a minute later: {status}");
     let (from, to) =
-        rolled_on(cx, window, &ws, "project-popover-elapsed", 1000).expect("the time rolls");
+        rolled_on(cx, window, "project-popover-elapsed", 1000).expect("the time rolls");
     assert!(to.starts_with("1m "), "{to}");
     assert_ne!(from, to);
     assert_level(

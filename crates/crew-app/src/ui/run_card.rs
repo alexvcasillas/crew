@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::approval_card::outside_sandbox;
 use super::changes::Changed;
 use super::common::{elapsed, now_ms, rolling_text, spinner};
+use super::counting::running;
 use super::inspector::NOTHING_TO_REVIEW;
 use super::workspace::Workspace;
 use crate::model::LoggedEvent;
@@ -367,7 +368,7 @@ impl Workspace {
             (
                 working_word(runtime.as_ref(), summary.started),
                 "accent-blue",
-                elapsed(ms),
+                running(ms),
             )
         };
         let mut header = div()

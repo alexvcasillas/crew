@@ -2,12 +2,13 @@
 //! and paint the whole window again.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
+use super::pace::Pace;
 use super::workspace::Workspace;
 
 type Paint = Rc<dyn Fn(Bounds<Pixels>, f32, &TextStyle, &mut Window, &mut App)>;
@@ -52,6 +53,12 @@ struct Marks {
     /// Between the workspace's render and the overlay's paint. What is painted later, such as a
     /// menu or a dialog, sits above the overlay and has to draw its own.
     open: bool,
+    /// Whether the workspace was drawn in this frame, and not only what moves.
+    whole: bool,
+    pace: Pace,
+    /// The views to draw at the next frame of the animations.
+    movers: HashSet<EntityId>,
+    waiting: bool,
 }
 
 thread_local! {
@@ -61,6 +68,36 @@ thread_local! {
 fn marks(window: &Window) -> Rc<RefCell<Marks>> {
     let id = window.window_handle().window_id();
     WINDOWS.with(|w| w.borrow_mut().entry(id).or_default().clone())
+}
+
+/// Draws the current view again at the next frame of the animations. A refresh in between costs a
+/// callback and draws nothing.
+fn next_frame(window: &mut Window) {
+    let shared = marks(window);
+    let mut marks = shared.borrow_mut();
+    marks.movers.insert(window.current_view());
+    if !std::mem::replace(&mut marks.waiting, true) {
+        drop(marks);
+        wait(shared, window);
+    }
+}
+
+fn wait(marks: Rc<RefCell<Marks>>, window: &mut Window) {
+    window.on_next_frame(move |window, cx| {
+        let now = cx.background_executor().now();
+        let refresh = window.refresh_interval(cx);
+        if !marks.borrow_mut().pace.frame(now, refresh) {
+            return wait(marks, window);
+        }
+        let movers = {
+            let mut marks = marks.borrow_mut();
+            marks.waiting = false;
+            std::mem::take(&mut marks.movers)
+        };
+        for view in movers {
+            cx.notify(view);
+        }
+    });
 }
 
 /// The root of a Crew window.
@@ -78,14 +115,14 @@ pub(crate) fn open_window(
     let (window, shell) = gpui_kit::open_window(options, cx, |window, cx| {
         let workspace = build(window, cx);
         cx.new(|cx| Shell {
-            workspace,
+            workspace: workspace.clone(),
             overlay: cx.new(|cx| {
                 let id = window.window_handle().window_id();
                 cx.on_release(move |_, _| {
                     WINDOWS.with(|w| w.borrow_mut().remove(&id));
                 })
                 .detach();
-                Overlay
+                Overlay { workspace }
             }),
         })
     })?;
@@ -113,20 +150,26 @@ pub(super) fn begin(lift: bool, window: &Window) {
     let mut marks = marks.borrow_mut();
     marks.drawn.clear();
     marks.open = lift;
+    marks.whole = true;
     marks
         .started
         .retain(|_, s| std::mem::replace(&mut s.seen, false));
 }
 
-struct Overlay;
+struct Overlay {
+    workspace: Entity<Workspace>,
+}
 
 impl Render for Overlay {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let workspace = self.workspace.clone();
         canvas(
             |_, _, _| {},
-            |_, _, window, cx| {
+            move |_, _, window, cx| {
                 let marks = marks(window);
                 marks.borrow_mut().open = false;
+                let whole = std::mem::take(&mut marks.borrow_mut().whole);
+                workspace.update(cx, |ws, cx| ws.time_next_tick(whole, cx));
                 let mut moving = false;
                 for mark in &marks.borrow().drawn {
                     let (t, more) = mark.plays.at(mark.since, cx);
@@ -136,7 +179,7 @@ impl Render for Overlay {
                     });
                 }
                 if moving {
-                    window.request_animation_frame();
+                    next_frame(window);
                 }
             },
         )
@@ -152,6 +195,8 @@ pub(super) fn moving(
     paint: impl Fn(Bounds<Pixels>, f32, &TextStyle, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let id = id.into();
+    #[cfg(test)]
+    let key = id.to_string();
     canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
@@ -166,6 +211,9 @@ pub(super) fn moving(
                 started.at
             });
             let text = window.text_style();
+            #[cfg(test)]
+            super::common::test_motion::LIFTED
+                .with(|l| l.borrow_mut().insert(key.clone(), marks.borrow().open));
             if marks.borrow().open {
                 let mask = window.content_mask();
                 marks.borrow_mut().drawn.push(Mark {
@@ -181,7 +229,7 @@ pub(super) fn moving(
             let (t, more) = plays.at(since, cx);
             paint(bounds, t, &text, window, cx);
             if more {
-                window.request_animation_frame();
+                next_frame(window);
             }
         },
     )
@@ -189,4 +237,87 @@ pub(super) fn moving(
     .top_0()
     .left_0()
     .size_full()
+}
+
+/// Draws `child` as it is, but with `on` keeps what moves in it in its place, as under an opacity,
+/// which the overlay can't see.
+pub(super) struct InPlace<E> {
+    pub(super) child: E,
+    pub(super) on: bool,
+}
+
+impl<E: IntoElement> IntoElement for InPlace<E> {
+    type Element = InPlaceElement;
+
+    fn into_element(self) -> InPlaceElement {
+        InPlaceElement {
+            child: self.child.into_any_element(),
+            on: self.on,
+        }
+    }
+}
+
+pub(super) struct InPlaceElement {
+    child: AnyElement,
+    on: bool,
+}
+
+impl IntoElement for InPlaceElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for InPlaceElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let marks = marks(window);
+        let open = marks.borrow().open;
+        marks.borrow_mut().open = open && !self.on;
+        self.child.paint(window, cx);
+        marks.borrow_mut().open = open;
+    }
 }

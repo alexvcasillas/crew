@@ -11,6 +11,7 @@ mod connect;
 pub(crate) mod context;
 #[cfg(test)]
 mod context_tests;
+mod counting;
 #[cfg(debug_assertions)]
 mod dev_hooks;
 pub(crate) mod dialogs;
@@ -30,6 +31,7 @@ mod mention_menu;
 mod motion;
 mod notify;
 mod overlay;
+mod pace;
 pub mod palette;
 mod pictures;
 mod pr_view;

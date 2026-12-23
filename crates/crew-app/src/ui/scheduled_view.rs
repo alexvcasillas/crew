@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::approval_card::input_text;
 use super::common::{chip, clock, elapsed, monogram, now_ms, rolling_text, spinner, switch};
+use super::counting::running;
 use super::job_runs::{Tick, days_after, ended_words, first_line, local_format, tick, tick_mark};
 use super::running_view::local_midnight;
 use super::workspace::Workspace;
@@ -197,17 +198,6 @@ impl Workspace {
             .scheduled_counts(|thread| self.thread_seen(thread))
     }
 
-    /// Whether the page shows a running job's time, which ticks.
-    pub(super) fn scheduled_ticks(&self) -> bool {
-        self.scheduled.is_some()
-            && self.state().jobs().iter().any(|job| {
-                self.state()
-                    .job_runs(job.id)
-                    .last()
-                    .is_some_and(|r| r.status == RunStatus::Working)
-            })
-    }
-
     fn set_job_enabled(
         &mut self,
         job: JobId,
@@ -386,7 +376,7 @@ impl Workspace {
                 let last = Last::State {
                     tick: None,
                     running: Some(now - run.started_at),
-                    text: format!("Running · {}", elapsed(now - run.started_at)),
+                    text: format!("Running · {}", running(now - run.started_at)),
                     token: "accent-blue",
                     detail: format!("Started {}", clock(run.started_at)),
                 };

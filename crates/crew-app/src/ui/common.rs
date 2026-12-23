@@ -59,6 +59,10 @@ pub(crate) mod test_motion {
     thread_local! {
         pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
         pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+        /// How often each workspace was rendered, not only told to.
+        pub(crate) static RENDERS: RefCell<HashMap<gpui_kit::EntityId, usize>> = RefCell::default();
+        /// Whether each animation was last drawn above the window and not in its place.
+        pub(crate) static LIFTED: RefCell<HashMap<String, bool>> = RefCell::default();
         static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
         pub(crate) static ROLLS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
         /// Each rolling slot drawn: its bounds, what it clips to, and the
@@ -245,6 +249,7 @@ pub fn elapsed(ms: i64) -> String {
 /// How long ago `then` was at `now` (both Unix ms): `now`, `5m ago`,
 /// `3h ago` or `2d ago`.
 pub fn ago(then: i64, now: i64) -> String {
+    super::counting::ages(then, now);
     let mins = (now - then).max(0) / 60_000;
     match mins {
         0 => "now".into(),

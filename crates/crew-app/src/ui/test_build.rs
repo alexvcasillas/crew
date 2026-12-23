@@ -1,6 +1,8 @@
 //! A project's test build: the PRs tried together on main, on the
 //! Running page and in the status bar.
 
+use std::time::Duration;
+
 use crew_core::ids::{ProjectId, ThreadId};
 use crew_proto::{Request, StepState, TestBuild, TestBuildState, TestBuildStep};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -8,6 +10,8 @@ use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::*;
 
 use super::common::{now_ms, spinner};
+use super::counting::{counts_minutes, counts_seconds};
+use super::overlay::{Plays, moving};
 use super::workspace::Workspace;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
@@ -34,6 +38,7 @@ pub(crate) fn card_title(build: &TestBuild) -> String {
 
 /// "Test build running · #46 #47 #48 · 14m".
 pub(crate) fn status_line(build: &TestBuild, now: i64) -> String {
+    counts_minutes(now - build.started_at);
     let minutes = (now - build.started_at).max(0) / 60_000;
     format!("Test build running · {} · {minutes}m", numbers(build, " "))
 }
@@ -338,7 +343,34 @@ impl Workspace {
     }
 }
 
-fn render_step(i: usize, step: &TestBuildStep, now: i64) -> AnyElement {
+/// A working step's time while it shows tenths, painted over a hidden copy with what moves.
+fn live_step_time(i: usize, started: i64, took: String) -> impl IntoElement {
+    let id = format!("test-step-time-{i}");
+    #[cfg(test)]
+    let key = id.clone();
+    div()
+        .relative()
+        .child(div().opacity(0.).child(took))
+        .child(moving(
+            SharedString::from(id),
+            Plays::Forever(Duration::from_secs(1)),
+            move |bounds, _, style, window, cx| {
+                let ms = now_ms() - started;
+                #[cfg(test)]
+                super::common::test_motion::PHASES
+                    .with(|p| p.borrow_mut().insert(key.clone(), ms as f32 / 1000.));
+                let text = SharedString::from(step_time(ms));
+                let size = style.font_size.to_pixels(window.rem_size());
+                let run = style.to_run(text.len());
+                let line = window.text_system().shape_line(text, size, &[run], None);
+                let at = point(bounds.right() - line.width, bounds.top());
+                line.paint(at, bounds.size.height, TextAlign::Left, None, window, cx)
+                    .ok();
+            },
+        ))
+}
+
+fn render_step(i: usize, step: &TestBuildStep, now: i64, still: bool) -> AnyElement {
     let mark = match step.state {
         StepState::Working => {
             spinner(format!("test-step-spinner-{i}"), 12., "accent-blue").into_any_element()
@@ -352,7 +384,12 @@ fn render_step(i: usize, step: &TestBuildStep, now: i64) -> AnyElement {
             .child("✕")
             .into_any_element(),
     };
-    let took = step_time(step.ended_at.unwrap_or(now) - step.started_at);
+    let ms = step.ended_at.unwrap_or(now) - step.started_at;
+    let took = step_time(ms);
+    let live = step.state == StepState::Working;
+    if live {
+        counts_seconds(ms);
+    }
     let mark_word = match step.state {
         StepState::Working => "…",
         StepState::Done => "✓",
@@ -372,7 +409,11 @@ fn render_step(i: usize, step: &TestBuildStep, now: i64) -> AnyElement {
                 .text_color(color("text-tertiary"))
                 .font_family(code_family())
                 .text_size(scale::mono(11.))
-                .child(took),
+                .child(if live && ms < 10_000 && !still {
+                    live_step_time(i, step.started_at, took).into_any_element()
+                } else {
+                    took.into_any_element()
+                }),
         )
         .test_support()
         .into_any_element()
@@ -437,7 +478,7 @@ fn render_card(build: &TestBuild, now: i64, cx: &mut Context<Workspace>) -> AnyE
                         .steps
                         .iter()
                         .enumerate()
-                        .map(|(i, s)| render_step(i, s, now)),
+                        .map(|(i, s)| render_step(i, s, now, cx.reduce_motion())),
                 ),
         );
     if let Some((line, token)) = state_line(build) {

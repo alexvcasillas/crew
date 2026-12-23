@@ -8,7 +8,9 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::inspector_tests::{answer_of, ask_permission};
 use super::settings::Page;
-use super::test_ui::{click, description_of, has, label_of, open, press, wait_to_show, wait_until};
+use super::test_ui::{
+    click, description_of, has, label_of, label_on_screen, open, press, wait_to_show, wait_until,
+};
 use super::thread_tests::{World, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, fixture, recording_proxy, short_home};
@@ -870,4 +872,60 @@ fn plan_chip_and_reply_cost_still_show(cx: &mut TestAppContext) {
         label_of(cx, window, "plan-limits-claude-warning").as_deref(),
         Some("Close to the limit: new runs may wait")
     );
+}
+
+#[gpui_kit::test]
+fn a_runs_next_step_shows_as_soon_as_it_arrives(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let events = fixture("edit_and_test.jsonl");
+    let claude = fake_claude(
+        tmp.path(),
+        &format!(
+            "head -n 3 '{0}'\nwhile [ ! -e '{1}/go' ]; do sleep 0.02; done\nsed -n 4p '{0}'\nexec sleep 60",
+            events.display(),
+            tmp.path().display()
+        ),
+    );
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), claude);
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    // The main window follows a thread it doesn't have open while that has its own window.
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_in_window(w.thread, window, cx));
+    })
+    .unwrap();
+    super::test_ui::open_channel(cx, window, w.channel);
+    let go = tmp.path().join("go");
+    let steps =
+        |cx: &mut TestAppContext| ws.read_with(cx, |ws, _| ws.state().events(w.thread).len());
+
+    let next_step = |cx: &mut TestAppContext, id: String, before: &str| {
+        wait_until(cx, "the first step", |cx| {
+            steps(cx) >= 4 && label_of(cx, window, id.clone()).is_some_and(|l| l.contains(before))
+        });
+        let had = steps(cx);
+        std::fs::write(&go, "").unwrap();
+        wait_until(cx, "the next step", |cx| steps(cx) > had);
+        let shown = label_on_screen(cx, window, id).unwrap();
+        assert!(shown.contains("cargo test"), "{shown}");
+    };
+
+    w.post("@Forge fix the tests");
+    let run = run_in(cx, &ws, w.thread, w.agents[0], RunStatus::Working);
+    next_step(cx, format!("thread-excerpt-{}", w.thread), "is working");
+
+    let () = w.ask(Request::StopThread { thread: w.thread });
+    wait_until(cx, "the run to end", |cx| {
+        ws.read_with(cx, |ws, _| ws.state().working_runs().is_empty())
+    });
+    std::fs::remove_file(&go).unwrap();
+    w.post("@Forge once more");
+    let mut second = None;
+    wait_until(cx, "the second run", |cx| {
+        second = ws.read_with(cx, |ws, _| ws.state().working_runs().first().map(|r| r.id));
+        second.is_some_and(|r| r != run)
+    });
+    press(cx, window, "cmd-2");
+    next_step(cx, format!("running-now-{}", second.unwrap()), "lib.rs");
 }

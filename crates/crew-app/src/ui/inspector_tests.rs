@@ -258,7 +258,7 @@ fn handoff_card_approves_and_target_runs(cx: &mut TestAppContext) {
             .is_some_and(|l| l.starts_with("Forge Working · "))
     });
     let counter = format!("participant-elapsed-{forge}");
-    let (from, to) = rolled_on(cx, window, &ws, &counter, 60_000).expect("the time rolls");
+    let (from, to) = rolled_on(cx, window, &counter, 60_000).expect("the time rolls");
     assert!(to.starts_with("1m "), "a minute later: {to}");
     assert_ne!(from, to);
     assert_level(cx, window, counter, format!("participant-lead-{forge}"));

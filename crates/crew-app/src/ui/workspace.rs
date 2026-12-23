@@ -117,7 +117,7 @@ pub struct Workspace {
     palette_pending: Option<String>,
     pub(super) setting_pending: Option<(String, Option<String>)>,
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
-    pub(super) ticker: Option<Task<()>>,
+    pub(super) ticker: super::counting::Ticker,
     /// Not hidden, minimized or fully covered.
     pub(super) visible: bool,
     /// Of a thread's window, as macOS lists it.
@@ -423,7 +423,7 @@ impl Workspace {
             palette_pending: hooks.palette,
             setting_pending: hooks.setting,
             job_form_pending: hooks.job_form,
-            ticker: None,
+            ticker: Default::default(),
             visible: window.is_visible(),
             window_title: String::new(),
             rolled: RefCell::default(),
@@ -790,6 +790,9 @@ impl Workspace {
             self.change_state(cx, |state| event.apply_to(state));
         }
         self.tell_windows(&concerns, cx);
+        if concerns.steps.iter().any(|t| self.shows_step_of(*t)) {
+            cx.notify();
+        }
         let open = self.nav.thread;
         if !concerns.wider && !open.is_some_and(|t| concerns.thread(t, &self.state)) {
             return;
@@ -856,6 +859,14 @@ impl Workspace {
         }
         self.sync_terminal();
         cx.notify();
+    }
+
+    /// Whether a channel card or a row of Running tells the thread's latest step.
+    fn shows_step_of(&self, thread: ThreadId) -> bool {
+        self.running.is_some()
+            || self
+                .shown_channel()
+                .is_some_and(|c| self.state.thread(thread).is_some_and(|t| t.channel == c))
     }
 
     fn leave_removed(
@@ -1116,31 +1127,6 @@ impl Workspace {
                 composer.set_skills(skills_from, list, cx);
             }
         });
-
-        // An agent writing in the open thread's folder from another thread
-        // shows its time in the Working copy.
-        let folder_ticks = self.nav.thread.is_some_and(|t| {
-            super::folder::folder_mode(&self.state, t) == Some(super::folder::FolderMode::InPlace)
-                && self
-                    .state
-                    .thread_project(t)
-                    .is_some_and(|p| !super::folder::writers(&self.state, p).is_empty())
-        });
-        // Both sidebars show how long runs have worked.
-        let sidebar_ticks = self.kind == Kind::Main && !self.state.working_runs().is_empty();
-        let ticks = !working.is_empty() || folder_ticks || sidebar_ticks || self.scheduled_ticks();
-        if !ticks || !self.visible {
-            self.ticker = None;
-        } else if self.ticker.is_none() {
-            self.ticker = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
 
         if self.kind == Kind::Main {
             self.sync_channel(cx);
@@ -2333,6 +2319,9 @@ fn working_hint(names: &[String], queued: usize) -> Option<String> {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        super::common::test_motion::RENDERS
+            .with(|r| *r.borrow_mut().entry(cx.entity_id()).or_default() += 1);
         // A dimmed list, or the switch's tip, which lies over the first rows.
         let covered = self.sidebar.menu_open
             || self.sidebar.switch_hovered

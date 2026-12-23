@@ -228,10 +228,16 @@ pub(crate) fn handle(cmd: &Value, windows: &Windows, cx: &mut App) -> Result<Val
         return Ok(listed(windows, cx));
     }
     let window = picked(cmd["window"].as_str(), windows, cx)?;
-    windows.catch_up(window, cx);
+    // As the person sees it, to find what wasn't drawn again when it should have been.
+    let as_is = cmd["as_is"].as_bool() == Some(true);
+    if !as_is {
+        windows.catch_up(window, cx);
+    }
     let cmd = cmd.clone();
     cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
+        if !as_is {
+            window.render_frame(cx);
+        }
         // What follows is AI control's, not a person's.
         crate::ui::review_drafts::DRIVEN.with(|d| d.set(true));
         let _person_again = Restore;
@@ -313,7 +319,9 @@ pub(crate) fn handle(cmd: &Value, windows: &Windows, cx: &mut App) -> Result<Val
             )),
         };
         // What the command changed is drawn before the next one looks.
-        window.render_frame(cx);
+        if !as_is {
+            window.render_frame(cx);
+        }
         done
     })
     .map_err(|e| e.to_string())?

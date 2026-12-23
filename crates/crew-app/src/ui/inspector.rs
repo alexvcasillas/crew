@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use super::activity::{ActivityRow, activity_rows_asked};
 use super::common::{clock, elapsed, monogram, now_ms, rolling_text};
+use super::counting::running;
 use super::folder::{FolderMode, folder_mode};
 use super::run_card::{FileChange, decided_asks, summarize};
 use super::terminal_tab::CommandLog;
@@ -185,7 +186,7 @@ pub(super) fn run_state(run: &StoredRun) -> (String, &'static str) {
     match run.status {
         RunStatus::Queued => ("Queued".into(), "text-tertiary"),
         RunStatus::Working => (
-            format!("Working · {}", elapsed(now_ms() - run.started_at)),
+            format!("Working · {}", running(now_ms() - run.started_at)),
             "accent-blue",
         ),
         RunStatus::Done => (format!("Done · {}", took()), "success"),
@@ -562,7 +563,7 @@ impl Workspace {
                                     rolling_text(
                                         "inspector-elapsed",
                                         &elapsed(ms - 1000),
-                                        &elapsed(ms),
+                                        &running(ms),
                                     )
                                     .font_family(code_family())
                                     .text_size(scale::mono(12.))
