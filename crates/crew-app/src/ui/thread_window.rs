@@ -688,12 +688,33 @@ impl Workspace {
         }
     }
 
+    pub(super) fn visibility_changed(
+        &mut self,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.visible = visible;
+        match self.kind {
+            _ if !visible => self.ticker = None,
+            Kind::Thread(_) => self.catch_up(window, cx),
+            Kind::Main => {
+                self.sync(cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .own_thread()
             .is_some_and(|t| self.archived(t).is_none())
         {
             self.close_window(window, cx);
+            return;
+        }
+        // It catches up once it shows.
+        if !self.visible {
             return;
         }
         self.sync_composer_mode(cx);

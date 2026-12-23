@@ -116,6 +116,8 @@ pub struct Workspace {
     pub(super) setting_pending: Option<(String, Option<String>)>,
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
     pub(super) ticker: Option<Task<()>>,
+    /// Not hidden, minimized or fully covered.
+    pub(super) visible: bool,
     pub(in crate::ui) rolled: RefCell<RollMemory>,
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
@@ -301,6 +303,15 @@ impl Workspace {
                 this.rearm_context(cx);
             }
         });
+        let this = cx.weak_entity();
+        window
+            .observe_window_visibility(move |visibility, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.visibility_changed(visibility.is_visible(), window, cx)
+                })
+                .ok();
+            })
+            .detach();
         let composer = cx.new(|cx| Composer::new(window, cx));
         let composer_events =
             cx.subscribe_in(
@@ -406,6 +417,7 @@ impl Workspace {
             setting_pending: hooks.setting,
             job_form_pending: hooks.job_form,
             ticker: None,
+            visible: true,
             rolled: RefCell::default(),
             requests: HashMap::new(),
             cleaning: HashSet::new(),
@@ -1108,7 +1120,8 @@ impl Workspace {
         });
         // Both sidebars show how long runs have worked.
         let sidebar_ticks = self.kind == Kind::Main && !self.state.working_runs().is_empty();
-        if working.is_empty() && !folder_ticks && !sidebar_ticks && !self.scheduled_ticks() {
+        let ticks = !working.is_empty() || folder_ticks || sidebar_ticks || self.scheduled_ticks();
+        if !ticks || !self.visible {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {

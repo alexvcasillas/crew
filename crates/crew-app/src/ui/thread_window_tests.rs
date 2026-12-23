@@ -1,18 +1,21 @@
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 
 use crew_core::ids::ThreadId;
 use crew_proto::Request;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, Pixels, TestAppContext, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, Pixels, TestAppContext, WindowVisibility,
+    point, px, size,
 };
 use serde_json::{Value, json};
 
 use super::attach::AttachedFile;
-use super::test_ui::{click, has, label_of, press, shows, type_text, wait_until};
-use super::thread_tests::{World, open_thread, world};
+use super::test_ui::{click, clock_moves_on, has, label_of, press, shows, type_text, wait_until};
+use super::thread_tests::{World, live_run, open_thread, world};
 use super::workspace::{Place, Workspace};
-use crate::test_support::{Daemon, short_home};
+use crate::test_support::{Daemon, fake_claude, short_home};
 
 struct Try {
     home: tempfile::TempDir,
@@ -29,11 +32,28 @@ fn two_threads(cx: &mut TestAppContext) -> Try {
     two_threads_after(cx, |_, _, _| {})
 }
 
+/// Runs go on until the test ends.
+fn two_threads_with_runs(cx: &mut TestAppContext) -> Try {
+    try_with(
+        cx,
+        |home| Daemon::start_with(home.into(), fake_claude(home, "sleep 60")),
+        |_, _, _| {},
+    )
+}
+
 /// `before` runs before Crew starts.
 fn two_threads_after(cx: &mut TestAppContext, before: impl FnOnce(&Path, &World, ThreadId)) -> Try {
+    try_with(cx, |home| Daemon::start(home.into()), before)
+}
+
+fn try_with(
+    cx: &mut TestAppContext,
+    start: impl FnOnce(&Path) -> Daemon,
+    before: impl FnOnce(&Path, &World, ThreadId),
+) -> Try {
     let home = short_home();
     let tmp = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(home.path().to_path_buf());
+    let daemon = start(home.path());
     let w = world(home.path(), tmp.path(), &["Forge"]);
     let other = w.ask(Request::CreateThread {
         channel: w.channel,
@@ -498,4 +518,84 @@ fn archived_and_removed_threads_windows_stay_closed(cx: &mut TestAppContext) {
     wait_until(cx, "the window", |cx| t.window_of(cx, t.w.thread).is_some());
     assert_eq!(cx.windows().len(), 2);
     wait_until(cx, "the others forgotten", |cx| saved(cx, &t).len() == 1);
+}
+
+/// Counts a window's redraws until dropped.
+fn redraws(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+) -> (Rc<Cell<usize>>, gpui_kit::Subscription) {
+    let count = Rc::new(Cell::new(0));
+    let seen = count.clone();
+    let watch = cx.update(|cx| cx.observe(ws, move |_, _| seen.set(seen.get() + 1)));
+    (count, watch)
+}
+
+fn post_to(t: &Try, thread: ThreadId, body: &str) {
+    t.w.ask::<Value>(Request::PostMessage {
+        thread,
+        body: body.into(),
+        skill: None,
+        model_override: None,
+        attachments: vec![],
+    });
+}
+
+fn has_message(cx: &mut TestAppContext, t: &Try, thread: ThreadId, body: &str) {
+    wait_until(cx, "the message", |cx| {
+        t.ws.read_with(cx, |ws, _| {
+            ws.state().messages(thread).iter().any(|m| m.body == body)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_message_redraws_only_the_windows_that_show_it(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (_, one) = t.move_out(cx, t.w.thread);
+    let (_, two) = t.move_out(cx, t.other);
+    cx.run_until_parked();
+    let (ones, _watch) = redraws(cx, &one);
+    let (twos, _watch) = redraws(cx, &two);
+    post_to(&t, t.w.thread, "only here");
+    has_message(cx, &t, t.w.thread, "only here");
+    cx.run_until_parked();
+    assert!(ones.get() > 0);
+    assert_eq!(twos.get(), 0);
+}
+
+#[gpui_kit::test]
+fn a_hidden_window_waits_to_catch_up(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    wait_until(cx, "it drawn", |cx| has(cx, window, "thread-messages"));
+    cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+    let (count, _watch) = redraws(cx, &own);
+    post_to(&t, t.w.thread, "while away");
+    has_message(cx, &t, t.w.thread, "while away");
+    cx.run_until_parked();
+    assert_eq!(count.get(), 0);
+
+    cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
+    cx.run_until_parked();
+    assert!(count.get() > 0);
+    assert!(shows(cx, window, "while away"));
+}
+
+#[gpui_kit::test]
+fn only_windows_that_show_tick(cx: &mut TestAppContext) {
+    let t = two_threads_with_runs(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    post_to(&t, t.w.thread, "@Forge look");
+    live_run(cx, &own, t.w.thread);
+    cx.run_until_parked();
+    assert!(clock_moves_on(cx, &own, 2_000) > 0);
+    assert!(clock_moves_on(cx, &t.ws, 2_000) > 0);
+
+    for (window, ws) in [(window, &own), (t.main, &t.ws)] {
+        cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+        assert_eq!(clock_moves_on(cx, ws, 2_000), 0);
+        cx.simulate_window_visibility_change(window, WindowVisibility::Visible);
+        assert!(clock_moves_on(cx, ws, 2_000) > 0);
+    }
 }
