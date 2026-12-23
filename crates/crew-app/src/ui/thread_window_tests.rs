@@ -717,3 +717,19 @@ fn recent_skills_reach_every_window(cx: &mut TestAppContext) {
     let skills = own.read_with(cx, |own, _| own.recents.skills.clone());
     assert_eq!(skills, ["global:unslop"]);
 }
+
+#[gpui_kit::test]
+fn the_ui_tools_see_what_is_new_in_a_covered_window(cx: &mut TestAppContext) {
+    let t = two_threads_with_runs(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    cx.simulate_window_visibility_change(window, WindowVisibility::Hidden);
+    post_to(&t, t.w.thread, "@Forge look");
+    live_run(cx, &own, t.w.thread);
+    cx.run_until_parked();
+    let windows = t.ws.read_with(cx, |ws, _| ws.windows.clone());
+    let cmd = json!({"do": "snapshot", "window": t.w.thread, "contains": "Forge is working. Replies"});
+    let seen = cx
+        .update(|cx| crate::ui_control::handle(&cmd, &windows, cx))
+        .unwrap();
+    assert_ne!(seen["elements"], json!([]));
+}

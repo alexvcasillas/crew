@@ -228,6 +228,7 @@ pub(crate) fn handle(cmd: &Value, windows: &Windows, cx: &mut App) -> Result<Val
         return Ok(listed(windows, cx));
     }
     let window = picked(cmd["window"].as_str(), windows, cx)?;
+    windows.catch_up(window, cx);
     let cmd = cmd.clone();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);

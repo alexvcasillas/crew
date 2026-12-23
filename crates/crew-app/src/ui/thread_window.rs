@@ -231,6 +231,18 @@ impl Windows {
             .collect()
     }
 
+    /// For a look at a thread's window that is covered, and so behind.
+    pub(crate) fn catch_up(&self, window: AnyWindowHandle, cx: &mut App) {
+        let threads = self.threads().into_iter().map(|(_, held)| held);
+        if let Some(held) = threads.into_iter().find(|(w, _)| *w == window) {
+            update(&held, cx, |own, window, cx| {
+                if !own.visible {
+                    own.show_latest(window, cx);
+                }
+            });
+        }
+    }
+
     fn threads(&self) -> Vec<(ThreadId, Held)> {
         self.0.borrow().threads.clone()
     }
@@ -731,9 +743,12 @@ impl Workspace {
         }
         self.sync_window_title(window);
         // It catches up once it shows.
-        if !self.visible {
-            return;
+        if self.visible {
+            self.show_latest(window, cx);
         }
+    }
+
+    fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_composer_mode(cx);
         self.sync_archived_focus(window, cx);
         self.sync(cx);
