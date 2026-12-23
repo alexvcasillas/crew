@@ -262,7 +262,7 @@ fn archive_moves_the_card_and_unarchive_brings_it_back(cx: &mut TestAppContext) 
     });
 }
 
-fn editing_world(home: &Path, tmp: &Path, script: &str) -> (Daemon, World, AgentId) {
+pub(super) fn editing_world(home: &Path, tmp: &Path, script: &str) -> (Daemon, World, AgentId) {
     let root = tmp.join("repo");
     repo_with_readme(&root);
     let claude = fake_claude(tmp, script);

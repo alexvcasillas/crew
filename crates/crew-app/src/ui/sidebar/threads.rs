@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crew_core::ids::{ChannelId, ProjectId, ThreadId};
+use crew_core::ids::{ChannelId, MessageId, ProjectId, ThreadId};
 use crew_core::store::ApprovalKind;
 use crew_proto::{Request, SearchResults};
 use gpui_kit::component::Sizable as _;
@@ -227,7 +227,12 @@ impl Group {
 pub(super) enum TRow {
     Heading(Group, usize),
     Thread(ThreadId),
-    Settled { count: usize, open: bool },
+    /// The new thread not sent yet, from a reply.
+    Draft,
+    Settled {
+        count: usize,
+        open: bool,
+    },
     Empty,
 }
 
@@ -245,6 +250,7 @@ struct ThreadsKey {
     settled_found_open: bool,
     settled: i64,
     open: Option<ThreadId>,
+    draft: Option<MessageId>,
     minute: i64,
 }
 
@@ -465,6 +471,7 @@ impl Workspace {
             settled_found_open: self.sidebar.threads.settled_found_open,
             settled: settled_mark(&self.nav.settled),
             open,
+            draft: self.reply_draft.map(|d| d.message),
             minute: now / 60_000,
         };
         if self.sidebar.threads.built.as_ref() == Some(&key) {
@@ -492,6 +499,7 @@ impl Workspace {
         } else {
             self.sidebar.threads.settled_open
         };
+        let draft = !searching && self.draft_listed(now);
         let mut rows = Vec::new();
         let mut order = Vec::new();
         for (group, ids) in [
@@ -499,10 +507,12 @@ impl Workspace {
             (Group::Working, &groups.working),
             (Group::Recent, &groups.recent),
         ] {
-            if ids.is_empty() {
+            let draft = draft && group == Group::Recent;
+            if ids.is_empty() && !draft {
                 continue;
             }
-            rows.push(TRow::Heading(group, ids.len()));
+            rows.push(TRow::Heading(group, ids.len() + usize::from(draft)));
+            rows.extend(draft.then_some(TRow::Draft));
             rows.extend(ids.iter().map(|t| TRow::Thread(*t)));
             order.extend(ids.iter().copied());
         }
@@ -577,6 +587,61 @@ impl Workspace {
             .chain(shown.active)
             .chain(shown.other)
             .collect()
+    }
+
+    fn draft_listed(&self, now: i64) -> bool {
+        let Some(draft) = self.reply_draft else {
+            return false;
+        };
+        let t = &self.sidebar.threads;
+        self.state().channel(draft.channel).is_some_and(|c| {
+            t.channel.is_none_or(|only| only == c.id)
+                && t.project.is_none_or(|only| only == c.project)
+                && self.shown_projects(now).contains(&c.project)
+        })
+    }
+
+    fn render_unsent_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(draft) = self.reply_draft else {
+            return div().into_any_element();
+        };
+        let open = self.nav.from_reply;
+        div()
+            .id("thread-row-draft")
+            .flex()
+            .flex_col()
+            .gap(scale::row(2.))
+            .px(ui_px(10.))
+            .py(scale::row(8.))
+            .rounded(ui_px(6.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(transparent_black())
+            .when(open, |row| row.bg(color("surface-300")))
+            .when(!open, |row| row.hover(|row| row.bg(color("surface-100"))))
+            .aria_label("New thread")
+            .aria_description("Not sent yet")
+            .aria_selected(open)
+            .child(
+                div()
+                    .text_size(scale::text(13.))
+                    .line_height(scale::line(18.))
+                    .font_weight(weight(FontWeight::MEDIUM))
+                    .text_color(color("text-primary"))
+                    .child("New thread"),
+            )
+            .child(
+                div()
+                    .text_size(scale::text(11.))
+                    .line_height(scale::line(16.))
+                    .text_color(color("text-tertiary"))
+                    .child("Not sent yet"),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_reply_draft(draft, window, cx);
+            }))
+            .test_support()
+            .into_any_element()
     }
 
     fn thread_groups(
@@ -942,6 +1007,7 @@ impl Workspace {
         let el = match row {
             TRow::Heading(group, n) => render_group(group, n).into_any_element(),
             TRow::Thread(thread) => self.render_thread_row(thread, ix, cx),
+            TRow::Draft => self.render_unsent_row(cx),
             TRow::Settled { count, open } => render_settled(count, open, cx).into_any_element(),
             TRow::Empty => {
                 let text = if self.sidebar.threads.query.trim().is_empty() {

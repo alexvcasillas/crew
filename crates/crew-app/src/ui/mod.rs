@@ -17,6 +17,7 @@ pub(crate) mod dialogs;
 pub mod diff_view;
 mod first_launch;
 mod folder;
+mod from_reply;
 mod images;
 mod inspector;
 mod job_panel;
@@ -78,6 +79,8 @@ mod diff_tests;
 mod first_launch_tests;
 #[cfg(test)]
 mod folder_tests;
+#[cfg(test)]
+mod from_reply_tests;
 #[cfg(test)]
 mod gemini_tests;
 #[cfg(test)]

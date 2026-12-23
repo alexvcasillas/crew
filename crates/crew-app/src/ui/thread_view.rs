@@ -49,7 +49,7 @@ impl Workspace {
         let events = state.events(thread);
         let names: Vec<String> = state.agents().iter().map(|a| a.spec.name.clone()).collect();
 
-        let mut items: Vec<AnyElement> = Vec::new();
+        let mut items = self.render_origin(cx);
         let live = state.live_runs(thread);
         let pending = state.pending_approvals(thread);
         // A pending ask of a live run stands right under the run's card.
@@ -136,11 +136,8 @@ impl Workspace {
             match editor {
                 Some(editor) => items.push(editor),
                 None => {
-                    let mut row = self.render_message(message, &names, cx);
-                    if let Some(action) = self.message_action(message, undoable, cx) {
-                        row = row.group(format!("message-{}", message.id)).child(action);
-                    }
-                    items.push(row.test_support().into_any_element());
+                    let row = self.render_message(message, &names, cx);
+                    items.push(self.with_actions(message, row, undoable, cx));
                 }
             }
             last_message = Some((message.id, items.len()));
@@ -444,7 +441,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx)))
     }
 
-    fn render_composer_area(&self) -> impl IntoElement + use<> {
+    pub(super) fn render_composer_area(&self) -> impl IntoElement + use<> {
         div()
             .flex_none()
             .px(scale::chrome(24.))
@@ -453,7 +450,12 @@ impl Workspace {
             .child(self.composer.clone())
     }
 
-    fn render_message(&self, message: &StoredMessage, names: &[String], cx: &App) -> Stateful<Div> {
+    pub(super) fn render_message(
+        &self,
+        message: &StoredMessage,
+        names: &[String],
+        cx: &App,
+    ) -> Stateful<Div> {
         let state = self.state();
         let id = message.id;
         let mut time = clock(message.created_at);

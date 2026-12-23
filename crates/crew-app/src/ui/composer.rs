@@ -56,13 +56,15 @@ pub enum ComposerMode {
     Reply,
     NewThread,
     Empty,
+    /// A thread not sent yet, started from an agent's reply.
+    FromReply,
 }
 
 impl ComposerMode {
     fn placeholder(self) -> &'static str {
         match self {
             Self::Reply => REPLY_PLACEHOLDER,
-            Self::NewThread => FIRST_PLACEHOLDER,
+            Self::NewThread | Self::FromReply => FIRST_PLACEHOLDER,
             Self::Empty => EMPTY_PLACEHOLDER,
         }
     }
@@ -822,7 +824,8 @@ impl Composer {
 
     /// Whether this is a new thread set to review a pull request.
     pub(super) fn reviewing(&self) -> bool {
-        self.kind == ThreadKind::Review && self.mode != ComposerMode::Reply
+        self.kind == ThreadKind::Review
+            && matches!(self.mode, ComposerMode::NewThread | ComposerMode::Empty)
     }
 
     /// Switches a new thread between a task and a review. A review's
@@ -1145,6 +1148,7 @@ impl Render for Composer {
             (None, ComposerMode::NewThread) => NEW_THREAD_CONTEXT,
             (None, _) => COMPOSER_CONTEXT,
         };
+        let reply = matches!(self.mode, ComposerMode::Reply | ComposerMode::FromReply);
         let new_thread = self.mode == ComposerMode::NewThread;
         let empty = self.mode == ComposerMode::Empty;
         let review_field = self.reviewing().then(|| self.render_review_field());
@@ -1170,23 +1174,24 @@ impl Render for Composer {
                     &runs.runtime,
                 )));
             }
-            let send = self.mode == ComposerMode::Reply;
             let skill = skill.clone();
             let runs = runs.clone();
             runs_row = Some(
-                self.render_runs_with(&skill, &runs, send, cx)
+                self.render_runs_with(&skill, &runs, reply, cx)
                     .into_any_element(),
             );
         }
         let files = self.render_files(cx);
         // The "Runs with" row stands in for the footer that has the hint.
-        let file_error = (self.mode == ComposerMode::Reply && runs_row.is_some())
+        let file_error = (reply && runs_row.is_some())
             .then(|| self.render_file_error())
             .flatten()
             .map(|error| div().flex().px(ui_px(8.)).pb(scale::row(8.)).child(error));
         let footer = match self.mode {
-            ComposerMode::Reply if runs_row.is_some() => None,
-            ComposerMode::Reply => Some(self.render_reply_footer(cx).into_any_element()),
+            _ if reply && runs_row.is_some() => None,
+            ComposerMode::Reply | ComposerMode::FromReply => {
+                Some(self.render_reply_footer(cx).into_any_element())
+            }
             ComposerMode::NewThread => Some(self.render_new_thread_footer(cx).into_any_element()),
             ComposerMode::Empty => Some(self.render_empty_footer(cx).into_any_element()),
         };
@@ -1242,7 +1247,9 @@ impl Render for Composer {
                 div()
                     .id("composer-input")
                     .map(|area| match self.mode {
-                        ComposerMode::Reply => area.px(ui_px(4.)).pt(scale::row(4.)),
+                        ComposerMode::Reply | ComposerMode::FromReply => {
+                            area.px(ui_px(4.)).pt(scale::row(4.))
+                        }
                         ComposerMode::NewThread => area.px(ui_px(8.)).pt(scale::row(6.)),
                         ComposerMode::Empty => area
                             .px(ui_px(12.))
