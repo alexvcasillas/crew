@@ -8,6 +8,7 @@ use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use rusqlite::params;
+use rusqlite::types::ValueRef;
 
 use super::{Result, Store, StoreError, uuid_col};
 use crate::ids::{AgentId, RunId};
@@ -109,10 +110,40 @@ fn unpack(run: RunId, value: &[u8], mut each: impl FnMut(u64, &str) -> Result<()
     }
 }
 
+fn blob(run: RunId, value: ValueRef<'_>) -> Result<&[u8]> {
+    value
+        .as_blob()
+        .map_err(|e| unreadable(run, io::Error::other(e)))
+}
+
 fn number(from: &mut impl Read) -> io::Result<u64> {
     let mut bytes = [0; 8];
     from.read_exact(&mut bytes)?;
     Ok(u64::from_le_bytes(bytes))
+}
+
+impl StoreError {
+    /// Whether packing another run would fail the same way, as on a full disk, rather than this being
+    /// about the one run.
+    pub fn stops_packing(&self) -> bool {
+        use rusqlite::ErrorCode::*;
+        let StoreError::Sqlite(e) = self else {
+            return false;
+        };
+        matches!(
+            e.sqlite_error_code(),
+            Some(
+                DatabaseBusy
+                    | DatabaseLocked
+                    | DiskFull
+                    | SystemIoFailure
+                    | CannotOpen
+                    | ReadOnly
+                    | OutOfMemory
+                    | NotADatabase
+            )
+        )
+    }
 }
 
 impl Store {
@@ -193,10 +224,16 @@ impl Store {
                     row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?,
                 )?,
                 None => {
-                    let value = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
-                    unpack(run, value, |seq, body| match seq < from {
-                        true => Ok(()),
-                        false => each(seq, body),
+                    let read = blob(run, row.get_ref(1)?).and_then(|value| {
+                        unpack(run, value, |seq, body| match seq < from {
+                            true => Ok(()),
+                            false => each(seq, body),
+                        })
+                    });
+                    // Damage can break an event's JSON before the checksum at the end tells.
+                    read.map_err(|e| match e {
+                        StoreError::Json(e) => unreadable(run, e.into()),
+                        e => e,
                     })?;
                 }
             }
@@ -229,13 +266,14 @@ impl Store {
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             let run = RunId(uuid_col(row, 0)?);
-            let value = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
             let whole = out.len();
-            let read = unpack(run, value, |_, body| {
-                if keep(body) {
-                    out.push(body.to_string());
-                }
-                Ok(())
+            let read = blob(run, row.get_ref(1)?).and_then(|value| {
+                unpack(run, value, |_, body| {
+                    if keep(body) {
+                        out.push(body.to_string());
+                    }
+                    Ok(())
+                })
             });
             if let Err(e) = read {
                 eprintln!("crew: {e}");

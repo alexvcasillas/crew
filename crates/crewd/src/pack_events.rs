@@ -26,8 +26,45 @@ const GIVE_BYTES: u64 = 1 << 20;
 const KEEP_FREE_BYTES: u64 = 1 << 30;
 
 /// A rebuild writes the used part twice: to a temporary file, then to the log.
-fn has_room(used: u64, free: u64) -> bool {
-    free >= 2 * used + KEEP_FREE_BYTES
+fn has_room(used: u64, free: u64, keep_free: u64) -> bool {
+    free >= 2 * used + keep_free
+}
+
+/// What the job remembers between its looks.
+pub(crate) struct Packing {
+    /// Runs that can't be packed, so each is tried and logged once.
+    skip: HashSet<RunId>,
+    told_no_room: bool,
+    keep_free: u64,
+    #[cfg(test)]
+    told: Vec<String>,
+}
+
+impl Default for Packing {
+    fn default() -> Packing {
+        Packing {
+            skip: HashSet::new(),
+            told_no_room: false,
+            keep_free: KEEP_FREE_BYTES,
+            #[cfg(test)]
+            told: Vec::new(),
+        }
+    }
+}
+
+impl Packing {
+    fn tell(&mut self, line: String) {
+        log(&line);
+        #[cfg(test)]
+        self.told.push(line);
+    }
+}
+
+enum Freed {
+    /// There may be more to free.
+    Some,
+    Done,
+    NoRoom,
 }
 
 fn free_on_disk(folder: &Path) -> Result<u64, String> {
@@ -39,47 +76,56 @@ impl Service {
     pub(crate) fn pack_events(&self) -> JoinHandle<()> {
         let svc = self.clone();
         tokio::spawn(async move {
-            let mut skip = HashSet::new();
+            let mut packing = Packing::default();
             tokio::time::sleep(FIRST_LOOK).await;
             loop {
-                svc.pack_ended_runs(&mut skip).await;
+                svc.pack_ended_runs(&mut packing).await;
                 tokio::time::sleep(LOOK_EVERY).await;
             }
         })
     }
 
-    /// Runs that failed their check go into `skip`, so each is tried and logged once.
-    pub(crate) async fn pack_ended_runs(&self, skip: &mut HashSet<RunId>) {
-        if let Err(e) = self.try_pack(skip).await {
-            log(format!("packing events stopped for now: {e}"));
+    pub(crate) async fn pack_ended_runs(&self, packing: &mut Packing) {
+        if let Err(e) = self.try_pack(packing).await {
+            packing.tell(format!("packing events stopped for now: {e}"));
         }
     }
 
-    async fn try_pack(&self, skip: &mut HashSet<RunId>) -> Result<(), String> {
+    async fn try_pack(&self, packing: &mut Packing) -> Result<(), String> {
         let before = self.clock().now() - chrono::Duration::hours(PACK_AFTER_HOURS);
         let runs = self
             .step(move |svc| svc.with_reader(|s| s.runs_to_pack(before.timestamp_millis())))
             .await?;
         for run in runs.unwrap_or_default() {
-            if skip.contains(&run) {
+            if packing.skip.contains(&run) {
                 continue;
             }
             let packed = self.step(move |svc| match svc.pack_run(run) {
-                Err(e @ (StoreError::PackMismatch(_) | StoreError::PackedEvents { .. })) => {
-                    log(e);
-                    Ok(false)
-                }
-                done => done.map(|()| true),
+                Err(e) if !e.stops_packing() => Ok(Some(e.to_string())),
+                done => done.map(|()| None),
             });
             match packed.await? {
-                Some(true) => {}
-                Some(false) => {
-                    skip.insert(run);
+                Some(None) => {}
+                Some(Some(e)) => {
+                    packing.skip.insert(run);
+                    packing.tell(format!("couldn't pack the events of run {run}: {e}"));
                 }
                 None => return Ok(()),
             }
         }
-        while self.step(|svc| svc.free_some_space()).await? == Some(true) {}
+        let keep_free = packing.keep_free;
+        loop {
+            match self.step(move |svc| svc.free_some_space(keep_free)).await? {
+                Some(Freed::Some) => {}
+                Some(Freed::NoRoom) => {
+                    if !std::mem::replace(&mut packing.told_no_room, true) {
+                        packing.tell("not enough free disk space to shrink the database".into());
+                    }
+                    break;
+                }
+                Some(Freed::Done) | None => break,
+            }
+        }
         Ok(())
     }
 
@@ -106,12 +152,11 @@ impl Service {
         self.db().store.save_packed(&packed)
     }
 
-    /// Whether there may be more to free.
-    fn free_some_space(&self) -> Result<bool, StoreError> {
+    fn free_some_space(&self, keep_free: u64) -> Result<Freed, StoreError> {
         let db = self.db();
         let space = db.store.space()?;
         if space.free * space.page_size <= SPARE_BYTES {
-            return Ok(false);
+            return Ok(Freed::Done);
         }
         if space.gives_back {
             db.store.give_back(GIVE_BYTES / space.page_size)?;
@@ -120,26 +165,25 @@ impl Service {
             if !more {
                 db.store.checkpoint()?;
             }
-            return Ok(more);
+            return Ok(if more { Freed::Some } else { Freed::Done });
         }
         let Some(path) = db.store.path() else {
-            return Ok(false);
+            return Ok(Freed::Done);
         };
         let working = RunFilter {
             status: Some(RunStatus::Working),
             thread: None,
         };
         if !db.store.runs(working)?.is_empty() {
-            return Ok(false);
+            return Ok(Freed::Done);
         }
         let used = (space.pages - space.free) * space.page_size;
         let folder = path.parent().unwrap_or(&path);
         let free = free_on_disk(folder)
             .and_then(|here| Ok(here.min(free_on_disk(&std::env::temp_dir())?)))
             .map_err(StoreError::Invalid)?;
-        if !has_room(used, free) {
-            log("not enough free disk space to shrink the database");
-            return Ok(false);
+        if !has_room(used, free, keep_free) {
+            return Ok(Freed::NoRoom);
         }
         let started = Instant::now();
         db.store.rebuild()?;
@@ -148,7 +192,7 @@ impl Service {
             used >> 20,
             started.elapsed().as_millis()
         ));
-        Ok(false)
+        Ok(Freed::Done)
     }
 }
 

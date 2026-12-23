@@ -7,6 +7,7 @@ use crew_core::store::{RunFilter, Store};
 use crew_proto::{Request, ServerMsg};
 use rusqlite::{Connection, params};
 
+use super::Packing;
 use crate::jobs::tests::{Setup, flag, logged_calls, setup_with};
 
 fn setup() -> Setup {
@@ -65,7 +66,7 @@ impl Setup {
     }
 
     async fn pack(&self) {
-        self.svc.pack_ended_runs(&mut HashSet::new()).await;
+        self.svc.pack_ended_runs(&mut Packing::default()).await;
     }
 
     fn backlog(&self, thread: ThreadId) -> Vec<ServerMsg> {
@@ -124,11 +125,11 @@ async fn a_run_that_fails_its_check_is_left_alone_and_the_others_go_on() {
         ))
         .unwrap();
     let before = s.backlog(t);
-    let mut skip = HashSet::new();
-    s.svc.pack_ended_runs(&mut skip).await;
+    let mut packing = Packing::default();
+    s.svc.pack_ended_runs(&mut packing).await;
     assert_eq!(s.packed(), ids(&[good]));
     assert_eq!(s.backlog(t), before);
-    assert_eq!(skip, HashSet::from([bad]));
+    assert_eq!(packing.skip, HashSet::from([bad]));
 }
 
 #[tokio::test]
@@ -161,6 +162,118 @@ async fn a_damaged_run_shows_an_error_and_the_rest_of_its_thread() {
     let edits = s.svc.run_edits(t, &s.dir).unwrap();
     assert_eq!(edits, [(bad, vec![]), (good, vec![])]);
     s.svc.agent_profile(s.agent).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_thread_opens_whichever_bit_of_a_packed_run_is_damaged() {
+    let s = setup();
+    let t = s.thread();
+    let said = [text("a \"quoted\" line\n"), text("bad é")];
+    let bad = s.ended(t, 50, &said);
+    let good = s.ended(t, 49, &[text("good")]);
+    s.pack().await;
+    let conn = s.sql();
+    conn.execute_batch("PRAGMA synchronous = OFF").unwrap();
+    let id = bad.to_string();
+    let whole: Vec<u8> = conn
+        .query_row(
+            "SELECT events FROM packed_events WHERE run_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut harmless = 0;
+    for bit in 0..whole.len() * 8 {
+        let mut damaged = whole.clone();
+        damaged[bit / 8] ^= 1 << (bit % 8);
+        conn.execute(
+            "UPDATE packed_events SET events = ?2 WHERE run_id = ?1",
+            params![id, damaged],
+        )
+        .unwrap();
+        let backlog = s.svc.subscribe(t);
+        let events: Vec<_> = backlog
+            .unwrap_or_else(|e| panic!("bit {bit}: {e}"))
+            .msgs
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Event { run, event, .. } => Some((run, event)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events.last(), Some(&(good, text("good"))), "bit {bit}");
+        match &events[..events.len() - 1] {
+            [(run, Event::Error { .. })] => assert_eq!(*run, bad),
+            // A few bits of a zlib stream change nothing in what it holds.
+            same => {
+                assert_eq!(same, said.clone().map(|e| (bad, e)), "bit {bit}");
+                harmless += 1;
+            }
+        }
+        s.svc.run_edits(t, &s.dir).unwrap();
+    }
+    assert!(
+        harmless < whole.len(),
+        "{harmless} of {} bits",
+        whole.len() * 8
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_cant_be_read_doesnt_hold_up_later_ones() {
+    let s = setup();
+    let t = s.thread();
+    let bad = s.ended(t, 50, &[text("bad")]);
+    let good = s.ended(t, 49, &[text("good")]);
+    s.sql()
+        .execute(
+            "INSERT INTO events VALUES (?1, 1, CAST(x'ff' AS TEXT))",
+            [bad.to_string()],
+        )
+        .unwrap();
+    let mut packing = Packing::default();
+    s.svc.pack_ended_runs(&mut packing).await;
+    s.svc.pack_ended_runs(&mut packing).await;
+    assert_eq!(s.packed(), ids(&[good]));
+    assert_eq!(packing.skip, HashSet::from([bad]));
+    assert_eq!(packing.told.len(), 1, "{:?}", packing.told);
+    assert!(packing.told[0].contains(&bad.to_string()));
+}
+
+#[tokio::test]
+async fn a_busy_database_stops_the_pass_and_the_next_one_goes_on() {
+    let s = setup();
+    let run = s.ended(s.thread(), 50, &[text("a")]);
+    let other = s.sql();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut packing = Packing::default();
+    s.svc.pack_ended_runs(&mut packing).await;
+    assert!(packing.skip.is_empty());
+    assert_eq!(packing.told.len(), 1, "{:?}", packing.told);
+    assert!(packing.told[0].contains("stopped for now"));
+    other.execute_batch("ROLLBACK").unwrap();
+    s.svc.pack_ended_runs(&mut packing).await;
+    assert_eq!(s.packed(), ids(&[run]));
+}
+
+#[tokio::test]
+async fn too_little_disk_space_is_told_once() {
+    let s = setup();
+    fill(&s);
+    old_kind(&s);
+    let mut packing = Packing {
+        keep_free: u64::MAX / 2,
+        ..Packing::default()
+    };
+    for _ in 0..3 {
+        s.svc.pack_ended_runs(&mut packing).await;
+    }
+    assert_eq!(packing.told.len(), 1, "{:?}", packing.told);
+    assert!(packing.told[0].contains("disk space"));
+    assert!(!s.svc.db().store.space().unwrap().gives_back);
+    packing.keep_free = 0;
+    s.svc.pack_ended_runs(&mut packing).await;
+    assert!(s.svc.db().store.space().unwrap().gives_back);
 }
 
 #[tokio::test]
@@ -297,8 +410,8 @@ async fn a_new_database_shrinks_in_steps_and_keeps_some_room() {
 #[test]
 fn a_rebuild_needs_room_for_two_copies_and_some() {
     let gb = 1 << 30;
-    assert!(super::has_room(gb, 3 * gb));
-    assert!(!super::has_room(gb, 3 * gb - 1));
+    assert!(super::has_room(gb, 3 * gb, gb));
+    assert!(!super::has_room(gb, 3 * gb - 1, gb));
 }
 
 /// Prints sizes, times and memory for a database like a real one:

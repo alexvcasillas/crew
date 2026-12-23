@@ -566,12 +566,14 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Store> {
-        // Only takes hold in a database without a table; `rebuild` does it for the others.
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version == 0 {
+            // Has to come before anything is written; `rebuild` does it for older databases.
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // Off while migrating: a migration may rebuild a table others point to.
         conn.pragma_update(None, "foreign_keys", false)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(StoreError::NewerSchema);
         }

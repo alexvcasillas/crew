@@ -474,6 +474,94 @@ fn a_damaged_value_fails_for_its_run_only() {
     }
 }
 
+#[test]
+fn a_flipped_bit_is_a_packed_events_error_or_harmless() {
+    let w = world();
+    let bad = w.ended("s1", &every_event());
+    let rows = w.rows(bad);
+    let events = w.store.events(bad, 0).unwrap();
+    w.pack(bad);
+    let conn = w.sql();
+    conn.execute_batch("PRAGMA synchronous = OFF").unwrap();
+    let whole: Vec<u8> = conn
+        .query_row("SELECT events FROM packed_events", [], |r| r.get(0))
+        .unwrap();
+    let mut wrong = Vec::new();
+    for bit in 0..whole.len() * 8 {
+        let mut damaged = whole.clone();
+        damaged[bit / 8] ^= 1 << (bit % 8);
+        conn.execute("UPDATE packed_events SET events = ?1", [damaged])
+            .unwrap();
+        match w.store.events(bad, 0) {
+            Err(StoreError::PackedEvents { run, .. }) if run == bad => {}
+            // A few bits of a zlib stream change nothing in what it holds.
+            Ok(same) if same == events && w.store.event_bodies(bad, 0).unwrap() == rows => {}
+            other => wrong.push((bit, other.map(|e| e.len()))),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} bits: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+    conn.execute("UPDATE packed_events SET events = 'text'", [])
+        .unwrap();
+    let err = w.store.events(bad, 0).unwrap_err();
+    assert!(matches!(err, StoreError::PackedEvents { .. }), "{err}");
+    assert_eq!(w.store.lean_call_bodies(w.agent).unwrap().len(), 0);
+}
+
+#[test]
+fn a_full_disk_and_a_busy_database_are_not_about_one_run() {
+    let w = world();
+    let r = w.ended("s1", &every_event());
+    let packed = w.store.event_rows(r).unwrap().pack().unwrap();
+    let other = w.sql();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    w.store
+        .conn
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    let busy = w.store.save_packed(&packed).unwrap_err();
+    assert!(busy.stops_packing(), "{busy}");
+    other.execute_batch("ROLLBACK").unwrap();
+
+    let noisy: String = (0..40_000u64)
+        .map(|n| format!("{:x}", n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40))
+        .collect();
+    let big = w.ended("s2", &[text(&noisy)]);
+    let packed = w.store.event_rows(big).unwrap().pack().unwrap();
+    let pages = w.store.space().unwrap().pages;
+    w.store
+        .conn
+        .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+        .unwrap();
+    let full = w.store.save_packed(&packed).unwrap_err();
+    assert!(full.stops_packing(), "{full}");
+
+    w.sql()
+        .execute(
+            "INSERT INTO events VALUES (?1, 90, CAST(x'ff' AS TEXT))",
+            [r.to_string()],
+        )
+        .unwrap();
+    let unreadable = w.store.event_rows(r).err().unwrap();
+    assert!(!unreadable.stops_packing(), "{unreadable}");
+    assert!(!StoreError::PackMismatch(r).stops_packing());
+}
+
+#[test]
+fn an_existing_database_opens_while_another_connection_writes() {
+    let w = world();
+    let other = w.sql();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let store = Store::open(&w.path()).unwrap();
+    assert!(started.elapsed().as_secs() < 2, "it doesn't wait");
+    assert!(store.space().unwrap().gives_back);
+}
+
 fn fill(w: &World, runs: usize) -> Vec<RunId> {
     (0..runs)
         .map(|i| {
