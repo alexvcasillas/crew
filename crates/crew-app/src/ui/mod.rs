@@ -31,6 +31,7 @@ mod motion;
 mod notify;
 mod overlay;
 pub mod palette;
+mod pictures;
 mod pr_view;
 mod project_view;
 mod queued;
