@@ -18,6 +18,7 @@ pub mod diff_view;
 mod first_launch;
 mod folder;
 mod from_reply;
+mod half_written;
 mod images;
 mod inspector;
 mod job_panel;
@@ -146,6 +147,8 @@ mod themes_tests;
 mod thread_tests;
 #[cfg(test)]
 mod thread_window_tests;
+#[cfg(test)]
+mod thread_window_unsent_tests;
 #[cfg(test)]
 mod threads_sidebar_tests;
 #[cfg(test)]

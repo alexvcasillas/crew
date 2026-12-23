@@ -511,7 +511,7 @@ fn the_pr_tab_lists_files_and_threads(cx: &mut TestAppContext) {
     });
 }
 
-fn reviewing_7(
+pub(super) fn reviewing_7(
     cx: &mut TestAppContext,
     threads: bool,
 ) -> (Setup, AnyWindowHandle, Entity<Workspace>, ThreadId) {
@@ -533,7 +533,7 @@ fn reviewing_7(
     (s, window, ws, thread)
 }
 
-fn line_row(cx: &mut TestAppContext, ws: &Entity<Workspace>, line: u32) -> usize {
+pub(super) fn line_row(cx: &mut TestAppContext, ws: &Entity<Workspace>, line: u32) -> usize {
     ws.read_with(cx, |ws, _| ws.review_line_row(line))
         .expect("the line is drawn")
 }
@@ -553,7 +553,7 @@ fn draft_on(
     click(cx, window, "draft-editor-save");
 }
 
-fn drafts(
+pub(super) fn drafts(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
     thread: ThreadId,

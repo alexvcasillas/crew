@@ -485,6 +485,10 @@ impl Workspace {
         }
         if self.nav.thread != Some(thread) {
             self.open_thread(thread, window, cx);
+            // It opened with what was half written there.
+            if self.review.as_ref().is_some_and(|r| r.thread == thread) {
+                return;
+            }
         }
         let draft = self.suggestion(thread, "");
         let placeholder = self.message_placeholder(thread);
@@ -1195,13 +1199,15 @@ impl Workspace {
             repo: None,
             message,
         });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await;
-            this.update_in(cx, |this, window, cx| {
-                if let Some(review) = &mut this.review {
+            let done = result.is_ok();
+            windows.answer(kind, cx, move |this, window, cx| {
+                if let Some(review) = this.review.as_mut().filter(|r| r.thread == thread) {
                     review.busy = false;
                 }
-                if result.is_ok() {
+                if done {
                     window.push_notification(
                         Notification::success(format!("Committed to {branch}.")),
                         cx,
@@ -1210,8 +1216,7 @@ impl Workspace {
                     this.load_review(cx);
                 }
                 cx.notify();
-            })
-            .ok();
+            });
             result.map(drop).map_err(|e| (e, None))
         });
         cx.notify();
@@ -1303,19 +1308,20 @@ impl Workspace {
             repos,
             delete_branch: false,
         });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await;
-            this.update_in(cx, |this, window, cx| {
-                if let Some(review) = &mut this.review {
+            let done = result.is_ok();
+            windows.answer(kind, cx, move |this, window, cx| {
+                if let Some(review) = this.review.as_mut().filter(|r| r.thread == thread) {
                     review.busy = false;
                 }
-                if result.is_ok() {
+                if done {
                     this.forget_review_marks(thread, window, cx);
                 }
                 this.load_review(cx);
                 cx.notify();
-            })
-            .ok();
+            });
             result.map(drop).map_err(|e| (e, None))
         });
         cx.notify();

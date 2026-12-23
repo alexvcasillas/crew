@@ -29,7 +29,7 @@ use super::service_control::ServiceAction;
 use super::settings::projects::{PickFolder, native_file_picker, native_picker};
 use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
-use super::thread_window::{Concerns, Kind, Shared, Unsent, Windows};
+use super::thread_window::{Concerns, Kind, PrActing, Shared, Unsent, Waiting, Windows};
 use crate::app::{
     AddProject, ApproveLatest, ArchiveThread, BackToChannel, CloseWindow, CompactContext,
     NewScheduledJob, NewThread, OpenInWindow, OpenSettings, RenameThread, Search, ShowRunning,
@@ -102,6 +102,8 @@ pub struct Workspace {
     drafts: HashMap<DraftKey, String>,
     pub(super) hovered_queued: Option<RunId>,
     pub(super) queued_edit: Option<super::queued::QueuedEdit>,
+    /// From windows that closed, until the thread opens again.
+    half_written: HashMap<ThreadId, super::half_written::HalfWritten>,
     /// Put back with the text if the send fails.
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
@@ -125,7 +127,7 @@ pub struct Workspace {
     pub(super) cleaning: HashSet<ThreadId>,
     pub(super) ai_approval_refused: bool,
     ui_control: Option<crate::ui_control::UiControl>,
-    pub(super) pr_acting: HashSet<(ThreadId, String, &'static str)>,
+    pub(super) pr_acting: Waiting<PrActing>,
     next_request: u64,
     pub(super) service_task: Option<Task<()>>,
     /// A dev build starts the crewd beside it instead.
@@ -138,7 +140,7 @@ pub struct Workspace {
     pub(super) docs: DocCache,
     pub(super) editing: Option<BriefEditor>,
     pub(super) open_inputs: HashSet<ApprovalId>,
-    pub(super) deciding: HashSet<ApprovalId>,
+    pub(super) deciding: Waiting<ApprovalId>,
     /// Until you do, it follows the window's width.
     pub(super) context: super::context::ContextPopover,
     pub(super) inspector_open: Option<bool>,
@@ -264,6 +266,8 @@ impl Workspace {
             client,
             editors: crate::editor::detect_installed(),
             runtimes: Vec::new(),
+            deciding: Waiting::default(),
+            pr_acting: Waiting::default(),
         };
         shared
             .windows
@@ -406,6 +410,7 @@ impl Workspace {
             drafts: HashMap::new(),
             hovered_queued: None,
             queued_edit: None,
+            half_written: HashMap::new(),
             sent_picks: HashMap::new(),
             draft_files: HashMap::new(),
             draft_picks: HashMap::new(),
@@ -419,13 +424,13 @@ impl Workspace {
             setting_pending: hooks.setting,
             job_form_pending: hooks.job_form,
             ticker: None,
-            visible: true,
+            visible: window.is_visible(),
             window_title: String::new(),
             rolled: RefCell::default(),
             requests: HashMap::new(),
             cleaning: HashSet::new(),
             ai_approval_refused: false,
-            pr_acting: HashSet::new(),
+            pr_acting: shared.pr_acting,
             ui_control: None,
             next_request: 0,
             service_task: None,
@@ -437,7 +442,7 @@ impl Workspace {
             docs: DocCache::default(),
             editing: None,
             open_inputs: HashSet::new(),
-            deciding: HashSet::new(),
+            deciding: shared.deciding,
             context: super::context::ContextPopover::new(cx.focus_handle()),
             inspector_open: None,
             inspector_shown: false,
@@ -1244,6 +1249,9 @@ impl Workspace {
             .update(cx, |composer, cx| composer.focus(window, cx));
         self.load_draft(window, cx);
         self.sync(cx);
+        if let Some(half) = self.half_written.remove(&thread) {
+            self.go_on_writing(thread, half, window, cx);
+        }
         cx.notify();
     }
 
@@ -1451,6 +1459,7 @@ impl Workspace {
                 })
                 .collect(),
             viewed: self.viewed.remove(&thread),
+            half: self.half_written.remove(&thread),
         }
     }
 
@@ -1466,6 +1475,7 @@ impl Workspace {
         self.repo_messages
             .extend(unsent.repos.into_iter().map(|(r, m)| ((thread, r), m)));
         self.viewed.extend(unsent.viewed.map(|v| (thread, v)));
+        self.half_written.extend(unsent.half.map(|h| (thread, h)));
     }
 
     pub(super) fn stash_draft(&mut self, cx: &mut Context<Self>) {
@@ -2109,14 +2119,14 @@ impl Workspace {
             policy,
             budget,
         });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await.map(drop);
             if result.is_err() {
-                this.update(cx, |this, cx| {
+                windows.answer(kind, cx, move |this, _, cx| {
                     this.change_state(cx, |s| s.drop_thread_handoff(thread));
                     cx.notify();
-                })
-                .ok();
+                });
             }
             result.map_err(|e| (e, None))
         });
@@ -2137,17 +2147,21 @@ impl Workspace {
     ) {
         let id = self.next_request;
         self.next_request += 1;
+        let (windows, kind) = (self.windows.clone(), self.kind);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = work(this.clone(), cx).await;
-            this.update_in(cx, |this, window, cx| {
-                if let Err((error, draft)) = result {
+            if let Err((error, draft)) = result {
+                windows.answer(kind, cx, move |this, window, cx| {
                     this.request_failed(error, draft, window, cx);
-                }
-                this.requests.remove(&id);
-            })
-            .ok();
+                });
+            }
+            this.update(cx, |this, _| this.requests.remove(&id)).ok();
         });
-        self.requests.insert(id, task);
+        match self.kind {
+            Kind::Main => drop(self.requests.insert(id, task)),
+            // Its window may close first.
+            Kind::Thread(_) => task.detach(),
+        }
     }
 
     fn request_failed(
@@ -2186,6 +2200,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let hidden = self.kind == Kind::Main && self.windows.main_hidden();
+        if hidden && let Some(thread) = self.windows.shown().first() {
+            self.with_window_of(*thread, cx, |ws, window, cx| {
+                ws.show_error(error, window, cx);
+            });
+            return;
+        }
         self.last_error = Some(error.clone().into());
         window.push_notification(Notification::error(error), cx);
     }
@@ -2363,9 +2384,11 @@ impl Render for Workspace {
                     this.compact_context(window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
-            )
+            .when(self.closes_by_key(), |root| {
+                root.on_action(
+                    cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+                )
+            })
             .when(self.thread_to_move_out().is_some(), |root| {
                 root.on_action(cx.listener(|this, _: &OpenInWindow, window, cx| {
                     if !window.has_active_dialog(cx)

@@ -210,13 +210,17 @@ impl Workspace {
             repo: (!group.repo.is_empty()).then(|| group.repo.clone()),
             message,
         });
-        self.spawn_request(window, cx, async move |this, cx| {
+        let repo = group.repo.clone();
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             let result = answer.await;
-            this.update_in(cx, |this, window, cx| {
-                if let Some(review) = &mut this.review {
+            let done = result.is_ok();
+            windows.answer(kind, cx, move |this, window, cx| {
+                if let Some(review) = this.review.as_mut().filter(|r| r.thread == thread) {
                     review.busy = false;
                 }
-                if result.is_ok() {
+                if done {
+                    this.repo_messages.remove(&(thread, repo));
                     window.push_notification(
                         Notification::success(format!("Committed to {branch} in {name}.")),
                         cx,
@@ -228,8 +232,7 @@ impl Workspace {
                     this.load_review(cx);
                 }
                 cx.notify();
-            })
-            .ok();
+            });
             result.map(drop).map_err(|e| (e, None))
         });
         cx.notify();

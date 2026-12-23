@@ -3,19 +3,21 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crew_core::ids::ThreadId;
+use crew_core::ids::{ApprovalId, ThreadId};
 use crew_proto::{RuntimeInfo, ServerMsg};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{Sizable as _, TitleBar};
+use gpui_kit::component::{Sizable as _, TitleBar, WindowExt as _};
 use gpui_kit::*;
 
 use super::attach::AttachedFile;
 use super::composer::Picked;
 use super::diff_view::SavedMessage;
+use super::half_written::HalfWritten;
 use super::title_bar::TITLE_BAR_HEIGHT;
 use super::workspace::{Place, StartupHooks, Workspace};
 use crate::client::{ClientEvent, ClientHandle};
@@ -50,7 +52,40 @@ pub(super) struct Shared {
     pub(super) client: ClientHandle,
     pub(super) editors: Vec<String>,
     pub(super) runtimes: Vec<RuntimeInfo>,
+    pub(super) deciding: Waiting<ApprovalId>,
+    pub(super) pr_acting: Waiting<PrActing>,
 }
+
+/// What waits for crewd in any window, so another can't ask for it again.
+pub(super) struct Waiting<T>(Rc<RefCell<HashSet<T>>>);
+
+impl<T> Clone for Waiting<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> Default for Waiting<T> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+
+impl<T: Eq + Hash> Waiting<T> {
+    pub(super) fn insert(&self, what: T) -> bool {
+        self.0.borrow_mut().insert(what)
+    }
+
+    pub(super) fn remove(&self, what: &T) {
+        self.0.borrow_mut().remove(what);
+    }
+
+    pub(super) fn contains(&self, what: &T) -> bool {
+        self.0.borrow().contains(what)
+    }
+}
+
+pub(super) type PrActing = (ThreadId, String, &'static str);
 
 type Held = (AnyWindowHandle, WeakEntity<Workspace>);
 
@@ -117,6 +152,17 @@ impl Windows {
             .collect()
     }
 
+    /// The windows that show what waits for crewd in `thread`.
+    pub(super) fn redraw(&self, thread: ThreadId, cx: &mut App) {
+        let own = self.of(thread).map(|(_, ws)| ws.downgrade());
+        let main = self.0.borrow().main.clone().map(|(_, ws)| ws);
+        cx.defer(move |cx| {
+            for ws in main.into_iter().chain(own) {
+                ws.update(cx, |_, cx| cx.notify()).ok();
+            }
+        });
+    }
+
     pub(super) fn main_hidden(&self) -> bool {
         self.0.borrow().main_hidden
     }
@@ -133,6 +179,23 @@ impl Windows {
                 update(&main, cx, f);
             }
         });
+    }
+
+    /// Runs `f` in the window that asked crewd something, or in the main one if that closed.
+    pub(super) fn answer(
+        &self,
+        asked: Kind,
+        cx: &AsyncApp,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        let held = {
+            let open = self.0.borrow();
+            let own = open.threads.iter().find(|(t, _)| Kind::Thread(*t) == asked);
+            own.map(|(_, held)| held).or(open.main.as_ref()).cloned()
+        };
+        if let Some(held) = held {
+            cx.update(|cx| update(&held, cx, f));
+        }
     }
 
     pub(super) fn show_main(&self, cx: &mut App) {
@@ -275,6 +338,7 @@ pub(super) struct Unsent {
     pub(super) commit: Option<SavedMessage>,
     pub(super) repos: Vec<(String, SavedMessage)>,
     pub(super) viewed: Option<HashSet<String>>,
+    pub(super) half: Option<HalfWritten>,
 }
 
 /// Whose windows a batch from crewd is about.
@@ -484,6 +548,8 @@ impl Workspace {
             client: self.client.clone(),
             editors: self.editors.clone(),
             runtimes: self.runtimes.clone(),
+            deciding: self.deciding.clone(),
+            pr_acting: self.pr_acting.clone(),
         };
         let conn = self.conn.clone();
         let bundled = self.bundled_crewd.clone();
@@ -520,13 +586,16 @@ impl Workspace {
         };
         let held = (handle, own.downgrade());
         self.windows.0.borrow_mut().threads.push((thread, held));
+        let half = self.half_written(thread, cx);
         if self.nav.thread == Some(thread) {
             self.back_to_channel(window, cx);
         }
-        let unsent = self.take_unsent(thread);
+        let mut unsent = self.take_unsent(thread);
+        let half = unsent.half.take().unwrap_or(half);
         update(&(handle, own.downgrade()), cx, |own, window, cx| {
             own.keep_unsent(thread, unsent);
             own.load_draft(window, cx);
+            own.go_on_writing(thread, half, window, cx);
             cx.observe_window_bounds(window, |own, _, cx| own.save_places(cx))
                 .detach();
         });
@@ -605,8 +674,13 @@ impl Workspace {
         true
     }
 
+    /// ⌘W doesn't quit Crew: alone, the main window stays.
+    pub(super) fn closes_by_key(&self) -> bool {
+        self.kind != Kind::Main || !self.windows.threads().is_empty()
+    }
+
     pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.may_close(window, cx) {
+        if self.closes_by_key() && self.may_close(window, cx) {
             window.remove_window();
         }
     }
@@ -618,9 +692,19 @@ impl Workspace {
             Kind::Main if self.windows.threads().is_empty() => true,
             Kind::Main => {
                 self.windows.0.borrow_mut().main_hidden = true;
-                crate::mac::hide_window(window);
+                let windows = self.windows.clone();
+                let native = crate::mac::NativeWindow::of(window);
+                // macOS calls back into GPUI while it hides one, so not during an update.
+                cx.spawn(async move |_, _| {
+                    if let Some(native) = native.filter(|_| windows.main_hidden()) {
+                        native.hide();
+                    }
+                })
+                .detach();
                 false
             }
+            // What is typed in it would be lost.
+            Kind::Thread(_) if window.has_active_dialog(cx) => false,
             Kind::Thread(thread) => {
                 self.leave_window(thread, cx);
                 true
@@ -630,8 +714,12 @@ impl Workspace {
 
     fn leave_window(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         self.stash_draft(cx);
+        let half = self.half_written(thread, cx);
         self.drop_review(cx);
-        let unsent = self.take_unsent(thread);
+        let unsent = Unsent {
+            half: Some(half),
+            ..self.take_unsent(thread)
+        };
         // The state changes in place only while no closed window holds it.
         self.state = Rc::default();
         self.ticker = None;
@@ -734,11 +822,9 @@ impl Workspace {
     }
 
     fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .own_thread()
-            .is_some_and(|t| self.archived(t).is_none())
-        {
-            self.close_window(window, cx);
+        if let Some(gone) = self.own_thread().filter(|t| self.archived(*t).is_none()) {
+            self.leave_window(gone, cx);
+            window.remove_window();
             return;
         }
         self.sync_window_title(window);

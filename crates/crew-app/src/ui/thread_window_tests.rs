@@ -19,23 +19,23 @@ use super::thread_tests::{World, live_run, open_thread, world};
 use super::workspace::{Place, Workspace};
 use crate::test_support::{Daemon, fake_claude, short_home};
 
-struct Try {
+pub(super) struct Try {
     home: tempfile::TempDir,
     _tmp: tempfile::TempDir,
     _daemon: Daemon,
-    w: World,
-    other: ThreadId,
-    main: AnyWindowHandle,
-    ws: Entity<Workspace>,
+    pub(super) w: World,
+    pub(super) other: ThreadId,
+    pub(super) main: AnyWindowHandle,
+    pub(super) ws: Entity<Workspace>,
 }
 
 /// Two threads in a channel, the first open in the main window.
-fn two_threads(cx: &mut TestAppContext) -> Try {
+pub(super) fn two_threads(cx: &mut TestAppContext) -> Try {
     two_threads_after(cx, |_, _, _| {})
 }
 
 /// Runs go on until the test ends.
-fn two_threads_with_runs(cx: &mut TestAppContext) -> Try {
+pub(super) fn two_threads_with_runs(cx: &mut TestAppContext) -> Try {
     try_with(
         cx,
         |home| Daemon::start_with(home.into(), fake_claude(home, "sleep 60")),
@@ -80,7 +80,7 @@ fn try_with(
 }
 
 impl Try {
-    fn move_out(
+    pub(super) fn move_out(
         &self,
         cx: &mut TestAppContext,
         thread: ThreadId,
@@ -94,7 +94,7 @@ impl Try {
         self.window_of(cx, thread).expect("the thread's window")
     }
 
-    fn window_of(
+    pub(super) fn window_of(
         &self,
         cx: &mut TestAppContext,
         thread: ThreadId,
@@ -107,11 +107,11 @@ impl Try {
         cx.update(|cx| cx.active_window())
     }
 
-    fn main_shows(&self, cx: &mut TestAppContext) -> Option<ThreadId> {
+    pub(super) fn main_shows(&self, cx: &mut TestAppContext) -> Option<ThreadId> {
         self.ws.read_with(cx, |ws, _| ws.open_thread_id())
     }
 
-    fn go(&self, cx: &mut TestAppContext, thread: ThreadId) {
+    pub(super) fn go(&self, cx: &mut TestAppContext, thread: ThreadId) {
         cx.update_window(self.main, |_, window, cx| {
             self.ws.update(cx, |ws, cx| {
                 ws.open_place(Place::Thread(thread), window, cx)
@@ -137,11 +137,11 @@ impl Try {
     }
 }
 
-fn text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+pub(super) fn text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     ws.read_with(cx, |ws, cx| ws.composer.read(cx).text(cx))
 }
 
-fn files(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+pub(super) fn files(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     ws.read_with(cx, |ws, cx| {
         let composer = ws.composer.read(cx);
         composer.files().iter().map(|f| f.name.clone()).collect()
@@ -444,7 +444,42 @@ fn the_main_window_alone_closes(cx: &mut TestAppContext) {
     let t = two_threads(cx);
     press(cx, t.main, "cmd-w");
     cx.run_until_parked();
-    assert_eq!(cx.windows().len(), 0);
+    assert_eq!(cx.windows().len(), 1, "⌘W would quit Crew");
+    assert!(gpui_kit::VisualTestContext::from_window(t.main, cx).simulate_close());
+}
+
+#[gpui_kit::test]
+fn what_waits_for_crewd_waits_in_every_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    let id = crew_core::ids::ApprovalId::new();
+    let key = (t.w.thread, String::new(), "update");
+    cx.update_window(window, |_, window, cx| {
+        own.update(cx, |own, cx| {
+            own.decide(id, true, None, window, cx);
+            let update = crew_proto::PrAction::UpdateBranch { rebase: false };
+            own.pr_act(t.w.thread, String::new(), "update", update, window, cx);
+        })
+    })
+    .unwrap();
+    t.ws.read_with(cx, |ws, _| {
+        assert!(ws.deciding.contains(&id));
+        assert!(ws.pr_acting.contains(&key));
+    });
+    wait_until(cx, "the refusals", |cx| {
+        t.ws.read_with(cx, |ws, _| {
+            !ws.deciding.contains(&id) && !ws.pr_acting.contains(&key)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_app_to_open_in_reaches_every_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (_, own) = t.move_out(cx, t.w.thread);
+    t.ws.update(cx, |ws, cx| ws.choose_editor("Finder".into(), cx));
+    let choice = own.read_with(cx, |own, _| own.editor_choice.clone());
+    assert_eq!(choice.as_deref(), Some("Finder"));
 }
 
 fn archive(t: &Try, thread: ThreadId, archived: bool) {

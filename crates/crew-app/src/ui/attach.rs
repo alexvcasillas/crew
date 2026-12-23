@@ -640,7 +640,8 @@ impl Workspace {
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
         let client = self.client.clone();
-        self.spawn_request(window, cx, async move |this, cx| {
+        let (windows, kind) = (self.windows.clone(), self.kind);
+        self.spawn_request(window, cx, async move |_, cx| {
             for file in files {
                 let (path, pasted) = match file {
                     Incoming::Path(path) => (Ok(path), false),
@@ -666,10 +667,13 @@ impl Workspace {
                         }),
                     Err(why) => Err(why),
                 };
-                this.update_in(cx, |this, window, cx| {
-                    this.file_checked(key, answer, window, cx)
-                })
-                .ok();
+                windows.answer(kind, cx, move |this, window, cx| {
+                    let closed = this.kind != kind && this.draft_key() != Some(key);
+                    match answer {
+                        Err(e) if closed => this.show_error(e, window, cx),
+                        answer => this.file_checked(key, answer, window, cx),
+                    }
+                });
             }
             Ok(())
         });

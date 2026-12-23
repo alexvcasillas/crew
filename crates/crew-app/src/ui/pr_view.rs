@@ -283,10 +283,13 @@ impl Workspace {
             repo: repo.clone(),
             action,
         });
+        self.windows.redraw(thread, cx);
+        let (windows, acting) = (self.windows.clone(), self.pr_acting.clone());
         self.spawn_request(window, cx, async move |this, cx| {
             let result = answer.await;
+            acting.remove(&key);
+            AsyncApp::update(cx, |cx| windows.redraw(thread, cx));
             this.update(cx, |this, cx| {
-                this.pr_acting.remove(&key);
                 this.load_pr_details(thread, repo, cx);
             })
             .ok();
@@ -594,10 +597,13 @@ impl Workspace {
             return;
         }
         let answer = self.client.request(Request::UpdateReview { thread });
+        self.windows.redraw(thread, cx);
+        let (windows, acting) = (self.windows.clone(), self.pr_acting.clone());
         self.spawn_request(window, cx, async move |this, cx| {
             let result = answer.await;
+            acting.remove(&key);
+            AsyncApp::update(cx, |cx| windows.redraw(thread, cx));
             this.update(cx, |this, cx| {
-                this.pr_acting.remove(&key);
                 cx.notify();
             })
             .ok();

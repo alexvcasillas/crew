@@ -6,25 +6,32 @@ use std::sync::OnceLock;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::Window;
+use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ffi, msg_send, sel};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-/// Activating the window shows it again.
-pub fn hide_window(window: &Window) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    // SAFETY: GPUI's view, alive while `window` is, and this is the main thread.
-    unsafe {
+/// Kept, so it can be used after GPUI's window is gone.
+pub struct NativeWindow(Retained<AnyObject>);
+
+impl NativeWindow {
+    pub fn of(window: &Window) -> Option<Self> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return None;
+        };
         let view: *mut AnyObject = handle.ns_view.as_ptr().cast();
-        let native: *mut AnyObject = msg_send![view, window];
-        if !native.is_null() {
-            let () = msg_send![native, orderOut: std::ptr::null::<AnyObject>()];
+        // SAFETY: GPUI's view, alive while `window` is, and this is the main thread.
+        unsafe {
+            let native: *mut AnyObject = msg_send![view, window];
+            Retained::retain(native).map(Self)
         }
+    }
+
+    /// Activating the window shows it again.
+    pub fn hide(&self) {
+        // SAFETY: an NSWindow, and this is the main thread.
+        let () = unsafe { msg_send![&*self.0, orderOut: std::ptr::null::<AnyObject>()] };
     }
 }
 
