@@ -1458,6 +1458,8 @@ async fn existing_projects_learn_their_kind_on_start() {
     assert_eq!(project.work_mode, WorkMode::OwnCopy);
 }
 
+#[path = "folders/from_reply.rs"]
+mod from_reply;
 #[path = "folders/prs.rs"]
 mod prs;
 #[path = "folders/review.rs"]

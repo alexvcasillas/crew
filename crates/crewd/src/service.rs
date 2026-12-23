@@ -19,7 +19,7 @@ use crew_core::scheduler::{Job, Scheduler};
 use crew_core::slug::slugify;
 use crew_core::store::{
     AgentPriority, ApprovalStatus, Author, RunFilter, Store, StoreError, StoredApproval,
-    StoredProject, StoredRun, ThreadWorktree, TitleMode, TitleModel, TitleSettings,
+    StoredProject, StoredRun, ThreadOrigin, ThreadWorktree, TitleMode, TitleModel, TitleSettings,
 };
 use crew_core::{build_folders, worktree};
 use crew_proto::{
@@ -739,6 +739,19 @@ impl Service {
             Request::CheckFile { path } => {
                 json(blocking(move || crate::attachments::check_file(&path)).await?)
             }
+            Request::StartFromReply {
+                message,
+                title,
+                body,
+                skill,
+                model_override,
+                attachments,
+            } => {
+                self.start_from_reply(message, title, body, skill, model_override, attachments)
+                    .await
+            }
+            Request::ReplyFiles { message } => self.reply_files(message).await,
+            Request::EarlierMessages { message, thread } => self.earlier_of(message, thread),
             Request::PostMessage {
                 thread,
                 body,
@@ -937,7 +950,10 @@ impl Service {
                 model_override,
                 attachments: _,
             } => json(self.post_message(thread, &body, skill, model_override)?),
-            Request::CheckFile { .. } => unreachable!("handled in `handle`"),
+            Request::CheckFile { .. }
+            | Request::StartFromReply { .. }
+            | Request::ReplyFiles { .. }
+            | Request::EarlierMessages { .. } => unreachable!("handled in `handle`"),
             Request::SetSkillShown {
                 runtime,
                 source,
@@ -2205,13 +2221,30 @@ impl Service {
         model_override: Option<String>,
         files: &[Attachment],
     ) -> Result<MessageId, String> {
+        self.post_in(thread, author, body, skill, model_override, files, None)
+    }
+
+    /// With `start` the thread is made along with the message.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn post_in(
+        &self,
+        thread: ThreadId,
+        author: Author,
+        body: &str,
+        skill: Option<SkillRef>,
+        model_override: Option<String>,
+        files: &[Attachment],
+        start: Option<Start>,
+    ) -> Result<MessageId, String> {
         let model_override = tidy_model_override(model_override)?;
         let (id, title_run) = {
             let mut state = self.state();
             let mut db = self.db();
-            db.store
-                .ensure_thread_live(thread)
-                .map_err(|e| e.to_string())?;
+            match &start {
+                Some(start) => db.store.ensure_channel_open(start.channel),
+                None => db.store.ensure_thread_live(thread),
+            }
+            .map_err(|e| e.to_string())?;
             // A cleanup may have run since they were stored.
             if files.iter().any(|f| !f.path.is_file()) {
                 return Err("Couldn't keep the files. Send the message again.".into());
@@ -2236,10 +2269,13 @@ impl Service {
             } else if called.is_empty() && unknown.is_empty() {
                 // A reply to nobody in particular goes to whoever answered
                 // last, unless someone is still at work.
-                called.extend(
-                    self.last_agent(&db, thread, &agents)
+                called.extend(match &start {
+                    Some(start) => Some(start.origin.agent)
+                        .filter(|agent| agents.iter().any(|(id, _)| id == agent)),
+                    None => self
+                        .last_agent(&db, thread, &agents)
                         .map_err(|e| e.to_string())?,
-                );
+                });
             }
             // A skill goes to an agent that uses its CLI. Nothing is saved
             // otherwise.
@@ -2266,11 +2302,20 @@ impl Service {
             let id = db
                 .store
                 .in_transaction(|store| {
+                    if let Some(s) = &start {
+                        store.create_thread_from(thread, s.channel, &s.title, &s.origin)?;
+                    }
                     let id = store.add_message(thread, author, body, None)?;
                     store.add_attachments(id, files)?;
                     Ok(id)
                 })
-                .and_then(|id| self.publish_message(&mut db, thread, id))
+                .and_then(|id| {
+                    if let Some(Start { channel, .. }) = start {
+                        let thread = db.store.thread(thread)?;
+                        self.publish_global(&mut db, ServerMsg::ThreadCreated { channel, thread });
+                    }
+                    self.publish_message(&mut db, thread, id)
+                })
                 .map_err(|e| e.to_string())?;
             let title_run = if earlier.is_empty() {
                 self.start_title(&mut db, thread, body)
@@ -2635,12 +2680,12 @@ impl Service {
             .store
             .project_of_thread(job.thread)
             .is_ok_and(|p| p.work_mode == WorkMode::OwnCopy);
-        writes
-            && own_copy
-            && db
-                .store
-                .thread(job.thread)
-                .is_ok_and(|t| t.worktree.is_none_or(|wt| !wt.ready))
+        own_copy
+            && db.store.thread(job.thread).is_ok_and(|t| {
+                // Files kept from a reply are for a read-only agent too.
+                let kept = t.origin.is_some_and(|o| !o.pins.is_empty());
+                (writes || kept) && t.worktree.is_none_or(|wt| !wt.ready)
+            })
     }
 
     /// The thread's own worktree, set up already, when the job's agent may
@@ -2880,11 +2925,15 @@ impl Service {
 
         // A retry copies only the files that are missing, so edits stay.
         let retry = thread.worktree.is_some();
+        // Nor are those a reply's files brought along replaced.
+        let kept = thread.origin.as_ref().is_some_and(|o| !o.pins.is_empty());
         let wt = match thread.worktree {
             Some(wt) => wt,
             None => {
                 let dir = self.0.worktrees.join(project_slug);
                 let svc = self.clone();
+                let new = job.thread;
+                let pins = thread.origin.map(|o| o.pins).unwrap_or_default();
                 let (id, root, main, title) = (
                     project.id,
                     project.root.clone(),
@@ -2910,11 +2959,18 @@ impl Service {
                     let slug = slugify(&title, &taken);
                     let path = dir.join(&slug);
                     let branch = format!("crew/{slug}");
+                    let start = |repo: &str| {
+                        let pinned = pins.iter().find(|p| p.repo == repo)?;
+                        Some((new, pinned))
+                    };
                     if kind != ProjectKind::Repo {
-                        return crate::folders::make_repo_worktrees(&root, &repos, &path, &branch);
+                        return crate::folders::make_repo_worktrees(
+                            &root, &repos, &path, &branch, start,
+                        );
                     }
-                    let base = worktree::create(&root, &main, &path, &branch)
-                        .map_err(|e| e.to_string())?;
+                    let base =
+                        crate::from_reply::make_worktree(&root, &main, &path, &branch, start(""))
+                            .map_err(|e| e.to_string())?;
                     Ok(ThreadWorktree {
                         path,
                         branch,
@@ -2927,6 +2983,7 @@ impl Service {
                 .map_err(|e| failed("Couldn't make the worktree", &e))?;
                 self.save_worktree(job.thread, &wt)
                     .map_err(|e| failed("Couldn't save the worktree", &e))?;
+                self.drop_pins(job.thread, project.root.clone()).await;
                 wt
             }
         };
@@ -2939,7 +2996,7 @@ impl Service {
         let repos: Vec<String> = wt.repos.iter().map(|r| r.repo.clone()).collect();
         let chosen = self.chosen_build_folders(project.id);
         let skipped = blocking(move || {
-            let files: Vec<String> = if retry {
+            let files: Vec<String> = if retry || kept {
                 files
                     .into_iter()
                     .filter(|f| !dest.join(f).exists())
@@ -3105,22 +3162,19 @@ impl Service {
         let fresh = match &pending {
             _ if job_run => job.prompt.clone(),
             Some(p) => {
+                let mut earlier = self.earlier_messages(db, job.thread)?;
                 let messages = db.store.messages(job.thread)?;
-                let earlier: Vec<_> = messages
-                    .into_iter()
-                    .take_while(|m| m.id != p.message)
-                    .collect();
+                earlier.extend(messages.into_iter().take_while(|m| m.id != p.message));
                 match render_context(&earlier, &agents, view_image) {
                     context if context.is_empty() => prompt.clone(),
                     context => format!("{context}\n\n{prompt}"),
                 }
             }
-            None => with_context(
-                &db.store.messages(job.thread)?,
-                &agents,
-                &prompt,
-                view_image,
-            ),
+            None => {
+                let mut messages = self.earlier_messages(db, job.thread)?;
+                messages.extend(db.store.messages(job.thread)?);
+                with_context(&messages, &agents, &prompt, view_image)
+            }
         };
         // After a shell test run, the agent's next prompt says to use the tool.
         let reminder = (!this.compact)
@@ -3912,6 +3966,13 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A thread to make with its first message.
+pub(crate) struct Start {
+    pub(crate) channel: ChannelId,
+    pub(crate) title: String,
+    pub(crate) origin: ThreadOrigin,
 }
 
 /// The kept servers' file holds their secrets, so it goes with the run, even on a panic.

@@ -14,6 +14,7 @@ mod context;
 pub mod debug_argv;
 mod disk;
 mod folders;
+mod from_reply;
 mod install;
 mod jobs;
 pub mod lean_migration;

@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 31;
+pub const PROTO_VERSION: u32 = 32;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -157,6 +157,30 @@ pub enum Request {
         model_override: Option<String>,
         #[serde(default)]
         attachments: Vec<PathBuf>,
+    },
+    /// Starts a thread from an agent's reply and posts its first message, as [`Request::PostMessage`]
+    /// does. Answered with the thread's id; when refused there is no thread.
+    StartFromReply {
+        message: MessageId,
+        title: String,
+        body: String,
+        #[serde(default)]
+        skill: Option<SkillRef>,
+        #[serde(default)]
+        model_override: Option<String>,
+        #[serde(default)]
+        attachments: Vec<PathBuf>,
+    },
+    /// The files a thread started from the reply would get now. Answered with an `OriginFiles`.
+    ReplyFiles {
+        message: MessageId,
+    },
+    /// The conversation up to and including the reply, for `thread` when it was started from it.
+    /// Answered with [`StoredMessage`]s.
+    EarlierMessages {
+        message: MessageId,
+        #[serde(default)]
+        thread: Option<ThreadId>,
     },
     /// Whether a message may carry the file. Answered with a [`CheckedFile`],
     /// or refused with the reason to show.
@@ -3223,6 +3247,21 @@ mod tests {
                 message: "@Sentinel review this PR".into(),
             },
             Request::UpdateReview { thread },
+            Request::StartFromReply {
+                message: MessageId::new(),
+                title: "Try a cache".into(),
+                body: "Try a cache".into(),
+                skill: None,
+                model_override: None,
+                attachments: vec!["/tmp/a.png".into()],
+            },
+            Request::ReplyFiles {
+                message: MessageId::new(),
+            },
+            Request::EarlierMessages {
+                message: MessageId::new(),
+                thread: Some(thread),
+            },
         ] {
             let msg = ClientMsg::Request { id: 1, req };
             let json = serde_json::to_string(&msg).unwrap();

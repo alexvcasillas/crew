@@ -8,7 +8,7 @@ use crew_core::project_kind::{
 };
 use crew_core::scheduler::Job;
 use crew_core::snapshot::{self, Before, Copy, RunSnapshot, Undo, plan_undo};
-use crew_core::store::{Author, RunFilter, StoredProject, ThreadWorktree};
+use crew_core::store::{Author, RepoWorktree, RunFilter, StoredProject, ThreadWorktree};
 use crew_core::worktree::{self, Diff};
 use crew_proto::{FolderInfo, OutsideFile, RepoChanges, SetupFile, SetupFileSize, ThreadChanges};
 
@@ -240,17 +240,19 @@ fn same_repo(src: &Path, dest: &Path) -> bool {
 }
 
 /// Nothing is left behind if one fails.
-pub(crate) fn make_repo_worktrees(
+pub(crate) fn make_repo_worktrees<'a>(
     root: &Path,
     repos: &[String],
     path: &Path,
     branch: &str,
+    start: impl Fn(&str) -> Option<(ThreadId, &'a RepoWorktree)>,
 ) -> Result<ThreadWorktree, String> {
     std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
     let mut made = Vec::new();
     for repo in repos {
-        match worktree::create(&root.join(repo), "HEAD", &path.join(repo), branch) {
-            Ok(base) => made.push(crew_core::store::RepoWorktree {
+        let (src, dest) = (root.join(repo), path.join(repo));
+        match crate::from_reply::make_worktree(&src, "HEAD", &dest, branch, start(repo)) {
+            Ok(base) => made.push(RepoWorktree {
                 repo: repo.clone(),
                 base,
             }),

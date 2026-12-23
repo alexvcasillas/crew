@@ -732,6 +732,9 @@ async fn requests_and_notices(
                     | Request::ReviewTool { .. }
                     | Request::SendReview { .. }
                     | Request::CheckFile { .. }
+                    // These copy files, and run git in each repo.
+                    | Request::StartFromReply { .. }
+                    | Request::ReplyFiles { .. }
                     | Request::EditQueued { .. }
                     | Request::TakeBack { .. }
                     | Request::SteerNow { .. }
