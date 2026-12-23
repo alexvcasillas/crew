@@ -2680,12 +2680,11 @@ impl Service {
             .store
             .project_of_thread(job.thread)
             .is_ok_and(|p| p.work_mode == WorkMode::OwnCopy);
-        own_copy
-            && db.store.thread(job.thread).is_ok_and(|t| {
-                // Files kept from a reply are for a read-only agent too.
-                let kept = t.origin.is_some_and(|o| !o.pins.is_empty());
-                (writes || kept) && t.worktree.is_none_or(|wt| !wt.ready)
-            })
+        db.store.thread(job.thread).is_ok_and(|t| {
+            // Files kept from a reply are for a read-only agent too, and always in a worktree.
+            let kept = t.origin.is_some_and(|o| !o.pins.is_empty());
+            (writes && own_copy || kept) && t.worktree.is_none_or(|wt| !wt.ready)
+        })
     }
 
     /// The thread's own worktree, set up already, when the job's agent may
@@ -2983,10 +2982,11 @@ impl Service {
                 .map_err(|e| failed("Couldn't make the worktree", &e))?;
                 self.save_worktree(job.thread, &wt)
                     .map_err(|e| failed("Couldn't save the worktree", &e))?;
-                self.drop_pins(job.thread, project.root.clone()).await;
                 wt
             }
         };
+        // On a retry too: crewd may have died before it got here.
+        self.drop_pins(job.thread, project.root.clone()).await;
 
         if !wt.path.is_dir() {
             let msg = format!("The worktree folder {} is missing.", wt.path.display());
@@ -3207,6 +3207,8 @@ impl Service {
         let session_id =
             adapter.session_id(resume.as_ref().map(|(id, _)| id.as_str()), new_session);
         db.store.start_run(job.run, &spec.runtime, &session_id)?;
+        let writes = spec.permission_mode != PermissionMode::ReadOnly;
+        db.store.set_run_wrote(job.run, writes)?;
         if announce {
             self.publish_status(db, job.thread, job.run, RunStatus::Working);
         }

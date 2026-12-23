@@ -3389,7 +3389,7 @@ fn v27_database_corrects_saved_claude_runs_once() {
     conn.execute_batch(
         "ALTER TABLE runs DROP COLUMN compact; ALTER TABLE threads DROP COLUMN fresh_starts;
          ALTER TABLE channels DROP COLUMN own_agents; DROP TABLE attachments;
-         ALTER TABLE threads DROP COLUMN origin;",
+         ALTER TABLE threads DROP COLUMN origin; ALTER TABLE runs DROP COLUMN wrote;",
     )
     .unwrap();
     conn.pragma_update(None, "user_version", 27).unwrap();
@@ -3988,5 +3988,64 @@ fn a_message_still_queued_at_the_reply_is_not_before_it() {
     assert_eq!(
         bodies(&store.messages_until(reply).unwrap()),
         ["asked", "done"]
+    );
+}
+
+#[test]
+fn a_queued_message_whose_run_never_started_is_not_before_the_reply() {
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(3));
+    let store = Store::open_in_memory().unwrap();
+    let (t, agent) = setup_run(&store);
+    let ask = |body: &str| {
+        let message = store.add_message(t, Author::You, body, None).unwrap();
+        let run = store.create_run(t, agent).unwrap();
+        store.set_run_request(run, message, None).unwrap();
+        run
+    };
+    let failed = ask("setup failed");
+    store.begin_run(failed).unwrap();
+    store.set_run_status(failed, RunStatus::Failed).unwrap();
+    pause();
+    let run = ask("asked");
+    store.begin_run(run).unwrap();
+    let stopped = ask("stopped later");
+    ask("cut off later");
+    pause();
+    let reply = store
+        .add_message(t, Author::Agent(agent), "done", Some(run))
+        .unwrap();
+    store.set_run_status(run, RunStatus::Done).unwrap();
+    pause();
+    store.set_run_status(stopped, RunStatus::Stopped).unwrap();
+    store.mark_unfinished_runs_interrupted().unwrap();
+
+    let before = store.messages_until(reply).unwrap();
+    assert_eq!(bodies(&before), ["setup failed", "asked", "done"]);
+
+    // One cut off before a later reply was there when that came.
+    let next = ask("again");
+    store.begin_run(next).unwrap();
+    pause();
+    let reply = store
+        .add_message(t, Author::Agent(agent), "done again", Some(next))
+        .unwrap();
+    let before = store.messages_until(reply).unwrap();
+    assert_eq!(bodies(&before).len(), 7);
+}
+
+#[test]
+fn notes_stay_in_the_thread_a_reply_came_from() {
+    let store = Store::open_in_memory().unwrap();
+    let (t, agent) = setup_run(&store);
+    store.add_message(t, Author::You, "one", None).unwrap();
+    store
+        .add_message(t, Author::System, "Forge stopped.", None)
+        .unwrap();
+    let reply = store
+        .add_message(t, Author::Agent(agent), "two", None)
+        .unwrap();
+    assert_eq!(
+        bodies(&store.messages_until(reply).unwrap()),
+        ["one", "two"]
     );
 }

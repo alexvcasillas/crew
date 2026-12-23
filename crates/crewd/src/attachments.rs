@@ -40,13 +40,13 @@ const OFFICE: [&str; 15] = [
 const INSTALLERS: [&str; 4] = ["dmg", "pkg", "mpkg", "msi"];
 
 impl Service {
-    pub(crate) fn attachments_of(&self, thread: ThreadId) -> PathBuf {
+    pub(crate) fn attachments_root(&self) -> PathBuf {
         let worktrees = self.worktrees();
-        worktrees
-            .parent()
-            .unwrap_or(worktrees)
-            .join("attachments")
-            .join(thread.to_string())
+        worktrees.parent().unwrap_or(worktrees).join("attachments")
+    }
+
+    pub(crate) fn attachments_of(&self, thread: ThreadId) -> PathBuf {
+        self.attachments_root().join(thread.to_string())
     }
 
     /// Kept while a run in the thread is working or queued.

@@ -130,7 +130,8 @@ CREATE TABLE runs (
     cost_micros INTEGER,
     awake_ms INTEGER,
     retry_of TEXT REFERENCES runs(id),
-    compact INTEGER NOT NULL DEFAULT 0
+    compact INTEGER NOT NULL DEFAULT 0,
+    wrote INTEGER
 );
 CREATE INDEX runs_by_thread ON runs(thread_id);
 CREATE INDEX runs_by_status ON runs(status);

@@ -9,7 +9,7 @@ mod usage;
 mod usage_crew;
 mod usage_summary;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
@@ -1316,6 +1316,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn thread_ids(&self) -> Result<HashSet<ThreadId>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM threads")?;
+        let rows = stmt.query_map([], |r| Ok(ThreadId(uuid_col(r, 0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn thread(&self, t: ThreadId) -> Result<StoredThread> {
         let row = self
             .conn
@@ -1741,7 +1747,7 @@ impl Store {
         Ok(parts.into_iter().rev().flatten().collect())
     }
 
-    /// Leaves out messages whose runs had not started when the reply came.
+    /// Leaves out notes, and messages whose runs had not started when the reply came.
     fn thread_until(&self, t: ThreadId, reply: MessageId, at: i64) -> Result<Vec<StoredMessage>> {
         let mut messages = self.messages(t)?;
         match messages.iter().position(|m| m.id == reply) {
@@ -1752,18 +1758,30 @@ impl Store {
             .last()
             .filter(|m| m.id == reply)
             .and_then(|m| m.run);
-        let mut started: HashMap<MessageId, bool> = HashMap::new();
-        for run in self.runs(RunFilter {
+        let runs = self.runs(RunFilter {
             status: None,
             thread: Some(t),
-        })? {
+        })?;
+        let own_ord = runs.iter().find(|r| Some(r.id) == own).map(|r| r.ord);
+        // A run that ended without starting keeps the time it was queued. One cut off by a restart
+        // ends then too, so only its place among the runs tells.
+        let still_queued = |run: &StoredRun| {
+            run.session_id.is_empty()
+                && match run.status {
+                    RunStatus::Interrupted => own_ord.is_none_or(|own| run.ord > own),
+                    _ => run.ended_at.is_some_and(|end| end >= at),
+                }
+        };
+        let mut started: HashMap<MessageId, bool> = HashMap::new();
+        for run in &runs {
             if let Some(message) = run.message {
-                let before =
-                    Some(run.id) == own || run.status != RunStatus::Queued && run.started_at < at;
+                let before = Some(run.id) == own
+                    || run.status != RunStatus::Queued && run.started_at < at && !still_queued(run);
                 *started.entry(message).or_default() |= before;
             }
         }
-        messages.retain(|m| started.get(&m.id).copied().unwrap_or(true));
+        messages
+            .retain(|m| m.author != Author::System && started.get(&m.id).copied().unwrap_or(true));
         Ok(messages)
     }
 
@@ -2087,6 +2105,27 @@ impl Store {
         }
         self.started(r);
         Ok(())
+    }
+
+    /// Saves whether a run can write files. Once it could, it stays so.
+    pub fn set_run_wrote(&self, r: RunId, wrote: bool) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET wrote = MAX(COALESCE(wrote, 0), ?2) WHERE id = ?1",
+            params![r.to_string(), wrote],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
+    }
+
+    /// The thread's runs that could not write files. Those from before that was saved aren't in it.
+    pub fn read_only_runs(&self, t: ThreadId) -> Result<HashSet<RunId>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM runs WHERE thread_id = ?1 AND wrote = 0")?;
+        let rows = stmt.query_map([t.to_string()], |r| Ok(RunId(uuid_col(r, 0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn has_run_session(&self, session_id: &str) -> Result<bool> {

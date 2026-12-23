@@ -1146,7 +1146,11 @@ impl Service {
         }
         let thread = db.store.thread(job.thread).ok()?;
         // A review thread works in its checkout, never in the project.
-        if thread.worktree.is_some() || !matches!(db.store.thread_review(job.thread), Ok(None)) {
+        let kept = thread.origin.is_some_and(|o| !o.pins.is_empty());
+        if thread.worktree.is_some()
+            || kept
+            || !matches!(db.store.thread_review(job.thread), Ok(None))
+        {
             return None;
         }
         let project = db.store.project_of_thread(job.thread).ok()?;

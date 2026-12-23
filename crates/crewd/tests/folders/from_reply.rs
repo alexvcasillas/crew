@@ -1,6 +1,6 @@
 use super::*;
 use crew_core::ids::MessageId;
-use crew_core::store::{OriginFiles, StoredMessage};
+use crew_core::store::{OriginFiles, Store, StoredAgent, StoredMessage};
 
 const GONE: OriginFiles = OriginFiles::Main { lost: true };
 
@@ -151,6 +151,61 @@ impl Setup {
             })
             .await
             .unwrap();
+    }
+
+    async fn set_mode(&mut self, name: &str, mode: PermissionMode) {
+        let agents: Vec<StoredAgent> = self
+            .c
+            .ok(Request::ListAgents {
+                include_deleted: false,
+            })
+            .await;
+        let found = agents.into_iter().find(|a| a.spec.name == name).unwrap();
+        let spec = AgentSpec {
+            permission_mode: mode,
+            ..found.spec
+        };
+        let update = Request::UpdateAgent {
+            agent: found.id,
+            spec,
+        };
+        self.c.call(update).await.unwrap();
+    }
+
+    fn sql(&self, sql: &str) {
+        let db = rusqlite::Connection::open(self.d.home.join("crew.db")).unwrap();
+        db.busy_timeout(WAIT).unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+
+    fn origin_json(&self, thread: ThreadId) -> String {
+        let db = rusqlite::Connection::open(self.d.home.join("crew.db")).unwrap();
+        db.query_row(
+            "SELECT origin FROM threads WHERE id = ?1",
+            [thread.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Git runs this on each new file it saves: it leaves another one, as often as `times` says.
+    fn change_while_saving(&self, times: usize) {
+        std::fs::write(self.dir.join("times"), "x".repeat(times)).unwrap();
+        let script = self.dir.join("clean");
+        let body = format!(
+            "#!/bin/sh\ncat\nT='{}'\nleft=$(cat \"$T\")\n[ -z \"$left\" ] && exit 0\n\
+             printf %s \"${{left#x}}\" > \"$T\"\necho late > \"late-${{#left}}.txt\"\n",
+            self.dir.join("times").display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let clean = script.display().to_string();
+        git(&self.root, &["config", "filter.late.clean", &clean]);
+        std::fs::write(
+            self.root.join(".git/info/attributes"),
+            "n.txt filter=late\n",
+        )
+        .unwrap();
     }
 
     fn wt(&self, name: &str) -> PathBuf {
@@ -309,11 +364,7 @@ async fn a_thread_started_from_a_started_one_goes_all_the_way_back() {
             thread: None,
         })
         .await;
-    let bodies: Vec<&str> = earlier
-        .iter()
-        .filter(|m| m.author != Author::System)
-        .map(|m| m.body.as_str())
-        .collect();
+    let bodies: Vec<&str> = earlier.iter().map(|m| m.body.as_str()).collect();
     assert_eq!(
         bodies,
         [
@@ -450,4 +501,161 @@ async fn each_repo_starts_from_its_own_restore_point() {
     assert_eq!(read(s.wt("second/api/a.txt")).as_deref(), Some("v1\n"));
     assert!(s.wt("second/web/a.txt").exists());
     assert!(!s.wt("second/web/n.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_could_not_write_then_may_now() {
+    let mut s = Setup::new().await;
+    s.run(s.first, "@Forge one", &[("a.txt", "v1")]).await;
+    let reply = s.run(s.first, "@Scout look", &[]).await;
+    s.set_mode("Scout", PermissionMode::EditFiles).await;
+    assert_eq!(s.files_for(reply.id).await, then(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_wrote_may_not_now() {
+    let mut s = Setup::new().await;
+    let reply = s.run(s.first, "@Forge one", &[("a.txt", "v1")]).await;
+    s.discard(s.first).await;
+    s.set_mode("Forge", PermissionMode::ReadOnly).await;
+    s.run(s.first, "@Quill two", &[("b.txt", "b")]).await;
+    assert_eq!(s.files_for(reply.id).await, GONE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_from_before_this_was_kept_never_pass_for_the_files_from_then() {
+    let mut s = Setup::new().await;
+    let forge = s.run(s.first, "@Forge one", &[("a.txt", "v1")]).await;
+    let scout = s.run(s.first, "@Scout look", &[]).await;
+    s.sql("UPDATE runs SET wrote = NULL");
+    // Forge's restore point says this is still the worktree from then.
+    assert_eq!(s.files_for(scout.id).await, then(1));
+    // Whether Scout wrote after Forge's reply can't be known.
+    assert_eq!(s.files_for(forge.id).await, GONE);
+
+    s.discard(s.first).await;
+    s.run(s.first, "@Quill two", &[("b.txt", "b")]).await;
+    assert_eq!(s.files_for(scout.id).await, GONE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_setup_drops_the_kept_files() {
+    let mut s = Setup::new().await;
+    let reply = s.run(s.first, "@Forge one", &[("a.txt", "v1")]).await;
+    let second = s.start(reply.id, "@Nobody hi").await.unwrap();
+    let (pin, origin) = (s.pins(), s.origin_json(second));
+    let kept = git(&s.root, &["rev-parse", &pin]);
+    s.run(second, "@Forge go", &[]).await;
+    assert_eq!(s.pins(), "");
+
+    // As if crewd died between saving the worktree and dropping them.
+    git(&s.root, &["update-ref", &pin, &kept]);
+    s.sql(&format!(
+        "UPDATE threads SET worktree_ready = 0, origin = '{origin}' WHERE id = '{second}'"
+    ));
+    s.run(second, "@Forge again", &[]).await;
+    assert_eq!(s.pins(), "");
+    assert!(s.thread(second).await.origin.unwrap().pins.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_crewd_drops_what_no_thread_has() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, home) = (tmp.path().join("demo"), tmp.path().join("crew"));
+    repo(&root);
+    std::fs::create_dir_all(&home).unwrap();
+    let store = Store::open(&home.join("crew.db")).unwrap();
+    let project = store.create_project("demo", &root, "main").unwrap();
+    store.set_project_kind(project, &ProjectKind::Repo).unwrap();
+    let channel = store.create_channel(project, "general").unwrap();
+    let saved = store.create_thread(channel, "Saved").unwrap();
+    drop(store);
+    let (saved, lost) = (saved.to_string(), ThreadId::new().to_string());
+    for name in [saved.as_str(), lost.as_str(), "mine"] {
+        git(
+            &root,
+            &["update-ref", &format!("refs/crew/starts/{name}"), "HEAD"],
+        );
+        std::fs::create_dir_all(home.join("attachments").join(name).join("earlier")).unwrap();
+    }
+
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start_in(tmp, home, fake_claude(scripts.path())).await;
+    // Answered only once crewd has cleaned up.
+    d.client().await;
+    let mut expected = [saved.as_str(), "mine"];
+    expected.sort();
+    let refs = git(
+        &root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:lstrip=3)",
+            "refs/crew/starts/",
+        ],
+    );
+    assert_eq!(refs.lines().collect::<Vec<_>>(), expected);
+    let mut kept: Vec<String> = std::fs::read_dir(d.home.join("attachments"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_with_its_own_worktree_is_not_shared() {
+    let mut s = Setup::new().await;
+    let reply = s.run(s.first, "@Forge one", &[("a.txt", "v1")]).await;
+    let project = s.c.ok::<Vec<StoredProject>>(Request::ListProjects).await[0].id;
+    s.c.call(Request::RemoveProject { project }).await.unwrap();
+    let again = Request::CreateProject {
+        name: "demo".into(),
+        root: s.root.to_string_lossy().into_owned(),
+        main_branch: String::new(),
+        work_mode: Some(WorkMode::InPlace),
+        copy_files: vec![],
+        setup_command: None,
+    };
+    assert_eq!(s.c.ok::<ProjectId>(again).await, project);
+
+    assert_eq!(s.files_for(reply.id).await, then(1));
+    let second = s.started(reply.id, "go on").await;
+    assert_eq!(second.origin.unwrap().files, then(1));
+    assert!(second.worktree.is_some());
+    assert_eq!(read(s.wt("second/a.txt")).as_deref(), Some("v1\n"));
+    assert_eq!(read(s.root.join("a.txt")).as_deref(), Some("one\n"));
+
+    // Without it, a new thread works in the folder, so that's what it says.
+    s.discard(s.first).await;
+    assert_eq!(s.files_for(reply.id).await, OriginFiles::Shared);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_change_while_they_are_kept_are_kept_again() {
+    let mut s = Setup::new().await;
+    let reply = s.run(s.first, "@Forge one", &[("n.txt", "new")]).await;
+    s.change_while_saving(1);
+    let second = s.start(reply.id, "@Nobody hi").await.unwrap();
+    assert_eq!(s.thread(second).await.origin.unwrap().files, then(2));
+    let kept = git(&s.root, &["ls-tree", "--name-only", &s.pins()]);
+    assert_eq!(
+        kept.lines().collect::<Vec<_>>(),
+        ["a.txt", "late-1.txt", "n.txt"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_keep_changing_are_refused() {
+    let mut s = Setup::new().await;
+    let reply = s.run(s.first, "@Forge one", &[("n.txt", "new")]).await;
+    s.change_while_saving(20);
+    let err = s.start(reply.id, "go on").await.unwrap_err();
+    assert_eq!(
+        err,
+        "The files are changing right now. Try again in a moment."
+    );
+    assert_eq!(s.pins(), "");
+    let threads: Vec<StoredThread> = s.c.ok(Request::ListThreads { channel: s.channel }).await;
+    assert_eq!(threads.len(), 1);
+    assert!(!s.d.home.join("attachments").exists());
 }

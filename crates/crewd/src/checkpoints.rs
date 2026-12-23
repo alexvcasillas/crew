@@ -26,6 +26,10 @@ fn dirs(wt: &ThreadWorktree) -> Vec<(String, PathBuf)> {
 impl Service {
     pub(crate) async fn take_checkpoint(&self, run: RunId, wt: &ThreadWorktree) {
         let (dirs, name) = (dirs(wt), checkpoint_ref(&wt.branch, &run.to_string()));
+        // A read-only run that made the worktree has files that are gone with it, too.
+        if let Err(e) = self.db().store.set_run_wrote(run, true) {
+            log(format!("couldn't save that run {run} has files: {e}"));
+        }
         // A restore can't be undone past a later run.
         let (undo, restored) = (
             checkpoint_ref(&wt.branch, "undo/"),
