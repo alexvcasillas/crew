@@ -40,13 +40,13 @@ const OFFICE: [&str; 15] = [
 const INSTALLERS: [&str; 4] = ["dmg", "pkg", "mpkg", "msi"];
 
 impl Service {
-    pub(crate) fn attachments_of(&self, thread: ThreadId) -> PathBuf {
+    pub(crate) fn attachments_root(&self) -> PathBuf {
         let worktrees = self.worktrees();
-        worktrees
-            .parent()
-            .unwrap_or(worktrees)
-            .join("attachments")
-            .join(thread.to_string())
+        worktrees.parent().unwrap_or(worktrees).join("attachments")
+    }
+
+    pub(crate) fn attachments_of(&self, thread: ThreadId) -> PathBuf {
+        self.attachments_root().join(thread.to_string())
     }
 
     /// Kept while a run in the thread is working or queued.
@@ -149,6 +149,26 @@ pub(crate) fn store(dir: &Path, paths: &[PathBuf]) -> Result<Vec<Attachment>, St
         remove(&batch);
     }
     stored
+}
+
+/// Clones files Crew keeps already to `dir/<id>/<name>`. One that is gone is left out.
+pub(crate) fn clone_all(dir: &Path, files: &[Attachment]) -> Result<(), String> {
+    for file in files.iter().filter(|f| f.path.is_file()) {
+        let to = dir.join(file.id.to_string());
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&to)
+            .and_then(|()| std::fs::copy(&file.path, to.join(&file.name)))
+            .map_err(|e| format!("Couldn't keep {}: {e}", file.name))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_all(dir: &Path) {
+    if dir.exists() {
+        remove(dir);
+    }
 }
 
 fn store_one(batch: &Path, path: &Path) -> Result<Attachment, String> {

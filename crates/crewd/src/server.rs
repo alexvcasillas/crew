@@ -229,6 +229,7 @@ pub async fn serve_until(
     service.migrate_lean();
     service.sweep_server_files();
     service.sweep_scratch();
+    service.sweep_starts();
     let sweeper = service.sweep_blocked();
     let updates = opts.update_checks.then(|| service.watch_updates());
     let jobs = service.run_jobs();
@@ -732,6 +733,9 @@ async fn requests_and_notices(
                     | Request::ReviewTool { .. }
                     | Request::SendReview { .. }
                     | Request::CheckFile { .. }
+                    // These copy files, and run git in each repo.
+                    | Request::StartFromReply { .. }
+                    | Request::ReplyFiles { .. }
                     | Request::EditQueued { .. }
                     | Request::TakeBack { .. }
                     | Request::SteerNow { .. }

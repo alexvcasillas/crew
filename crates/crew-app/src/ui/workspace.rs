@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crew_core::event::RunStatus;
-use crew_core::ids::{AgentId, ApprovalId, ChannelId, ProjectId, RunId, ThreadId};
+use crew_core::ids::{AgentId, ApprovalId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
 use crew_proto::{Request, RuntimeInfo};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -53,6 +53,8 @@ pub(super) struct Nav {
     pub(super) channel: Option<ChannelId>,
     pub(super) thread: Option<ThreadId>,
     pub(super) drafting: bool,
+    /// [`Workspace::reply_draft`] is on screen.
+    pub(super) from_reply: bool,
     /// When you last looked at each channel, in Unix ms.
     pub(super) viewed: HashMap<ChannelId, i64>,
     /// When you last had each thread open, in Unix ms.
@@ -71,6 +73,7 @@ pub(super) struct Nav {
 pub(super) enum DraftKey {
     Thread(ThreadId),
     NewThread(ChannelId),
+    FromReply(MessageId),
 }
 
 const RUNTIMES_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -97,7 +100,9 @@ pub struct Workspace {
     sent_picks: HashMap<DraftKey, super::composer::Picked>,
     draft_picks: HashMap<DraftKey, super::composer::Picked>,
     pub(super) draft_files: HashMap<DraftKey, Vec<AttachedFile>>,
-    creating: Option<ChannelId>,
+    pub(super) reply_draft: Option<super::from_reply::ReplyDraft>,
+    pub(super) earlier: Option<super::from_reply::Earlier>,
+    pub(super) creating: Option<ChannelId>,
     open_pending: Option<ThreadId>,
     pub(super) terminal: Option<TerminalView>,
     terminal_pending: Option<String>,
@@ -349,6 +354,8 @@ impl Workspace {
             sent_picks: HashMap::new(),
             draft_files: HashMap::new(),
             draft_picks: HashMap::new(),
+            reply_draft: None,
+            earlier: None,
             creating: None,
             open_pending: hooks.review.or(hooks.open_thread),
             terminal: None,
@@ -827,6 +834,9 @@ impl Workspace {
                 }
             }
         }
+        if self.reply_draft.is_some_and(|d| !self.can_draft_from(d)) {
+            self.reply_draft = None;
+        }
         if let Some(palette) = self.palette.clone() {
             palette.update(cx, |palette, cx| {
                 for project in removed {
@@ -877,6 +887,9 @@ impl Workspace {
 
     /// A reply that mentions no one goes to it.
     fn last_agent(&self) -> Option<String> {
+        if let Some(draft) = self.open_draft() {
+            return self.state.agent(draft.agent).map(|a| a.spec.name.clone());
+        }
         let thread = self.nav.thread?;
         let agents = self.state.agents();
         let known = |agent: AgentId| agents.iter().any(|a| a.id == agent);
@@ -890,6 +903,7 @@ impl Workspace {
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
         self.save_seen(cx);
         self.sync_ui_control(cx);
+        self.sync_earlier(cx);
         let project = self
             .nav
             .channel
@@ -942,7 +956,9 @@ impl Workspace {
             .nav
             .thread
             .is_some_and(|t| self.state.thread_job(t).is_some());
-        let hint = if live.is_empty() && job_thread {
+        let hint = if self.nav.from_reply {
+            self.draft_hint()
+        } else if live.is_empty() && job_thread {
             Some(super::job_thread::JOB_HINT.to_string())
         } else if live.is_empty() {
             self.last_agent().map(|name| reply_hint(&name))
@@ -954,7 +970,11 @@ impl Workspace {
             queued.or_else(|| working_hint(&working, waiting))
         };
         let busy = self.creating.is_some()
-            && matches!(self.draft_key(), Some(DraftKey::NewThread(c)) if self.creating == Some(c));
+            && match self.draft_key() {
+                Some(DraftKey::NewThread(c)) => self.creating == Some(c),
+                Some(DraftKey::FromReply(_)) => true,
+                _ => false,
+            };
         let base = self
             .nav
             .channel
@@ -1239,6 +1259,9 @@ impl Workspace {
     }
 
     pub(super) fn composer_mode(&self) -> ComposerMode {
+        if self.nav.from_reply {
+            return ComposerMode::FromReply;
+        }
         match (self.nav.thread, self.nav.channel) {
             (Some(_), _) => ComposerMode::Reply,
             (None, Some(channel)) if self.channel_is_empty(channel) => ComposerMode::Empty,
@@ -1254,7 +1277,7 @@ impl Workspace {
     }
 
     /// A first message you were writing in an empty channel that gets a thread meanwhile stays.
-    fn sync_composer_mode(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_composer_mode(&mut self, cx: &mut Context<Self>) {
         let was = self.composer.read(cx).mode();
         let mut mode = self.composer_mode();
         if was == ComposerMode::Empty
@@ -1274,6 +1297,9 @@ impl Workspace {
     }
 
     pub(super) fn draft_key(&self) -> Option<DraftKey> {
+        if let Some(draft) = self.open_draft() {
+            return Some(DraftKey::FromReply(draft.message));
+        }
         match (self.nav.thread, self.nav.channel) {
             (Some(thread), _) => Some(DraftKey::Thread(thread)),
             (None, Some(channel))
@@ -1286,7 +1312,7 @@ impl Workspace {
         }
     }
 
-    fn stash_draft(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stash_draft(&mut self, cx: &mut Context<Self>) {
         if let Some(key) = self.draft_key() {
             match self.composer.read(cx).picked() {
                 Some(picked) => self.draft_picks.insert(key, picked),
@@ -1305,7 +1331,7 @@ impl Workspace {
         }
     }
 
-    fn load_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn load_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.draft_key();
         let text = key
             .and_then(|key| self.drafts.remove(&key))
@@ -1424,7 +1450,29 @@ impl Workspace {
         self.sync(cx);
     }
 
-    fn close_thread(&mut self, cx: &App) {
+    fn can_draft_from(&self, draft: super::from_reply::ReplyDraft) -> bool {
+        self.state.thread(draft.thread).is_some()
+            && self
+                .state
+                .channel(draft.channel)
+                .is_some_and(|c| c.archived_at.is_none())
+    }
+
+    /// A draft you wrote nothing in goes when you leave it.
+    fn leave_reply_draft(&mut self) {
+        if !std::mem::take(&mut self.nav.from_reply) || self.creating.is_some() {
+            return;
+        }
+        self.reply_draft = self.reply_draft.filter(|draft| {
+            let key = DraftKey::FromReply(draft.message);
+            self.drafts.contains_key(&key)
+                || self.draft_picks.contains_key(&key)
+                || self.draft_files.get(&key).is_some_and(|f| !f.is_empty())
+        });
+    }
+
+    pub(super) fn close_thread(&mut self, cx: &App) {
+        self.leave_reply_draft();
         self.close_terminal();
         self.drop_review(cx);
         if let Some(open) = self.nav.thread.take() {
@@ -1439,7 +1487,7 @@ impl Workspace {
         self.hovered_queued = None;
     }
 
-    fn look_at(&mut self, channel: Option<ChannelId>) {
+    pub(super) fn look_at(&mut self, channel: Option<ChannelId>) {
         let now = super::common::now_ms();
         if let Some(left) = self.nav.channel {
             self.nav.viewed.insert(left, now);
@@ -1486,11 +1534,7 @@ impl Workspace {
                 self.nav.drafting = true;
                 self.sync_composer_mode(cx);
                 self.sync(cx);
-                let title = match &skill {
-                    Some(skill) if text.trim().is_empty() => format!("/{}", skill.name),
-                    None if text.trim().is_empty() => thread_title(&first_file.unwrap_or_default()),
-                    _ => thread_title(&text),
-                };
+                let title = first_title(&text, skill.as_ref(), first_file);
                 self.spawn_request(window, cx, async move |this, cx| {
                     let made = client
                         .request(Request::CreateThread {
@@ -1539,6 +1583,51 @@ impl Workspace {
                         })
                         .ok();
                         return Err((e, Some((back, text, files))));
+                    }
+                    this.update(cx, |this, cx| this.sent(key, skill_key, files, cx))
+                        .ok();
+                    Ok(())
+                });
+            }
+            DraftKey::FromReply(message) => {
+                if self.creating.is_some() {
+                    return;
+                }
+                self.creating = self.nav.channel;
+                self.sync(cx);
+                let title = first_title(&text, skill.as_ref(), first_file);
+                self.spawn_request(window, cx, async move |this, cx| {
+                    let made = client
+                        .request(Request::StartFromReply {
+                            message,
+                            title,
+                            body: text.clone(),
+                            skill,
+                            model_override,
+                            attachments,
+                        })
+                        .await
+                        .and_then(|v| {
+                            serde_json::from_value::<ThreadId>(v).map_err(|e| e.to_string())
+                        });
+                    this.update_in(cx, |this, window, cx| {
+                        this.creating = None;
+                        let Ok(thread) = &made else {
+                            this.sync(cx);
+                            return;
+                        };
+                        if this.draft_key() == Some(key) {
+                            this.open_thread(*thread, window, cx);
+                        }
+                        if this.reply_draft.is_some_and(|d| d.message == message) {
+                            this.reply_draft = None;
+                        }
+                        this.sync(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                    if let Err(e) = made {
+                        return Err((e, Some((key, text, files))));
                     }
                     this.update(cx, |this, cx| this.sent(key, skill_key, files, cx))
                         .ok();
@@ -1931,6 +2020,18 @@ fn touched_thread(msg: &crew_proto::ServerMsg) -> Option<ThreadId> {
     }
 }
 
+fn first_title(
+    text: &str,
+    skill: Option<&crew_proto::SkillRef>,
+    first_file: Option<String>,
+) -> String {
+    match skill {
+        Some(skill) if text.trim().is_empty() => format!("/{}", skill.name),
+        None if text.trim().is_empty() => thread_title(&first_file.unwrap_or_default()),
+        _ => thread_title(text),
+    }
+}
+
 /// A thread's title from its first message: the first line, at most
 /// [`TITLE_MAX`] characters, ending in "…" when cut.
 pub fn thread_title(text: &str) -> String {
@@ -2183,6 +2284,9 @@ impl Workspace {
                         return self.render_agent_page(a, cx);
                     }
                     None => {}
+                }
+                if let Some(draft) = self.open_draft() {
+                    return self.render_reply_draft(draft, cx);
                 }
                 match (self.nav.thread, self.nav.channel) {
                     (Some(thread), _) if self.state.thread(thread).is_some() => {

@@ -580,6 +580,7 @@ impl Workspace {
     pub(super) fn shown_channel(&self) -> Option<ChannelId> {
         let channel = self.nav.channel?;
         let shown = self.nav.thread.is_none()
+            && !self.nav.from_reply
             && self.terminal.is_none()
             && self.state().channel(channel).is_some();
         shown.then_some(channel)

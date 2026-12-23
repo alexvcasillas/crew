@@ -9,7 +9,7 @@ mod usage;
 mod usage_crew;
 mod usage_summary;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
@@ -44,7 +44,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
 pub const ARCHIVED: &str = "That channel is archived.";
-const SCHEMA_VERSION: i64 = 31;
+const SCHEMA_VERSION: i64 = 32;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -77,6 +77,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v29.sql"),
     include_str!("migrate_v30.sql"),
     include_str!("migrate_v31.sql"),
+    include_str!("migrate_v32.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -325,6 +326,33 @@ pub struct StoredThread {
     pub title_source: TitleSource,
     #[serde(default)]
     pub fresh_starts: Vec<FreshStart>,
+    #[serde(default)]
+    pub origin: Option<Box<ThreadOrigin>>,
+}
+
+/// The agent's reply a thread was started from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadOrigin {
+    pub message: MessageId,
+    pub thread: ThreadId,
+    pub agent: AgentId,
+    /// When the reply came, in Unix milliseconds. Outlives a pruned reply.
+    pub at: i64,
+    pub files: OriginFiles,
+    /// The repos whose files are pinned until the worktree is made, with the original's base.
+    #[serde(default)]
+    pub pins: Vec<RepoWorktree>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginFiles {
+    /// As they were at the reply. The repos in `gone` start from the main branch.
+    Then { changed: u32, gone: Vec<String> },
+    /// `lost` when there were files then and they are gone.
+    Main { lost: bool },
+    /// The project folder, where both threads work.
+    Shared,
 }
 
 impl StoredThread {
@@ -1258,6 +1286,42 @@ impl Store {
         Ok(id)
     }
 
+    /// Its first line is its title until one is generated.
+    pub fn create_thread_from(
+        &self,
+        id: ThreadId,
+        c: ChannelId,
+        title: &str,
+        origin: &ThreadOrigin,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO threads (id, channel_id, title, created_at, title_source, origin)
+             VALUES (?1, ?2, ?3, ?4, 'first_line', ?5)",
+            params![
+                id.to_string(),
+                c.to_string(),
+                title,
+                now_ms(),
+                serde_json::to_string(origin)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_thread_origin(&self, t: ThreadId, origin: &ThreadOrigin) -> Result<()> {
+        self.conn.execute(
+            "UPDATE threads SET origin = ?2 WHERE id = ?1",
+            params![t.to_string(), serde_json::to_string(origin)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn thread_ids(&self) -> Result<HashSet<ThreadId>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM threads")?;
+        let rows = stmt.query_map([], |r| Ok(ThreadId(uuid_col(r, 0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn thread(&self, t: ThreadId) -> Result<StoredThread> {
         let row = self
             .conn
@@ -1664,6 +1728,63 @@ impl Store {
         Ok(messages)
     }
 
+    /// The conversation up to and including `reply`, with what came before its thread.
+    pub fn messages_until(&self, reply: MessageId) -> Result<Vec<StoredMessage>> {
+        let m = self.message(reply)?;
+        let mut all = self.earlier_messages(m.thread)?;
+        all.extend(self.thread_until(m.thread, m.id, m.created_at)?);
+        Ok(all)
+    }
+
+    /// What a thread started from a reply starts with, all the way back.
+    pub fn earlier_messages(&self, t: ThreadId) -> Result<Vec<StoredMessage>> {
+        let mut parts = Vec::new();
+        let mut origin = self.thread(t)?.origin;
+        while let Some(o) = origin {
+            parts.push(self.thread_until(o.thread, o.message, o.at)?);
+            origin = self.thread(o.thread)?.origin;
+        }
+        Ok(parts.into_iter().rev().flatten().collect())
+    }
+
+    /// Leaves out notes, and messages whose runs had not started when the reply came.
+    fn thread_until(&self, t: ThreadId, reply: MessageId, at: i64) -> Result<Vec<StoredMessage>> {
+        let mut messages = self.messages(t)?;
+        match messages.iter().position(|m| m.id == reply) {
+            Some(last) => messages.truncate(last + 1),
+            None => messages.retain(|m| m.created_at <= at),
+        }
+        let own = messages
+            .last()
+            .filter(|m| m.id == reply)
+            .and_then(|m| m.run);
+        let runs = self.runs(RunFilter {
+            status: None,
+            thread: Some(t),
+        })?;
+        let own_ord = runs.iter().find(|r| Some(r.id) == own).map(|r| r.ord);
+        // A run that ended without starting keeps the time it was queued. One cut off by a restart
+        // ends then too, so only its place among the runs tells.
+        let still_queued = |run: &StoredRun| {
+            run.session_id.is_empty()
+                && match run.status {
+                    RunStatus::Interrupted => own_ord.is_none_or(|own| run.ord > own),
+                    _ => run.ended_at.is_some_and(|end| end >= at),
+                }
+        };
+        let mut started: HashMap<MessageId, bool> = HashMap::new();
+        for run in &runs {
+            if let Some(message) = run.message {
+                let before = Some(run.id) == own
+                    || run.status != RunStatus::Queued && run.started_at < at && !still_queued(run);
+                *started.entry(message).or_default() |= before;
+            }
+        }
+        messages
+            .retain(|m| m.author != Author::System && started.get(&m.id).copied().unwrap_or(true));
+        Ok(messages)
+    }
+
     pub fn message(&self, id: MessageId) -> Result<StoredMessage> {
         let mut message = self
             .conn
@@ -1984,6 +2105,27 @@ impl Store {
         }
         self.started(r);
         Ok(())
+    }
+
+    /// Saves whether a run can write files. Once it could, it stays so.
+    pub fn set_run_wrote(&self, r: RunId, wrote: bool) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE runs SET wrote = MAX(COALESCE(wrote, 0), ?2) WHERE id = ?1",
+            params![r.to_string(), wrote],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
+    }
+
+    /// The thread's runs that could not write files. Those from before that was saved aren't in it.
+    pub fn read_only_runs(&self, t: ThreadId) -> Result<HashSet<RunId>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id FROM runs WHERE thread_id = ?1 AND wrote = 0")?;
+        let rows = stmt.query_map([t.to_string()], |r| Ok(RunId(uuid_col(r, 0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn has_run_session(&self, session_id: &str) -> Result<bool> {
@@ -2340,7 +2482,7 @@ fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
 
 const THREAD_COLUMNS: &str = "SELECT id, channel_id, title, created_at, worktree_path,
      worktree_branch, worktree_base, handoff_policy, handoff_budget, handoffs_used,
-     worktree_ready, archived_at, worktree_repos, title_source, fresh_starts FROM threads";
+     worktree_ready, archived_at, worktree_repos, title_source, fresh_starts, origin FROM threads";
 
 fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
     let path: Option<String> = r.get(4)?;
@@ -2368,8 +2510,10 @@ fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
         archived_at: r.get(11)?,
         title_source: TitleSource::parse(&r.get::<_, String>(13)?),
         fresh_starts: Vec::new(),
+        origin: None,
     };
     let fresh: String = r.get(14)?;
+    let origin: Option<String> = r.get(15)?;
     let policy: Option<String> = r.get(7)?;
     let repos: String = r.get(12)?;
     Ok((|| {
@@ -2377,6 +2521,7 @@ fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
         Ok(StoredThread {
             handoff_policy: parse_policy(policy)?,
             fresh_starts: serde_json::from_str(&fresh)?,
+            origin: origin.map(|o| serde_json::from_str(&o)).transpose()?,
             worktree: thread
                 .worktree
                 .clone()

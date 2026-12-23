@@ -174,3 +174,45 @@ fn the_preview_lists_ignored_files_as_staying() {
     assert!(since.files.iter().all(|f| f.path != "settings.json"));
     assert_eq!(since.kept, vec!["settings.json".to_string()]);
 }
+
+const START: &str = "refs/crew/starts/t2";
+
+#[test]
+fn a_new_worktree_starts_from_a_restore_point_after_the_first_one_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, base) = before_the_run(tmp.path());
+    the_run(&dest);
+    fs::remove_file(dest.join("a.txt")).unwrap();
+    worktree::checkpoint(&dest, POINT).unwrap();
+    let head = git(&dest, &["rev-parse", "HEAD"]);
+
+    worktree::copy_checkpoint(&dest, POINT, START).unwrap();
+    // `a.txt`, `b.txt`, `keep.txt`, `new.txt` and `later.txt`.
+    let changed =
+        |exclude: &[String]| worktree::checkpoint_changes(&root, START, &base, exclude).unwrap();
+    assert_eq!(changed(&[]), 5);
+    assert_eq!(changed(&["later.txt".into()]), 4);
+    worktree::remove(&root, &dest, "crew/t", true).unwrap();
+    let second = tmp.path().join("worktrees/demo/second");
+    worktree::create_from_checkpoint(&root, START, &second, "crew/second").unwrap();
+
+    assert_eq!(git(&second, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&second, &["branch", "--show-current"]), "crew/second");
+    assert!(second.join("new.txt").exists());
+    assert_eq!(
+        git(&second, &["status", "--porcelain"]).trim(),
+        "D a.txt\n?? later.txt"
+    );
+    assert!(!second.join("target").exists());
+}
+
+#[test]
+fn a_restore_point_that_is_gone_makes_no_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = before_the_run(tmp.path());
+    assert!(worktree::copy_checkpoint(&dest, POINT, START).is_err());
+    let second = tmp.path().join("worktrees/demo/second");
+    assert!(worktree::create_from_checkpoint(&root, START, &second, "crew/second").is_err());
+    assert!(!second.exists());
+    assert!(!worktree::branch_exists(&root, "crew/second").unwrap());
+}

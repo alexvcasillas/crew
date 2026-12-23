@@ -217,6 +217,36 @@ pub fn drop_checkpoints(dir: &Path, prefix: &str) -> Result<()> {
     Ok(())
 }
 
+/// Saves the checkpoint `from` under `to` as well, so it outlives the worktree it came from.
+pub fn copy_checkpoint(dir: &Path, from: &str, to: &str) -> Result<()> {
+    let commit = checkpoint_commit(dir, from)?;
+    git(dir, ["update-ref", to, &commit]).map(drop)
+}
+
+/// How many files the checkpoint has changed since `base`, without the paths in `exclude`.
+pub fn checkpoint_changes(dir: &Path, name: &str, base: &str, exclude: &[String]) -> Result<u32> {
+    let commit = checkpoint_commit(dir, name)?;
+    let mut args: Vec<String> = ["diff", "--name-only", "--no-renames", "-z", base, &commit]
+        .iter()
+        .chain(&["--", "."])
+        .map(ToString::to_string)
+        .collect();
+    args.extend(exclude.iter().map(|p| format!(":(exclude,literal){p}")));
+    let changed = git(dir, args)?;
+    Ok(changed.split('\0').filter(|s| !s.is_empty()).count() as u32)
+}
+
+/// A worktree with the checkpoint's commits as commits and its other changes uncommitted.
+pub fn create_from_checkpoint(root: &Path, name: &str, dest: &Path, branch: &str) -> Result<()> {
+    let commit = checkpoint_commit(root, name)?;
+    create(root, &format!("{commit}^1"), dest, branch)?;
+    let restored = restore_checkpoint(dest, &commit);
+    if restored.is_err() {
+        let _ = remove(root, dest, branch, true);
+    }
+    restored
+}
+
 fn checkpoint_commit(dir: &Path, name: &str) -> Result<String> {
     Ok(git(
         dir,

@@ -404,7 +404,7 @@ impl Workspace {
             self.reopen_add_project(add, window, cx);
             return;
         }
-        if self.open_thread_id().is_some() || self.nav.drafting {
+        if self.open_thread_id().is_some() || self.nav.drafting || self.nav.from_reply {
             self.composer
                 .update(cx, |composer, cx| composer.focus(window, cx));
         } else {

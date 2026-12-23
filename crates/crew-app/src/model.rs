@@ -1713,6 +1713,7 @@ pub(crate) mod tests {
             archived_at: None,
             title_source: Default::default(),
             fresh_starts: Vec::new(),
+            origin: None,
         }
     }
 
