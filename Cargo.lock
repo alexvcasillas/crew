@@ -1300,6 +1300,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "flate2",
  "libc",
  "roxmltree 0.21.2",
  "rusqlite",

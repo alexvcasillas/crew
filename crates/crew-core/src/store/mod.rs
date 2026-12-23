@@ -3,6 +3,9 @@ mod check_run;
 mod draft;
 mod job;
 mod library;
+mod packed;
+#[cfg(test)]
+mod packed_tests;
 mod pr;
 mod review;
 mod usage;
@@ -37,6 +40,7 @@ pub use check_run::{CheckSaved, CheckSavings, ProjectSaved};
 pub use draft::{ReviewDraft, ReviewVerdict, ReviewVerdictDraft, Side};
 pub use job::{JobPatch, Missed, NewJob, OnAsk, StoredJob, Tell};
 pub use library::{LibraryItem, StoredTeam};
+pub use packed::{EventRows, PackedRun, Space};
 pub use pr::{Cleanup, PrState, PrWatch, ThreadPr};
 pub use review::ThreadReview;
 pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
@@ -44,7 +48,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
 pub const ARCHIVED: &str = "That channel is archived.";
-const SCHEMA_VERSION: i64 = 32;
+const SCHEMA_VERSION: i64 = 33;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -78,6 +82,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v30.sql"),
     include_str!("migrate_v31.sql"),
     include_str!("migrate_v32.sql"),
+    include_str!("migrate_v33.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -201,6 +206,10 @@ pub enum StoreError {
     NewerSchema,
     #[error("Upgrading the database left broken references. It was left as it was.")]
     BrokenMigration,
+    #[error("The saved events of run {run} can't be read: {reason}")]
+    PackedEvents { run: RunId, reason: String },
+    #[error("The packed events of run {0} differ from its rows. They were left as they were.")]
+    PackMismatch(RunId),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -557,6 +566,8 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Store> {
+        // Only takes hold in a database without a table; `rebuild` does it for the others.
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // Off while migrating: a migration may rebuild a table others point to.
         conn.pragma_update(None, "foreign_keys", false)?;
@@ -617,7 +628,12 @@ impl Store {
                  AND (e.body LIKE '%"name":"mcp\_\_%' ESCAPE '\' OR e.body LIKE '%"name":"Skill"%')"#,
         )?;
         let rows = stmt.query_map([a.to_string()], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut bodies: Vec<String> = rows.collect::<rusqlite::Result<_>>()?;
+        bodies.extend(self.packed_bodies(a, |body| {
+            let body = body.to_ascii_lowercase();
+            body.contains(r#""name":"mcp__"#) || body.contains(r#""name":"skill""#)
+        })?);
+        Ok(bodies)
     }
 
     /// Kept in settings, so the agent's spec stays as it was.
@@ -2354,7 +2370,10 @@ impl Store {
     pub fn append_event(&self, r: RunId, e: &Event) -> Result<u64> {
         let seq: i64 = self.conn.query_row(
             "INSERT INTO events (run_id, seq, body)
-             VALUES (?1, (SELECT COALESCE(MAX(seq) + 1, 0) FROM events WHERE run_id = ?1), ?2)
+             VALUES (?1, 1 + MAX(
+                 COALESCE((SELECT MAX(seq) FROM events WHERE run_id = ?1), -1),
+                 COALESCE((SELECT last_seq FROM packed_events WHERE run_id = ?1), -1)
+             ), ?2)
              RETURNING seq",
             params![r.to_string(), serde_json::to_string(e)?],
             |row| row.get(0),
@@ -2363,17 +2382,12 @@ impl Store {
     }
 
     pub fn events(&self, r: RunId, from_seq: u64) -> Result<Vec<(u64, Event)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT seq, body FROM events WHERE run_id = ?1 AND seq >= ?2 ORDER BY seq")?;
-        let rows = stmt.query_map(params![r.to_string(), from_seq as i64], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })?;
         let mut out = Vec::new();
-        for row in rows {
-            let (seq, body) = row?;
-            out.push((seq as u64, serde_json::from_str(&body)?));
-        }
+        self.each_event(r, from_seq, |seq, body| {
+            out.push((seq, serde_json::from_str(body)?));
+            Ok(())
+        })?;
+        out.sort_by_key(|(seq, _)| *seq);
         Ok(out)
     }
 
