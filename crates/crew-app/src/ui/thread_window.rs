@@ -566,7 +566,7 @@ impl Workspace {
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = super::overlay::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let mut own = Self::build(conn, shared, StartupHooks::default(), window, cx);
                 own.bundled_crewd = bundled;

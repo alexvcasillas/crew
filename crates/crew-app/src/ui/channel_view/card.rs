@@ -656,12 +656,15 @@ impl Workspace {
                     .flex_none()
                     .w(ui_px(width))
                     .h(ui_px(4.))
-                    .rounded(ui_px(1.))
-                    .bg(color(token));
+                    .rounded(ui_px(1.));
                 if run.status == RunStatus::Working && !waiting {
-                    pulsing(SharedString::from(format!("strip-{id}-{ix}")), bar).into_any_element()
+                    let key = SharedString::from(format!("strip-{id}-{ix}"));
+                    let (bg, corner) = (color(token), ui_px(1.));
+                    bar.relative().child(pulsing(key, move |bounds, opacity| {
+                        fill(bounds, bg.opacity(opacity)).corner_radii(corner)
+                    }))
                 } else {
-                    bar.into_any_element()
+                    bar.bg(color(token))
                 }
             });
         let n = card.summary.runs.len();

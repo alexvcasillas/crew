@@ -52,7 +52,7 @@ pub fn open_sized_tall(
             })),
             ..Default::default()
         };
-        let window = gpui_kit::open_window(options, cx, |window, cx| {
+        let window = super::overlay::open_window(options, cx, |window, cx| {
             cx.new(|cx| Workspace::new(conn, window, cx))
         })
         .unwrap();

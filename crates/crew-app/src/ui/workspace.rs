@@ -2333,6 +2333,11 @@ fn working_hint(names: &[String], queued: usize) -> Option<String> {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A dimmed list, or the switch's tip, which lies over the first rows.
+        let covered = self.sidebar.menu_open
+            || self.sidebar.switch_hovered
+            || self.composer_mode() == super::composer::ComposerMode::NewThread;
+        super::overlay::begin(!covered, window);
         self.window_width = window.viewport_size().width;
         let wide = self.wide();
         let lights = crate::app::traffic_lights();

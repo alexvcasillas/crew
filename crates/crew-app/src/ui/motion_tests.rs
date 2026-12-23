@@ -13,7 +13,7 @@ use super::inspector_tests::{
     answer_of, ask_permission, hand_off, pending, run_of, start_forge, waiting_claude,
 };
 use super::test_ui::{
-    assert_level, bounds_of, click, has, hover, label_of, press, shows, wait_until,
+    assert_level, bounds_of, click, has, hover, label_of, moves, press, shows, wait_until,
 };
 use super::thread_tests::{World, agent, live_run, open_thread, world};
 use super::workspace::Workspace;
@@ -287,6 +287,59 @@ fn a_shorter_time_rolls_inside_its_counter(cx: &mut TestAppContext) {
         from.origin.x >= outer.origin.x && from.right() <= outer.right(),
         "59m 59s reaches past its counter: {from:?} in {outer:?}"
     );
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
+/// How often `ws` is drawn again over the next few frames.
+fn redraws(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) -> usize {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let count = Rc::new(Cell::new(0));
+    let watch = {
+        let count = count.clone();
+        cx.update(|cx| cx.observe(ws, move |_, _| count.set(count.get() + 1)))
+    };
+    for _ in 0..5 {
+        cx.update_window(window, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+    drop(watch);
+    count.get()
+}
+
+#[gpui_kit::test]
+fn a_working_run_moves_without_drawing_the_window_again(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    let ring = format!("live-ring-{run}-pulse");
+    wait_until(cx, "a step", |cx| has(cx, window, ("run-step", 0usize)));
+
+    assert!(moves(cx, window, &ring), "the ring pulses");
+    assert!(
+        moves(cx, window, "status-working-spinner"),
+        "a spinner turns"
+    );
+    assert_eq!(redraws(cx, window, &ws), 0, "nothing else changed");
+
+    // The dimmed sidebar draws its own, still moving.
+    click(cx, window, "sidebar-filter-options");
+    assert!(moves(cx, window, "status-working-spinner"), "under a menu");
+    click(cx, window, "sidebar-filter-options");
+    assert!(moves(cx, window, "status-working-spinner"), "and after it");
+    assert_eq!(redraws(cx, window, &ws), 0, "lifted again");
 
     click(cx, window, format!("run-stop-{run}"));
     wait_until(cx, "the run to end", |cx| {
