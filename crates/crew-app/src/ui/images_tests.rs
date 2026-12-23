@@ -10,7 +10,9 @@ use gpui_kit::{
     TestAppContext, Window,
 };
 
-use super::pictures::{Look, decode, decoded_of, is_broken, picture, shrink};
+use super::pictures::{
+    Look, decode, decoded_of, is_broken, or_broken, picture, read_attached, shrink,
+};
 use super::test_ui::{click, has, label_of, press, wait_until};
 use super::thread_tests::{open_thread, world};
 use super::thread_window_tests::{Try, two_threads_with_pictures};
@@ -284,7 +286,7 @@ fn previews_no_window_shows_are_freed_past_a_limit(cx: &mut TestAppContext) {
 fn a_picture_shrinks_as_the_image_crate_does_it() {
     let own = image::RgbaImage::from_fn(601, 397, |x, y| {
         let line = if x % 7 == 0 || y % 11 == 0 { 0 } else { 255 };
-        image::Rgba([(x * 5) as u8, line, (y * 3) as u8, 255 - (x / 3) as u8])
+        image::Rgba([(x * 5) as u8, line, (y * 3) as u8, 255])
     });
     let whole = image::DynamicImage::ImageRgba8(own);
     let filter = image::imageops::FilterType::Triangle;
@@ -295,7 +297,13 @@ fn a_picture_shrinks_as_the_image_crate_does_it() {
             (3, whole.to_rgb8().into()),
             (4, whole.clone()),
         ] {
-            let ours = shrink(whole.as_bytes(), channels, (601, 397), to);
+            let ours = shrink(
+                whole.as_bytes(),
+                channels,
+                (601, 397),
+                to,
+                (0, 0, to.0, to.1),
+            );
             let theirs = whole.resize_exact(to.0, to.1, filter).to_rgba8();
             let off = ours.iter().zip(theirs.iter()).map(|(a, b)| a.abs_diff(*b));
             assert!(off.max() <= Some(1), "{channels} channels to {to:?}");
@@ -350,4 +358,115 @@ fn a_broken_picture_keeps_its_place_and_caption(cx: &mut TestAppContext) {
     });
     let tile = format!("run-image-{run}-0");
     assert_eq!(label_of(cx, t.main, tile).as_deref(), Some("Picture 0"));
+}
+
+/// A 1 × 1 frame in a GIF that says it is `w` × `h`.
+fn gif(w: u16, h: u16) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend([w.to_le_bytes(), h.to_le_bytes()].concat());
+    gif.extend(b"\x80\0\0\0\0\0\xff\xff\xff");
+    gif.extend(b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b");
+    gif
+}
+
+#[test]
+fn a_gif_without_a_width_or_height_is_broken() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("a.gif");
+    std::fs::write(&path, gif(1, 1)).unwrap();
+    assert!(decode(&path, 80, 48, Look::Cut).is_ok());
+    for (w, h) in [(0, 5), (0, 0), (5, 0)] {
+        std::fs::write(&path, gif(w, h)).unwrap();
+        for look in [Look::Whole, Look::Viewer, Look::Cut] {
+            let said = decode(&path, 80, 48, look).map(|_| ());
+            assert!(said.is_err(), "{w} × {h} as {look:?}");
+        }
+        let pasted = image::ImageReader::new(std::io::Cursor::new(gif(w, h)));
+        assert!(read_attached(pasted).is_err(), "{w} × {h} pasted");
+    }
+}
+
+#[test]
+fn a_transparent_edge_keeps_its_colour() {
+    let white = image::RgbaImage::from_fn(70, 70, |x, y| {
+        let inside = (x as i32 - 35).pow(2) + (y as i32 - 35).pow(2) < 900;
+        image::Rgba(if inside { [255; 4] } else { [0; 4] })
+    });
+    let small = shrink(&white, 4, (70, 70), (10, 10), (0, 0, 10, 10));
+    let edge = small.pixels().filter(|p| (1..255).contains(&p[3]));
+    assert!(edge.clone().count() > 8);
+    assert!(edge.clone().all(|p| p.0[..3] == [255; 3]), "{small:?}");
+    assert_eq!(small.get_pixel(0, 0).0, [0; 4]);
+
+    let grey = image::DynamicImage::from(white).into_luma_alpha8();
+    let small_grey = shrink(&grey, 2, (70, 70), (10, 10), (0, 0, 10, 10));
+    assert_eq!(small_grey, small);
+}
+
+#[test]
+fn a_long_thin_picture_is_cut_before_it_is_enlarged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("line.png");
+    // Enlarged to cover the box in full, this is 1.5 TB.
+    let line = image::GrayImage::from_fn(2_000_000, 1, |x, _| {
+        image::Luma([if x < 1_000_000 { 0 } else { 255 }])
+    });
+    line.save(&path).unwrap();
+    let (cut, full) = decode(&path, 320, 192, Look::Cut).unwrap();
+    assert_eq!((cut.dimensions(), full), ((320, 192), (2_000_000, 1)));
+    assert_eq!(cut.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    assert_eq!(cut.get_pixel(319, 191).0, [255; 4]);
+}
+
+#[test]
+fn a_cut_picture_shows_its_middle_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("a.png");
+    let own = image::RgbImage::from_fn(300, 90, |x, y| {
+        image::Rgb([(x * 7) as u8, (y * 5) as u8, (x + y) as u8])
+    });
+    own.save(&path).unwrap();
+    let (cut, _) = decode(&path, 80, 48, Look::Cut).unwrap();
+    let filter = image::imageops::FilterType::Triangle;
+    let all = image::DynamicImage::from(own).resize_exact(160, 48, filter);
+    let want = all.crop_imm(40, 0, 80, 48).into_rgba8();
+    let off = cut.iter().zip(want.iter()).map(|(a, b)| a.abs_diff(*b));
+    assert!(off.max() <= Some(1));
+}
+
+#[test]
+fn a_decoder_that_panics_means_a_broken_picture() {
+    let said: Result<(), String> = or_broken(|| panic!("from a test"));
+    assert!(said.is_err());
+    assert_eq!(or_broken(|| Ok(1)), Ok(1));
+}
+
+#[gpui_kit::test]
+fn a_failed_read_leaves_the_preview_and_is_tried_again_on_reopening(cx: &mut TestAppContext) {
+    let (t, run, paths) = with_pictures(cx, 1);
+    let small = wait_decoded(cx, &paths[0], Look::Whole);
+    let good = std::fs::read(&paths[0]).unwrap();
+    std::fs::write(&paths[0], b"not a picture").unwrap();
+
+    click(cx, t.main, format!("run-image-{run}-0"));
+    wait_until(cx, "it found broken", |cx| {
+        cx.update(|cx| is_broken(&paths[0], cx))
+    });
+    std::fs::write(&paths[0], &good).unwrap();
+    // Drawn again and again, it isn't read again.
+    for _ in 0..5 {
+        cx.update(|cx| cx.refresh_windows());
+        cx.run_until_parked();
+    }
+    assert!(decoded(cx, &paths[0], Look::Viewer).is_none(), "read again");
+    let preview = decoded(cx, &paths[0], Look::Whole).expect("the preview");
+    assert!(Arc::ptr_eq(&preview, &small));
+
+    press(cx, t.main, "escape");
+    wait_until(cx, "the viewer to close", |cx| {
+        !has(cx, t.main, "image-viewer")
+    });
+    assert!(in_graphics(cx, t.main, &small), "the preview went blank");
+    click(cx, t.main, format!("run-image-{run}-0"));
+    wait_decoded(cx, &paths[0], Look::Viewer);
 }

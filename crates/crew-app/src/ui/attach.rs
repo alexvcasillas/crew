@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::composer::{Composer, ComposerEvent};
-use super::pictures::{Look, forget, is_broken, picture, read_attached};
+use super::pictures::{Look, forget, is_broken, or_broken, picture, read_attached};
 use super::workspace::{DraftKey, Workspace};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px};
@@ -116,10 +116,9 @@ fn write_pasted(image: &Image, n: usize) -> Result<PathBuf, String> {
     if kept.is_some() {
         write(&image.bytes)?;
     } else {
-        let decoded = read_attached(image::ImageReader::new(std::io::Cursor::new(
-            image.bytes.as_slice(),
-        )))
-        .map_err(failed)?;
+        let bytes = std::io::Cursor::new(image.bytes.as_slice());
+        let decoded =
+            or_broken(|| read_attached(image::ImageReader::new(bytes))).map_err(failed)?;
         let mut png = std::io::Cursor::new(Vec::new());
         decoded
             .write_to(&mut png, image::ImageFormat::Png)
