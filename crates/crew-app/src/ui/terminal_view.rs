@@ -190,6 +190,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let to_open = session.clone();
+        if self.in_main(cx, move |ws, window, cx| {
+            ws.open_terminal(to_open, window, cx)
+        }) {
+            return;
+        }
         self.running = None;
         self.flush_agent_save(cx);
         self.settings = None;

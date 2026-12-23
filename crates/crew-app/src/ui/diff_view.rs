@@ -478,6 +478,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_window_of(thread, cx, move |ws, window, cx| {
+            ws.open_review(thread, window, cx);
+        }) {
+            return;
+        }
         if self.nav.thread != Some(thread) {
             self.open_thread(thread, window, cx);
         }

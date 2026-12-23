@@ -1,10 +1,12 @@
 use crew_core::ids::ThreadId;
 use crew_proto::Request;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
-use super::test_ui::{click, has, shows, type_text, wait_until};
+use super::attach::AttachedFile;
+use super::test_ui::{click, has, label_of, press, shows, type_text, wait_until};
 use super::thread_tests::{World, open_thread, world};
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::test_support::{Daemon, short_home};
 
 struct Try {
@@ -62,6 +64,64 @@ impl Try {
     ) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
         self.ws.read_with(cx, |ws, _| ws.windows.of(thread))
     }
+
+    fn in_front(&self, cx: &mut TestAppContext) -> Option<AnyWindowHandle> {
+        cx.run_until_parked();
+        cx.update(|cx| cx.active_window())
+    }
+
+    fn main_shows(&self, cx: &mut TestAppContext) -> Option<ThreadId> {
+        self.ws.read_with(cx, |ws, _| ws.open_thread_id())
+    }
+
+    fn go(&self, cx: &mut TestAppContext, thread: ThreadId) {
+        cx.update_window(self.main, |_, window, cx| {
+            self.ws.update(cx, |ws, cx| {
+                ws.open_place(Place::Thread(thread), window, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn pick_from_menu(&self, cx: &mut TestAppContext, row: String, item: usize) {
+        cx.update_window(self.main, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(row, cx);
+        })
+        .unwrap();
+        wait_until(cx, "the menu", |cx| has(cx, self.main, "popup-menu"));
+        cx.update_window(self.main, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("popup-menu").click(item, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+    ws.read_with(cx, |ws, cx| ws.composer.read(cx).text(cx))
+}
+
+fn files(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    ws.read_with(cx, |ws, cx| {
+        let composer = ws.composer.read(cx);
+        composer.files().iter().map(|f| f.name.clone()).collect()
+    })
+}
+
+fn attach(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) {
+    ws.update(cx, |ws, cx| {
+        let file = AttachedFile {
+            path: std::path::Path::new("/nowhere").join(name),
+            name: name.into(),
+            size: 1,
+            pasted: false,
+        };
+        ws.composer
+            .update(cx, |composer, cx| composer.set_files(vec![file], cx));
+    });
 }
 
 #[gpui_kit::test]
@@ -115,4 +175,167 @@ fn a_message_shows_in_the_threads_window(cx: &mut TestAppContext) {
     wait_until(cx, "it drawn", |cx| {
         shows(cx, window, "hello from its window")
     });
+}
+
+#[gpui_kit::test]
+fn the_header_button_opens_the_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    assert_eq!(
+        label_of(cx, t.main, "thread-own-window").as_deref(),
+        Some("Open in its own window")
+    );
+    click(cx, t.main, "thread-own-window");
+    cx.run_until_parked();
+    assert!(t.window_of(cx, t.w.thread).is_some());
+}
+
+#[gpui_kit::test]
+fn the_shortcut_opens_the_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    press(cx, t.main, "alt-cmd-o");
+    cx.run_until_parked();
+    assert!(t.window_of(cx, t.w.thread).is_some());
+}
+
+#[gpui_kit::test]
+fn a_cards_menu_opens_the_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    press(cx, t.main, "cmd-[");
+    let card = format!("thread-{}", t.other);
+    wait_until(cx, "the card", |cx| has(cx, t.main, card.clone()));
+    t.pick_from_menu(cx, card, 1);
+    assert!(t.window_of(cx, t.other).is_some());
+}
+
+#[gpui_kit::test]
+fn the_sidebar_shows_which_threads_have_a_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    click(cx, t.main, "sidebar-switch");
+    let row = format!("thread-row-{}", t.w.thread);
+    let icon = format!("thread-row-window-{}", t.w.thread);
+    wait_until(cx, "the row", |cx| has(cx, t.main, row.clone()));
+    assert!(!has(cx, t.main, icon.clone()));
+    t.pick_from_menu(cx, row.clone(), 1);
+    let (window, _) = t.window_of(cx, t.w.thread).expect("its window");
+    assert!(has(cx, t.main, icon.clone()));
+    assert!(!has(cx, t.main, format!("thread-row-window-{}", t.other)));
+
+    cx.update_window(t.main, |_, window, _| window.activate_window())
+        .unwrap();
+    click(cx, t.main, row);
+    assert_eq!(t.in_front(cx), Some(window));
+    assert_eq!(t.main_shows(cx), None);
+
+    press(cx, window, "cmd-w");
+    wait_until(cx, "the icon gone", |cx| !has(cx, t.main, icon.clone()));
+}
+
+#[gpui_kit::test]
+fn another_thread_opens_in_the_main_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    cx.update_window(window, |_, window, cx| {
+        own.update(cx, |own, cx| {
+            own.open_place(Place::Thread(t.other), window, cx)
+        });
+    })
+    .unwrap();
+    assert_eq!(t.in_front(cx), Some(t.main));
+    assert_eq!(t.main_shows(cx), Some(t.other));
+    assert_eq!(
+        own.read_with(cx, |own, _| own.open_thread_id()),
+        Some(t.w.thread)
+    );
+}
+
+#[gpui_kit::test]
+fn settings_and_new_threads_open_in_the_main_window(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    press(cx, window, "cmd-,");
+    assert_eq!(t.in_front(cx), Some(t.main));
+    assert!(t.ws.read_with(cx, |ws, _| ws.settings.is_some()));
+    assert!(own.read_with(cx, |own, _| own.settings.is_none()));
+    press(cx, t.main, "cmd-1");
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    press(cx, window, "cmd-n");
+    assert_eq!(t.in_front(cx), Some(t.main));
+    assert!(t.ws.read_with(cx, |ws, _| ws.nav.drafting));
+    assert_eq!(
+        own.read_with(cx, |own, _| own.open_thread_id()),
+        Some(t.w.thread)
+    );
+}
+
+#[gpui_kit::test]
+fn what_you_wrote_goes_along_both_ways(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    click(cx, t.main, "composer-input");
+    type_text(cx, t.main, "half a thought");
+    attach(cx, &t.ws, "plan.txt");
+
+    let (window, own) = t.move_out(cx, t.w.thread);
+    assert_eq!(text(cx, &own), "half a thought");
+    assert_eq!(files(cx, &own), ["plan.txt"]);
+
+    click(cx, window, "composer-input");
+    type_text(cx, window, " more");
+    press(cx, window, "cmd-w");
+    cx.run_until_parked();
+    assert!(t.window_of(cx, t.w.thread).is_none());
+    assert_eq!(cx.windows().len(), 1);
+
+    t.go(cx, t.w.thread);
+    assert_eq!(t.main_shows(cx), Some(t.w.thread));
+    assert_eq!(text(cx, &t.ws), "half a thought more");
+    assert_eq!(files(cx, &t.ws), ["plan.txt"]);
+
+    let (_, own) = t.move_out(cx, t.w.thread);
+    assert_eq!(text(cx, &own), "half a thought more");
+    assert_eq!(files(cx, &own), ["plan.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_closed_main_window_comes_back_with_what_it_showed(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, own) = t.move_out(cx, t.w.thread);
+    t.go(cx, t.other);
+    press(cx, t.main, "cmd-w");
+    cx.run_until_parked();
+    assert!(t.ws.read_with(cx, |ws, _| ws.windows.main_hidden()));
+    assert!(t.window_of(cx, t.w.thread).is_some());
+
+    // What a thread window sends elsewhere brings it back.
+    cx.update_window(window, |_, window, cx| {
+        own.update(cx, |own, cx| {
+            own.open_place(Place::Thread(t.other), window, cx)
+        });
+    })
+    .unwrap();
+    assert_eq!(t.in_front(cx), Some(t.main));
+    assert!(!t.ws.read_with(cx, |ws, _| ws.windows.main_hidden()));
+    assert_eq!(t.main_shows(cx), Some(t.other));
+}
+
+#[gpui_kit::test]
+fn closing_the_last_window_closes_crew(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (first, _) = t.move_out(cx, t.w.thread);
+    let (second, _) = t.move_out(cx, t.other);
+    press(cx, t.main, "cmd-w");
+    press(cx, first, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2, "one thread, and the hidden main");
+    press(cx, second, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui_kit::test]
+fn the_main_window_alone_closes(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    press(cx, t.main, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
 }

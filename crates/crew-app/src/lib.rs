@@ -23,6 +23,8 @@ mod fonts;
 #[cfg(target_os = "macos")]
 pub mod launchd;
 #[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
 mod theme;
 #[cfg(target_os = "macos")]
 pub mod ui;

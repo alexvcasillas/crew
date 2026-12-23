@@ -126,6 +126,9 @@ impl Workspace {
 
     /// For the project on screen, else the only repo project; with several, the dialog asks.
     pub(super) fn try_prs_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.try_prs_here(window, cx)) {
+            return;
+        }
         let state = self.state();
         let repos: Vec<ProjectId> = state
             .projects()

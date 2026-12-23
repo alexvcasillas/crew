@@ -11,6 +11,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::SelectState;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::approval_card::BriefEditor;
@@ -28,11 +29,11 @@ use super::service_control::ServiceAction;
 use super::settings::projects::{PickFolder, native_file_picker, native_picker};
 use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
-use super::thread_window::{Concerns, Kind, Shared, Windows};
+use super::thread_window::{Concerns, Kind, Shared, Unsent, Windows};
 use crate::app::{
-    AddProject, ApproveLatest, ArchiveThread, BackToChannel, CompactContext, NewScheduledJob,
-    NewThread, OpenSettings, RenameThread, Search, ShowRunning, ShowScheduled, ShowThreads,
-    ShowUsage, StartFresh, StopAll, TryPrsTogether,
+    AddProject, ApproveLatest, ArchiveThread, BackToChannel, CloseWindow, CompactContext,
+    NewScheduledJob, NewThread, OpenInWindow, OpenSettings, RenameThread, Search, ShowRunning,
+    ShowScheduled, ShowThreads, ShowUsage, StartFresh, StopAll, TryPrsTogether,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -114,7 +115,7 @@ pub struct Workspace {
     palette_pending: Option<String>,
     pub(super) setting_pending: Option<(String, Option<String>)>,
     job_form_pending: Option<Option<crew_core::ids::JobId>>,
-    ticker: Option<Task<()>>,
+    pub(super) ticker: Option<Task<()>>,
     pub(in crate::ui) rolled: RefCell<RollMemory>,
     requests: HashMap<u64, Task<()>>,
     pub(super) cleaning: HashSet<ThreadId>,
@@ -321,11 +322,23 @@ impl Workspace {
                         this.start_review(pr.clone(), message.clone(), window, cx);
                     }
                     ComposerEvent::OpenAgentSettings => {
-                        this.open_settings(Page::Agents, window, cx);
-                        this.new_agent(window, cx);
+                        let open =
+                            |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                                this.open_settings(Page::Agents, window, cx);
+                                this.new_agent(window, cx);
+                            };
+                        if !this.in_main(cx, open) {
+                            open(this, window, cx);
+                        }
                     }
                 },
             );
+        let closing = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         let editor_choice = crate::editor::load_choice(&conn.crew_home);
         let recents = Recents::load(&conn.crew_home);
         let seen = crate::seen::Seen::load(&conn.crew_home);
@@ -1145,6 +1158,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| {
+            ws.select_channel(channel, window, cx)
+        }) {
+            return;
+        }
         self.stash_draft(cx);
         self.close_thread(cx);
         self.page = None;
@@ -1172,6 +1190,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_window_of(thread, cx, move |ws, window, cx| {
+            ws.open_thread(thread, window, cx);
+        }) {
+            return;
+        }
+        if self.own_thread().is_some() {
+            self.composer
+                .update(cx, |composer, cx| composer.focus(window, cx));
+            return;
+        }
         self.stash_draft(cx);
         self.page = None;
         self.scheduled = None;
@@ -1215,6 +1243,15 @@ impl Workspace {
 
     /// Every way to a thread, channel, agent or project from the palette goes through here.
     pub(super) fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let elsewhere = match place {
+            Place::Thread(thread) => self.in_window_of(thread, cx, move |ws, window, cx| {
+                ws.open_place(place, window, cx);
+            }),
+            _ => self.in_main(cx, move |ws, window, cx| ws.open_place(place, window, cx)),
+        };
+        if elsewhere {
+            return;
+        }
         self.leave_pages(cx);
         match place {
             Place::Thread(thread) => self.open_thread(thread, window, cx),
@@ -1283,6 +1320,9 @@ impl Workspace {
     }
 
     pub(super) fn new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.new_thread(window, cx)) {
+            return;
+        }
         if self.nav.channel.is_none() {
             return;
         }
@@ -1371,6 +1411,44 @@ impl Workspace {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn take_unsent(&mut self, thread: ThreadId) -> Unsent {
+        let key = DraftKey::Thread(thread);
+        let repos: Vec<String> = self
+            .repo_messages
+            .keys()
+            .filter(|(t, _)| *t == thread)
+            .map(|(_, repo)| repo.clone())
+            .collect();
+        Unsent {
+            text: self.drafts.remove(&key),
+            picked: self.draft_picks.remove(&key),
+            files: self.draft_files.remove(&key).unwrap_or_default(),
+            commit: self.commit_messages.remove(&thread),
+            repos: repos
+                .into_iter()
+                .filter_map(|repo| {
+                    let saved = self.repo_messages.remove(&(thread, repo.clone()))?;
+                    Some((repo, saved))
+                })
+                .collect(),
+            viewed: self.viewed.remove(&thread),
+        }
+    }
+
+    pub(super) fn keep_unsent(&mut self, thread: ThreadId, unsent: Unsent) {
+        let key = DraftKey::Thread(thread);
+        self.drafts.extend(unsent.text.map(|t| (key, t)));
+        self.draft_picks.extend(unsent.picked.map(|p| (key, p)));
+        if !unsent.files.is_empty() {
+            self.draft_files.insert(key, unsent.files);
+        }
+        self.commit_messages
+            .extend(unsent.commit.map(|m| (thread, m)));
+        self.repo_messages
+            .extend(unsent.repos.into_iter().map(|(r, m)| ((thread, r), m)));
+        self.viewed.extend(unsent.viewed.map(|v| (thread, v)));
     }
 
     pub(super) fn stash_draft(&mut self, cx: &mut Context<Self>) {
@@ -1476,6 +1554,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.windows.of(thread).is_some() && self.own_thread() != Some(thread) {
+            self.with_window_of(thread, cx, move |ws, window, cx| {
+                ws.put_back(thread, text, files, window, cx);
+            });
+            return;
+        }
         let key = DraftKey::Thread(thread);
         let joined = |before: &str| {
             if before.trim().is_empty() {
@@ -1566,10 +1650,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let client = self.client.clone();
-        let Some(key) = self.draft_key() else {
+        if let Some(key) = self.draft_key() {
+            self.send_from(key, out, window, cx);
+        }
+    }
+
+    /// The main window sends for all: it outlives the others, so a message crewd refuses comes
+    /// back even if its window closed meanwhile.
+    fn send_from(
+        &mut self,
+        key: DraftKey,
+        out: super::composer::Outgoing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.kind != Kind::Main {
+            self.by_main(cx, move |main, window, cx| {
+                main.send_from(key, out, window, cx);
+            });
             return;
-        };
+        }
+        let client = self.client.clone();
         let super::composer::Outgoing {
             text,
             skill,
@@ -2023,22 +2124,43 @@ impl Workspace {
             let result = work(this.clone(), cx).await;
             this.update_in(cx, |this, window, cx| {
                 if let Err((error, draft)) = result {
-                    if let Some((key, text, files)) = draft
-                        && this.restore_draft(key, text, files, window, cx)
-                    {
-                        this.last_error = Some(error.clone().into());
-                        this.composer.update(cx, |composer, cx| {
-                            composer.set_file_error(Some(error), cx);
-                        });
-                    } else {
-                        this.show_error(error, window, cx);
-                    }
+                    this.request_failed(error, draft, window, cx);
                 }
                 this.requests.remove(&id);
             })
             .ok();
         });
         self.requests.insert(id, task);
+    }
+
+    fn request_failed(
+        &mut self,
+        error: String,
+        draft: Option<(DraftKey, String, Vec<AttachedFile>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((key @ DraftKey::Thread(thread), ..)) = draft
+            && self.windows.of(thread).is_some()
+            && self.kind == Kind::Main
+        {
+            let picked = self.sent_picks.remove(&key);
+            self.with_window_of(thread, cx, move |ws, window, cx| {
+                ws.sent_picks.extend(picked.map(|p| (key, p)));
+                ws.request_failed(error, draft, window, cx);
+            });
+            return;
+        }
+        if let Some((key, text, files)) = draft
+            && self.restore_draft(key, text, files, window, cx)
+        {
+            self.last_error = Some(error.clone().into());
+            self.composer.update(cx, |composer, cx| {
+                composer.set_file_error(Some(error), cx);
+            });
+        } else {
+            self.show_error(error, window, cx);
+        }
     }
 
     pub(super) fn show_error(
@@ -2224,6 +2346,18 @@ impl Render for Workspace {
                     this.compact_context(window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
+            )
+            .when(self.thread_to_move_out().is_some(), |root| {
+                root.on_action(cx.listener(|this, _: &OpenInWindow, window, cx| {
+                    if !window.has_active_dialog(cx)
+                        && let Some(thread) = this.thread_to_move_out()
+                    {
+                        this.open_in_window(thread, window, cx);
+                    }
+                }))
+            })
             .on_action(cx.listener(|this, _: &StartFresh, window, cx| this.start_fresh(window, cx)))
             .on_action(cx.listener(|this, _: &StopAll, window, cx| this.stop_all(window, cx)))
             .on_action(
@@ -2326,6 +2460,9 @@ impl Workspace {
     }
 
     fn show_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.show_threads(window, cx)) {
+            return;
+        }
         self.close_settings(window, cx);
         self.close_running(window, cx);
         if self.scheduled.take().is_some() {

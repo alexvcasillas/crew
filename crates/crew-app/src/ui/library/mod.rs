@@ -261,6 +261,9 @@ impl Workspace {
     }
 
     pub(crate) fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.open_library(window, cx)) {
+            return;
+        }
         if let Some(lib) = self.library.as_mut() {
             lib.for_channel = None;
         }

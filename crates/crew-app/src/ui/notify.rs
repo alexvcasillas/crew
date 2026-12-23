@@ -95,7 +95,7 @@ impl Workspace {
             cx.dismiss_system_notification(&ask_tag(id, thread));
         }
         // What was already waiting when Crew opened isn't news.
-        let tell = self.notify_seeded && !window.is_window_active();
+        let tell = self.notify_seeded && !self.windows.in_front(window, cx);
         self.notify_seeded |= snapshot;
         for a in pending {
             if !self.notified.insert((a.id, a.thread)) || !tell || !self.notify_prefs.asks {
@@ -205,24 +205,14 @@ fn quiet_job_run(found: bool, status: &RunStatus) -> bool {
 
 /// Opens a notification's thread when it's clicked. Called while Crew launches: macOS only
 /// hands over the click that launched Crew to a listener that was set by then.
-pub fn listen_to_notifications(
-    (window, ws): &(gpui_kit::AnyWindowHandle, gpui_kit::Entity<Workspace>),
-    cx: &mut gpui_kit::App,
-) {
-    let (window, ws) = (*window, ws.downgrade());
+pub fn listen_to_notifications(ws: &Entity<Workspace>, cx: &mut App) {
+    let ws = ws.downgrade();
     cx.on_system_notification_response(move |response, cx| {
         let Some(thread) = thread_of(&response.tag) else {
             return;
         };
-        window
-            .update(cx, |_, window, cx| {
-                window.activate_window();
-                ws.update(cx, |ws, cx| {
-                    ws.open_place(super::workspace::Place::Thread(thread), window, cx)
-                })
-                .ok();
-            })
-            .ok();
+        // GPUI calls this outside an update, which is what runs deferred calls.
+        ws.update(cx, |ws, cx| ws.windows.go_to(thread, cx)).ok();
     });
 }
 

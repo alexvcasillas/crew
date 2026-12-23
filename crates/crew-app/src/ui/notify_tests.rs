@@ -1,5 +1,7 @@
 //! macOS notifications, through the test platform's record of them.
 
+use crew_core::ids::ThreadId;
+use crew_proto::Request;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, SystemNotificationResponse, TestAppContext,
     VisualTestContext,
@@ -8,7 +10,7 @@ use gpui_kit::{
 use super::inspector_tests::{answer_of, ask_permission, pending, start_forge, waiting_claude};
 use super::test_ui::{click, open_channel, wait_until};
 use super::thread_tests::{World, open_thread, world};
-use super::workspace::Workspace;
+use super::workspace::{Place, Workspace};
 use crate::test_support::{Daemon, short_home};
 
 struct Setup {
@@ -264,4 +266,86 @@ fn a_run_seen_ending_in_front_is_not_told_later(cx: &mut TestAppContext) {
     });
     settle(cx);
     assert!(cx.shown_system_notifications().is_empty());
+}
+
+/// The thread in its own window, and another one open in the main window.
+fn in_own_window(cx: &mut TestAppContext, s: &Setup) -> (AnyWindowHandle, ThreadId) {
+    let other = s.w.ask(Request::CreateThread {
+        channel: s.w.channel,
+        title: "The other one".into(),
+        first_line: false,
+    });
+    let thread = s.w.thread;
+    cx.update_window(s.window, |_, window, cx| {
+        s.ws.update(cx, |ws, cx| ws.open_in_window(thread, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, "the other thread", |cx| {
+        s.ws.read_with(cx, |ws, _| ws.state().thread(other).is_some())
+    });
+    cx.update_window(s.window, |_, window, cx| {
+        s.ws.update(cx, |ws, cx| {
+            ws.open_place(Place::Thread(other), window, cx);
+        });
+    })
+    .unwrap();
+    let own = s.ws.read_with(cx, |ws, _| ws.windows.of(thread)).unwrap().0;
+    (own, other)
+}
+
+fn click_notification(cx: &mut TestAppContext, thread: ThreadId) {
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: format!("run:1:{thread}").into(),
+        action_id: None,
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_click_brings_forward_the_window_that_has_the_thread(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let (own, other) = in_own_window(cx, &s);
+    assert!(!VisualTestContext::from_window(s.window, cx).simulate_close());
+    click_notification(cx, s.w.thread);
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(own));
+    assert_eq!(
+        s.ws.read_with(cx, |ws, _| ws.open_thread_id()),
+        Some(other),
+        "the main window stays as it was"
+    );
+    assert!(
+        s.ws.read_with(cx, |ws, _| ws.windows.main_hidden()),
+        "the main window doesn't come along"
+    );
+
+    click_notification(cx, other);
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(s.window));
+}
+
+#[gpui_kit::test]
+fn a_click_brings_back_a_closed_main_window(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let (_, other) = in_own_window(cx, &s);
+    assert!(!VisualTestContext::from_window(s.window, cx).simulate_close());
+    assert!(s.ws.read_with(cx, |ws, _| ws.windows.main_hidden()));
+    click_notification(cx, other);
+    assert!(!s.ws.read_with(cx, |ws, _| ws.windows.main_hidden()));
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(s.window));
+}
+
+#[gpui_kit::test]
+fn nothing_is_sent_while_a_threads_window_is_in_front(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let (own, _) = in_own_window(cx, &s);
+    cx.update_window(own, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let run = start_forge(cx, &s.ws, &s.w, "@Forge do it WAIT");
+    let answer = ask_permission(&s.w, run, serde_json::json!({"command": "ls"}));
+    let id = pending(cx, &s.ws, s.w.thread);
+    settle(cx);
+    assert!(cx.shown_system_notifications().is_empty());
+    click(cx, own, format!("approval-allow-{id}"));
+    assert!(answer_of(cx, &answer).allow);
+    s.go();
 }

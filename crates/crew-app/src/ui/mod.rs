@@ -157,6 +157,7 @@ mod usage_tests;
 
 pub use crate::app::run;
 pub use notify::listen_to_notifications;
+pub use thread_window::listen_to_dock;
 
 pub fn title_bar_height() -> gpui_kit::Pixels {
     crate::theme::scale::chrome(title_bar::TITLE_BAR_HEIGHT)

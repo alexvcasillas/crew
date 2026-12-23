@@ -1098,6 +1098,23 @@ impl Workspace {
             } else {
                 transparent_black()
             })
+            .when(self.windows.of(thread).is_some(), |row| {
+                row.relative().pr(ui_px(34.)).child(
+                    div()
+                        .id(SharedString::from(format!("thread-row-window-{id}")))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(ui_px(12.))
+                        .flex()
+                        .items_center()
+                        .text_color(color("text-tertiary"))
+                        .role(Role::Image)
+                        .aria_label("In its own window")
+                        .child(Icon::new(IconName::ExternalLink).size(ui_px(13.)))
+                        .test_support(),
+                )
+            })
             .when(open, |row| row.bg(color("surface-300")))
             .when(hovered && !open, |row| row.bg(color("surface-100")))
             .when(!open, |row| row.hover(|row| row.bg(color("surface-100"))))

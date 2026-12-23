@@ -22,7 +22,7 @@ use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, w
 use super::markdown_view::{DocKey, render_doc};
 use super::run_card::{decided_asks, summarize, summarize_asked};
 use super::thread_settings::policy_name;
-use super::thread_window::Kind;
+use super::thread_window::{Kind, OWN_WINDOW};
 use super::workspace::{Place, Workspace};
 use crate::markdown::mention_spans;
 use crate::model::State;
@@ -185,7 +185,12 @@ impl Workspace {
         bold.weight = weight(FontWeight::SEMIBOLD);
         let title_width = text_width(cx, bold, scale::text(14.), &t.title);
         let label_width = |text: &str| text_width(cx, font(ui_family()), scale::text(12.), text);
-        let room = self.header_width() - scale::chrome(CONTROLS_ROOM);
+        let mut room = self.header_width() - scale::chrome(CONTROLS_ROOM);
+        let own_window = room - scale::chrome(OWN_WINDOW_ROOM) - ui_px(10.)
+            >= title_width.min(scale::chrome(TITLE_FLOOR));
+        if own_window {
+            room -= scale::chrome(OWN_WINDOW_ROOM);
+        }
         // The run card and the sidebar show it too.
         let live_count = live_count(live.len() - queued.len(), queued.len()).filter(|count| {
             room >= label_width(count) + ui_px(10.) + title_width.min(px(TITLE_FLOOR))
@@ -323,11 +328,15 @@ impl Workspace {
                 if is_job {
                     // The board is wide; narrower, the panel needs
                     // the toggle.
-                    header.when(!self.wide(), |header| {
-                        header.child(self.render_activity_toggle(cx))
-                    })
+                    header
+                        .children(own_window.then(|| render_own_window_button(thread, cx)))
+                        .when(!self.wide(), |header| {
+                            header.child(self.render_activity_toggle(cx))
+                        })
                 } else {
-                    header.children(self.render_thread_controls(thread, policy, floor_gone, cx))
+                    header.children(
+                        self.render_thread_controls(thread, policy, floor_gone, own_window, cx),
+                    )
                 }
             });
         div()
@@ -367,6 +376,7 @@ impl Workspace {
         thread: ThreadId,
         policy: Option<HandoffPolicy>,
         floor_gone: bool,
+        own_window: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let handoffs = format!(
@@ -399,6 +409,8 @@ impl Workspace {
         }
         controls.extend(self.render_mode_chip(thread));
         controls.push(self.render_participants(thread).into_any_element());
+        controls
+            .extend(own_window.then(|| render_own_window_button(thread, cx).into_any_element()));
         controls.push(self.render_activity_toggle(cx).into_any_element());
         controls.push(
             div()
@@ -875,6 +887,20 @@ const TITLE_MIN: f32 = 160.;
 /// What the back button and the controls need at least; under big text
 /// and zoom, the title gives way to them.
 const CONTROLS_ROOM: f32 = 420.;
+/// With its gap. Under big text and zoom it goes: the menus and ⌥⌘O do the same.
+const OWN_WINDOW_ROOM: f32 = 36.;
+
+fn render_own_window_button(thread: ThreadId, cx: &mut Context<Workspace>) -> Button {
+    Button::new("thread-own-window")
+        .ghost()
+        .small()
+        .icon(IconName::ExternalLink)
+        .tooltip(OWN_WINDOW)
+        .accessibility_label(OWN_WINDOW)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_in_window(thread, window, cx);
+        }))
+}
 /// Narrower, the status leaves the header.
 const TITLE_FLOOR: f32 = 40.;
 const LABEL_MIN: f32 = 40.;

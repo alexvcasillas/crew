@@ -56,7 +56,7 @@ pub fn open_sized_tall(
             cx.new(|cx| Workspace::new(conn, window, cx))
         })
         .unwrap();
-        super::notify::listen_to_notifications(&window, cx);
+        super::notify::listen_to_notifications(&window.1, cx);
         window
     });
     cx.run_until_parked();

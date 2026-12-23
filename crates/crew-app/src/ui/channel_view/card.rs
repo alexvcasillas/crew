@@ -11,6 +11,7 @@ use super::super::common::{
     rolling_text, runtime_badge_for, runtime_chip, spinner, thread_title_text,
 };
 use super::super::run_card::summarize;
+use super::super::thread_window::OWN_WINDOW;
 use super::super::workspace::Workspace;
 use super::{
     Card, CardStatus, card_time, counts_line, pill_tokens, stop_label, strip_layout, working_line,
@@ -113,6 +114,9 @@ pub(in crate::ui) fn thread_menu(
             menu_row("Open", None, false)
                 .on_click(act(|this, t, window, cx| this.open_thread(t, window, cx))),
         );
+        menu = menu.item(menu_row(OWN_WINDOW, Some("⌥⌘O"), false).on_click(act(
+            |this, t, window, cx| this.open_in_window(t, window, cx),
+        )));
         if let Some(label) = item.stop.clone() {
             menu = menu.item(
                 PopupMenuItem::new(label)

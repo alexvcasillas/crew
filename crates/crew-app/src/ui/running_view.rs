@@ -321,6 +321,9 @@ struct Row {
 
 impl Workspace {
     pub(super) fn show_running(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.show_running(window, cx)) {
+            return;
+        }
         self.drop_review(cx);
         self.flush_agent_save(cx);
         self.settings = None;
@@ -489,6 +492,9 @@ impl Workspace {
     }
 
     pub(super) fn show_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_main(cx, move |ws, window, cx| ws.show_usage(window, cx)) {
+            return;
+        }
         if self.running.is_none() {
             self.running_section = Section::Usage;
             self.show_running(window, cx);

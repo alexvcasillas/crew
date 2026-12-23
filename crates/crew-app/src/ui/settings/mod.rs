@@ -252,6 +252,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| ws.open_settings(page, window, cx)) {
+            return;
+        }
         self.drop_review(cx);
         self.running = None;
         let mut view = self

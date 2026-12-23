@@ -392,6 +392,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| ws.open_page(kind, window, cx)) {
+            return;
+        }
         let kept = self.page.take().filter(|p| p.kind == kind).map(|mut p| {
             p.dirty = true;
             p
@@ -420,6 +423,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.in_main(cx, move |ws, window, cx| {
+            ws.open_project_page(project, setup, window, cx)
+        }) {
+            return;
+        }
         if self.state().project(project).is_none() {
             return;
         }

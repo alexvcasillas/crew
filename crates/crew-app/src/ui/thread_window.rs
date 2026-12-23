@@ -10,12 +10,17 @@ use crew_proto::{RuntimeInfo, ServerMsg};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
+use super::attach::AttachedFile;
+use super::composer::Picked;
+use super::diff_view::SavedMessage;
 use super::title_bar::TITLE_BAR_HEIGHT;
-use super::workspace::{StartupHooks, Workspace};
+use super::workspace::{Place, StartupHooks, Workspace};
 use crate::client::{ClientEvent, ClientHandle};
 use crate::model::State;
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px, weight};
+
+pub(super) const OWN_WINDOW: &str = "Open in its own window";
 
 const WIDTH: f32 = 760.;
 const HEIGHT: f32 = 720.;
@@ -45,6 +50,8 @@ type Held = (AnyWindowHandle, WeakEntity<Workspace>);
 #[derive(Default)]
 struct Open {
     main: Option<Held>,
+    /// Closed while threads have windows. It goes on: it has the connection.
+    main_hidden: bool,
     threads: Vec<(ThreadId, Held)>,
 }
 
@@ -77,9 +84,94 @@ impl Windows {
             .collect()
     }
 
+    pub(super) fn main_hidden(&self) -> bool {
+        self.0.borrow().main_hidden
+    }
+
+    /// Without bringing it forward.
+    fn with_main(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        let main = self.0.borrow().main.clone();
+        cx.defer(move |cx| {
+            if let Some(main) = main {
+                update(&main, cx, f);
+            }
+        });
+    }
+
+    pub(super) fn show_main(&self, cx: &mut App) {
+        let windows = self.clone();
+        self.with_main(cx, move |_, window, cx| {
+            windows.0.borrow_mut().main_hidden = false;
+            window.activate_window();
+            cx.notify();
+        });
+    }
+
+    /// Whether one of Crew's windows is, called while `this` one is being updated.
+    pub(super) fn in_front(&self, this: &Window, cx: &mut App) -> bool {
+        let main = self.0.borrow().main.clone();
+        let threads = self.threads().into_iter().map(|(_, held)| held);
+        this.is_window_active()
+            || main.into_iter().chain(threads).any(|(window, _)| {
+                window
+                    .update(cx, |_, window, _| window.is_window_active())
+                    .unwrap_or(false)
+            })
+    }
+
+    /// Brings forward the window that has the thread, or shows it in the main one.
+    pub(super) fn go_to(&self, thread: ThreadId, cx: &mut App) {
+        if self.bring_forward(thread, cx) {
+            return;
+        }
+        self.show_main(cx);
+        self.with_main(cx, move |main, window, cx| {
+            main.open_place(Place::Thread(thread), window, cx);
+        });
+    }
+
+    fn bring_forward(&self, thread: ThreadId, cx: &mut App) -> bool {
+        let Some((window, _)) = self.of(thread) else {
+            return false;
+        };
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, _| window.activate_window())
+                .ok();
+        });
+        true
+    }
+
     fn threads(&self) -> Vec<(ThreadId, Held)> {
         self.0.borrow().threads.clone()
     }
+}
+
+fn update(
+    (window, ws): &Held,
+    cx: &mut App,
+    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    window
+        .update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| f(ws, window, cx)).ok();
+        })
+        .ok();
+}
+
+/// What isn't sent yet in a thread, and goes along when it changes windows.
+#[derive(Default)]
+pub(super) struct Unsent {
+    pub(super) text: Option<String>,
+    pub(super) picked: Option<Picked>,
+    pub(super) files: Vec<AttachedFile>,
+    pub(super) commit: Option<SavedMessage>,
+    pub(super) repos: Vec<(String, SavedMessage)>,
+    pub(super) viewed: Option<HashSet<String>>,
 }
 
 /// Whose windows a batch from crewd is about.
@@ -126,6 +218,25 @@ impl Concerns {
                 .iter()
                 .any(|t| state.thread_project(*t) == state.thread_project(thread))
     }
+}
+
+/// A click on Crew in the Dock brings the closed main window back.
+pub fn listen_to_dock(ws: &Entity<Workspace>, cx: &mut App) {
+    use futures::StreamExt as _;
+    let Some(mut clicks) = crate::mac::dock_clicks() else {
+        return;
+    };
+    let windows = ws.read(cx).windows.clone();
+    cx.spawn(async move |cx| {
+        while clicks.next().await.is_some() {
+            cx.update(|cx| {
+                if windows.main_hidden() {
+                    windows.show_main(cx);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 impl Workspace {
@@ -211,7 +322,144 @@ impl Workspace {
         if self.nav.thread == Some(thread) {
             self.back_to_channel(window, cx);
         }
+        let unsent = self.take_unsent(thread);
+        update(&(handle, own.downgrade()), cx, |own, window, cx| {
+            own.keep_unsent(thread, unsent);
+            own.load_draft(window, cx);
+        });
         cx.notify();
+    }
+
+    /// The open thread, else the card the shortcuts act on.
+    pub(super) fn thread_to_move_out(&self) -> Option<ThreadId> {
+        if self.kind != Kind::Main || self.settings.is_some() || self.running.is_some() {
+            return None;
+        }
+        self.nav.thread.or_else(|| self.card_for_shortcuts())
+    }
+
+    /// In a thread window, runs `f` in the main one, which comes to the front.
+    pub(super) fn in_main(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> bool {
+        if self.kind == Kind::Main {
+            return false;
+        }
+        self.windows.show_main(cx);
+        self.windows.with_main(cx, f);
+        true
+    }
+
+    /// Runs `f` in the window that has or will have `thread`, unless that is this one.
+    pub(super) fn in_window_of(
+        &self,
+        thread: ThreadId,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> bool {
+        if self.own_thread() == Some(thread) {
+            return false;
+        }
+        if self.bring_forward(thread, cx) {
+            self.with_window_of(thread, cx, f);
+            return true;
+        }
+        self.in_main(cx, f)
+    }
+
+    /// As [`Self::in_window_of`], but only into the thread's own window and without bringing it
+    /// forward.
+    pub(super) fn with_window_of(
+        &self,
+        thread: ThreadId,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> bool {
+        let Some((window, ws)) = self
+            .windows
+            .of(thread)
+            .filter(|_| self.own_thread() != Some(thread))
+        else {
+            return false;
+        };
+        cx.defer(move |cx| update(&(window, ws.downgrade()), cx, f));
+        true
+    }
+
+    /// In a thread window, runs `f` in the main one, which stays where it is.
+    pub(super) fn by_main(
+        &self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) -> bool {
+        if self.kind == Kind::Main {
+            return false;
+        }
+        self.windows.with_main(cx, f);
+        true
+    }
+
+    pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// Whether the window goes; it is ready to. The main one only hides while threads have
+    /// windows.
+    pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.kind {
+            Kind::Main if self.windows.threads().is_empty() => true,
+            Kind::Main => {
+                self.windows.0.borrow_mut().main_hidden = true;
+                crate::mac::hide_window(window);
+                false
+            }
+            Kind::Thread(thread) => {
+                self.leave_window(thread, cx);
+                true
+            }
+        }
+    }
+
+    fn leave_window(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.stash_draft(cx);
+        self.drop_review(cx);
+        let unsent = self.take_unsent(thread);
+        // The state changes in place only while no closed window holds it.
+        self.state = Rc::default();
+        self.ticker = None;
+        self.windows
+            .0
+            .borrow_mut()
+            .threads
+            .retain(|(t, _)| *t != thread);
+        self.windows.with_main(cx, move |main, window, cx| {
+            main.thread_window_closed(thread, unsent, window, cx);
+        });
+    }
+
+    fn thread_window_closed(
+        &mut self,
+        thread: ThreadId,
+        unsent: Unsent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_unsent(thread, unsent);
+        let now = super::common::now_ms();
+        self.nav.thread_viewed.insert(thread, now);
+        if let Some(channel) = self.state().thread(thread).map(|t| t.channel) {
+            self.nav.viewed.insert(channel, now);
+        }
+        self.unwatch_thread(thread, cx);
+        self.sync(cx);
+        cx.notify();
+        if self.windows.main_hidden() && self.windows.threads().is_empty() {
+            window.remove_window();
+        }
     }
 
     fn show_own_thread(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
@@ -227,15 +475,7 @@ impl Workspace {
 
     /// Whether `thread` has a window, which comes to the front.
     pub(super) fn bring_forward(&self, thread: ThreadId, cx: &mut App) -> bool {
-        let Some((window, _)) = self.windows.of(thread) else {
-            return false;
-        };
-        cx.defer(move |cx| {
-            window
-                .update(cx, |_, window, _| window.activate_window())
-                .ok();
-        });
-        true
+        self.windows.bring_forward(thread, cx)
     }
 
     /// After the state changed.

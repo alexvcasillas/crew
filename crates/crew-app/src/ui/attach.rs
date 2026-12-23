@@ -682,7 +682,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draft_key() == Some(key) {
+        if let DraftKey::Thread(thread) = key
+            && self.windows.of(thread).is_some()
+            && self.own_thread() != Some(thread)
+        {
+            self.with_window_of(thread, cx, move |ws, window, cx| {
+                ws.file_checked(key, answer, window, cx);
+            });
+        } else if self.draft_key() == Some(key) {
             self.composer
                 .update(cx, |composer, cx| composer.checked(answer, window, cx));
         } else if let Ok(file) = answer {
