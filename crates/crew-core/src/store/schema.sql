@@ -50,7 +50,8 @@ CREATE TABLE threads (
     worktree_repos TEXT NOT NULL DEFAULT '[]',
     title_source TEXT NOT NULL DEFAULT 'first_line',
     first_title TEXT,
-    fresh_starts TEXT NOT NULL DEFAULT '[]'
+    fresh_starts TEXT NOT NULL DEFAULT '[]',
+    origin TEXT
 );
 
 CREATE TABLE messages (
