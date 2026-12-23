@@ -3385,10 +3385,10 @@ fn v27_database_corrects_saved_claude_runs_once() {
         }
     }
     let conn = rusqlite::Connection::open(&path).unwrap();
-    // v28 changes no table, so a new store without what v29 to v32 added is a v27 one.
+    // v28 changes no table, so a new store without what v29 to v33 added is a v27 one.
     conn.execute_batch(
         "ALTER TABLE runs DROP COLUMN compact; ALTER TABLE threads DROP COLUMN fresh_starts;
-         ALTER TABLE channels DROP COLUMN own_agents; DROP TABLE attachments;
+         ALTER TABLE channels DROP COLUMN own_agents; DROP TABLE attachments; DROP TABLE packed_events;
          ALTER TABLE threads DROP COLUMN origin; ALTER TABLE runs DROP COLUMN wrote;",
     )
     .unwrap();
