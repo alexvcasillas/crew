@@ -1,7 +1,12 @@
+use std::path::Path;
+
 use crew_core::ids::ThreadId;
 use crew_proto::Request;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Entity, Pixels, TestAppContext, point, px, size,
+};
+use serde_json::{Value, json};
 
 use super::attach::AttachedFile;
 use super::test_ui::{click, has, label_of, press, shows, type_text, wait_until};
@@ -10,7 +15,7 @@ use super::workspace::{Place, Workspace};
 use crate::test_support::{Daemon, short_home};
 
 struct Try {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     _tmp: tempfile::TempDir,
     _daemon: Daemon,
     w: World,
@@ -21,6 +26,11 @@ struct Try {
 
 /// Two threads in a channel, the first open in the main window.
 fn two_threads(cx: &mut TestAppContext) -> Try {
+    two_threads_after(cx, |_, _, _| {})
+}
+
+/// `before` runs before Crew starts.
+fn two_threads_after(cx: &mut TestAppContext, before: impl FnOnce(&Path, &World, ThreadId)) -> Try {
     let home = short_home();
     let tmp = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(home.path().to_path_buf());
@@ -30,9 +40,14 @@ fn two_threads(cx: &mut TestAppContext) -> Try {
         title: "The other one".into(),
         first_line: false,
     });
-    let (main, ws) = open_thread(cx, home.path(), &w);
+    before(home.path(), &w, other);
+    let restarts = crate::prefs::read(home.path(), "thread-windows").is_some();
+    let (main, ws) = match restarts {
+        true => super::test_ui::open(cx, home.path()),
+        false => open_thread(cx, home.path(), &w),
+    };
     Try {
-        _home: home,
+        home,
         _tmp: tmp,
         _daemon: daemon,
         w,
@@ -114,7 +129,7 @@ fn files(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
 fn attach(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) {
     ws.update(cx, |ws, cx| {
         let file = AttachedFile {
-            path: std::path::Path::new("/nowhere").join(name),
+            path: Path::new("/nowhere").join(name),
             name: name.into(),
             size: 1,
             pasted: false,
@@ -338,4 +353,149 @@ fn the_main_window_alone_closes(cx: &mut TestAppContext) {
     press(cx, t.main, "cmd-w");
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 0);
+}
+
+fn archive(t: &Try, thread: ThreadId, archived: bool) {
+    t.w.ask::<Value>(Request::ArchiveThread { thread, archived });
+}
+
+#[gpui_kit::test]
+fn an_archived_threads_window_stays_readable(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    t.w.post("still here");
+    let (window, _) = t.move_out(cx, t.w.thread);
+    wait_until(cx, "the message", |cx| shows(cx, window, "still here"));
+    archive(&t, t.w.thread, true);
+    wait_until(cx, "the bar", |cx| has(cx, window, "thread-archived"));
+    assert_eq!(
+        label_of(cx, window, "thread-archived").as_deref(),
+        Some("This thread is archived.")
+    );
+    assert!(shows(cx, window, "still here"));
+    assert!(!has(cx, window, "composer-input"));
+
+    click(cx, window, "thread-restore");
+    wait_until(cx, "the message box", |cx| {
+        has(cx, window, "composer-input")
+    });
+    assert!(!has(cx, window, "thread-archived"));
+}
+
+#[gpui_kit::test]
+fn a_thread_in_an_archived_channel_has_no_restore(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, _) = t.move_out(cx, t.w.thread);
+    t.w.ask::<Value>(Request::CreateChannel {
+        project: t.w.project,
+        name: "second".into(),
+        agents: Vec::new(),
+        own_agents: false,
+    });
+    t.w.ask::<Value>(Request::ArchiveChannel {
+        channel: t.w.channel,
+        stop_runs: false,
+    });
+    wait_until(cx, "the bar", |cx| has(cx, window, "thread-archived"));
+    assert!(!has(cx, window, "thread-restore"));
+}
+
+#[gpui_kit::test]
+fn a_removed_threads_window_closes(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    t.move_out(cx, t.w.thread);
+    t.w.ask::<Value>(Request::RemoveProject {
+        project: t.w.project,
+    });
+    wait_until(cx, "the window gone", |cx| cx.windows().len() == 1);
+    assert!(t.window_of(cx, t.w.thread).is_none());
+}
+
+#[gpui_kit::test]
+fn an_archived_threads_window_closes_with_the_keyboard(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, _) = t.move_out(cx, t.w.thread);
+    click(cx, window, "composer-input");
+    archive(&t, t.w.thread, true);
+    wait_until(cx, "the bar", |cx| has(cx, window, "thread-archived"));
+    press(cx, window, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+}
+
+fn saved(cx: &mut TestAppContext, t: &Try) -> Vec<Value> {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    crate::prefs::read(t.home.path(), "thread-windows")
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+fn place(thread: ThreadId, x: f32, y: f32) -> Value {
+    json!({"thread": thread, "x": x, "y": y, "w": 700., "h": 500.})
+}
+
+fn save_places(home: &Path, places: &[Value]) {
+    crate::prefs::write(home, "thread-windows", json!(places)).unwrap();
+}
+
+fn bounds_of_window(cx: &mut TestAppContext, window: AnyWindowHandle) -> Bounds<Pixels> {
+    cx.update_window(window, |_, window, _| window.bounds())
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn where_the_windows_are_is_kept(cx: &mut TestAppContext) {
+    let t = two_threads(cx);
+    let (window, _) = t.move_out(cx, t.w.thread);
+    wait_until(cx, "it saved", |cx| saved(cx, &t).len() == 1);
+    assert_eq!(saved(cx, &t)[0]["thread"], json!(t.w.thread));
+    assert_eq!(saved(cx, &t)[0]["w"], json!(760.));
+    cx.simulate_window_resize(window, size(px(640.), px(480.)));
+    wait_until(cx, "the new size", |cx| {
+        saved(cx, &t)[0]["w"] == json!(640.)
+    });
+    press(cx, window, "cmd-w");
+    wait_until(cx, "it forgotten", |cx| saved(cx, &t).is_empty());
+}
+
+#[gpui_kit::test]
+fn thread_windows_come_back_in_the_same_place(cx: &mut TestAppContext) {
+    let t = two_threads_after(cx, |home, w, other| {
+        save_places(
+            home,
+            &[place(w.thread, 100., 120.), place(other, 5_000., 90.)],
+        );
+    });
+    wait_until(cx, "the windows", |cx| cx.windows().len() == 3);
+    let (window, _) = t.window_of(cx, t.w.thread).unwrap();
+    let same = Bounds::new(point(px(100.), px(120.)), size(px(700.), px(500.)));
+    assert_eq!(bounds_of_window(cx, window), same);
+    assert!(has(cx, window, "thread-messages"));
+
+    let (window, _) = t.window_of(cx, t.other).unwrap();
+    let screen = cx.update(|cx| cx.primary_display().unwrap().visible_bounds());
+    let back = bounds_of_window(cx, window);
+    assert_eq!(back.size, same.size);
+    assert!(back.right() <= screen.right(), "{back:?} on {screen:?}");
+}
+
+#[gpui_kit::test]
+fn archived_and_removed_threads_windows_stay_closed(cx: &mut TestAppContext) {
+    let t = two_threads_after(cx, |home, w, other| {
+        w.ask::<Value>(Request::ArchiveThread {
+            thread: other,
+            archived: true,
+        });
+        save_places(
+            home,
+            &[
+                place(other, 10., 10.),
+                place(ThreadId::new(), 10., 10.),
+                place(w.thread, 10., 10.),
+            ],
+        );
+    });
+    wait_until(cx, "the window", |cx| t.window_of(cx, t.w.thread).is_some());
+    assert_eq!(cx.windows().len(), 2);
+    wait_until(cx, "the others forgotten", |cx| saved(cx, &t).len() == 1);
 }

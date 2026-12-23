@@ -359,7 +359,10 @@ impl Workspace {
                     .children(items)
                     .test_support(),
             )
-            .child(self.render_composer_area())
+            .map(|view| match self.render_archived(cx) {
+                Some(bar) => view.child(bar),
+                None => view.child(self.render_composer_area()),
+            })
             .test_support()
             .into_any_element()
     }

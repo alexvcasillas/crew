@@ -3,11 +3,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use crew_core::ids::ThreadId;
 use crew_proto::{RuntimeInfo, ServerMsg};
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Sizable as _, TitleBar};
 use gpui_kit::*;
 
 use super::attach::AttachedFile;
@@ -28,6 +31,10 @@ const MIN_WIDTH: f32 = 560.;
 const MIN_HEIGHT: f32 = 400.;
 /// From the window it was opened from, and from the thread window before it.
 const STEP: f32 = 32.;
+/// Enough of the title bar to drag a window by.
+const GRIP: f32 = 80.;
+const PLACES_KEY: &str = "thread-windows";
+const SAVE_AFTER: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -53,6 +60,32 @@ struct Open {
     /// Closed while threads have windows. It goes on: it has the connection.
     main_hidden: bool,
     threads: Vec<(ThreadId, Held)>,
+    saving: Option<Task<()>>,
+}
+
+/// Where a window is on `screen`, whose top left corner is 0,0.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedPlace {
+    thread: ThreadId,
+    #[serde(default)]
+    screen: Option<String>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+fn on_screen(place: Bounds<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = place.size.min(&screen.size);
+    let last = screen.bottom_right() - point(size.width, size.height);
+    Bounds::new(place.origin.min(&last).max(&screen.origin), size)
+}
+
+/// Whether the title bar can be dragged.
+fn in_reach(place: Bounds<Pixels>, screen: Bounds<Pixels>) -> bool {
+    let bar = Bounds::new(place.origin, size(place.size.width, px(TITLE_BAR_HEIGHT)));
+    let shown = bar.intersect(&screen).size;
+    shown.width >= px(GRIP) && shown.height >= px(TITLE_BAR_HEIGHT / 2.)
 }
 
 /// Crew's open windows. A window being updated can't be updated again, so calls from one into
@@ -134,6 +167,44 @@ impl Windows {
         });
     }
 
+    /// Reads where every window is, so none may be being updated.
+    fn places(&self, cx: &mut App) -> serde_json::Value {
+        let places: Vec<SavedPlace> = self
+            .threads()
+            .into_iter()
+            .filter_map(|(thread, (window, _))| {
+                window
+                    .update(cx, |_, window, cx| {
+                        let at = window.window_bounds().get_bounds();
+                        let screen = window.display(cx).and_then(|d| d.uuid().ok());
+                        SavedPlace {
+                            thread,
+                            screen: screen.map(|id| id.to_string()),
+                            x: at.origin.x.into(),
+                            y: at.origin.y.into(),
+                            w: at.size.width.into(),
+                            h: at.size.height.into(),
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        serde_json::json!(places)
+    }
+
+    /// A drag moves a window many times.
+    fn save_places(&self, home: PathBuf, cx: &mut App) {
+        let windows = self.clone();
+        let saving = cx.spawn(async move |cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let places = cx.update(|cx| windows.places(cx));
+            cx.background_executor()
+                .spawn(async move { write_places(&home, places) })
+                .await;
+        });
+        self.0.borrow_mut().saving = Some(saving);
+    }
+
     fn bring_forward(&self, thread: ThreadId, cx: &mut App) -> bool {
         let Some((window, _)) = self.of(thread) else {
             return false;
@@ -148,6 +219,12 @@ impl Windows {
 
     fn threads(&self) -> Vec<(ThreadId, Held)> {
         self.0.borrow().threads.clone()
+    }
+}
+
+fn write_places(home: &Path, places: serde_json::Value) {
+    if let Err(e) = crate::prefs::write(home, PLACES_KEY, places) {
+        eprintln!("crew: couldn't save where the threads' windows are: {e}");
     }
 }
 
@@ -264,13 +341,109 @@ impl Workspace {
             origin: from.origin + point(px(STEP * steps), px(STEP * steps)),
             size: size(px(WIDTH), px(HEIGHT)),
         };
-        self.open_window_at(thread, bounds, window, cx);
+        let display = window.display(cx);
+        let bounds = match &display {
+            Some(display) => on_screen(bounds, display.visible_bounds()),
+            None => bounds,
+        };
+        self.open_window_at(thread, bounds, display.map(|d| d.id()), true, window, cx);
+    }
+
+    /// The windows that were open when Crew quit.
+    pub(super) fn reopen_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = crate::prefs::read(&self.conn.crew_home, PLACES_KEY) else {
+            return;
+        };
+        let places: Vec<SavedPlace> = serde_json::from_value(saved).unwrap_or_default();
+        for place in places {
+            if self.windows.of(place.thread).is_some() || self.archived(place.thread) != Some(false)
+            {
+                continue;
+            }
+            let bounds = Bounds::new(
+                point(px(place.x), px(place.y)),
+                size(px(place.w), px(place.h)),
+            );
+            let display = cx
+                .displays()
+                .into_iter()
+                .find(|d| {
+                    place.screen.is_some() && d.uuid().ok().map(|id| id.to_string()) == place.screen
+                })
+                .or_else(|| cx.primary_display());
+            let bounds = match &display {
+                Some(display) if !in_reach(bounds, display.visible_bounds()) => {
+                    on_screen(bounds, display.visible_bounds())
+                }
+                _ => bounds,
+            };
+            let display = display.map(|d| d.id());
+            self.open_window_at(place.thread, bounds, display, false, window, cx);
+        }
+        self.save_places(cx);
+    }
+
+    fn save_places(&self, cx: &mut App) {
+        self.windows.save_places(self.conn.crew_home.clone(), cx);
+    }
+
+    /// `None` when it is gone.
+    fn archived(&self, thread: ThreadId) -> Option<bool> {
+        let thread = self.state().thread(thread)?;
+        let channel = self.state().channel(thread.channel)?;
+        Some(thread.archived_at.is_some() || channel.archived_at.is_some())
+    }
+
+    /// In place of the message box.
+    pub(super) fn render_archived(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const SAYS: &str = "This thread is archived.";
+        let thread = self.own_thread()?;
+        if self.archived(thread) != Some(true) {
+            return None;
+        }
+        // On its own: an archived channel comes back first.
+        let restores = self
+            .nav
+            .channel
+            .and_then(|c| self.state().channel(c))
+            .is_some_and(|c| c.archived_at.is_none());
+        let restore = restores.then(|| {
+            Button::new("thread-restore")
+                .small()
+                .label("Restore")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.unarchive_thread(thread, window, cx);
+                }))
+        });
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(ui_px(12.))
+            .min_h(scale::row(52.))
+            .px(scale::chrome(24.))
+            .border_t_1()
+            .border_color(color("border-100"))
+            .text_color(color("text-secondary"))
+            .child(
+                div()
+                    .id("thread-archived")
+                    .min_w_0()
+                    .aria_label(SAYS)
+                    .child(SAYS)
+                    .test_support(),
+            )
+            .children(restore);
+        Some(bar.into_any_element())
     }
 
     fn open_window_at(
         &mut self,
         thread: ThreadId,
         bounds: Bounds<Pixels>,
+        display_id: Option<DisplayId>,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -296,6 +469,8 @@ impl Workspace {
                 traffic_light_position: Some(crate::app::traffic_lights()),
             }),
             app_owns_titlebar_drag: true,
+            display_id,
+            focus,
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
             ..Default::default()
         };
@@ -326,7 +501,10 @@ impl Workspace {
         update(&(handle, own.downgrade()), cx, |own, window, cx| {
             own.keep_unsent(thread, unsent);
             own.load_draft(window, cx);
+            cx.observe_window_bounds(window, |own, _, cx| own.save_places(cx))
+                .detach();
         });
+        self.save_places(cx);
         cx.notify();
     }
 
@@ -457,7 +635,10 @@ impl Workspace {
         self.unwatch_thread(thread, cx);
         self.sync(cx);
         cx.notify();
+        self.save_places(cx);
         if self.windows.main_hidden() && self.windows.threads().is_empty() {
+            // Crew quits now, before a later save.
+            write_places(&self.conn.crew_home, serde_json::json!([]));
             window.remove_window();
         }
     }
@@ -469,8 +650,17 @@ impl Workspace {
         self.sync_composer_mode(cx);
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
+        self.sync_archived_focus(window, cx);
         self.sync(cx);
         self.sync_inspector(window, cx);
+    }
+
+    /// Without the message box, the shortcuts need another place to go through.
+    fn sync_archived_focus(&self, window: &mut Window, cx: &mut App) {
+        let archived = self.own_thread().and_then(|t| self.archived(t)) == Some(true);
+        if archived && self.composer.read(cx).focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
     }
 
     /// Whether `thread` has a window, which comes to the front.
@@ -499,7 +689,15 @@ impl Workspace {
     }
 
     fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .own_thread()
+            .is_some_and(|t| self.archived(t).is_none())
+        {
+            self.close_window(window, cx);
+            return;
+        }
         self.sync_composer_mode(cx);
+        self.sync_archived_focus(window, cx);
         self.sync(cx);
         self.sync_inspector(window, cx);
         self.sync_review_comments(cx);

@@ -97,7 +97,7 @@ pub struct Workspace {
     pub(super) starting: bool,
     pub(super) composer: Entity<Composer>,
     _composer_events: Subscription,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     pub(super) nav: Nav,
     drafts: HashMap<DraftKey, String>,
     pub(super) hovered_queued: Option<RunId>,
@@ -805,6 +805,7 @@ impl Workspace {
                 self.open_first_launch(cx);
             }
             self.page_opened(window, cx);
+            self.reopen_windows(window, cx);
             self.preload_all = Some(self.preload_overviews(cx));
         }
         // Today's runs change when one ends, and may have while away.
