@@ -66,6 +66,10 @@ id_type!(
     /// Identifies an approval request.
     ApprovalId
 );
+id_type!(
+    /// Identifies what an agent asked another project.
+    AskId
+);
 
 #[cfg(test)]
 mod tests {
