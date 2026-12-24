@@ -382,6 +382,7 @@ mod tests {
             after: None,
             spend: Default::default(),
             compact: false,
+            ask: None,
         }
     }
 

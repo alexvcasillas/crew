@@ -84,6 +84,8 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         checks: wired.as_ref().map(|w| w.0),
         block: wired.map(|w| w.1).unwrap_or_default(),
         view_image: spec.runtime != crew_core::agent::Runtime::Codex,
+        ask: false,
+        question: false,
     });
     let mut inv = adapter_for(&spec.runtime).prepare(RunRequest {
         agent: spec,
@@ -95,6 +97,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
         mcp,
         context: &context,
         extra_allowed: &[],
+        question: false,
         read_only_root: None,
         files_dir: None,
         project_root: None,

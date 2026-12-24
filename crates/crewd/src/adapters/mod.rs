@@ -53,6 +53,8 @@ pub struct RunRequest<'a> {
     pub mcp: Option<McpWiring>,
     pub context: &'a CrewContext,
     pub extra_allowed: &'a [String],
+    /// It answers another project's question, so it's held to reading whatever the agent may do.
+    pub question: bool,
     pub read_only_root: Option<&'a Path>,
     /// The files sent in the thread: the agent may read them, never write there.
     pub files_dir: Option<&'a Path>,

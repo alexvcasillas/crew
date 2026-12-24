@@ -32,6 +32,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use uuid::Uuid;
 
 use crate::adapters::{Invocation, RunRequest, adapter_for};
+use crate::asks::asks_told;
 use crate::attachments::with_files;
 use crate::build_folders::for_repo;
 use crate::codex_runner::Hooks;
@@ -807,6 +808,9 @@ impl Service {
             | Request::RenameProject { project, .. }
             | Request::RemoveProject { project }
             | Request::StartTestBuild { project, .. }
+            | Request::SetAsksOn { project, .. }
+            | Request::ForgetAllowed { project, .. }
+            | Request::SetAnswerer { project, .. }
             | Request::PinProject { project, .. } => db.store.ensure_project_open(*project),
             _ => Ok(()),
         };
@@ -1265,6 +1269,13 @@ impl Service {
                 Ok(serde_json::Value::Null)
             }
             Request::Handoff { run, agent, brief } => json(self.handoff(run, &agent, brief)?),
+            Request::AskProject { .. }
+            | Request::AnswerAsk { .. }
+            | Request::RetryAsk { .. }
+            | Request::ProjectAsks { .. }
+            | Request::SetAsksOn { .. }
+            | Request::ForgetAllowed { .. }
+            | Request::SetAnswerer { .. } => self.handle_ask(req),
             Request::AttachImage { run, path, caption } => {
                 json(self.attach_image(run, &path, caption)?)
             }
@@ -1710,6 +1721,7 @@ impl Service {
         }
         self.drop_files(&db, thread);
         drop(db);
+        self.close_asks(&mut self.state(), |a| a.from_thread == thread);
         self.forget_thread_snapshots(thread);
         // A review's checkout goes with it.
         let svc = self.clone();
@@ -1791,7 +1803,7 @@ impl Service {
 
     fn delete_agent(&self, agent: AgentId) -> Result<(), String> {
         // The state lock keeps a run from being queued meanwhile.
-        let _state = self.state();
+        let state = self.state();
         let mut db = self.db();
         let stored = db.store.agent(agent).map_err(|e| e.to_string())?;
         let busy = db
@@ -1812,6 +1824,9 @@ impl Service {
         if let Err(e) = self.pause_agent_jobs(&mut db, agent) {
             log(format!("couldn't pause the jobs of agent {agent}: {e}"));
         }
+        drop(db);
+        drop(state);
+        self.asks_of_deleted(agent, &stored.spec.name);
         Ok(())
     }
 
@@ -2017,6 +2032,7 @@ impl Service {
                 cache.forget_edits(thread);
             }
         }
+        self.asks_of_removed(project);
         self.rescan_terminal();
         Ok(())
     }
@@ -2133,6 +2149,10 @@ impl Service {
                 status: run.status.clone(),
                 details: Box::new(run),
             });
+        }
+        for ask in db.store.asks_about(thread)? {
+            let ask = Box::new(ask);
+            msgs.push(ServerMsg::Ask { ask });
         }
         // Each approval comes just before the first message about it, as
         // it does live. Approvals no message is about come last.
@@ -2465,25 +2485,31 @@ impl Service {
     }
 
     fn stop_run(&self, run: RunId) -> Result<(), String> {
-        let mut state = self.state();
-        if state.live.contains_key(&run) {
-            self.stop_live(&mut state, run);
-            return Ok(());
-        }
-        match state.scheduler.remove(run) {
-            Some(job) => {
-                state.pending.remove(&run);
-                state.retry_rules.remove(&run);
-                state.steering.remove(&run);
-                self.note_dropped(&[job], RunStatus::Stopped)
-                    .map_err(|e| e.to_string())
+        {
+            let mut state = self.state();
+            if state.live.contains_key(&run) {
+                self.close_asks(&mut state, |a| a.from_run == run);
+                self.stop_live(&mut state, run);
+                return Ok(());
             }
-            None => Err(format!("Run {run} isn't queued or running.")),
+            let Some(job) = state.scheduler.remove(run) else {
+                return Err(format!("Run {run} isn't queued or running."));
+            };
+            state.pending.remove(&run);
+            state.retry_rules.remove(&run);
+            state.steering.remove(&run);
+            let dropped = [job];
+            self.note_dropped(&dropped, RunStatus::Stopped)
+                .map_err(|e| e.to_string())?;
+            self.answers_dropped(&mut state, &dropped);
         }
+        self.start_ready();
+        Ok(())
     }
 
     pub(crate) fn stop_thread(&self, thread: ThreadId) -> Result<(), StoreError> {
         let mut state = self.state();
+        self.close_asks(&mut state, |a| a.from_thread == thread);
         let live: Vec<RunId> = state
             .live
             .iter()
@@ -2504,11 +2530,18 @@ impl Service {
             state.retry_rules.remove(&job.run);
             state.steering.remove(&job.run);
         }
-        self.note_dropped(&dropped, RunStatus::Stopped)
+        self.note_dropped(&dropped, RunStatus::Stopped)?;
+        self.answers_dropped(&mut state, &dropped);
+        drop(state);
+        if !dropped.is_empty() {
+            self.start_ready();
+        }
+        Ok(())
     }
 
     fn stop_all(&self) -> Result<(), StoreError> {
         let mut state = self.state();
+        self.close_asks(&mut state, |_| true);
         let live: Vec<RunId> = state.live.keys().copied().collect();
         for run in live {
             self.stop_live(&mut state, run);
@@ -2599,7 +2632,11 @@ impl Service {
     }
 
     /// Callers hold the state lock.
-    fn note_dropped(&self, dropped: &[Job], status: RunStatus) -> Result<(), StoreError> {
+    pub(crate) fn note_dropped(
+        &self,
+        dropped: &[Job],
+        status: RunStatus,
+    ) -> Result<(), StoreError> {
         let mut db = self.db();
         let mut threads: Vec<ThreadId> = Vec::new();
         for job in dropped {
@@ -2694,11 +2731,12 @@ impl Service {
         if let Ok(Some(review)) = db.store.thread_review(job.thread) {
             return !(review.checked_out && review.path.is_dir());
         }
-        let writes = db.store.agents().is_ok_and(|agents| {
-            agents.iter().any(|(id, spec)| {
-                *id == job.agent && spec.permission_mode != PermissionMode::ReadOnly
-            })
-        });
+        let writes = !crate::asks::only_answers(&db.store, job.run)
+            && db.store.agents().is_ok_and(|agents| {
+                agents.iter().any(|(id, spec)| {
+                    *id == job.agent && spec.permission_mode != PermissionMode::ReadOnly
+                })
+            });
         let own_copy = db
             .store
             .project_of_thread(job.thread)
@@ -2716,6 +2754,7 @@ impl Service {
         let db = self.db();
         if db.store.thread_review(job.thread).ok()?.is_some()
             || db.store.run(job.run).is_ok_and(|r| r.compact)
+            || crate::asks::only_answers(&db.store, job.run)
         {
             return None;
         }
@@ -2849,6 +2888,7 @@ impl Service {
                 if let Err(e) = self.add_message(&mut db, job.thread, Author::System, &body, run) {
                     log(e);
                 }
+                self.answer_ended(state, &mut db, job.run, &RunStatus::Failed, "", false);
                 None
             }
         }
@@ -3145,6 +3185,12 @@ impl Service {
             return Err(StoreError::NotFound("agent"));
         }
         let mut spec = spec.spec;
+        let question = crate::asks::only_answers(&db.store, job.run);
+        if question {
+            spec.permission_mode = PermissionMode::ReadOnly;
+            spec.allowed_tools.clear();
+        }
+        let extra_allowed = if question { &[] } else { extra_allowed };
         // The override is for this run alone; the agent keeps its model.
         let skill = pending.as_ref().and_then(|p| p.skill.clone());
         if let Some(model) = pending.as_ref().and_then(|p| p.model_override.clone()) {
@@ -3188,6 +3234,7 @@ impl Service {
                 let mut earlier = self.earlier_messages(db, job.thread)?;
                 let messages = db.store.messages(job.thread)?;
                 earlier.extend(messages.into_iter().take_while(|m| m.id != p.message));
+                let earlier = asks_told(&db.store, earlier, job.agent, false)?;
                 match render_context(&earlier, &agents, view_image) {
                     context if context.is_empty() => prompt.clone(),
                     context => format!("{context}\n\n{prompt}"),
@@ -3196,11 +3243,12 @@ impl Service {
             None => {
                 let mut messages = self.earlier_messages(db, job.thread)?;
                 messages.extend(db.store.messages(job.thread)?);
+                let messages = asks_told(&db.store, messages, job.agent, false)?;
                 with_context(&messages, &agents, &prompt, view_image)
             }
         };
         // After a shell test run, the agent's next prompt says to use the tool.
-        let reminder = (!this.compact)
+        let reminder = (!this.compact && !question)
             .then(|| self.0.checks.take_reminder(job.thread, job.agent))
             .flatten();
         let remind = |prompt: String| match &reminder {
@@ -3218,6 +3266,7 @@ impl Service {
                     pending.as_ref().map(|p| p.message),
                     job.agent,
                 );
+                let missed = asks_told(&db.store, missed, job.agent, true)?;
                 Some((
                     run.session_id,
                     remind(with_context(&missed, &agents, &prompt, view_image)),
@@ -3243,11 +3292,16 @@ impl Service {
             self.add_message(db, job.thread, Author::System, NO_CREW_MCP, Some(job.run))?;
         }
         let reviewing = db.store.thread_review(job.thread)?;
-        let (checks, block) =
-            match self.checks_wiring(db, job.agent, &spec.runtime, project.id, &project.root) {
-                Some((secs, block)) => (Some(secs), block),
-                None => (None, Vec::new()),
-            };
+        let wired = if question {
+            None
+        } else {
+            self.checks_wiring(db, job.agent, &spec.runtime, project.id, &project.root)
+        };
+        let (checks, block) = match wired {
+            Some((secs, block)) => (Some(secs), block),
+            None => (None, Vec::new()),
+        };
+        let can_ask = !this.compact && this.ask.is_none() && self.can_ask(db, project.id)?;
         let wiring = self.0.crew_mcp.as_ref().map(|(bin, home)| McpWiring {
             crew_mcp_bin: bin.clone(),
             run: job.run,
@@ -3258,6 +3312,8 @@ impl Service {
             checks,
             block,
             view_image,
+            ask: can_ask,
+            question,
         });
         let files_dir = Some(self.attachments_of(job.thread)).filter(|dir| dir.is_dir());
         let context = CrewContext {
@@ -3274,7 +3330,7 @@ impl Service {
                 .store
                 .agents()?
                 .into_iter()
-                .filter(|(id, _)| *id != job.agent)
+                .filter(|(id, _)| *id != job.agent && !question)
                 .map(|(_, a)| Teammate {
                     edits: a.permission_mode.edits(),
                     name: a.name,
@@ -3293,6 +3349,7 @@ impl Service {
                 mcp: wiring,
                 context: &context,
                 extra_allowed,
+                question,
                 read_only_root: read_only_root.as_deref(),
                 files_dir: files_dir.as_deref(),
                 project_root: Some(&project.root),
@@ -3552,9 +3609,14 @@ impl Service {
             }
             self.publish_message(&mut db, thread, id)?;
         }
-        self.publish_status(&mut db, thread, run, status);
+        self.publish_status(&mut db, thread, run, status.clone());
         self.job_run_ended(&mut db, run);
-        if done && !state.shutting_down {
+        if !state.shutting_down {
+            let timed_out = limit.is_some();
+            self.answer_ended(&mut state, &mut db, run, &status, &reply, timed_out);
+        }
+        let answers = crate::asks::only_answers(&db.store, run);
+        if done && !answers && !state.shutting_down {
             self.reply_handoffs(&mut state, &mut db, run, agent, &reply, &handed)?;
         }
         let archived = db
@@ -4045,6 +4107,7 @@ mod tests {
             after: None,
             spend: Default::default(),
             compact: false,
+            ask: None,
         }
     }
 

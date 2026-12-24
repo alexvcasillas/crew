@@ -98,6 +98,14 @@ impl Store {
         )
     }
 
+    /// What was asked from the thread or is answered in it, oldest first.
+    pub fn asks_about(&self, thread: ThreadId) -> Result<Vec<StoredAsk>> {
+        self.read_asks(
+            "WHERE a.from_thread = ?1 OR a.to_thread = ?1 ORDER BY a.created_at, a.rowid",
+            [thread.to_string()],
+        )
+    }
+
     /// The ones with a card or an answer still to come, oldest first.
     pub fn open_asks(&self) -> Result<Vec<StoredAsk>> {
         self.read_asks(

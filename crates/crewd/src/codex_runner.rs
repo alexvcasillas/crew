@@ -79,6 +79,8 @@ pub struct CodexInvocation {
     /// In tokens; `None` keeps Codex's own limit.
     pub compact_at: Option<u64>,
     pub permission_mode: PermissionMode,
+    /// It answers another project's question, so whatever it asks for is declined.
+    pub question: bool,
     pub developer_instructions: String,
     pub prompt: String,
     pub skill: Option<(String, String)>,
@@ -668,6 +670,7 @@ impl<'a> Driver<'a> {
             crew_wired: self.inv.mcp.is_some(),
             cwd: &self.inv.cwd,
             read_only: self.inv.permission_mode == PermissionMode::ReadOnly,
+            question: self.inv.question,
             agent: &self.inv.agent,
         };
         let AskFor {
@@ -780,6 +783,7 @@ mod tests {
             cwd: "/work/demo".into(),
             model: "gpt-test".into(),
             permission_mode: mode,
+            question: false,
             effort: None,
             compact_at: None,
             developer_instructions: "Be brief.".into(),
@@ -891,6 +895,8 @@ mod tests {
             checks: None,
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         });
         assert_eq!(
             i.args(),
@@ -920,6 +926,8 @@ mod tests {
             checks: None,
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         });
         let tools =
             format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,report"]"#);
@@ -961,6 +969,8 @@ mod tests {
             checks: Some(630),
             block: Vec::new(),
             view_image: false,
+            ask: false,
+            question: false,
         });
         let args = i.args();
         assert!(

@@ -254,6 +254,7 @@ pub async fn serve_until(
         .map(|claude_home| service.watch_terminal(claude_home, terminal_stopped));
     service.clean_test_builds();
     let usage = service.start_usage(opts.usage);
+    service.recover_asks();
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         let accepted = tokio::select! {

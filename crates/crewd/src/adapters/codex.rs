@@ -45,10 +45,10 @@ impl RuntimeAdapter for CodexAdapter {
             )
         });
         let developer_instructions = [
-            crew_core::claude::command::with_checks(
+            crew_core::claude::command::with_tools(
                 req.context.render_codex(
                     spec,
-                    req.mcp.is_some(),
+                    req.mcp.as_ref().is_some_and(|m| !m.question),
                     crew_core::claude::command::ToolNames::Codex,
                 ),
                 req.mcp.as_ref(),
@@ -76,6 +76,7 @@ impl RuntimeAdapter for CodexAdapter {
                 effort: crew_core::agent::effort_for(spec).map(str::to_string),
                 compact_at: crew_core::agent::compact_at_for(spec),
                 permission_mode: spec.permission_mode.clone(),
+                question: req.question,
                 developer_instructions,
                 prompt: req.prompt,
                 skill: req.skill.map(|s| (s.name, s.path)),
@@ -169,6 +170,7 @@ mod tests {
             mcp: None,
             context: &context,
             extra_allowed: &[],
+            question: false,
             read_only_root: None,
             files_dir: None,
             project_root: None,

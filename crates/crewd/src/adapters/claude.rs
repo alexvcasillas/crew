@@ -62,6 +62,9 @@ impl RuntimeAdapter for ClaudeAdapter {
         for root in req.read_only_root.into_iter().chain(req.files_dir) {
             inv.add_read_only_dir(root);
         }
+        if req.question {
+            inv.deny_edits();
+        }
         inv.make_lean(&lean(
             &req.cwd,
             req.project_root.unwrap_or(&req.cwd),
@@ -237,6 +240,7 @@ mod tests {
             mcp: None,
             context: &context,
             extra_allowed: &[],
+            question: false,
             read_only_root: None,
             files_dir: None,
             project_root: Some(&tmp.join("main")),

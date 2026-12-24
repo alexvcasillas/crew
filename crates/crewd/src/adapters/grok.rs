@@ -97,10 +97,10 @@ impl RuntimeAdapter for GrokAdapter {
         }
         args.extend(session);
         let rules = [
-            crew_core::claude::command::with_checks(
+            crew_core::claude::command::with_tools(
                 req.context.render_codex(
                     spec,
-                    req.mcp.is_some(),
+                    req.mcp.as_ref().is_some_and(|m| !m.question),
                     crew_core::claude::command::ToolNames::Grok,
                 ),
                 req.mcp.as_ref(),
@@ -117,6 +117,12 @@ impl RuntimeAdapter for GrokAdapter {
         }
         for rule in SOURCE_DENIES {
             args.extend(["--deny".into(), rule.into()]);
+        }
+        // Plan mode alone still lets Grok edit and run what its own rules allow.
+        for tool in ["Edit", "Write", "Bash", "Agent"] {
+            if req.question {
+                args.extend(["--deny".into(), tool.into()]);
+            }
         }
         for command in req.mcp.iter().flat_map(|m| &m.block) {
             args.extend([
@@ -619,7 +625,7 @@ mod tests {
     }
 
     fn prepare(tmp: &Path, kept: &[&str], wired: bool) -> (Vec<String>, Vec<(String, String)>) {
-        prepare_blocking(tmp, kept, wired, &[])
+        prepare_as(tmp, kept, wired, &[], false)
     }
 
     fn prepare_blocking(
@@ -627,6 +633,16 @@ mod tests {
         kept: &[&str],
         wired: bool,
         block: &[&str],
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        prepare_as(tmp, kept, wired, block, false)
+    }
+
+    fn prepare_as(
+        tmp: &Path,
+        kept: &[&str],
+        wired: bool,
+        block: &[&str],
+        question: bool,
     ) -> (Vec<String>, Vec<(String, String)>) {
         let home = tmp.join(".claude");
         std::fs::create_dir_all(&home).unwrap();
@@ -675,6 +691,8 @@ mod tests {
             checks: None,
             block: block.iter().map(|b| b.to_string()).collect(),
             view_image: true,
+            ask: false,
+            question: false,
         });
         let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
             agent: &agent,
@@ -686,6 +704,7 @@ mod tests {
             mcp,
             context: &context,
             extra_allowed: &[],
+            question,
             read_only_root: None,
             files_dir: None,
             project_root: None,
@@ -714,6 +733,19 @@ mod tests {
             .iter()
             .map(|s| s["name"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_question_denies_edits_commands_and_subagents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let denied = |question| {
+            let (args, _) = prepare_as(tmp.path(), &[], true, &[], question);
+            ["Edit", "Write", "Bash", "Agent"]
+                .iter()
+                .filter(|t| args.windows(2).any(|w| w[0] == "--deny" && w[1] == **t))
+                .count()
+        };
+        assert_eq!((denied(true), denied(false)), (4, 0));
     }
 
     #[test]
@@ -751,6 +783,8 @@ mod tests {
             checks: Some(630),
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         };
         let tools = AgentTools {
             mcp_servers: Vec::new(),

@@ -78,9 +78,9 @@ struct Args {
     #[arg(long)]
     control: bool,
     /// Serve only these tools, comma separated. `handoff` and `approve`
-    /// by default. With `--control`, the groups `read`, `work` and
+    /// by default, neither with `question`. With `--control`, the groups `read`, `work` and
     /// `window`, all of them by default.
-    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "ask_project", "report", "review", "approve_draft", "checks", "no_view_image", "read", "work", "window"])]
+    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "ask_project", "question", "report", "review", "approve_draft", "checks", "no_view_image", "read", "work", "window"])]
     tools: Vec<String>,
 }
 
