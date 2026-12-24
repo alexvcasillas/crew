@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use super::attach::AttachedFile;
 use super::sidebar::ChannelBadge;
-use super::test_ui::{click, clock_moves_on, has, label_of, press, shows, type_text, wait_until};
+use super::test_ui::{
+    click, clock_moves_on, has, label_of, press, renders, shows, type_text, wait_until,
+};
 use super::thread_tests::{World, live_run, open_thread, world};
 use super::workspace::{Place, Workspace};
 use crate::test_support::{Daemon, fake_claude, fixture, short_home};
@@ -817,6 +819,15 @@ fn the_ui_tools_pick_a_window(cx: &mut TestAppContext) {
             (other.clone(), true)
         ]
     );
+
+    // As it is, or drawn again first.
+    let look = |as_is: bool| json!({"do": "snapshot", "window": "main", "as_is": as_is});
+    let before = renders(&t.ws);
+    let seen = ask(cx, look(true)).unwrap();
+    assert!(!seen["elements"].as_array().unwrap().is_empty());
+    assert_eq!(renders(&t.ws), before);
+    ask(cx, look(false)).unwrap();
+    assert!(renders(&t.ws) > before);
 
     // The one in front, unless told.
     ask(cx, json!({"do": "click", "id": "toggle-activity"})).unwrap();

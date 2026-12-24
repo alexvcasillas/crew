@@ -11,6 +11,7 @@ use super::super::channel_view::CardStatus;
 use super::super::common::{
     ago, elapsed, now_ms, pr_chip, pr_chip_id, pr_label, pr_state_word, rolling_text, runtime_chip,
 };
+use super::super::counting::running;
 use super::super::workspace::{Place, Workspace};
 use super::threads::{plural, span, wants};
 use crate::theme::color;
@@ -109,7 +110,7 @@ impl Workspace {
                     .collect();
                 working_ms = Some((now - since, format!("Working · {} ·", who.join(", "))));
                 (
-                    format!("Working · {} · {}", who.join(", "), elapsed(now - since)),
+                    format!("Working · {} · {}", who.join(", "), running(now - since)),
                     "accent-blue",
                 )
             }
@@ -432,7 +433,7 @@ pub(super) fn working_line(
                 .test_support()
         }))
         .child(
-            rolling_text(elapsed_id, &elapsed(ms - 1000), &elapsed(ms))
+            rolling_text(elapsed_id, &elapsed(ms - 1000), &running(ms))
                 .font_family(code_family())
                 .text_size(scale::mono(12.))
                 .test_support(),

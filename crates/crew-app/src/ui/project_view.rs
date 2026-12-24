@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::channel_view::{CardStatus, pill_tokens, retry_after};
 use super::common::{chip, codex_short, monogram, now_ms, provider_icon, short_model, skeleton};
+use super::counting::{counts_minutes, counts_seconds};
 use super::dialogs::{repos_line, short_remote, size_label};
 use super::running_view::usage_time;
 use super::title_bar::home_relative;
@@ -1420,6 +1421,11 @@ impl Workspace {
                     .cloned()
                     .unwrap_or_else(|| home_relative(&cwd));
                 let age = usage_time(now - s.started_at);
+                if now - s.started_at < 60_000 {
+                    counts_seconds(now - s.started_at);
+                } else {
+                    counts_minutes(now - s.started_at);
+                }
                 let focus = id.clone();
                 let title = if s.title.is_empty() {
                     "Untitled session".to_string()

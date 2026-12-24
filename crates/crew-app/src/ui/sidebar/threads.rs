@@ -15,6 +15,7 @@ use gpui_kit::*;
 use super::super::channel_view::card::{MenuFor, thread_menu};
 use super::super::channel_view::{CardStatus, card_status};
 use super::super::common::{elapsed, now_ms, provider_icon, rolling_text, spinner};
+use super::super::counting::running;
 use super::super::palette::{highlighted, match_range};
 use super::super::workspace::{Place, Workspace, settled_mark};
 use super::filter::{COMPOSE_SVG, FOLDER_PLUS_SVG, FUNNEL_SVG, icon_button, switch_button};
@@ -1358,7 +1359,7 @@ impl Workspace {
                 .and_then(|f| f.working_since)
                 .unwrap_or_else(now_ms);
             let ms = now_ms() - since;
-            let took = elapsed(ms);
+            let took = running(ms);
             time = Some(took.clone());
             rolling_text(
                 format!("thread-row-elapsed-{thread}"),

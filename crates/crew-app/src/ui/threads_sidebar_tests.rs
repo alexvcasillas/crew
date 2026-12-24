@@ -869,7 +869,7 @@ fn a_working_thread_says_how_long(cx: &mut TestAppContext) {
     assert_eq!(description_of(cx, window, done), None);
 
     let counter = format!("thread-row-elapsed-{}", b.working);
-    let (from, to) = rolled_on(cx, window, &b.ws, &counter, 60_000).expect("the time rolls");
+    let (from, to) = rolled_on(cx, window, &counter, 60_000).expect("the time rolls");
     assert!(to.starts_with("1m "), "a minute later: {to}");
     assert_ne!(from, to);
 }
@@ -885,7 +885,7 @@ fn a_working_threads_popover_rolls_its_time(cx: &mut TestAppContext) {
             .is_some_and(|s| s.starts_with("Working · Scout · "))
     });
     let (from, to) =
-        rolled_on(cx, window, &b.ws, "thread-popover-elapsed", 60_000).expect("the time rolls");
+        rolled_on(cx, window, "thread-popover-elapsed", 60_000).expect("the time rolls");
     assert!(to.starts_with("1m "), "a minute later: {to}");
     assert_ne!(from, to);
     let status = label_of(cx, window, "thread-popover-status").unwrap();

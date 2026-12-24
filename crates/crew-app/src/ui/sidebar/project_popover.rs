@@ -5,7 +5,8 @@ use crew_proto::{ProjectOverview, Request};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::super::common::{ago, dot, elapsed, now_ms, runtime_chip, status_word};
+use super::super::common::{ago, dot, now_ms, runtime_chip, status_word};
+use super::super::counting::running;
 use super::super::workspace::{Place, Workspace};
 use super::thread_popover::{
     POPOVER_ABOVE, POPOVER_LINGER, POPOVER_WIDTH, small_button, working_line,
@@ -149,7 +150,7 @@ impl Workspace {
                 text.push_str(&format!(" · {}", names.join(", ")));
             }
             working_ms = Some((now - since, format!("{text} ·")));
-            text.push_str(&format!(" · {}", elapsed(now - since)));
+            text.push_str(&format!(" · {}", running(now - since)));
             (text, "accent-blue")
         } else {
             match card.last {

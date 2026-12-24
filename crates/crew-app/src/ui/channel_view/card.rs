@@ -10,6 +10,7 @@ use super::super::common::{
     clean_line, dot, elapsed, generating_title, monogram, now_ms, pr_chip, pr_chip_id, pulsing,
     rolling_text, runtime_badge_for, runtime_chip, spinner, thread_title_text,
 };
+use super::super::counting::running;
 use super::super::run_card::summarize;
 use super::super::thread_window::OWN_WINDOW;
 use super::super::workspace::Workspace;
@@ -275,7 +276,7 @@ impl Workspace {
             _ => clean_line(&summary.excerpt),
         };
         let running_ms = working.map(|r| now - r.started_at);
-        let counts = counts_line(summary, running_ms.map(elapsed).as_deref());
+        let counts = counts_line(summary, running_ms.map(running).as_deref());
         let has_changes = matches!(
             summary.worktree,
             crew_proto::WorktreeState::Uncommitted { .. }
@@ -656,12 +657,15 @@ impl Workspace {
                     .flex_none()
                     .w(ui_px(width))
                     .h(ui_px(4.))
-                    .rounded(ui_px(1.))
-                    .bg(color(token));
+                    .rounded(ui_px(1.));
                 if run.status == RunStatus::Working && !waiting {
-                    pulsing(SharedString::from(format!("strip-{id}-{ix}")), bar).into_any_element()
+                    let key = SharedString::from(format!("strip-{id}-{ix}"));
+                    let (bg, corner) = (color(token), ui_px(1.));
+                    bar.relative().child(pulsing(key, move |bounds, opacity| {
+                        fill(bounds, bg.opacity(opacity)).corner_radii(corner)
+                    }))
                 } else {
-                    bar.into_any_element()
+                    bar.bg(color(token))
                 }
             });
         let n = card.summary.runs.len();
@@ -718,7 +722,7 @@ fn render_counts(card: &Card, running_ms: Option<i64>) -> impl IntoElement {
     });
     let last = match running_ms {
         Some(ms) => {
-            let time = elapsed(ms);
+            let time = running(ms);
             // It ticks once a second, so the last value is a second ago.
             let prev = elapsed(ms - 1000);
             div()

@@ -36,6 +36,10 @@ fn window_prop() -> Value {
     text_prop("Which window, from ui_windows. The one in front if left out.")
 }
 
+fn as_is_prop() -> Value {
+    json!({"type": "boolean", "description": "The window as the person sees it, without drawing it again first, to find what didn't update."})
+}
+
 fn confirm_prop() -> Value {
     text_prop("The word a first call gave you, to go ahead.")
 }
@@ -245,7 +249,7 @@ pub(crate) fn tools() -> Value {
         tool(
             "ui_snapshot",
             "What Crew's window shows right now: its elements with their id, label, description, value and position. Use the ids with ui_click. contains keeps the elements whose id or text has it.",
-            json!({"window": window_prop(), "contains": text_prop("Only elements mentioning this."), "hidden": {"type": "boolean", "description": "Also elements scrolled out of view."}}),
+            json!({"window": window_prop(), "contains": text_prop("Only elements mentioning this."), "hidden": {"type": "boolean", "description": "Also elements scrolled out of view."}, "as_is": as_is_prop()}),
             &[],
         ),
         tool(
@@ -281,7 +285,7 @@ pub(crate) fn tools() -> Value {
         tool(
             "ui_screenshot",
             "A picture of Crew's window as it is drawn now.",
-            json!({"window": window_prop()}),
+            json!({"window": window_prop(), "as_is": as_is_prop()}),
             &[],
         ),
         tool(
@@ -637,7 +641,7 @@ async fn window_tool(
         )),
         "ui_snapshot" => {
             let mut cmd = json!({"do": "snapshot"});
-            for key in ["contains", "hidden"] {
+            for key in ["contains", "hidden", "as_is"] {
                 if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
                     cmd[key] = v.clone();
                 }
@@ -668,7 +672,11 @@ async fn window_tool(
             None => Err("ui_type needs text.".into()),
         },
         "ui_screenshot" => {
-            let shot = window(json!({"do": "screenshot"})).await?;
+            let mut cmd = json!({"do": "screenshot"});
+            if let Some(as_is) = args.get("as_is") {
+                cmd["as_is"] = as_is.clone();
+            }
+            let shot = window(cmd).await?;
             let path = shot["path"].as_str().ok_or("The window sent no picture.")?;
             let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
             let said = format!("Saved at {path} ({} × {}).", shot["w"], shot["h"]);

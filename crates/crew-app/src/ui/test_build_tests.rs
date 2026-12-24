@@ -9,7 +9,8 @@ use super::palette::DEBOUNCE;
 use super::pr_tests::git;
 use super::test_build::NOTHING_BUILT;
 use super::test_ui::{
-    click, description_of, has, label_of, open, press, shows, shows_within, type_text, wait_until,
+    changes_within, click, description_of, has, label_of, open, press, renders, shows,
+    shows_within, type_text, wait_until,
 };
 use super::thread_tests::{World, world};
 use super::workspace::Workspace;
@@ -493,4 +494,55 @@ fn removing_a_passed_build_says_it_closed_programs_open_in_its_folder(cx: &mut T
         ws.read_with(cx, |ws, _| ws.last_notice.clone()).as_deref() == Some(CLOSED_ONE)
     });
     assert!(!s.folder().exists());
+}
+
+#[gpui_kit::test]
+fn a_running_builds_times_move_on_with_no_agent_working(cx: &mut TestAppContext) {
+    use super::common::test_motion::PHASES;
+    let s = setup();
+    s.open_pr(46, "x.txt", "x\n");
+    let (window, ws) = open(cx, s.home.path());
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.show_running(window, cx));
+    })
+    .unwrap();
+    let _: serde_json::Value = s.w.ask(Request::StartTestBuild {
+        project: s.w.project,
+        prs: vec![46],
+        command: "echo built; sleep 600".into(),
+    });
+    wait_until(cx, "the output", |cx| {
+        label_of(cx, window, "test-build-output").as_deref() == Some("built")
+    });
+
+    let tenths = |cx: &mut TestAppContext| {
+        PHASES.with(|p| p.borrow_mut().clear());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        PHASES.with(|p| p.borrow().get("test-step-time-2").copied())
+    };
+    let _ = label_of(cx, window, "test-builds");
+    let before = tenths(cx).expect("the step's time is drawn with the spinners");
+    let drawn = renders(&ws);
+    assert!(tenths(cx).is_some_and(|t| t > before), "tenths move");
+    assert_eq!(renders(&ws), drawn, "without drawing the window");
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let _ = label_of(cx, window, "test-builds");
+    assert_eq!(tenths(cx), None, "still, with reduce motion");
+    cx.update(|cx| cx.set_reduce_motion(false));
+
+    assert!(changes_within(cx, window, "test-step-2", 1_000), "a second");
+    assert!(
+        changes_within(cx, window, "test-step-2", 60_000),
+        "a minute"
+    );
+    assert!(changes_within(cx, window, "test-step-2", 1_000), "and on");
+    assert!(changes_within(cx, window, "status-test-build", 60_000));
+
+    let _: serde_json::Value = s.w.ask(Request::StopTestBuild {
+        project: s.w.project,
+    });
+    wait_until(cx, "it to stop", |cx| !has(cx, window, "status-test-build"));
 }

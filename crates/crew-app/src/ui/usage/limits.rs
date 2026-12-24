@@ -5,6 +5,7 @@ use crew_proto::UsageLimitsView;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::super::counting::{ages, changes_roughly_at};
 use super::CLOSE_TO_LIMIT;
 use super::cards::used_now;
 use super::motion::Motion;
@@ -71,6 +72,11 @@ pub(super) fn reset_pill(resets_at_ms: Option<i64>, now_ms: i64) -> String {
         return "Resets now".into();
     }
     let minutes = (left / 60_000).max(1);
+    changes_roughly_at(match left {
+        _ if left < 2 * 60_000 => at,
+        _ if left < 24 * 3_600_000 => at - minutes * 60_000,
+        _ => at - 24 * 3_600_000,
+    });
     if minutes < 60 {
         format!("Resets in {minutes}m")
     } else if left < 24 * 3_600_000 {
@@ -109,7 +115,10 @@ pub(super) fn source_line(p: &ProviderLimits, now_ms: i64) -> String {
     }
     let tool = p.tool.name();
     let from = match (p.source, p.at_ms) {
-        (LimitSource::Live, Some(at)) => Some(format!("updated {}", ago(now_ms - at))),
+        (LimitSource::Live, Some(at)) => {
+            ages(at, now_ms);
+            Some(format!("updated {}", ago(now_ms - at)))
+        }
         (LimitSource::Runs, Some(at)) => {
             Some(format!("from the last run at {}", clock(at, now_ms)))
         }

@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{ago, elapsed, now_ms, skeleton, spinner};
+use super::counting::running;
 use super::inspector::InspectorTab;
 use super::markdown_view::render_doc;
 use super::workspace::Workspace;
@@ -136,7 +137,7 @@ fn check_word(state: CheckState) -> (&'static str, Tone) {
 pub fn check_time(check: &PrCheck, now: i64) -> Option<String> {
     let started = check.started_at?;
     match (check.state, check.completed_at) {
-        (CheckState::Running, _) => Some(elapsed(now - started)),
+        (CheckState::Running, _) => Some(running(now - started)),
         (_, Some(done)) => Some(elapsed(done - started)),
         _ => None,
     }

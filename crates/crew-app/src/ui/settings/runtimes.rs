@@ -456,6 +456,7 @@ pub(crate) fn checked_words(at: Option<i64>, now: i64) -> String {
     let Some(at) = at else {
         return "Not checked for updates yet".into();
     };
+    crate::ui::counting::ages(at, now);
     let min = (now - at).max(0) / 60_000;
     match min {
         0 => "Checked for updates just now".into(),

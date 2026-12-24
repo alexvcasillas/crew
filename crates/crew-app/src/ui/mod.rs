@@ -11,6 +11,7 @@ mod connect;
 pub(crate) mod context;
 #[cfg(test)]
 mod context_tests;
+mod counting;
 #[cfg(debug_assertions)]
 mod dev_hooks;
 pub(crate) mod dialogs;
@@ -29,6 +30,8 @@ mod markdown_view;
 mod mention_menu;
 mod motion;
 mod notify;
+mod overlay;
+mod pace;
 pub mod palette;
 mod pictures;
 mod pr_view;
@@ -161,6 +164,7 @@ mod usage_tests;
 
 pub use crate::app::run;
 pub use notify::listen_to_notifications;
+pub(crate) use overlay::open_window;
 pub(crate) use thread_window::Windows;
 pub use thread_window::listen_to_dock;
 

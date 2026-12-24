@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use gpui_kit::*;
 
+use super::overlay::InPlace;
+
 pub fn ease_out_cubic(t: f32) -> f32 {
     1. - (1. - t.clamp(0., 1.)).powi(3)
 }
@@ -47,15 +49,21 @@ pub fn fade_slide<E: Styled + IntoElement + 'static>(
     el: E,
     dy: f32,
     dur: Duration,
-) -> AnimationElement<E> {
+) -> AnimationElement<InPlace<E>> {
     let key = key.into();
     play(
         run,
-        el,
+        InPlace {
+            child: el,
+            on: true,
+        },
         Animation::new(dur).with_easing(ease_out_cubic),
         move |el, t| {
             record(&key, t);
-            el.opacity(t).relative().top(px(dy * (1. - t)))
+            InPlace {
+                child: el.child.opacity(t).relative().top(px(dy * (1. - t))),
+                on: t < 1.,
+            }
         },
     )
 }

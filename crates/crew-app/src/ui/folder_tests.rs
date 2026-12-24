@@ -351,7 +351,7 @@ fn in_place_a_second_writer_waits_its_turn(cx: &mut TestAppContext) {
     );
     wait_label(cx, window, ("working-writer", 0usize), "Quill is writing");
     let (from, to) =
-        rolled_on(cx, window, &ws, "working-writer-elapsed-0", 60_000).expect("the time rolls");
+        rolled_on(cx, window, "working-writer-elapsed-0", 60_000).expect("the time rolls");
     assert!(to.starts_with("1m "), "a minute later: {to}");
     assert_ne!(from, to);
     assert_level(

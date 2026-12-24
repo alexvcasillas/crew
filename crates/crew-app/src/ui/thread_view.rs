@@ -942,21 +942,24 @@ fn live_avatar(name: &str, ring: Option<String>) -> impl IntoElement {
         .size(ui_px(AVATAR))
         .child(monogram(name, AVATAR))
         .when_some(ring, |slot, ring| {
-            slot.child(pulsing(
-                SharedString::from(format!("{ring}-pulse")),
+            let blue = color("accent-blue");
+            // The monogram's 6 px corner plus the gap, at the ring's inner edge.
+            let corner = ui_px(6. + RING_GAP + RING_WIDTH);
+            let pulse = SharedString::from(format!("{ring}-pulse"));
+            slot.child(
                 div()
                     .id(SharedString::from(ring))
                     .absolute()
                     .top(ui_px(-out))
                     .left(ui_px(-out))
                     .size(ui_px(AVATAR + 2. * out))
-                    // The monogram's 6 px corner plus the gap, at the
-                    // ring's inner edge.
-                    .rounded(ui_px(6. + RING_GAP + RING_WIDTH))
-                    .border_2()
-                    .border_color(color("accent-blue"))
+                    .child(pulsing(pulse, move |bounds, opacity| {
+                        outline(bounds, blue.opacity(opacity), BorderStyle::Solid)
+                            .corner_radii(corner)
+                            .border_widths(px(2.))
+                    }))
                     .test_support(),
-            ))
+            )
         })
 }
 

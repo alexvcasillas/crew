@@ -10,7 +10,8 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualT
 use super::diff_tests::repo_with_readme;
 use super::inspector_tests::run_of;
 use super::test_ui::{
-    click, description_of, has, label_of, open, open_channel, press, shows, type_text, wait_until,
+    changes_within, click, description_of, has, label_of, open, open_channel, press, shows,
+    type_text, wait_until,
 };
 use super::thread_tests::{World, agent, ask, open_thread, world};
 use super::workspace::Workspace;
@@ -708,6 +709,66 @@ fn the_pr_tab_tells_what_github_knows(cx: &mut TestAppContext) {
     click(cx, window, "pr-refresh");
     wait_until(cx, "the error", |cx| has(cx, window, "pr-error"));
     assert_eq!(label(cx, "pr-verdict").as_deref(), Some("Ready to merge"));
+}
+
+#[gpui_kit::test]
+fn coming_back_after_a_sleep_times_the_next_change_again(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    wait_until(cx, "a text that ages", |cx| {
+        ws.read_with(cx, |ws, _| !ws.ticker_stopped())
+    });
+    assert!(ws.update(cx, |ws, _| ws.stop_ticker()));
+    VisualTestContext::from_window(window, cx).deactivate_window();
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.ticker_stopped()));
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| !ws.ticker_stopped()));
+}
+
+#[gpui_kit::test]
+fn a_running_checks_time_moves_on_with_no_agent_working(cx: &mut TestAppContext) {
+    let s = setup();
+    let (window, ws) = open_thread(cx, s.home.path(), &s.w);
+    let started = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    set_view(
+        &s,
+        &format!(
+            r#"{{"__typename":"CheckRun","name":"test","status":"IN_PROGRESS","conclusion":"","workflowName":"CI","startedAt":"{started}","completedAt":"0001-01-01T00:00:00Z","detailsUrl":"https://github.com/demo/demo/runs/1"}}"#
+        ),
+        "",
+    );
+    open_pr_42(&s, cx, window, &ws);
+    let thread = s.w.thread;
+    let shows = |cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>| {
+        click(cx, window, "inspector-tab-pr");
+        wait_until(cx, "the check", |cx| {
+            label_of(cx, window, ("pr-check", 0usize)).is_some_and(|l| l.contains("running"))
+        });
+        ws.read_with(cx, |ws, _| {
+            assert!(ws.state().working_runs().is_empty());
+            // The blinking caret draws the window too, so the times alone don't show it.
+            assert!(ws.ticks());
+        });
+        for second in 0..5 {
+            assert!(
+                changes_within(cx, window, ("pr-check", 0usize), 1_000),
+                "second {second}"
+            );
+        }
+    };
+    shows(cx, window, &ws);
+
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_in_window(thread, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (own, own_ws) = ws.read_with(cx, |ws, _| ws.windows.of(thread)).unwrap();
+    click(cx, own, "toggle-activity");
+    shows(cx, own, &own_ws);
 }
 
 fn acted(s: &Setup) -> Vec<String> {

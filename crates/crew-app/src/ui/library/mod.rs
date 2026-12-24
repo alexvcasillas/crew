@@ -215,6 +215,7 @@ impl LibraryState {
 }
 
 pub fn updated_ago(then: i64, now: i64) -> String {
+    crate::ui::counting::ages(then, now);
     let mins = (now - then).max(0) / 60_000;
     match mins {
         0 => "just now".into(),

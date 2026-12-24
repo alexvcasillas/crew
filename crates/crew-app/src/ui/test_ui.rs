@@ -52,7 +52,7 @@ pub fn open_sized_tall(
             })),
             ..Default::default()
         };
-        let window = gpui_kit::open_window(options, cx, |window, cx| {
+        let window = super::overlay::open_window(options, cx, |window, cx| {
             cx.new(|cx| Workspace::new(conn, window, cx))
         })
         .unwrap();
@@ -303,8 +303,57 @@ pub fn moves(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool
     (after - before).rem_euclid(1.) > 0.05
 }
 
+/// How often `ws` was rendered so far.
+pub fn renders(ws: &Entity<Workspace>) -> usize {
+    super::common::test_motion::RENDERS
+        .with(|r| r.borrow().get(&ws.entity_id()).copied().unwrap_or(0))
+}
+
+/// What element `id` says in the window as it was last drawn, unlike [`label_of`], which draws
+/// it first.
+pub fn label_on_screen(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+) -> Option<String> {
+    let id = id.into();
+    cx.update_window(window, |_, window, _| {
+        window
+            .try_find(id)
+            .and_then(|e| e.label().map(str::to_string))
+    })
+    .unwrap()
+}
+
+/// Moves the clock on until `id` on screen changes by itself, or `ms` have passed.
+pub fn changes_within(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+    ms: i64,
+) -> bool {
+    use super::common::test_motion::CLOCK_SHIFT;
+    let id = id.into();
+    // A blinking caret draws the window too. Only an active window tells it that it lost focus.
+    cx.update_window(window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    label_of(cx, window, id.clone());
+    cx.update_window(window, |_, window, cx| window.blur(cx))
+        .unwrap();
+    label_of(cx, window, id.clone());
+    cx.run_until_parked();
+    let before = label_on_screen(cx, window, id.clone());
+    CLOCK_SHIFT.set(CLOCK_SHIFT.get() + ms);
+    cx.executor()
+        .advance_clock(Duration::from_millis(ms as u64));
+    cx.run_until_parked();
+    label_on_screen(cx, window, id) != before
+}
+
 /// How many times `ws` redraws while the clock moves `ms` on.
 pub fn clock_moves_on(cx: &mut TestAppContext, ws: &Entity<Workspace>, ms: i64) -> usize {
+    use super::common::test_motion::CLOCK_SHIFT;
     use std::cell::Cell;
     use std::rc::Rc;
     let redraws = Rc::new(Cell::new(0));
@@ -312,9 +361,15 @@ pub fn clock_moves_on(cx: &mut TestAppContext, ws: &Entity<Workspace>, ms: i64) 
         let redraws = redraws.clone();
         cx.update(|cx| cx.observe(ws, move |_, _| redraws.set(redraws.get() + 1)))
     };
-    super::common::test_motion::CLOCK_SHIFT.set(super::common::test_motion::CLOCK_SHIFT.get() + ms);
-    cx.executor().advance_clock(Duration::from_millis(1100));
-    cx.run_until_parked();
+    let shift = |ms| CLOCK_SHIFT.set(CLOCK_SHIFT.get() + ms);
+    let last = ms.min(2_000);
+    shift(ms - last);
+    // Together with the timers' clock, or a redraw in between would put the next tick off.
+    for _ in 0..last / 100 {
+        shift(100);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
     drop(watch);
     redraws.get()
 }
@@ -324,13 +379,14 @@ pub fn clock_moves_on(cx: &mut TestAppContext, ws: &Entity<Workspace>, ms: i64) 
 pub fn rolled_on(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
-    ws: &Entity<Workspace>,
     id: &str,
     ms: i64,
 ) -> Option<(String, String)> {
-    use super::common::test_motion::ROLLS;
+    use super::common::test_motion::{CLOCK_SHIFT, ROLLS};
     ROLLS.with(|r| r.borrow_mut().clear());
-    clock_moves_on(cx, ws, ms);
+    CLOCK_SHIFT.set(CLOCK_SHIFT.get() + ms);
+    cx.executor().advance_clock(Duration::from_millis(1100));
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     ROLLS.with(|r| {

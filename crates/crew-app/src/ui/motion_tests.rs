@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::event::RunStatus;
@@ -7,13 +8,13 @@ use crew_core::policy::HandoffPolicy;
 use crew_core::store::{ApprovalStatus, Author};
 use crew_proto::Request;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, DisplayId, ElementId, Entity, TestAppContext};
 
 use super::inspector_tests::{
     answer_of, ask_permission, hand_off, pending, run_of, start_forge, waiting_claude,
 };
 use super::test_ui::{
-    assert_level, bounds_of, click, has, hover, label_of, press, shows, wait_until,
+    assert_level, bounds_of, click, has, hover, label_of, moves, press, renders, shows, wait_until,
 };
 use super::thread_tests::{World, agent, live_run, open_thread, world};
 use super::workspace::Workspace;
@@ -287,6 +288,89 @@ fn a_shorter_time_rolls_inside_its_counter(cx: &mut TestAppContext) {
         from.origin.x >= outer.origin.x && from.right() <= outer.right(),
         "59m 59s reaches past its counter: {from:?} in {outer:?}"
     );
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
+/// How often `ws` is rendered over the next few frames.
+fn redraws(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) -> usize {
+    let before = renders(ws);
+    for _ in 0..5 {
+        cx.update_window(window, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+    renders(ws) - before
+}
+
+#[gpui_kit::test]
+fn a_working_run_moves_without_drawing_the_window_again(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    let ring = format!("live-ring-{run}-pulse");
+    wait_until(cx, "a step", |cx| has(cx, window, ("run-step", 0usize)));
+
+    assert!(moves(cx, window, &ring), "the ring pulses");
+    assert!(
+        moves(cx, window, "status-working-spinner"),
+        "a spinner turns"
+    );
+    assert_eq!(redraws(cx, window, &ws), 0, "nothing else changed");
+
+    // The dimmed sidebar draws its own, still moving.
+    click(cx, window, "sidebar-filter-options");
+    assert!(moves(cx, window, "status-working-spinner"), "under a menu");
+    click(cx, window, "sidebar-filter-options");
+    assert!(moves(cx, window, "status-working-spinner"), "and after it");
+    assert_eq!(redraws(cx, window, &ws), 0, "lifted again");
+
+    click(cx, window, format!("run-stop-{run}"));
+    wait_until(cx, "the run to end", |cx| {
+        !has(cx, window, format!("live-{run}"))
+    });
+}
+
+#[gpui_kit::test]
+fn animations_skip_every_other_refresh_at_120_hz(cx: &mut TestAppContext) {
+    use super::common::test_motion::PHASES;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = Daemon::start_with(home.path().to_path_buf(), busy_claude(tmp.path()));
+    let w = world(home.path(), &tmp.path().join("repo"), &["Forge"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    w.post("@Forge fix the tests");
+    let run = live_run(cx, &ws, w.thread);
+    wait_until(cx, "a step", |cx| has(cx, window, ("run-step", 0usize)));
+    let refresh = Duration::from_secs_f64(1. / 120.);
+    cx.simulate_display_refresh_interval_change(DisplayId::new(1), Some(refresh));
+
+    let drawn = |cx: &mut TestAppContext| {
+        PHASES.with(|p| p.borrow_mut().clear());
+        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        PHASES.with(|p| p.borrow().contains_key("status-working-spinner"))
+    };
+    // In place under the dimmed sidebar too.
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_millis(40));
+        assert!(drawn(cx), "a frame is due");
+        assert!(!drawn(cx), "the next refresh comes too soon");
+        cx.executor().advance_clock(Duration::from_millis(17));
+        assert!(drawn(cx), "and then one is due again");
+        click(cx, window, "sidebar-filter-options");
+    }
 
     click(cx, window, format!("run-stop-{run}"));
     wait_until(cx, "the run to end", |cx| {

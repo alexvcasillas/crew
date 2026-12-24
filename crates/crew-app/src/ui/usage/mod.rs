@@ -25,6 +25,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::now_ms;
+use super::counting::changes_roughly_at;
 use super::running_view::{RunningView, Section, local_midnight, token_count};
 use super::workspace::Workspace;
 use crate::prefs::{UsagePrefs, UsageRange, UsageUnit};
@@ -163,6 +164,14 @@ fn resets(at: Option<i64>, now: i64) -> String {
 /// Windows whose reset has passed say nothing about now: the runtime
 /// doesn't age them, so they go until it reports again.
 pub(super) fn live_limits(limits: &[RuntimeLimits], now: i64) -> Vec<RuntimeLimits> {
+    let resets = limits.iter().flat_map(|l| &l.windows);
+    if let Some(at) = resets
+        .filter_map(|w| w.resets_at_ms)
+        .filter(|at| *at > now)
+        .min()
+    {
+        changes_roughly_at(at);
+    }
     limits
         .iter()
         .filter_map(|l| {

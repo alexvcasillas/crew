@@ -10,6 +10,7 @@ use crew_core::ids::RunId;
 
 use super::activity::ActivityRow;
 use super::common::{elapsed, link};
+use super::counting::counts_seconds;
 use super::settings::checks::approx;
 use super::workspace::Workspace;
 use crate::check_tags::Tag;
@@ -85,17 +86,20 @@ pub fn check_text(c: &CheckRun, before: Option<i64>, now: i64) -> CheckText {
         );
     }
     match c.state {
-        CheckState::Running => CheckText {
-            title: format!("Running {}", lower_first(name)),
-            sub: match &c.filter {
-                Some(f) => format!("{f} · {}", stopwatch(now - c.started_at_ms)),
-                None => stopwatch(now - c.started_at_ms),
-            },
-            command: Some(c.command.clone()),
-            note: None,
-            icon: IconName::LoaderCircle,
-            token: "accent-blue",
-        },
+        CheckState::Running => {
+            counts_seconds(now - c.started_at_ms);
+            CheckText {
+                title: format!("Running {}", lower_first(name)),
+                sub: match &c.filter {
+                    Some(f) => format!("{f} · {}", stopwatch(now - c.started_at_ms)),
+                    None => stopwatch(now - c.started_at_ms),
+                },
+                command: Some(c.command.clone()),
+                note: None,
+                icon: IconName::LoaderCircle,
+                token: "accent-blue",
+            }
+        }
         _ if c.cached => {
             let when = match before.map(|b| (c.started_at_ms - b).max(0) / 60_000) {
                 Some(0) => "a moment ago".into(),

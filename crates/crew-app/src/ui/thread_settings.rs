@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::common::{elapsed, monogram, now_ms, rolling_text, runtime_badge_for, runtime_chip};
+use super::counting::running;
 use super::folder::{
     BRANCH_ICON, FolderMode, IN_PLACE_WARNING, folder_mode, ordinal, small_icon, warning_note,
     write_queue, writers,
@@ -92,7 +93,7 @@ impl Workspace {
                 let (status, token) = if waits {
                     ("Waiting for you".to_string(), "warning")
                 } else if let Some(ms) = working_ms {
-                    (format!("Working · {}", elapsed(ms)), "accent-blue")
+                    (format!("Working · {}", running(ms)), "accent-blue")
                 } else if queued {
                     ("Queued".to_string(), "text-tertiary")
                 } else {
@@ -312,7 +313,7 @@ impl Workspace {
                                             rolling_text(
                                                 format!("participant-elapsed-{}", p.agent),
                                                 &elapsed(ms - 1000),
-                                                &elapsed(ms),
+                                                &running(ms),
                                             )
                                             .font_family(code_family())
                                             .text_size(scale::mono(12.))
@@ -486,7 +487,7 @@ impl Workspace {
                                 rolling_text(
                                     format!("working-writer-elapsed-{ix}"),
                                     &elapsed(ms - 1000),
-                                    &elapsed(ms),
+                                    &running(ms),
                                 )
                                 .font_family(code_family())
                                 .text_color(color("accent-blue"))

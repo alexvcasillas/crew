@@ -469,3 +469,18 @@ fn reduce_motion_skips_all_four(cx: &mut TestAppContext) {
     assert_eq!(phase(&format!("template-{slug}-lift")), Some(1.));
     assert_eq!(phase(&format!("template-{slug}-avatar-1")), None);
 }
+
+#[gpui_kit::test]
+fn a_spinner_in_a_fading_preview_fades_with_it(cx: &mut TestAppContext) {
+    use super::common::test_motion::LIFTED;
+    let l = settings_agents(cx, &["Forge"]);
+    open_library(cx, &l);
+    let lifted = || LIFTED.with(|l| l.borrow().get("library-add-spinner").copied());
+    test_motion::hold();
+    tap(cx, l.window, "library-row-security-engineer");
+    frame_after(cx, l.window, 40);
+    tap(cx, l.window, "library-add");
+    assert_eq!(lifted(), Some(false), "in its place while it fades");
+    frame_after(cx, l.window, 250);
+    assert_eq!(lifted(), Some(true), "above the window after it");
+}

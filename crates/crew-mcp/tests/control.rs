@@ -508,13 +508,15 @@ async fn the_window_tools_pass_on_what_they_are_told() {
     );
     let mut mcp = Mcp::start(&home);
 
-    let (text, is_error) = mcp.call("ui_snapshot", json!({"contains": "title"})).await;
+    let (text, is_error) = mcp
+        .call("ui_snapshot", json!({"contains": "title", "as_is": true}))
+        .await;
     assert!(!is_error, "{text}");
     assert!(text.contains("title-settings"), "{text}");
     assert!(text.contains("Settings"), "{text}");
     assert_eq!(
         commands(&mut rx),
-        [json!({"do": "snapshot", "contains": "title"})]
+        [json!({"do": "snapshot", "contains": "title", "as_is": true})]
     );
 
     mcp.call("ui_click", json!({"id": "title-settings"})).await;

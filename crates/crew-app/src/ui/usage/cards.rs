@@ -3,6 +3,7 @@ use crew_proto::{UsageLimitsView, UsageSummary};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::super::counting::changes_roughly_at;
 use super::chart::short_tokens;
 use super::motion::Motion;
 use super::{CLOSE_TO_LIMIT, money, share, value_of};
@@ -53,6 +54,9 @@ pub(super) fn used_now(w: &LimitWindow, now: i64) -> f32 {
     if w.resets_at_ms.is_some_and(|at| at <= now) {
         0.
     } else {
+        if let Some(at) = w.resets_at_ms {
+            changes_roughly_at(at);
+        }
         w.used_percent.clamp(0., 100.)
     }
 }

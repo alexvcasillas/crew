@@ -12,6 +12,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::super::counting::counts_seconds;
 use super::super::settings::checks::{approx, package_of, reading_name, reading_pill};
 use super::super::title_bar::home_relative;
 use super::super::workspace::Workspace;
@@ -530,7 +531,9 @@ impl Workspace {
                 .into_any_element()
             }
             InstallStep::Running => {
-                let secs = i.started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+                let ran = i.started.map(|s| s.elapsed()).unwrap_or_default();
+                counts_seconds(ran.as_millis() as i64);
+                let secs = ran.as_secs();
                 body.child(heading(
                     "check-install-running",
                     format!("Installing {package}"),

@@ -4,10 +4,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::store::{PrState, ThreadPr};
-use gpui_kit::component::{Icon, IconName};
+use gpui_kit::component::{Icon, IconName, IconNamed as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::overlay::{Plays, moving};
 use crate::model::ThreadStatus;
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px, weight};
@@ -58,6 +59,10 @@ pub(crate) mod test_motion {
     thread_local! {
         pub(crate) static CLOCK_SHIFT: Cell<i64> = const { Cell::new(0) };
         pub(crate) static PHASES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+        /// How often each workspace was rendered, not only told to.
+        pub(crate) static RENDERS: RefCell<HashMap<gpui_kit::EntityId, usize>> = RefCell::default();
+        /// Whether each animation was last drawn above the window and not in its place.
+        pub(crate) static LIFTED: RefCell<HashMap<String, bool>> = RefCell::default();
         static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
         pub(crate) static ROLLS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
         /// Each rolling slot drawn: its bounds, what it clips to, and the
@@ -244,6 +249,7 @@ pub fn elapsed(ms: i64) -> String {
 /// How long ago `then` was at `now` (both Unix ms): `now`, `5m ago`,
 /// `3h ago` or `2d ago`.
 pub fn ago(then: i64, now: i64) -> String {
+    super::counting::ages(then, now);
     let mins = (now - then).max(0) / 60_000;
     match mins {
         0 => "now".into(),
@@ -584,14 +590,22 @@ pub fn spinner(id: impl Into<ElementId>, size: f32, token: &str) -> impl IntoEle
     let id = id.into();
     #[cfg(test)]
     let key = id.to_string();
-    Icon::new(IconName::LoaderCircle)
-        .size(ui_px(size))
-        .text_color(color(token))
-        .with_animation(id, Animation::new(SPIN).repeat(), move |icon, turn| {
+    let color = color(token);
+    div().relative().flex_none().size(ui_px(size)).child(moving(
+        id,
+        Plays::Forever(SPIN),
+        move |bounds, turn, _, window, cx| {
             #[cfg(test)]
             test_motion::record(&key, turn);
-            icon.transform(Transformation::rotate(percentage(turn)))
-        })
+            let scale = window.scale_factor();
+            let turned = TransformationMatrix::unit()
+                .translate(bounds.center().scale(scale))
+                .rotate(percentage(turn).into())
+                .translate(bounds.center().scale(-scale));
+            let path = IconName::LoaderCircle.path();
+            let _ = window.paint_svg(bounds, path, None, turned, color, cx);
+        },
+    ))
 }
 
 pub fn skeleton(id: impl Into<SharedString>, w: impl Into<Length>, h: Pixels) -> Stateful<Div> {
@@ -611,18 +625,23 @@ pub fn pulse_opacity(phase: f32) -> f32 {
     0.7 + 0.3 * (phase * TAU).cos()
 }
 
-pub fn pulsing<E: Styled + IntoElement + 'static>(
+/// Fills its positioned parent with the quad `shape` makes of its bounds, pulsing.
+pub fn pulsing(
     id: impl Into<ElementId>,
-    element: E,
+    shape: impl Fn(Bounds<Pixels>, f32) -> PaintQuad + 'static,
 ) -> impl IntoElement {
     let id = id.into();
     #[cfg(test)]
     let key = id.to_string();
-    element.with_animation(id, Animation::new(PULSE).repeat(), move |el, phase| {
-        #[cfg(test)]
-        test_motion::record(&key, phase);
-        el.opacity(pulse_opacity(phase))
-    })
+    moving(
+        id,
+        Plays::Forever(PULSE),
+        move |bounds, phase, _, window, _| {
+            #[cfg(test)]
+            test_motion::record(&key, phase);
+            window.paint_quad(shape(bounds, pulse_opacity(phase)));
+        },
+    )
 }
 
 /// When the length changed, as from `59s` to `1m 0s`, every position did.
@@ -712,21 +731,14 @@ fn rolling_slot(ix: usize, from: String, to: String, cur: &str) -> impl IntoElem
                 .test_support(),
         )
         .child(div().opacity(0.).whitespace_nowrap().child(to))
-        .with_animation(
+        .child(moving(
             SharedString::from(format!("roll-{ix}-{cur}")),
-            Animation::new(ROLL).with_easing(ease_out_cubic),
-            move |slot, t| {
-                let (from, to) = shown.clone();
-                slot.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, cx| paint_roll(bounds, &from, &to, t, window, cx),
-                    )
-                    .absolute()
-                    .size_full(),
-                )
+            Plays::Once(ROLL),
+            move |bounds, t, text, window, cx| {
+                let (from, to) = &shown;
+                paint_roll(bounds, from, to, ease_out_cubic(t), text, window, cx);
             },
-        )
+        ))
 }
 
 /// How far the clip reaches past the digits, for their antialiased edges.
@@ -740,10 +752,10 @@ fn paint_roll(
     from: &SharedString,
     to: &SharedString,
     t: f32,
+    style: &TextStyle,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let style = window.text_style();
     let size = style.font_size.to_pixels(window.rem_size());
     let shape = |text: &SharedString, window: &mut Window| {
         window

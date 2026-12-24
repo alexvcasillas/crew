@@ -387,6 +387,7 @@ pub fn worktree_word(state: WorktreeState, has_branch: bool) -> (String, &'stati
 /// `2m ago`, `1h ago`, `Yesterday`, then a date.
 pub fn card_time(then: i64, now: i64) -> String {
     use chrono::{Datelike as _, Local, TimeZone as _};
+    super::counting::ages(then, now);
     let mins = (now - then).max(0) / 60_000;
     if mins < 1 {
         return "just now".into();

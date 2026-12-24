@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
+use crew_core::event::Event;
 use crew_core::ids::{ApprovalId, ThreadId};
 use crew_proto::{RuntimeInfo, ServerMsg};
 use gpui_kit::component::button::Button;
@@ -348,6 +349,8 @@ pub(super) struct Concerns {
     threads: HashSet<ThreadId>,
     /// Their projects' other threads too: a run holds the folder and the agent.
     runs: HashSet<ThreadId>,
+    /// Threads whose run began or finished a step, which lists of threads show too.
+    pub(super) steps: HashSet<ThreadId>,
     /// Something besides a run's own events, which only its thread shows.
     pub(super) wider: bool,
 }
@@ -360,6 +363,17 @@ impl Concerns {
             return;
         };
         self.wider |= !matches!(msg, ServerMsg::Event { .. });
+        if let ServerMsg::Event { thread, event, .. } = msg
+            && matches!(
+                event,
+                Event::SessionStarted { .. }
+                    | Event::ToolCall { .. }
+                    | Event::ToolResult { .. }
+                    | Event::PermissionDenied { .. }
+            )
+        {
+            self.steps.insert(*thread);
+        }
         match msg {
             ServerMsg::Event { thread, .. }
             | ServerMsg::Message { thread, .. }
@@ -566,7 +580,7 @@ impl Workspace {
             window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = super::overlay::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let mut own = Self::build(conn, shared, StartupHooks::default(), window, cx);
                 own.bundled_crewd = bundled;
@@ -734,7 +748,7 @@ impl Workspace {
         };
         // The state changes in place only while no closed window holds it.
         self.state = Rc::default();
-        self.ticker = None;
+        self.ticker = Default::default();
         self.windows
             .0
             .borrow_mut()
@@ -824,7 +838,7 @@ impl Workspace {
     ) {
         self.visible = visible;
         match self.kind {
-            _ if !visible => self.ticker = None,
+            _ if !visible => self.ticker = Default::default(),
             Kind::Thread(_) => self.catch_up(window, cx),
             Kind::Main => {
                 self.sync(cx);
