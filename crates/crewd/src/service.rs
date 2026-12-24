@@ -1728,7 +1728,12 @@ impl Service {
         }
         self.drop_files(&db, thread);
         drop(db);
-        self.close_asks(&mut self.state(), |a| a.from_thread == thread);
+        {
+            let mut state = self.state();
+            self.close_asks(&mut state, |a| a.from_thread == thread);
+            self.conclude_in(&mut state, &mut self.db(), thread);
+        }
+        self.start_ready();
         self.forget_thread_snapshots(thread);
         // A review's checkout goes with it.
         let svc = self.clone();
@@ -2710,7 +2715,8 @@ impl Service {
             let Some(mut job) = job else { break };
             let pending = state.pending.remove(&job.run);
             if state.steering.remove(&job.run) {
-                crate::queued::tell_steered(&mut job);
+                let ask = self.asked_of(job.run);
+                crate::queued::tell_steered(&mut job, ask.map(|a| a.from_name));
             }
             let writes_in = self.in_place_writer(&self.db(), &job);
             if let Some(project) = writes_in {
@@ -2900,7 +2906,7 @@ impl Service {
                 if let Err(e) = self.add_message(&mut db, job.thread, Author::System, &body, run) {
                     log(e);
                 }
-                self.answer_ended(state, &mut db, job.run, &RunStatus::Failed, "", false);
+                self.answer_ended(state, &mut db, job.run, false);
                 None
             }
         }
@@ -3540,7 +3546,12 @@ impl Service {
         state.retry_rules.remove(&run);
         let limit = state.timed_out.remove(&run);
         let steered = match state.steered.remove(&run) {
-            Some(_) if matches!(outcome, RunOutcome::Stopped) => true,
+            Some(next) if matches!(outcome, RunOutcome::Stopped) => {
+                if let Err(e) = self.db().store.pass_ask(run, next) {
+                    log(format!("couldn't pass on what run {run} was asked: {e}"));
+                }
+                true
+            }
             // It ended on its own first: the next run wasn't anything's interruption.
             Some(next) => {
                 state.steering.remove(&next);
@@ -3623,14 +3634,16 @@ impl Service {
         }
         self.publish_status(&mut db, thread, run, status.clone());
         self.job_run_ended(&mut db, run);
-        if !state.shutting_down {
-            let timed_out = limit.is_some();
-            self.answer_ended(&mut state, &mut db, run, &status, &reply, timed_out);
-        }
         let answers = crate::asks::only_answers(&db.store, run);
-        if done && !answers && !state.shutting_down {
-            self.reply_handoffs(&mut state, &mut db, run, agent, &reply, &handed)?;
+        let handed_on = if done && !answers && !state.shutting_down {
+            self.reply_handoffs(&mut state, &mut db, run, agent, &reply, &handed)
+        } else {
+            Ok(())
+        };
+        if !state.shutting_down {
+            self.answer_ended(&mut state, &mut db, run, limit.is_some());
         }
+        handed_on?;
         let archived = db
             .store
             .thread(thread)

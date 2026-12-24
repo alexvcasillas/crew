@@ -1,7 +1,10 @@
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use super::{Result, Store, StoreError, enum_text, now_ms, parse_enum, status_text, uuid_col};
+use super::{
+    RUN_COLUMNS, Result, Store, StoreError, StoredRun, enum_text, now_ms, parse_enum, read_run,
+    status_text, uuid_col,
+};
 use crate::agent::AgentSpec;
 use crate::ask::{AskState, NewAsk, StoredAsk, can_answer};
 use crate::event::RunStatus;
@@ -11,10 +14,10 @@ const ASKS: &str = "SELECT a.id, a.from_thread, a.from_run, a.from_agent, a.to_p
      a.work, a.body, a.state, a.approval_id, a.to_thread, a.to_run, a.reason, a.reply_run,
      a.outcome, a.created_at, a.sent_at, a.ended_at, t.title, f.id, f.name, p.name,
      EXISTS (SELECT 1 FROM asks n WHERE n.from_thread = a.from_thread AND n.retry_of = a.id),
-     COALESCE(r.awake_ms, r.ended_at - r.started_at), r.cost_micros
+     (SELECT SUM(COALESCE(r.awake_ms, r.ended_at - r.started_at)) FROM runs r WHERE r.ask = a.id),
+     (SELECT SUM(r.cost_micros) FROM runs r WHERE r.ask = a.id)
      FROM asks a JOIN threads t ON t.id = a.from_thread JOIN channels c ON c.id = t.channel_id
-     JOIN projects f ON f.id = c.project_id JOIN projects p ON p.id = a.to_project
-     LEFT JOIN runs r ON r.id = a.to_run";
+     JOIN projects f ON f.id = c.project_id JOIN projects p ON p.id = a.to_project";
 
 fn id(r: &Row, idx: usize) -> rusqlite::Result<Option<Uuid>> {
     let text: Option<String> = r.get(idx)?;
@@ -196,6 +199,51 @@ impl Store {
             )?;
             Ok(true)
         })
+    }
+
+    /// The runs on it, oldest first: the first one, and those it was steered or handed on to.
+    pub fn ask_runs(&self, id: AskId) -> Result<Vec<StoredRun>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{RUN_COLUMNS} WHERE ask = ?1 ORDER BY ord"))?;
+        let rows = stmt.query_map([id.to_string()], read_run)?;
+        rows.map(|r| r?).collect()
+    }
+
+    /// Whether a card to hand it on still waits for the user, in a thread that is still open.
+    pub fn ask_handing_on(&self, id: AskId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs r JOIN approvals p ON p.run_id = r.id
+             JOIN threads t ON t.id = p.thread_id JOIN channels c ON c.id = t.channel_id
+             WHERE r.ask = ?1 AND p.status = 'pending' AND p.kind = 'handoff'
+               AND t.archived_at IS NULL AND c.archived_at IS NULL)",
+            [id.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Who is on it now, and the run, if one is.
+    pub fn set_ask_run(&self, id: AskId, agent: AgentId, run: Option<RunId>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE asks SET to_agent = ?2, to_run = ?3 WHERE id = ?1",
+            params![
+                id.to_string(),
+                agent.to_string(),
+                run.map(|r| r.to_string())
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// `to`, still queued, goes on with what `from` was asked.
+    pub fn pass_ask(&self, from: RunId, to: RunId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET ask = (SELECT a.id FROM asks a JOIN runs f ON f.ask = a.id
+                                    WHERE f.id = ?1 AND a.state = 'waiting')
+             WHERE id = ?2 AND ask IS NULL AND status = 'queued'",
+            params![from.to_string(), to.to_string()],
+        )?;
+        Ok(())
     }
 
     /// `false` when it had already ended, so its outcome is never told twice.

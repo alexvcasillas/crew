@@ -153,7 +153,7 @@ fn inside(mark: &str, text: &str) -> String {
             name.and_then(|n| n.get(..mark.len()))
                 .is_some_and(|n| n.eq_ignore_ascii_case(mark))
         };
-        if MARKS.iter().any(|m| ends(&m)) {
+        if MARKS.iter().any(ends) {
             out.push('\\');
         }
     }

@@ -337,3 +337,37 @@ fn a_card_keeps_the_text_the_user_changed() {
     };
     assert_eq!(body, "Which day?");
 }
+
+#[test]
+fn steered_and_handed_on_runs_count_as_one_ask() {
+    let w = two();
+    let c = w.store.channels(w.there).unwrap()[0].id;
+    let thread = w.store.create_thread(c, "Work").unwrap();
+    let first = w.store.create_run(thread, w.scout).unwrap();
+    let ask = w.ask(true);
+    w.store.send_ask(ask, thread, first).unwrap();
+    let next = w.store.create_run(thread, w.scout).unwrap();
+    w.store.pass_ask(first, next).unwrap();
+    let handed = w.store.create_handoff_run(thread, w.forge, next).unwrap();
+    let ids: Vec<RunId> = w
+        .store
+        .ask_runs(ask)
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, [first, next, handed]);
+    for (run, cost) in [(first, 10), (next, 20), (handed, 30)] {
+        let spend = crew_core::event::Spend {
+            cost_micros: Some(cost),
+            ..Default::default()
+        };
+        w.store.save_reported_spend(run, &spend).unwrap();
+    }
+    assert_eq!(w.store.ask(ask).unwrap().cost_micros, Some(60));
+
+    w.store.end_ask(ask, AskState::Closed, None).unwrap();
+    let own = w.store.create_run(thread, w.scout).unwrap();
+    w.store.pass_ask(next, own).unwrap();
+    assert_eq!(w.store.run(own).unwrap().ask, None, "it had ended");
+}

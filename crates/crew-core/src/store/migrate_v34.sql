@@ -25,3 +25,4 @@ CREATE TABLE asks (
 );
 CREATE INDEX asks_by_thread ON asks(from_thread, created_at);
 CREATE INDEX asks_by_answering_thread ON asks(to_thread);
+CREATE INDEX runs_by_ask ON runs(ask) WHERE ask IS NOT NULL;

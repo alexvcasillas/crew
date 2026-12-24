@@ -506,8 +506,10 @@ impl Service {
                         }
                         None => format!("Declined {to_name}."),
                     };
-                    self.add_approval_message(&mut db, decided.thread, &body, decided.run, id)
-                        .map_err(store_err)?;
+                    let noted =
+                        self.add_approval_message(&mut db, decided.thread, &body, decided.run, id);
+                    self.answer_ended(&mut state, &mut db, decided.run, false);
+                    noted.map_err(store_err)?;
                 }
             }
         }

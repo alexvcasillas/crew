@@ -3390,6 +3390,7 @@ fn v27_database_corrects_saved_claude_runs_once() {
         "ALTER TABLE runs DROP COLUMN compact; ALTER TABLE threads DROP COLUMN fresh_starts;
          ALTER TABLE channels DROP COLUMN own_agents; DROP TABLE attachments; DROP TABLE packed_events;
          ALTER TABLE threads DROP COLUMN origin; ALTER TABLE runs DROP COLUMN wrote;
+         DROP INDEX runs_by_ask;
          ALTER TABLE runs DROP COLUMN ask; ALTER TABLE threads DROP COLUMN ask;
          ALTER TABLE messages DROP COLUMN ask; DROP TABLE asks;",
     )
@@ -3954,6 +3955,12 @@ fn v33_database_migrates_to_v34() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(!plan.iter().any(|p| p.starts_with("SCAN")), "{plan:?}");
+    let plan: String = migrated
+        .prepare("EXPLAIN QUERY PLAN SELECT SUM(r.cost_micros) FROM runs r WHERE r.ask = ?1")
+        .unwrap()
+        .query_row(["x"], |r| r.get(3))
+        .unwrap();
+    assert!(plan.contains("runs_by_ask"), "{plan}");
 }
 
 fn origin(store: &Store, reply: crew_core::ids::MessageId) -> ThreadOrigin {

@@ -625,55 +625,87 @@ impl Service {
         Ok(())
     }
 
-    /// Ends the ask that `run` was to answer, if it still waits.
-    fn settle_run(&self, state: &mut State, db: &mut Db, run: RunId, end: End) {
-        let result = (|| {
-            let Some(id) = db.store.run(run)?.ask else {
-                return Ok(());
-            };
-            let ask = db.store.ask(id)?;
-            if ask.to_run != Some(run) || ask.state != AskState::Waiting {
-                return Ok(());
-            }
-            self.settle(state, db, id, end)
-        })();
+    /// Call when a run ended, or a card to hand it on was answered: ends the ask `run` was on once
+    /// nothing goes on with it. `timed_out`: its time limit stopped `run`.
+    pub(crate) fn answer_ended(&self, state: &mut State, db: &mut Db, run: RunId, timed_out: bool) {
+        let result = db.store.run(run).and_then(|r| match r.ask {
+            Some(id) => self.conclude(state, db, id, timed_out.then_some(run)),
+            None => Ok(()),
+        });
         if let Err(e) = result {
             log(format!("couldn't pass on how run {run} ended: {e}"));
         }
     }
 
-    /// `timed_out`: stopped by its time limit.
-    pub(crate) fn answer_ended(
+    fn conclude(
         &self,
         state: &mut State,
         db: &mut Db,
-        run: RunId,
-        status: &RunStatus,
-        reply: &str,
-        timed_out: bool,
-    ) {
-        let name = db
-            .store
-            .run(run)
-            .and_then(|r| db.store.agent(r.agent))
-            .map_or_else(|_| "The agent".into(), |a| a.spec.name);
-        let end = match status {
-            RunStatus::Done if !reply.trim().is_empty() => End::Answer(reply.to_string()),
-            RunStatus::Done => End::Failed(format!("{name} gave no answer.")),
-            RunStatus::Stopped if timed_out => End::Failed(format!("{name} hit its time limit.")),
+        id: AskId,
+        timed_out: Option<RunId>,
+    ) -> Result<(), StoreError> {
+        let ask = db.store.ask(id)?;
+        if ask.state != AskState::Waiting {
+            return Ok(());
+        }
+        let runs = db.store.ask_runs(id)?;
+        let going = runs
+            .iter()
+            .find(|r| matches!(r.status, RunStatus::Queued | RunStatus::Working));
+        let handing_on = going.is_none() && db.store.ask_handing_on(id)?;
+        let Some(last) = going.or(runs.last()) else {
+            return self.settle(state, db, id, End::Failed("Crew restarted.".into()));
+        };
+        let on_it = (!handing_on).then_some(last.id);
+        if (ask.to_agent, ask.to_run) != (last.agent, on_it) {
+            db.store.set_ask_run(id, last.agent, on_it)?;
+            if going.is_some() || handing_on {
+                self.publish_ask(db, id)?;
+            }
+        }
+        if going.is_some() || handing_on {
+            return Ok(());
+        }
+        let name = db.store.agent(last.agent)?.spec.name;
+        let end = match last.status {
+            RunStatus::Done => match last_reply(&db.store, last)? {
+                Some(reply) => End::Answer(reply),
+                None => End::Failed(format!("{name} gave no answer.")),
+            },
+            RunStatus::Stopped if timed_out == Some(last.id) => {
+                End::Failed(format!("{name} hit its time limit."))
+            }
             RunStatus::Stopped => End::Failed(format!("{name} was stopped.")),
             RunStatus::Failed => End::Failed(format!("{name} stopped with an error.")),
-            RunStatus::Interrupted => End::Failed("Crew restarted.".into()),
-            RunStatus::Queued | RunStatus::Working => return,
+            RunStatus::Interrupted | RunStatus::Queued | RunStatus::Working => {
+                End::Failed("Crew restarted.".into())
+            }
         };
-        self.settle_run(state, db, run, end);
+        self.settle(state, db, id, end)
+    }
+
+    pub(crate) fn asked_of(&self, run: RunId) -> Option<StoredAsk> {
+        let db = self.db();
+        let id = db.store.run(run).ok()?.ask?;
+        db.store.ask(id).ok()
     }
 
     /// For runs dropped from the queue. Call `start_ready` once the locks are free.
     pub(crate) fn answers_dropped(&self, state: &mut State, dropped: &[Job]) {
         let mut db = self.db();
         for job in dropped {
-            self.answer_ended(state, &mut db, job.run, &RunStatus::Stopped, "", false);
+            self.answer_ended(state, &mut db, job.run, false);
+        }
+    }
+
+    /// For cards that were closed in `thread`. Call `start_ready` once the locks are free.
+    pub(crate) fn conclude_in(&self, state: &mut State, db: &mut Db, thread: ThreadId) {
+        for ask in db.store.open_asks().unwrap_or_default() {
+            if ask.to_thread == Some(thread)
+                && let Err(e) = self.conclude(state, db, ask.id, None)
+            {
+                log(format!("couldn't end ask {}: {e}", ask.id));
+            }
         }
     }
 
@@ -727,7 +759,8 @@ impl Service {
     pub(crate) fn asks_of_deleted(&self, agent: AgentId, name: &str) {
         self.asks_gone(
             |a| a.from_agent == agent,
-            |a| a.to_agent == agent,
+            // Work handed on goes on without it.
+            |a| a.to_agent == agent && a.state == AskState::Pending,
             &format!("{name} was deleted."),
         );
     }
@@ -792,20 +825,9 @@ impl Service {
             }
         }
         for ask in db.store.open_asks()? {
-            match (ask.state, ask.to_run, ask.approval) {
-                (AskState::Waiting, Some(run), _) => {
-                    let stored = db.store.run(run)?;
-                    let reply = db
-                        .store
-                        .messages(stored.thread)?
-                        .into_iter()
-                        .rev()
-                        .find(|m| m.run == Some(run) && m.author == Author::Agent(stored.agent))
-                        .map(|m| m.body)
-                        .unwrap_or_default();
-                    self.answer_ended(state, db, run, &stored.status, &reply, false);
-                }
-                (AskState::Pending, _, Some(card))
+            match (ask.state, ask.approval) {
+                (AskState::Waiting, _) => self.conclude(state, db, ask.id, None)?,
+                (AskState::Pending, Some(card))
                     if db.store.approval(card)?.status == ApprovalStatus::Pending => {}
                 _ => {
                     db.store.end_ask(ask.id, AskState::Closed, None)?;
@@ -899,6 +921,16 @@ impl Service {
 }
 
 /// A question's run only reads, whoever answers.
+fn last_reply(store: &Store, run: &StoredRun) -> Result<Option<String>, StoreError> {
+    let messages = store.messages(run.thread)?;
+    Ok(messages
+        .into_iter()
+        .rev()
+        .find(|m| m.run == Some(run.id) && m.author == Author::Agent(run.agent))
+        .map(|m| m.body)
+        .filter(|body| !body.trim().is_empty()))
+}
+
 pub(crate) fn only_answers(store: &Store, run: RunId) -> bool {
     let ask = store.run(run).ok().and_then(|r| r.ask);
     ask.is_some_and(|id| store.ask(id).is_ok_and(|a| !a.work))

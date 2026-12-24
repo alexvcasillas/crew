@@ -407,3 +407,160 @@ async fn a_job_that_denies_asks_gets_the_tool_only_when_no_card_would_come() {
     let n = d.calls().len() + 1;
     assert_eq!(has(&mut c, n).await, [true; 3]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steered_answer_still_goes_back() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c).await;
+    let waiting = under_way(&d, &mut c, &chat).await;
+    let first = waiting.to_run.unwrap();
+    let thread = waiting.to_thread.unwrap();
+    std::fs::write(d.dir().join("answer"), "Tuesday").unwrap();
+    let _: MessageId = c
+        .ok(Request::PostMessage {
+            thread,
+            body: "@Scout look at config.toml".into(),
+            skill: None,
+            model_override: None,
+            attachments: vec![],
+        })
+        .await;
+    let next = runs(&mut c)
+        .await
+        .into_iter()
+        .find(|r| r.thread == thread && r.status == RunStatus::Queued)
+        .unwrap();
+    c.call(Request::SteerNow { run: next.id }).await.unwrap();
+    let done = c.until_state(AskState::Answered).await;
+    assert_eq!(until_ended(&mut c, first).await.status, RunStatus::Stopped);
+    assert_eq!(done.to_run, Some(next.id));
+    until_ended(&mut c, done.reply_run.unwrap()).await;
+    let calls = d.calls();
+    assert_eq!(calls.len(), 4);
+    let steered = calls[2].last().unwrap();
+    assert!(
+        steered.contains("Your final reply still goes back to it, the project supapulse."),
+        "{steered}"
+    );
+    assert!(steered.contains("look at config.toml"));
+    assert_eq!(after(&calls[2], "--tools"), after(&calls[1], "--tools"));
+    assert!(!after(&calls[2], "--allowedTools").contains("ask_project"));
+    assert!(calls[3].last().unwrap().contains("Tuesday"));
+}
+
+/// Forge does the work and asks to bring in Luna; its own run has ended, and Luna's card waits.
+async fn handing_on(d: &Daemon, c: &mut Client, chat: &Chat) -> (StoredAsk, StoredApproval) {
+    std::fs::write(d.dir().join("answer"), "Forge's part").unwrap();
+    let asked = ask_with(d, c, chat, |run| work(run, "Fix HOLD-b")).await;
+    c.call(answer(asked.approval.unwrap(), true)).await.unwrap();
+    let waiting = c.until_state(AskState::Waiting).await;
+    d.until_calls(2).await;
+    let run = waiting.to_run.unwrap();
+    c.call(Request::Handoff {
+        run,
+        agent: "Luna".into(),
+        brief: "Your reply goes back to it HOLD-c".into(),
+    })
+    .await
+    .unwrap();
+    let card = pending(c).await.pop().unwrap();
+    d.release("b");
+    until_ended(c, run).await;
+    (waiting, card)
+}
+
+fn decide(card: &StoredApproval, approve: bool) -> Request {
+    Request::Decide {
+        approval: card.id,
+        approve,
+        brief: None,
+    }
+}
+
+async fn asked_now(d: &Daemon, chat: &Chat) -> StoredAsk {
+    backlog(d, chat.thread).await.1.pop().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_is_handed_on_answers_when_the_last_run_ends() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c).await;
+    let (sent, card) = handing_on(&d, &mut c, &chat).await;
+    let now = asked_now(&d, &chat).await;
+    assert_eq!((now.state, now.to_run), (AskState::Waiting, None));
+
+    c.call(decide(&card, true)).await.unwrap();
+    d.until_calls(3).await;
+    let now = asked_now(&d, &chat).await;
+    assert_eq!((now.state, now.to_agent), (AskState::Waiting, chat.luna));
+    assert_ne!(now.to_run, sent.to_run);
+    assert!(now.to_run.is_some(), "Stop reaches Luna's run");
+
+    std::fs::write(d.dir().join("answer"), "Luna's part").unwrap();
+    d.release("c");
+    let done = c.until_state(AskState::Answered).await;
+    until_ended(&mut c, done.reply_run.unwrap()).await;
+    let calls = d.calls();
+    assert_eq!(calls.len(), 4, "told once");
+    let told = calls[3].last().unwrap();
+    assert!(
+        told.starts_with("Luna in the project supakit finished the work"),
+        "{told}"
+    );
+    assert!(told.contains("Luna's part") && !told.contains("Forge's part"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_who_the_work_was_handed_to_tells_the_asker() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c).await;
+    let (_, card) = handing_on(&d, &mut c, &chat).await;
+    c.call(decide(&card, true)).await.unwrap();
+    d.until_calls(3).await;
+    let run = asked_now(&d, &chat).await.to_run.unwrap();
+    c.call(Request::StopRun { run }).await.unwrap();
+    let failed = c.until_state(AskState::Failed).await;
+    assert_eq!(failed.reason.as_deref(), Some("Luna was stopped."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_waits_for_a_handoff_card_over_a_restart_and_a_no_ends_it() {
+    let mut d = Daemon::start().await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c).await;
+    let (_, card) = handing_on(&d, &mut c, &chat).await;
+    d.stop().await;
+    d.serve().await;
+    let mut c = d.client().await;
+    c.call(Request::Subscribe {
+        thread: chat.thread,
+    })
+    .await
+    .unwrap();
+    assert_eq!(asked_now(&d, &chat).await.state, AskState::Waiting);
+    c.call(decide(&card, false)).await.unwrap();
+    let done = c.until_state(AskState::Answered).await;
+    assert_eq!(done.to_agent, chat.forge);
+    let (messages, _) = backlog(&d, chat.thread).await;
+    assert!(messages.iter().any(|m| m.body == "Forge's part"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_the_work_with_its_handoff_card_open_ends_the_wait() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c).await;
+    let (sent, _) = handing_on(&d, &mut c, &chat).await;
+    c.call(Request::ArchiveThread {
+        thread: sent.to_thread.unwrap(),
+        archived: true,
+    })
+    .await
+    .unwrap();
+    let done = c.until_state(AskState::Answered).await;
+    until_ended(&mut c, done.reply_run.unwrap()).await;
+    assert!(d.calls()[2].last().unwrap().contains("Forge's part"));
+}
