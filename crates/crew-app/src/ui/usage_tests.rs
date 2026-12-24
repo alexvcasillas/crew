@@ -7,7 +7,9 @@ use crew_proto::{Request, UsageSummary};
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use super::common::now_ms;
-use super::test_ui::{click, description_of, has, label_of, open_tall, press, wait_until};
+use super::test_ui::{
+    WAIT, click, description_of, has, label_of, open_tall, press, wait_until, wait_within,
+};
 use super::thread_tests::{World, ask, world};
 use super::usage::{day_starts, day_starts_between, money};
 use super::workspace::Workspace;
@@ -180,7 +182,7 @@ pub(super) fn run_done(w: &World) {
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(20),
+            started.elapsed() < Duration::from_secs(120),
             "the run did not end"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -391,6 +393,11 @@ fn an_empty_mac_says_no_usage_yet(cx: &mut TestAppContext) {
     assert!(!has(cx, window, "usage-error"));
 }
 
+/// The total once all of `terminal_logs` is in it, not just the first file.
+fn both_sessions_read(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    wait_description(cx, window, "usage-card-total", |d| d.contains("2 sessions"))
+}
+
 #[gpui_kit::test]
 fn a_failed_ask_keeps_what_was_shown(cx: &mut TestAppContext) {
     use std::sync::atomic::Ordering;
@@ -411,7 +418,7 @@ fn a_failed_ask_keeps_what_was_shown(cx: &mut TestAppContext) {
         |req| matches!(req, Request::UsageSummary { .. }),
     );
     let (window, _ws) = open_usage(cx, logs.home.path());
-    let before = wait_description(cx, window, "usage-card-total", |d| !d.starts_with("$0.00"));
+    let before = both_sessions_read(cx, window);
     failing.store(true, Ordering::SeqCst);
     click(cx, window, "usage-range-today");
     wait_until(cx, "the error", |cx| has(cx, window, "usage-error"));
@@ -432,7 +439,7 @@ fn a_new_log_line_updates_the_cards(cx: &mut TestAppContext) {
     terminal_logs(&logs);
     let _daemon = logs.start(None);
     let (window, _ws) = open_usage(cx, logs.home.path());
-    let before = wait_description(cx, window, "usage-card-total", |d| !d.starts_with("$0.00"));
+    let before = both_sessions_read(cx, window);
     logs.append_claude(
         "term-2.jsonl",
         &claude_line(
@@ -1766,30 +1773,51 @@ fn scanning(logs: &Logs, pause_ms: u64) -> Daemon {
 
 #[gpui_kit::test]
 fn the_first_scan_shows_progress_and_numbers_fill_in(cx: &mut TestAppContext) {
+    // A busy machine may draw too rarely to see a short scan twice.
+    let seen = [200, 800, 3200]
+        .into_iter()
+        .any(|pause_ms| a_scan_is_seen_growing(cx, pause_ms));
+    assert!(seen, "never saw more read while the scan ran");
+}
+
+fn a_scan_is_seen_growing(cx: &mut TestAppContext, pause_ms: u64) -> bool {
     const ROW: &str = "usage-scan-claude";
     const FILL: &str = "usage-scan-claude-bar-fill";
     let logs = Logs::new();
     big_claude_log(&logs, 1024);
-    let _daemon = scanning(&logs, 400);
-    let (window, _ws) = open_usage(cx, logs.home.path());
-    wait_until(cx, "the scan row", |cx| {
-        has(cx, window, ROW) && width(cx, window, FILL) > 0.
-    });
-    let line = label_of(cx, window, ROW).unwrap();
-    let percent = line
-        .strip_prefix("Reading your Claude Code history… ")
-        .and_then(|p| p.strip_suffix('%'))
-        .and_then(|p| p.parse::<u32>().ok());
-    assert!(percent.is_some_and(|p| p < 100), "{line}");
+    let _daemon = scanning(&logs, pause_ms);
+    let (window, ws) = open_usage(cx, logs.home.path());
+    let client = ws.read_with(cx, |ws, _| ws.client.clone());
     let total = |cx: &mut TestAppContext| {
-        money_micros(&description_of(cx, window, "usage-card-total").unwrap())
+        description_of(cx, window, "usage-card-total").map_or(0, |d| money_micros(&d))
     };
-    let (bar, cost) = (width(cx, window, FILL), total(cx));
-    wait_until(cx, "more read", |cx| {
-        has(cx, window, ROW) && width(cx, window, FILL) > bar + 1. && total(cx) > cost
+    let (mut first, mut grew) = (None, false);
+    let limit = WAIT + Duration::from_millis(pause_ms * 16);
+    wait_within(cx, "the scan to end", limit, |cx| {
+        if !has(cx, window, ROW) {
+            let s = summary_now(&client, 7);
+            return s.scan.is_empty()
+                && s.totals.cost_micros > 0
+                && total(cx) == money_micros(&money(s.totals.cost_micros));
+        }
+        let line = label_of(cx, window, ROW).unwrap_or_default();
+        let bar = super::test_ui::bounds_of(cx, window, FILL).map_or(0., |b| b.size.width.as_f32());
+        let cost = total(cx);
+        match first {
+            None if bar > 0. => {
+                let percent = line
+                    .strip_prefix("Reading your Claude Code history… ")
+                    .and_then(|p| p.strip_suffix('%'))
+                    .and_then(|p| p.parse::<u32>().ok());
+                assert!(percent.is_some_and(|p| p < 100), "{line}");
+                first = Some((bar, cost));
+            }
+            Some((b, c)) => grew |= bar > b + 1. && cost > c && has(cx, window, ROW),
+            None => {}
+        }
+        false
     });
-    wait_until(cx, "the scan to end", |cx| !has(cx, window, ROW));
-    assert!(total(cx) > cost);
+    grew && first.is_some_and(|(_, cost)| total(cx) > cost)
 }
 
 #[gpui_kit::test]

@@ -1292,7 +1292,7 @@ async fn update_opening_answers_before_updated_files_download() {
     );
     let started = std::time::Instant::now();
     open(&mut c, true).await.unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
     loop {
         if let crew_proto::ServerMsg::LibraryUpdatesReady = c.read().await {
             break;

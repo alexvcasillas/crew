@@ -576,7 +576,6 @@ fn counts_crewd_finishes_later_land_on_the_card(cx: &mut TestAppContext) {
     let (window, ws) = open(cx, home.path());
     w.post("@Forge fix it");
     run_of(cx, &ws, w.thread, forge, RunStatus::Done);
-    let started = std::time::Instant::now();
     // Straight to the channel: through the project's overview crewd would finish counting first.
     cx.update_window(window, |_, window, cx| {
         ws.update(cx, |ws, cx| {
@@ -594,11 +593,10 @@ fn counts_crewd_finishes_later_land_on_the_card(cx: &mut TestAppContext) {
         label_of(cx, window, counts.clone()).is_some()
     });
     assert!(!has_counts(cx));
-    // Time stands still until crewd has had real time to finish; then one refetch delay is enough
-    // (the 3 s fallback never comes into it).
+    // Time only moves once the app was told to ask again, so the 3 s fallback never comes into it.
     let mut stepped = Duration::ZERO;
     wait_until(cx, "the counts crewd worked out", |cx| {
-        if started.elapsed() > Duration::from_millis(3000) {
+        if ws.read_with(cx, |ws, _| ws.channel_view.refetch.is_some()) {
             cx.executor().advance_clock(Duration::from_millis(600));
             stepped += Duration::from_millis(600);
         }

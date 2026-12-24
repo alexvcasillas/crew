@@ -278,7 +278,7 @@ async fn pid_in(file: &Path) -> Pid {
 }
 
 async fn assert_gone(pid: Pid) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT;
     while kill(pid, None) != Err(Errno::ESRCH) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

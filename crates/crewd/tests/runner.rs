@@ -9,6 +9,9 @@ use nix::errno::Errno;
 use nix::sys::signal::{kill, killpg};
 use nix::unistd::Pid;
 
+/// For what should come at once; well under the 60 s the fakes sleep.
+const WAIT: Duration = Duration::from_secs(20);
+
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -61,9 +64,9 @@ async fn missing_binary_fails_fast() {
     let inv = invocation(PathBuf::from("/nonexistent/crew-test/claude"), vec![]);
     let (_handle, _rx, join) = spawn_run(inv);
 
-    let outcome = tokio::time::timeout(Duration::from_secs(1), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 1 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(
         outcome,
@@ -88,19 +91,24 @@ async fn crash_reports_stderr_tail() {
 
 #[tokio::test]
 async fn stop_escalates_to_kill() {
-    let inv = invocation(fake("claude_ignores_sigint.sh"), vec![]);
+    let tmp = tempfile::tempdir().unwrap();
+    let ready = tmp.path().join("ready.pid");
+    let inv = invocation(
+        fake("claude_ignores_sigint.sh"),
+        vec![ready.to_string_lossy().into_owned()],
+    );
     let (handle, _rx, join) = spawn_run(inv);
     let pid = handle.pid().expect("spawned");
 
-    // Let the script install its trap before stopping it.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Written once the script has its trap.
+    wait_for_pid_file(&ready).await;
     let started = Instant::now();
     handle.stop();
     handle.stop();
 
-    let outcome = tokio::time::timeout(Duration::from_secs(12), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 12 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Stopped);
     assert!(
@@ -111,7 +119,7 @@ async fn stop_escalates_to_kill() {
     let pid = Pid::from_raw(pid as i32);
     assert_eq!(kill(pid, None), Err(Errno::ESRCH), "leader still exists");
     // Killed grandchildren are reaped by init, which can take a moment.
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + WAIT;
     while killpg(pid, None) != Err(Errno::ESRCH) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -130,9 +138,9 @@ async fn dropped_receiver_does_not_block_run() {
     let (_handle, rx, join) = spawn_run(inv);
     drop(rx);
 
-    let outcome = tokio::time::timeout(Duration::from_secs(5), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 5 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Done);
 }
@@ -144,9 +152,9 @@ async fn dropping_handle_stops_run() {
     let pid = Pid::from_raw(handle.pid().expect("spawned") as i32);
     drop(handle);
 
-    let outcome = tokio::time::timeout(Duration::from_secs(2), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 2 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Stopped);
     assert_eq!(kill(pid, None), Err(Errno::ESRCH), "leader still exists");
@@ -215,7 +223,7 @@ impl Drop for Leaked {
 }
 
 async fn wait_for_pid_file(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while std::fs::read_to_string(path).map_or(true, |s| s.trim().is_empty()) {
         assert!(Instant::now() < deadline, "fake never wrote its pid");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -233,19 +241,16 @@ async fn held_stdout_does_not_hang_the_outcome() {
     );
     let (handle, mut rx, join) = spawn_run(inv);
 
-    let outcome = tokio::time::timeout(Duration::from_secs(6), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 6 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(
         outcome,
         RunOutcome::Failed("`claude` exited before finishing the turn.".into())
     );
     // The event channel is closed too, so a watcher can finish.
-    let closed = tokio::time::timeout(Duration::from_secs(1), async {
-        while rx.recv().await.is_some() {}
-    })
-    .await;
+    let closed = tokio::time::timeout(WAIT, async { while rx.recv().await.is_some() {} }).await;
     assert!(closed.is_ok(), "event channel still open");
     wait_for_pid_file(&pid_file).await;
     handle.stop();
@@ -266,15 +271,12 @@ async fn stop_with_held_stdout_closes_events() {
     handle.stop();
     // At most the 3 s + 5 s escalation plus the 2 s reader grace, while the
     // leaked child holds the pipes for 60 s.
-    let outcome = tokio::time::timeout(Duration::from_secs(12), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 12 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Stopped);
-    let closed = tokio::time::timeout(Duration::from_secs(1), async {
-        while rx.recv().await.is_some() {}
-    })
-    .await;
+    let closed = tokio::time::timeout(WAIT, async { while rx.recv().await.is_some() {} }).await;
     assert!(closed.is_ok(), "event channel still open after stop");
     handle.stop();
 }
@@ -292,9 +294,9 @@ async fn good_turn_with_held_stdout_is_done() {
         ],
     );
     let (_handle, _rx, join) = spawn_run(inv);
-    let outcome = tokio::time::timeout(Duration::from_secs(6), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 6 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Done);
     wait_for_pid_file(&pid_file).await;
@@ -310,9 +312,9 @@ async fn crash_with_held_stderr_keeps_tail() {
         vec![pid_file.to_string_lossy().into_owned()],
     );
     let (_handle, _rx, join) = spawn_run(inv);
-    let outcome = tokio::time::timeout(Duration::from_secs(6), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 6 s")
+        .expect("no outcome")
         .unwrap();
     match outcome {
         RunOutcome::Failed(msg) => {
@@ -350,9 +352,9 @@ async fn turn_end_with_lingering_process_is_done() {
             summary = Some(s);
         }
     }
-    let outcome = tokio::time::timeout(Duration::from_secs(10), join)
+    let outcome = tokio::time::timeout(WAIT, join)
         .await
-        .expect("outcome within 10 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Done);
     assert_eq!(summary.as_deref(), Some("hello"));
@@ -366,7 +368,7 @@ async fn turn_end_with_lingering_process_is_done() {
         .parse()
         .unwrap();
     let pid = Pid::from_raw(pid);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while kill(pid, None) != Err(Errno::ESRCH) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -375,15 +377,20 @@ async fn turn_end_with_lingering_process_is_done() {
 
 #[tokio::test]
 async fn turn_end_then_exit_is_done_without_waiting() {
-    let inv = invocation(
-        fake("claude_ok.sh"),
-        vec![fixture("read_file.jsonl").to_string_lossy().into_owned()],
-    );
-    let started = Instant::now();
-    let (_handle, _rx, join) = spawn_run(inv);
-    assert_eq!(join.await.unwrap(), RunOutcome::Done);
+    // The fastest of a few, so other work on the machine doesn't count.
+    let mut took = Duration::MAX;
+    for _ in 0..3 {
+        let inv = invocation(
+            fake("claude_ok.sh"),
+            vec![fixture("read_file.jsonl").to_string_lossy().into_owned()],
+        );
+        let started = Instant::now();
+        let (_handle, _rx, join) = spawn_run(inv);
+        assert_eq!(join.await.unwrap(), RunOutcome::Done);
+        took = took.min(started.elapsed());
+    }
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        took < Duration::from_secs(2),
         "a process that exits by itself is not waited on"
     );
 }
@@ -423,7 +430,7 @@ async fn empty_result_on_resume_does_not_end_the_turn() {
     }
     let outcome = tokio::time::timeout(Duration::from_secs(15), join)
         .await
-        .expect("outcome within 15 s")
+        .expect("no outcome")
         .unwrap();
     assert_eq!(outcome, RunOutcome::Done);
     assert_eq!(
@@ -517,7 +524,7 @@ async fn a_command_runs_at_the_priority_given() {
 }
 
 fn assert_gone(pid: i32) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT;
     while kill(Pid::from_raw(pid), None).is_ok() {
         assert!(Instant::now() < deadline, "{pid} is still running");
         std::thread::sleep(Duration::from_millis(20));

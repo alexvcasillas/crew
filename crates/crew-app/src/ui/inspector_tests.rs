@@ -14,10 +14,11 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, ListOffset, TestAppContext, px};
 
 use super::test_ui::{
-    WAIT, assert_level, bounds_of, click, click_quickly, has, label_of, notifications, open_sized,
-    press, rolled_on, shows, type_text, wait_to_show, wait_until,
+    assert_level, bounds_of, click, click_quickly, has, label_of, notifications, open_sized, press,
+    rolled_on, shows, type_text, wait_to_show, wait_until,
 };
 use super::thread_tests::{World, agent, ask, go_to, live_run, open_thread, world};
+use super::usage_tests::run_done;
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, short_home};
 
@@ -672,17 +673,7 @@ fn activity_list_handles_5000_events(cx: &mut TestAppContext) {
     // Let the run finish first: opening the thread then brings its events
     // as one backlog.
     w.post("@Forge go");
-    let started = Instant::now();
-    loop {
-        let done: Vec<StoredRun> = w.ask(Request::ListRuns {
-            status: Some(RunStatus::Done),
-        });
-        if !done.is_empty() {
-            break;
-        }
-        assert!(started.elapsed() < WAIT, "the run never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    run_done(&w);
     let (window, ws) = open_thread(cx, home.path(), &w);
     wait_until(cx, "all events", |cx| {
         ws.read_with(cx, |ws, _| ws.state().events(w.thread).len() >= 5002)

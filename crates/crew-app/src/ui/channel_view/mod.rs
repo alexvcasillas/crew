@@ -473,7 +473,7 @@ pub struct ChannelView {
     pub(super) channel: Option<ChannelId>,
     overview: Option<ChannelOverview>,
     fetch: Option<Task<()>>,
-    refetch: Option<Task<()>>,
+    pub(super) refetch: Option<Task<()>>,
     fallback: Option<Task<()>>,
     pub(super) error: Option<String>,
     pub(super) failures: u32,

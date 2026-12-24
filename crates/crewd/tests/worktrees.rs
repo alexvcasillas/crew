@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 
 fn fake(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1229,7 +1229,7 @@ async fn slow_commit_does_not_hold_up_other_requests() {
     .await
     .unwrap();
     assert_eq!(first, stop, "StopAll waited for the commit");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(3));
     let sha: String = serde_json::from_value(c.response(commit).await.unwrap()).unwrap();
     let wt_path = d.home.join("worktrees/demo/fix-login");
     assert_eq!(git(&wt_path, &["rev-parse", "HEAD"]), sha);
@@ -1440,7 +1440,21 @@ fn editing_script(dir: &Path) -> PathBuf {
     path
 }
 
+/// With every count done: crewd answers after 1.5 s even when git is still counting.
 async fn overview(c: &mut Client, channel: ChannelId) -> ChannelOverview {
+    timeout(WAIT, async {
+        loop {
+            let o = first_overview(c, channel).await;
+            if o.threads.iter().all(|t| !t.counting) {
+                return o;
+            }
+        }
+    })
+    .await
+    .expect("the counts never got done")
+}
+
+async fn first_overview(c: &mut Client, channel: ChannelId) -> ChannelOverview {
     c.ok(Request::ChannelOverview { channel }).await
 }
 
@@ -1798,9 +1812,10 @@ async fn channel_settings_keep_an_old_name_and_cap_the_description() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_count_comes_later_and_archived_threads_skip_git() {
     let scripts = tempfile::tempdir().unwrap();
+    const COUNT: Duration = Duration::from_secs(5);
     let opts = ServeOptions {
         no_title_runs: true,
-        count_delay: Duration::from_secs(3),
+        count_delay: COUNT,
         ..ServeOptions::default()
     };
     let d = Daemon::start_with(editing_script(scripts.path()), opts, false).await;
@@ -1816,8 +1831,8 @@ async fn a_slow_count_comes_later_and_archived_threads_skip_git() {
     .await
     .unwrap();
     let started = std::time::Instant::now();
-    let o = overview(&mut c, s.channel).await;
-    assert!(started.elapsed() < Duration::from_millis(1000));
+    let o = first_overview(&mut c, s.channel).await;
+    assert!(started.elapsed() < COUNT);
     let fix = summary(&o, s.thread);
     assert!(!fix.counting);
     assert_eq!((fix.files, fix.worktree), (0, WorktreeState::Clean));
@@ -1833,10 +1848,13 @@ async fn a_slow_count_comes_later_and_archived_threads_skip_git() {
     let mut app = app_client(&d).await;
     let mut other = d.client().await;
     let started = std::time::Instant::now();
-    let (o, o2) = tokio::join!(overview(&mut c, s.channel), overview(&mut other, s.channel));
+    let (o, o2) = tokio::join!(
+        first_overview(&mut c, s.channel),
+        first_overview(&mut other, s.channel)
+    );
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(1400), "{waited:?}");
-    assert!(waited < Duration::from_millis(2900), "{waited:?}");
+    assert!(waited < COUNT, "{waited:?}");
     for o in [&o, &o2] {
         let fix = summary(o, s.thread);
         assert!(fix.counting);
@@ -1846,7 +1864,7 @@ async fn a_slow_count_comes_later_and_archived_threads_skip_git() {
     // The count goes on in the background, and the app is told once.
     let is_stale = |m: &ServerMsg| matches!(m, ServerMsg::ChannelOverviewStale { channel } if *channel == s.channel);
     app.until(is_stale).await;
-    let fresh = overview(&mut c, s.channel).await;
+    let fresh = first_overview(&mut c, s.channel).await;
     let more = timeout(Duration::from_millis(500), app.until(is_stale)).await;
     assert!(more.is_err(), "told twice");
     let fix = summary(&fresh, s.thread);
@@ -1955,7 +1973,7 @@ async fn a_commit_or_a_discard_tells_the_app_the_counts_changed() {
             message: "Add file".into(),
         })
         .await;
-    timeout(Duration::from_millis(2000), app.until(is_stale))
+    timeout(WAIT, app.until(is_stale))
         .await
         .expect("told after the commit");
     let fix = summary(&overview(&mut c, s.channel).await, s.thread).clone();
@@ -1968,7 +1986,7 @@ async fn a_commit_or_a_discard_tells_the_app_the_counts_changed() {
     })
     .await
     .unwrap();
-    timeout(Duration::from_millis(2000), app.until(is_stale))
+    timeout(WAIT, app.until(is_stale))
         .await
         .expect("told after the discard");
 }

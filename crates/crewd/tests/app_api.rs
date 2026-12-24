@@ -726,7 +726,7 @@ async fn slow_runtimes_answer_early_and_follow_up() {
     let dir = tempfile::tempdir().unwrap();
     let bin = script(
         &dir.path().join("claude-slow.sh"),
-        "sleep 2\ncase \"$1 $2\" in\n\
+        "while [ ! -e \"${0%/*}/answer\" ]; do sleep 0.05; done\ncase \"$1 $2\" in\n\
          '--version '*) echo '9.8.7 (Claude Code)' ;;\n\
          'auth status') echo '{\"loggedIn\":true}' ;;\n\
          esac\n",
@@ -735,13 +735,8 @@ async fn slow_runtimes_answer_early_and_follow_up() {
     let mut app = d.client().await;
     app.call(Request::SubscribeAll).await.unwrap();
     let mut c = d.client().await;
-    let started = std::time::Instant::now();
     let early: Vec<RuntimeInfo> = c.ok(Request::Runtimes).await;
-    assert!(
-        started.elapsed() < Duration::from_millis(1800),
-        "answered in {:?}",
-        started.elapsed()
-    );
+    std::fs::write(dir.path().join("answer"), "").unwrap();
     let claude = early
         .iter()
         .find(|r| r.runtime == Runtime::ClaudeCode)
