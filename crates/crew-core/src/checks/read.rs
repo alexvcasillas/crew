@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use serde_json::Value;
@@ -118,8 +118,13 @@ fn dir_of(file: &str) -> Option<String> {
 
 /// Calls `f` for each line, decoded lossily, without colour codes, cut to
 /// [`MAX_LINE`]. Memory stays bounded whatever the file holds.
-pub(crate) fn for_each_line(path: &Path, mut f: impl FnMut(&str)) -> std::io::Result<()> {
-    let mut reader = BufReader::with_capacity(64 * 1024, File::open(path)?);
+pub(crate) fn for_each_line(path: &Path, f: impl FnMut(&str)) -> std::io::Result<()> {
+    lines_of(File::open(path)?, f)
+}
+
+/// Taking only a `Read` means nothing can be read twice.
+fn lines_of(log: impl Read, mut f: impl FnMut(&str)) -> std::io::Result<()> {
+    let mut reader = BufReader::with_capacity(64 * 1024, log);
     let mut line: Vec<u8> = Vec::with_capacity(1024);
     let mut skipping = false;
     loop {
@@ -364,6 +369,9 @@ impl Scan {
         }
         if let Some(d) = self.rustc_header(line) {
             self.pending = Some(d);
+            return;
+        }
+        if !may_hold_location(line) {
             return;
         }
         if let Some(d) = self
@@ -1039,6 +1047,19 @@ fn rustc_noise(msg: &str) -> bool {
         || msg.ends_with("warnings emitted")
         || msg.ends_with("warning emitted")
         || (msg.contains(" generated ") && msg.contains("warning"))
+}
+
+/// Every located diagnostic has a line or column right before a `:`, `)` or space. One cheap pass
+/// that spares most lines the substring searches.
+fn may_hold_location(line: &str) -> bool {
+    let mut after_digit = false;
+    for b in line.bytes() {
+        if after_digit && matches!(b, b':' | b')' | b' ') {
+            return true;
+        }
+        after_digit = b.is_ascii_digit();
+    }
+    false
 }
 
 fn is_num(s: &str) -> bool {

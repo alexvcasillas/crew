@@ -1,9 +1,10 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
-use crew_core::checks::{Check, CheckKind, Outcome, Reading, Runner, summarize};
+use crew_core::checks::{Check, CheckKind, Outcome, Reading, Runner, Summary, summarize};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -615,26 +616,68 @@ fn ansi_colours_are_removed() {
     assert_eq!(s.text, "Tests passed in 1s: 5 passed.");
 }
 
-#[test]
-fn non_utf8_and_huge_logs_stay_bounded() {
+/// Counts what each thread allocates, so a test can bound memory and work whatever the machine is doing.
+struct Counting;
+
+thread_local! {
+    static LIVE: Cell<usize> = const { Cell::new(0) };
+    static PEAK: Cell<usize> = const { Cell::new(0) };
+    static TOTAL: Cell<usize> = const { Cell::new(0) };
+}
+
+fn took(size: usize) {
+    let live = LIVE.get() + size;
+    LIVE.set(live);
+    PEAK.set(PEAK.get().max(live));
+    TOTAL.set(TOTAL.get() + size);
+}
+
+// SAFETY: every call goes to `System` as it came.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        took(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.set(LIVE.get().saturating_sub(layout.size()));
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// A log of `size` bytes whose last tenth is one line with no newline: its summary, and the most
+/// memory held at once and all memory taken while reading it.
+fn read_huge(size: usize) -> (Summary, usize, usize) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("huge.log");
     let mut file = std::io::BufWriter::new(fs::File::create(&path).unwrap());
     let line = b"compiling module \xff\xfe with bytes \xc3\x28 error: bad \xf0\x28\x8c\x28\n";
     let mut written = 0;
-    while written < 55 * 1024 * 1024 {
+    while written < size / 10 * 9 {
         file.write_all(line).unwrap();
         written += line.len();
     }
-    // One 5 MB line with no newline.
-    file.write_all(&vec![b'z'; 5 * 1024 * 1024]).unwrap();
+    file.write_all(&vec![b'z'; size / 10]).unwrap();
     drop(file);
     let o = outcome(path, 1, 30);
-    let start = Instant::now();
+    let (live, total) = (LIVE.get(), TOTAL.get());
+    PEAK.set(live);
     let s = summarize(&tests(Runner::Jest, Reading::Text), &o);
-    let took = start.elapsed();
-    assert!(took.as_secs_f64() < 5.0, "took {took:?}");
+    (s, PEAK.get() - live, TOTAL.get() - total)
+}
+
+#[test]
+fn non_utf8_and_huge_logs_stay_bounded() {
+    const MB: usize = 1024 * 1024;
+    let (_, _, small) = read_huge(6 * MB);
+    let (s, held, large) = read_huge(60 * MB);
     assert!(s.text.len() < 8_000, "{}", s.text.len());
     assert!(!s.passed);
     assert!(s.tokens_full > 10_000_000);
+    assert!(held < MB / 2, "held {held} bytes at once");
+    // Reading any part again takes its buffer again, so this grows with the work.
+    assert!(large < small * 12, "{small} bytes for 6 MB, {large} for 60");
 }
