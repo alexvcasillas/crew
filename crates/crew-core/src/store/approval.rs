@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::{Result, Store, StoreError, enum_text, now_ms, parse_enum, uuid_col};
 use crate::agent::Runtime;
 use crate::event::{humanize_reason, tool_label};
-use crate::ids::{AgentId, ApprovalId, RunId, ThreadId};
+use crate::ids::{AgentId, ApprovalId, AskId, RunId, ThreadId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -36,6 +36,20 @@ pub enum ApprovalKind {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         another_way: bool,
     },
+    /// An agent wants to ask another project, or give it work.
+    Ask {
+        ask: AskId,
+        from: AgentId,
+        /// Who the card starts on; the ask says who it went to.
+        to: AgentId,
+        project: String,
+        body: String,
+        work: bool,
+        /// How often the thread asked before, when that is why there is a card.
+        asked: u32,
+        /// Who can be picked.
+        agents: Vec<AgentId>,
+    },
 }
 
 impl ApprovalKind {
@@ -44,6 +58,7 @@ impl ApprovalKind {
             ApprovalKind::Handoff { .. } => "handoff",
             ApprovalKind::Permission { .. } => "permission",
             ApprovalKind::Blocked { .. } => "blocked",
+            ApprovalKind::Ask { .. } => "ask",
         }
     }
 }
@@ -291,7 +306,7 @@ impl Store {
         row.ok_or(StoreError::NotFound("approval"))?
     }
 
-    /// `edited_brief` replaces a handoff's brief and is ignored for permissions. Fails with `NotFound`
+    /// `edited_brief` replaces a handoff's brief or an ask's text and is ignored for the rest. Fails with `NotFound`
     /// if the approval does not exist or is no longer pending.
     pub fn decide_approval(
         &self,
@@ -300,10 +315,12 @@ impl Store {
         edited_brief: Option<String>,
     ) -> Result<StoredApproval> {
         let mut approval = self.approval(id)?;
-        if let (ApprovalKind::Handoff { brief, .. }, Some(edited)) =
-            (&mut approval.kind, edited_brief)
+        if let (
+            ApprovalKind::Handoff { brief: text, .. } | ApprovalKind::Ask { body: text, .. },
+            Some(edited),
+        ) = (&mut approval.kind, edited_brief)
         {
-            *brief = edited;
+            *text = edited;
         }
         self.save_decision(approval, status)
     }

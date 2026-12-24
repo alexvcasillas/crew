@@ -394,6 +394,7 @@ async fn a_thread_is_read_as_its_messages() {
             job_message: Default::default(),
             edited: false,
             attachments: vec![],
+            ask: None,
         },
     };
     let history = vec![

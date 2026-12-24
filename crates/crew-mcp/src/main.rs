@@ -80,7 +80,7 @@ struct Args {
     /// Serve only these tools, comma separated. `handoff` and `approve`
     /// by default. With `--control`, the groups `read`, `work` and
     /// `window`, all of them by default.
-    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "report", "review", "approve_draft", "checks", "no_view_image", "read", "work", "window"])]
+    #[arg(long, value_delimiter = ',', value_parser = ["handoff", "approve", "ask_project", "report", "review", "approve_draft", "checks", "no_view_image", "read", "work", "window"])]
     tools: Vec<String>,
 }
 
@@ -303,6 +303,20 @@ fn run_tools() -> Value {
             },
         },
         {
+            "name": "ask_project",
+            "description": "Ask an agent in another of the user's projects. End your turn after it: the answer starts your next one.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "description": "Its name or folder."},
+                    "text": {"type": "string", "description": "All it needs to know; it can't see this thread."},
+                    "changes_files": {"type": "boolean", "description": "True for work, not a question."},
+                    "agent": {"type": "string", "description": "Only if the user named one."},
+                },
+                "required": ["project", "text"],
+            },
+        },
+        {
             "name": "approve",
             "description": "Asks the people in Crew whether a tool may run. Used by Claude Code as the permission prompt tool.",
             "inputSchema": {
@@ -509,6 +523,23 @@ async fn call_tool(ctx: &Ctx, id: Value, params: &Value) -> Value {
                 run: ctx.run,
                 agent,
                 brief,
+            };
+            match ask(&ctx.home, req).await {
+                Ok(Value::String(s)) => text(id, &s, false),
+                Ok(other) => text(id, &other.to_string(), false),
+                Err(e) => text(id, &e, true),
+            }
+        }
+        Some("ask_project") => {
+            let (Some(project), Some(body)) = (str_arg("project"), str_arg("text")) else {
+                return text(id, "ask_project needs a project and a text.", true);
+            };
+            let req = Request::AskProject {
+                run: ctx.run,
+                project,
+                text: body,
+                changes_files: args["changes_files"].as_bool().unwrap_or(false),
+                agent: str_arg("agent"),
             };
             match ask(&ctx.home, req).await {
                 Ok(Value::String(s)) => text(id, &s, false),

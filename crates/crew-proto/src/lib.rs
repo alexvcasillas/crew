@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 pub use crew_core::agent::AgentTools;
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
+use crew_core::ask::StoredAsk;
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, PlanWindow, RunStatus};
 use crew_core::ids::{
-    AgentId, ApprovalId, ChannelId, DraftId, JobId, MessageId, ProjectId, RunId, ThreadId,
+    AgentId, ApprovalId, AskId, ChannelId, DraftId, JobId, MessageId, ProjectId, RunId, ThreadId,
 };
 use crew_core::policy::HandoffPolicy;
 pub use crew_core::project_kind::{ProjectKind, WorkMode};
@@ -29,7 +30,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTO_VERSION: u32 = 32;
+pub const PROTO_VERSION: u32 = 33;
 /// In bytes.
 pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
@@ -715,6 +716,52 @@ pub enum Request {
         agent: String,
         brief: String,
     },
+    /// From crew-mcp: the agent of `run` asks another project a question, or gives it work.
+    /// Answered with a text for the agent.
+    AskProject {
+        run: RunId,
+        /// Its name or folder.
+        project: String,
+        text: String,
+        #[serde(default)]
+        changes_files: bool,
+        /// Only when the user named one.
+        #[serde(default)]
+        agent: Option<String>,
+    },
+    /// Allows or denies what an agent wants to ask another project.
+    AnswerAsk {
+        approval: ApprovalId,
+        allow: bool,
+        /// Questions from this project to that one need no card from now on.
+        #[serde(default)]
+        always: bool,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        agent: Option<AgentId>,
+    },
+    /// Asks again what got no answer.
+    RetryAsk {
+        ask: AskId,
+    },
+    /// Answered with a [`ProjectAsks`].
+    ProjectAsks {
+        project: ProjectId,
+    },
+    /// Off also forgets what was always allowed.
+    SetAsksOn {
+        project: ProjectId,
+        on: bool,
+    },
+    ForgetAllowed {
+        project: ProjectId,
+        to: ProjectId,
+    },
+    SetAnswerer {
+        project: ProjectId,
+        agent: AgentId,
+    },
     /// From crew-mcp: the agent of `run` calls `run_tests`, `run_build` or
     /// `run_check`. Answered with the text for the agent, a refusal included.
     RunCheck {
@@ -1214,6 +1261,17 @@ pub struct AgentStats {
     /// Handoffs this week from this agent, and to it.
     pub handoffs_sent_week: u32,
     pub handoffs_received_week: u32,
+}
+
+/// A project's settings for asking other projects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectAsks {
+    pub on: bool,
+    /// Asked without a card.
+    pub allowed: Vec<ProjectId>,
+    /// Who answers questions here, and who could.
+    pub answerer: Option<AgentId>,
+    pub agents: Vec<AgentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2320,6 +2378,15 @@ pub enum ServerMsg {
         thread: ThreadId,
         approval: StoredApproval,
     },
+    /// Sent to both its threads: what an agent asked another project, as it is now.
+    Ask {
+        ask: Box<StoredAsk>,
+    },
+    /// Follows a change to one of the project's asking settings.
+    ProjectAsksChanged {
+        project: ProjectId,
+        asks: ProjectAsks,
+    },
     /// Everything a `SubscribeAll` client starts from. Agents include
     /// deleted ones, so past messages can name them. Runs are those queued
     /// or working, those that ended in the last hour, and those a pending
@@ -3255,6 +3322,36 @@ mod tests {
                 model_override: None,
                 attachments: vec!["/tmp/a.png".into()],
             },
+            Request::AskProject {
+                run: RunId::new(),
+                project: "supakit".into(),
+                text: "When does the week start?".into(),
+                changes_files: false,
+                agent: Some("Scout".into()),
+            },
+            Request::AnswerAsk {
+                approval: ApprovalId::new(),
+                allow: true,
+                always: true,
+                text: Some("Which day?".into()),
+                agent: Some(AgentId::new()),
+            },
+            Request::RetryAsk { ask: AskId::new() },
+            Request::ProjectAsks {
+                project: ProjectId::new(),
+            },
+            Request::SetAsksOn {
+                project: ProjectId::new(),
+                on: false,
+            },
+            Request::ForgetAllowed {
+                project: ProjectId::new(),
+                to: ProjectId::new(),
+            },
+            Request::SetAnswerer {
+                project: ProjectId::new(),
+                agent: AgentId::new(),
+            },
             Request::ReplyFiles {
                 message: MessageId::new(),
             },
@@ -3306,6 +3403,44 @@ mod tests {
                 }),
             },
             ServerMsg::AiApprovalChanged { on: true },
+            ServerMsg::ProjectAsksChanged {
+                project: ProjectId::new(),
+                asks: ProjectAsks {
+                    on: true,
+                    allowed: vec![ProjectId::new()],
+                    answerer: Some(AgentId::new()),
+                    agents: vec![AgentId::new()],
+                },
+            },
+            ServerMsg::Ask {
+                ask: Box::new(StoredAsk {
+                    id: AskId::new(),
+                    from_project: ProjectId::new(),
+                    from_name: "supapulse".into(),
+                    from_thread: thread,
+                    from_title: "Wrong day".into(),
+                    from_run: RunId::new(),
+                    from_agent: AgentId::new(),
+                    to_project: ProjectId::new(),
+                    to_name: "supakit".into(),
+                    to_agent: AgentId::new(),
+                    work: false,
+                    body: "When does the week start?".into(),
+                    state: crew_core::ask::AskState::Waiting,
+                    approval: None,
+                    to_thread: Some(thread),
+                    to_run: Some(RunId::new()),
+                    reason: None,
+                    reply_run: None,
+                    outcome: None,
+                    retried: false,
+                    created_at: 1,
+                    sent_at: Some(2),
+                    ended_at: None,
+                    took_ms: None,
+                    cost_micros: None,
+                }),
+            },
             ServerMsg::ThreadReviewChanged {
                 review: Box::new(crew_core::store::ThreadReview {
                     thread,

@@ -4,7 +4,7 @@ use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::ask::{AskState, NewAsk};
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, AskId, ProjectId, RunId, ThreadId};
-use crew_core::store::{Author, Store};
+use crew_core::store::{ApprovalKind, ApprovalStatus, Author, Store};
 
 fn spec(name: &str, runtime: Runtime, mode: PermissionMode) -> AgentSpec {
     AgentSpec {
@@ -298,4 +298,30 @@ fn work_starts_on_an_agent_that_may_change_files() {
     assert_eq!(worker(w.scout), Some(w.forge));
     w.store.set_answerer(w.there, nova).unwrap();
     assert_eq!(worker(w.forge), Some(nova));
+}
+
+#[test]
+fn a_card_keeps_the_text_the_user_changed() {
+    let t = two();
+    let ask = t.ask(false);
+    let kind = ApprovalKind::Ask {
+        ask,
+        from: t.forge,
+        to: t.scout,
+        project: "supakit".into(),
+        body: "Why?".into(),
+        work: false,
+        asked: 0,
+        agents: vec![t.scout],
+    };
+    let card = t.store.create_approval(t.thread, t.run, &kind).unwrap();
+    assert_eq!(t.store.approval(card).unwrap().kind, kind);
+    let decided = t
+        .store
+        .decide_approval(card, ApprovalStatus::Approved, Some("Which day?".into()))
+        .unwrap();
+    let ApprovalKind::Ask { body, .. } = decided.kind else {
+        panic!("not an ask");
+    };
+    assert_eq!(body, "Which day?");
 }
