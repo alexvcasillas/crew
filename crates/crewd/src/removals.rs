@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crew_core::store::{Cleanup, PrState, ThreadPr};
+
 use crate::service::{Service, log};
 
 /// `own` is the folder of Crew's worktrees. A folder that stays where it is, such as a locked
@@ -57,6 +59,69 @@ impl Service {
             delete(left);
         }
     }
+
+    /// Finishes the cleanups a stopped crewd had begun. Their threads are claimed before this
+    /// returns; the rest runs in the background.
+    pub(crate) fn finish_removals(&self) {
+        let begun: Vec<ThreadPr> = match self.db().store.thread_prs() {
+            Ok(prs) => prs,
+            Err(e) => return log(format!("couldn't list begun cleanups: {e}")),
+        }
+        .into_iter()
+        .filter(|pr| pr.state == PrState::Merged && pr.watch.removing.is_some())
+        .collect();
+        if begun.is_empty() {
+            return;
+        }
+        let claim = |svc: &Service, pr: &ThreadPr| {
+            svc.claim_work(pr.thread, |name| format!("Stop {name} first."))
+        };
+        let begun: Vec<_> = begun
+            .into_iter()
+            .map(|pr| (claim(self, &pr).ok(), pr))
+            .collect();
+        let svc = self.clone();
+        tokio::spawn(async move {
+            for (claimed, pr) in begun {
+                // One before it may have held the same thread or folder.
+                let claimed = match claimed {
+                    Some(claimed) => Ok(claimed),
+                    None => claim(&svc, &pr),
+                };
+                match claimed {
+                    Ok((project, work)) => svc.clean_up_claimed(&pr, &project, &work).await,
+                    Err(e) => log(format!(
+                        "couldn't finish the cleanup of PR #{}: {e}",
+                        pr.number
+                    )),
+                }
+            }
+        });
+    }
+
+    /// Notes that the removal has begun, at `tip`; without one, that it is over.
+    pub(crate) fn set_removing(&self, pr: &ThreadPr, tip: Option<String>) -> Result<(), String> {
+        let db = self.db();
+        let Some(mut saved) = saved_pr(&db.store, pr) else {
+            return Err("This thread has no pull request.".into());
+        };
+        if saved.watch.removing == tip {
+            return Ok(());
+        }
+        saved.watch.removing = tip;
+        db.store.upsert_thread_pr(&saved).map_err(|e| e.to_string())
+    }
+}
+
+pub(crate) fn saved_pr(store: &crew_core::store::Store, pr: &ThreadPr) -> Option<ThreadPr> {
+    let saved = store.thread_prs_of(pr.thread).ok()?;
+    saved
+        .into_iter()
+        .find(|s| s.repo == pr.repo && s.number == pr.number)
+}
+
+pub(crate) fn is_done(pr: &ThreadPr) -> bool {
+    matches!(pr.cleanup, Some(Cleanup::Done { .. }))
 }
 
 #[cfg(test)]

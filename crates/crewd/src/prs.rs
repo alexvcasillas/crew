@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crew_core::ids::ThreadId;
 use crew_core::project_kind::WorkMode;
-use crew_core::store::{Author, Cleanup, PrState, PrWatch, StoredProject, ThreadPr};
+use crew_core::store::{Author, Cleanup, PrState, PrWatch, Store, StoredProject, ThreadPr};
 use crew_core::worktree;
 use crew_proto::{
     CheckState, CleanUpAnswer, GhStatus, MergeMethod, Mergeable, PrAction, PrDetails, ReviewState,
@@ -16,6 +16,7 @@ use serde::Deserialize;
 use tokio::task::JoinHandle;
 
 use crate::folders::{Work, copied_in};
+use crate::removals::{is_done, saved_pr};
 use crate::service::{Reply, Service, blocking, json, log, now_ms};
 
 const GH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -335,6 +336,29 @@ fn outside_repos(path: &Path, repo: &str, copied: &[String]) -> usize {
         .count()
 }
 
+/// [`worktree::unsaved_files`]; without a `.git`, git would answer for another repo, so it is
+/// every file.
+fn files_at_risk(dir: &Path) -> Result<Vec<String>, worktree::WorktreeError> {
+    if dir.join(".git").exists() {
+        return worktree::unsaved_files(dir);
+    }
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(&at)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                dirs.push(path);
+            } else if entry.file_name() != ".DS_Store" {
+                let path = path.strip_prefix(dir).unwrap_or(&path);
+                files.push(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(files)
+}
+
 /// Looks at `origin` when the repo at `src` can't tell yet; not being able to tell counts as no.
 fn pr_has(src: &Path, sha: &str, head: &str, number: u64) -> bool {
     let has = || matches!(worktree::is_ancestor(src, sha, head), Ok(true));
@@ -450,6 +474,20 @@ pub(crate) fn is_copied(copied: &[String], file: &str) -> bool {
                 .strip_prefix(c)
                 .is_some_and(|rest| rest.starts_with('/'))
     })
+}
+
+/// What was saved since `known` was read and wins over `pr`, an older copy: auto-fix being
+/// flipped, and a removal that began or ended.
+fn keep_newer(store: &Store, pr: &mut ThreadPr, known: Option<&ThreadPr>) {
+    let Some(saved) = saved_pr(store, pr) else {
+        return;
+    };
+    pr.watch.removing = saved.watch.removing;
+    if known.is_some_and(|k| saved.watch.auto_fix != k.watch.auto_fix) {
+        pr.watch.auto_fix = saved.watch.auto_fix;
+        pr.watch.woken = saved.watch.woken;
+        pr.watch.gave_up = saved.watch.gave_up;
+    }
 }
 
 fn shows_the_same(a: &ThreadPr, b: &ThreadPr) -> bool {
@@ -987,6 +1025,31 @@ impl Service {
         work: &Work,
         force: bool,
     ) -> Result<Option<String>, String> {
+        let result = self.remove_merged(pr, project, work, force).await;
+        if !matches!(result, Ok(None))
+            && let Err(e) = self.set_removing(pr, None)
+        {
+            log(format!(
+                "couldn't end the cleanup of PR #{}: {e}",
+                pr.number
+            ));
+        }
+        result
+    }
+
+    async fn remove_merged(
+        &self,
+        pr: &ThreadPr,
+        project: &StoredProject,
+        work: &Work,
+        force: bool,
+    ) -> Result<Option<String>, String> {
+        let saved = saved_pr(&self.db().store, pr);
+        // `pr` may be from before another cleanup of it.
+        if saved.as_ref().is_some_and(is_done) {
+            return Ok(None);
+        }
+        let begun = saved.and_then(|s| s.watch.removing);
         let src = match pr.repo.as_str() {
             "" => project.root.clone(),
             repo => project.root.join(repo),
@@ -1003,7 +1066,10 @@ impl Service {
             }
             _ => None,
         };
+        let (at, branch) = (src.clone(), pr.branch.clone());
+        let tip = blocking(move || worktree::branch_sha(&at, &branch)).await;
         if !force {
+            let agreed = begun.clone();
             let dir = held.map(|wt| wt.path.join(&pr.repo));
             let copied = copied_in(&project.copy_files, &pr.repo);
             // The last repo of a folder takes the folder with it.
@@ -1019,9 +1085,11 @@ impl Service {
             let reason = blocking(move || {
                 let dir = dir.filter(|d| d.exists());
                 let unsaved = match &dir {
-                    Some(dir) => worktree::unsaved_files(dir)?
+                    Some(dir) => files_at_risk(dir)?
                         .into_iter()
                         .filter(|f| !is_copied(&copied, f))
+                        // Once begun, a missing file is the removal's doing.
+                        .filter(|f| agreed.is_none() || dir.join(f).symlink_metadata().is_ok())
                         .count(),
                     None => 0,
                 };
@@ -1029,13 +1097,17 @@ impl Service {
                 // the branch: commits made there go with it.
                 let mut tips: Vec<String> =
                     worktree::branch_sha(&src, &branch)?.into_iter().collect();
-                if let Some(at) = dir.as_ref().and_then(|d| worktree::head_sha(d).ok())
+                if let Some(at) = dir
+                    .as_ref()
+                    .filter(|d| d.join(".git").exists())
+                    .and_then(|d| worktree::head_sha(d).ok())
                     && !tips.contains(&at)
                 {
                     tips.push(at);
                 }
                 let extra = tips
                     .iter()
+                    .filter(|sha| agreed.as_ref() != Some(*sha))
                     .any(|sha| *sha != head && !pr_has(&src, sha, &head, number));
                 let outside = folder.map_or(0, |(path, repo, copied)| {
                     outside_repos(&path, &repo, &copied)
@@ -1047,6 +1119,9 @@ impl Service {
             if reason.is_some() {
                 return Ok(reason);
             }
+        }
+        if begun.is_none() {
+            self.set_removing(pr, Some(tip.ok().flatten().unwrap_or_default()))?;
         }
         match held {
             Some(wt) if wt.repos.is_empty() => {
@@ -1069,22 +1144,31 @@ impl Service {
             "PR #{} merged into {} · worktree and branch removed",
             pr.number, pr.base
         );
-        {
-            let mut db = self.db();
-            // Before the note, which has the app draw the thread again.
-            self.drop_files_after_merge(&db, pr.thread, &pr.repo);
-            if let Err(e) = self.add_message(&mut db, pr.thread, Author::System, &body, None) {
-                log(format!(
-                    "couldn't tell thread {} of its cleanup: {e}",
-                    pr.thread
-                ));
-            }
-        }
-        let done = ThreadPr {
+        let mut done = ThreadPr {
             cleanup: Some(Cleanup::Done { at: now_ms() }),
             ..pr.clone()
         };
-        self.save_pr(&done, Some(pr));
+        let mut db = self.db();
+        // Before the note, which has the app draw the thread again.
+        self.drop_files_after_merge(&db, pr.thread, &pr.repo);
+        keep_newer(&db.store, &mut done, Some(pr));
+        done.watch.removing = None;
+        // Together, so a crash leaves both or neither.
+        let note = db
+            .store
+            .in_transaction(|store| {
+                let id = store.add_message(pr.thread, Author::System, &body, None)?;
+                store.upsert_thread_pr(&done)?;
+                Ok(id)
+            })
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = self.publish_message(&mut db, pr.thread, note) {
+            log(format!(
+                "couldn't tell thread {} of its cleanup: {e}",
+                pr.thread
+            ));
+        }
+        self.publish_global(&mut db, ServerMsg::ThreadPrChanged { pr: Box::new(done) });
         Ok(None)
     }
 
@@ -1150,23 +1234,33 @@ impl Service {
             else {
                 continue;
             };
-            let result = self.clean_up_held(&pr, &project, &work, false).await;
-            self.after_change(pr.thread, &project, &work);
-            self.thread_overview_stale(pr.thread);
-            let reason = match result {
-                Ok(None) => continue,
-                Ok(Some(reason)) => reason,
-                Err(e) => {
-                    log(format!("couldn't clean up PR #{}: {e}", pr.number));
-                    e
-                }
-            };
-            let skipped = ThreadPr {
-                cleanup: Some(Cleanup::Skipped { reason }),
-                ..pr.clone()
-            };
-            self.save_pr(&skipped, Some(&pr));
+            self.clean_up_claimed(&pr, &project, &work).await;
         }
+    }
+
+    /// Releases the thread, and saves why when the work was left.
+    pub(crate) async fn clean_up_claimed(
+        &self,
+        pr: &ThreadPr,
+        project: &StoredProject,
+        work: &Work,
+    ) {
+        let result = self.clean_up_held(pr, project, work, false).await;
+        self.after_change(pr.thread, project, work);
+        self.thread_overview_stale(pr.thread);
+        let reason = match result {
+            Ok(None) => return,
+            Ok(Some(reason)) => reason,
+            Err(e) => {
+                log(format!("couldn't clean up PR #{}: {e}", pr.number));
+                e
+            }
+        };
+        let skipped = ThreadPr {
+            cleanup: Some(Cleanup::Skipped { reason }),
+            ..pr.clone()
+        };
+        self.save_pr(&skipped, Some(pr));
     }
 
     fn asked(&self) -> std::sync::MutexGuard<'_, HashMap<(ThreadId, String), i64>> {
@@ -1178,19 +1272,8 @@ impl Service {
 
     pub(crate) fn save_pr(&self, pr: &ThreadPr, known: Option<&ThreadPr>) {
         let mut db = self.db();
-        // Auto-fix flipped since `known` was read wins over this older copy.
         let mut pr = pr.clone();
-        if let Some(k) = known
-            && let Ok(saved) = db.store.thread_prs_of(pr.thread)
-            && let Some(saved) = saved
-                .into_iter()
-                .find(|s| s.repo == pr.repo && s.number == pr.number)
-            && saved.watch.auto_fix != k.watch.auto_fix
-        {
-            pr.watch.auto_fix = saved.watch.auto_fix;
-            pr.watch.woken = saved.watch.woken;
-            pr.watch.gave_up = saved.watch.gave_up;
-        }
+        keep_newer(&db.store, &mut pr, known);
         let pr = &pr;
         if let Err(e) = db.store.upsert_thread_pr(pr) {
             log(format!("couldn't save pull request #{}: {e}", pr.number));

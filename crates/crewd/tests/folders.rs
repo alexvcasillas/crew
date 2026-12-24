@@ -12,7 +12,7 @@ use crew_proto::{
     ChannelOverview, ClientMsg, FolderInfo, PROTO_VERSION, Request, ServerMsg, SetupFileSize,
     ThreadChanges, read_frame, write_frame,
 };
-use crewd::{ServeOptions, serve};
+use crewd::{ServeOptions, serve_until};
 use tempfile::TempDir;
 use tokio::net::UnixStream;
 use tokio::time::timeout;
@@ -138,6 +138,44 @@ fn repo(dir: &Path) {
 struct Daemon {
     tmp: TempDir,
     home: PathBuf,
+    served: Served,
+}
+
+/// A crewd that runs until it is stopped or the test ends.
+struct Served {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Served {
+    async fn start(home: &Path, opts: ServeOptions) -> Served {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let path = home.to_path_buf();
+        let task = tokio::spawn(async move {
+            let stopped = async {
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            if let Err(e) = serve_until(&path, opts, stopped).await {
+                panic!("serve failed: {e:#}");
+            }
+        });
+        let sock = home.join("crewd.sock");
+        timeout(WAIT, async {
+            while UnixStream::connect(&sock).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crewd did not start");
+        Served { stop, task }
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        timeout(WAIT, self.task).await.unwrap().unwrap();
+    }
 }
 
 impl Daemon {
@@ -158,21 +196,8 @@ impl Daemon {
     }
 
     async fn start_opts(tmp: TempDir, home: PathBuf, opts: ServeOptions) -> Daemon {
-        let path = home.clone();
-        tokio::spawn(async move {
-            if let Err(e) = serve(&path, opts).await {
-                panic!("serve failed: {e:#}");
-            }
-        });
-        let sock = home.join("crewd.sock");
-        timeout(WAIT, async {
-            while UnixStream::connect(&sock).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("crewd did not start");
-        Daemon { tmp, home }
+        let served = Served::start(&home, opts).await;
+        Daemon { tmp, home, served }
     }
 
     async fn client(&self) -> Client {

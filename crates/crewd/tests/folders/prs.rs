@@ -38,15 +38,7 @@ impl World {
         prepare(&scripts.path().join("state"));
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("crew");
-        let opts = ServeOptions {
-            no_title_runs: true,
-            claude_bin: Some(fake_claude(scripts.path())),
-            crew_mcp_bin: None,
-            gh_bin: Some(gh),
-            gh_timeout: Some(Duration::from_millis(500)),
-            ..ServeOptions::default()
-        };
-        let d = Daemon::start_opts(tmp, home, opts).await;
+        let d = Daemon::start_opts(tmp, home, World::opts(scripts.path(), gh)).await;
         let mut c = d.client().await;
         agents(&mut c).await;
         let root = d.tmp.path().join("demo");
@@ -83,6 +75,17 @@ impl World {
             channel,
             thread,
             wt,
+        }
+    }
+
+    fn opts(scripts: &Path, gh: PathBuf) -> ServeOptions {
+        ServeOptions {
+            no_title_runs: true,
+            claude_bin: Some(fake_claude(scripts)),
+            crew_mcp_bin: None,
+            gh_bin: Some(gh),
+            gh_timeout: Some(Duration::from_millis(500)),
+            ..ServeOptions::default()
         }
     }
 
@@ -1837,3 +1840,6 @@ async fn an_old_pr_does_not_replay_its_comments_after_an_unknown_login() {
         w.notes()
     );
 }
+
+#[path = "prs/removals.rs"]
+mod removals;
