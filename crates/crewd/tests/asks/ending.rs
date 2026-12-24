@@ -451,23 +451,87 @@ async fn a_steered_answer_still_goes_back() {
 
 /// Forge does the work and asks to bring in Luna; its own run has ended, and Luna's card waits.
 async fn handing_on(d: &Daemon, c: &mut Client, chat: &Chat) -> (StoredAsk, StoredApproval) {
+    let luna = ("Luna", "Your reply goes back to it HOLD-c");
+    let (waiting, mut cards) = handing_on_to(d, c, chat, &[luna]).await;
+    (waiting, cards.remove(0))
+}
+
+async fn handing_on_to(
+    d: &Daemon,
+    c: &mut Client,
+    chat: &Chat,
+    whom: &[(&str, &str)],
+) -> (StoredAsk, Vec<StoredApproval>) {
     std::fs::write(d.dir().join("answer"), "Forge's part").unwrap();
     let asked = ask_with(d, c, chat, |run| work(run, "Fix HOLD-b")).await;
     c.call(answer(asked.approval.unwrap(), true)).await.unwrap();
     let waiting = c.until_state(AskState::Waiting).await;
     d.until_calls(2).await;
     let run = waiting.to_run.unwrap();
-    c.call(Request::Handoff {
-        run,
-        agent: "Luna".into(),
-        brief: "Your reply goes back to it HOLD-c".into(),
-    })
-    .await
-    .unwrap();
-    let card = pending(c).await.pop().unwrap();
+    let mut cards: Vec<StoredApproval> = Vec::new();
+    for (agent, brief) in whom {
+        let (agent, brief) = (agent.to_string(), brief.to_string());
+        c.call(Request::Handoff { run, agent, brief })
+            .await
+            .unwrap();
+        let all = pending(c).await;
+        cards.extend(all.into_iter().find(|p| cards.iter().all(|k| k.id != p.id)));
+    }
     d.release("b");
     until_ended(c, run).await;
-    (waiting, card)
+    (waiting, cards)
+}
+
+/// Luna is at the work, and Scout, who was handed it too, waits for Luna to end.
+async fn handed_to_two(d: &Daemon, c: &mut Client, scout: &str) -> (RunId, RunId) {
+    let chat = setup(d, c).await;
+    let whom = [("Luna", "It goes back to it HOLD-c"), ("Scout", scout)];
+    let (sent, cards) = handing_on_to(d, c, &chat, &whom).await;
+    for card in &cards {
+        c.call(decide(card, true)).await.unwrap();
+    }
+    d.until_calls(3).await;
+    std::fs::write(d.dir().join("answer"), "Luna's part").unwrap();
+    let all = runs(c).await;
+    let of = |agent| {
+        let mut found = all.iter().filter(|r| Some(r.thread) == sent.to_thread);
+        found.find(|r| r.agent == agent).unwrap().id
+    };
+    (of(chat.luna), of(chat.scout))
+}
+
+async fn answered_by(d: &Daemon, c: &mut Client, run: RunId, reply: &str) {
+    let done = c
+        .until_ask("the end", |a| {
+            !matches!(a.state, AskState::Pending | AskState::Waiting)
+        })
+        .await;
+    assert_eq!((done.state, done.to_run), (AskState::Answered, Some(run)));
+    until_ended(c, done.reply_run.unwrap()).await;
+    let told = d.prompts().pop().unwrap();
+    assert!(told.contains(reply), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_it_was_handed_to_the_one_that_ends_last_answers() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let (luna, scout) = handed_to_two(&d, &mut c, "It goes back to it").await;
+    c.call(Request::StopRun { run: scout }).await.unwrap();
+    until_ended(&mut c, scout).await;
+    d.release("c");
+    answered_by(&d, &mut c, luna, "Luna's part").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_reply_beats_a_later_failure_beside_it() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let (luna, scout) = handed_to_two(&d, &mut c, "It goes back to it BREAK").await;
+    d.release("c");
+    answered_by(&d, &mut c, luna, "Luna's part").await;
+    let ended = until_ended(&mut c, scout).await;
+    assert_eq!(ended.status, RunStatus::Failed);
 }
 
 fn decide(card: &StoredApproval, approve: bool) -> Request {

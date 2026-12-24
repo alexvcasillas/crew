@@ -653,9 +653,28 @@ impl Service {
             .iter()
             .find(|r| matches!(r.status, RunStatus::Queued | RunStatus::Working));
         let handing_on = going.is_none() && db.store.ask_handing_on(id)?;
-        let Some(last) = going.or(runs.last()) else {
+        let last = runs.iter().max_by_key(|r| (r.ended_at, r.ord));
+        let Some(mut last) = going.or(last) else {
             return self.settle(state, db, id, End::Failed("Crew restarted.".into()));
         };
+        let mut reply = None;
+        if going.is_none() && !handing_on {
+            reply = good_reply(&db.store, last)?;
+            if reply.is_none() {
+                // One that handed the work on speaks only for its part.
+                let mut beside: Vec<_> = runs
+                    .iter()
+                    .filter(|r| !runs.iter().any(|next| next.after == Some(r.id)))
+                    .collect();
+                beside.sort_by_key(|r| std::cmp::Reverse((r.ended_at, r.ord)));
+                for run in beside {
+                    if let Some(good) = good_reply(&db.store, run)? {
+                        (last, reply) = (run, Some(good));
+                        break;
+                    }
+                }
+            }
+        }
         let on_it = (!handing_on).then_some(last.id);
         if (ask.to_agent, ask.to_run) != (last.agent, on_it) {
             db.store.set_ask_run(id, last.agent, on_it)?;
@@ -668,7 +687,7 @@ impl Service {
         }
         let name = db.store.agent(last.agent)?.spec.name;
         let end = match last.status {
-            RunStatus::Done => match last_reply(&db.store, last)? {
+            RunStatus::Done => match reply {
                 Some(reply) => End::Answer(reply),
                 None => End::Failed(format!("{name} gave no answer.")),
             },
@@ -920,7 +939,6 @@ impl Service {
     }
 }
 
-/// A question's run only reads, whoever answers.
 fn last_reply(store: &Store, run: &StoredRun) -> Result<Option<String>, StoreError> {
     let messages = store.messages(run.thread)?;
     Ok(messages
@@ -931,6 +949,14 @@ fn last_reply(store: &Store, run: &StoredRun) -> Result<Option<String>, StoreErr
         .filter(|body| !body.trim().is_empty()))
 }
 
+fn good_reply(store: &Store, run: &StoredRun) -> Result<Option<String>, StoreError> {
+    match run.status {
+        RunStatus::Done => last_reply(store, run),
+        _ => Ok(None),
+    }
+}
+
+/// A question's run only reads, whoever answers.
 pub(crate) fn only_answers(store: &Store, run: RunId) -> bool {
     let ask = store.run(run).ok().and_then(|r| r.ask);
     ask.is_some_and(|id| store.ask(id).is_ok_and(|a| !a.work))
