@@ -170,8 +170,8 @@ fn remove_repo_worktrees(
         let (src, dest) = (root.join(repo), wt.path.join(repo));
         // A worktree has a file there: this is a repo of its own.
         if dest.join(".git").is_dir() {
-            let e = format!("{} isn't Crew's worktree.", dest.display());
-            return (removed, kept, Some(e));
+            let e = worktree::WorktreeError::NotAWorktree(dest);
+            return (removed, kept, Some(e.to_string()));
         }
         // The repo is gone from the folder: no git to ask, so only Crew's
         // own copy of it goes.
@@ -204,7 +204,9 @@ fn remove_repo_worktrees(
             continue;
         }
         let done = (|| {
-            let keep = !delete_branch && worktree::has_commits_beyond(&src, &wt.branch, &r.base)?;
+            let keep = !delete_branch
+                && worktree::branch_exists(&src, &wt.branch)?
+                && worktree::has_commits_beyond(&src, &wt.branch, &r.base)?;
             set_aside(own, &src, &dest, At::Branch(&wt.branch));
             worktree::remove(&src, &dest, &wt.branch, !keep)?;
             Ok::<_, worktree::WorktreeError>(keep)

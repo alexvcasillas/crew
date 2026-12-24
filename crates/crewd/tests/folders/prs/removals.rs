@@ -440,6 +440,59 @@ async fn a_clone_where_the_worktree_was_is_left() {
     assert!(git(&s.root, &["branch"]).contains(&s.wt.branch));
 }
 
+/// A dev server wrote its output back, and git no longer knows the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leftover_folder_is_named_and_trying_again_finishes() {
+    for got in [Got::FolderMoved, Got::RecordPruned, Got::BranchDeleted] {
+        for discard in [false, true] {
+            let s = Stopped::at(got).await;
+            let output = s.wt.path.join("target/out");
+            std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+            std::fs::write(&output, "").unwrap();
+            s.next_crewd().await;
+            let served = s.serve().await;
+            let mut c = connect(&s.home).await;
+            let ask = |force| match discard {
+                true => Request::Discard {
+                    thread: s.thread,
+                    repos: None,
+                    delete_branch: false,
+                },
+                false => Request::CleanUp {
+                    thread: s.thread,
+                    force,
+                },
+            };
+            let told = c.call(ask(true)).await.unwrap_err();
+            let path = s.wt.path.display();
+            let plain = format!(
+                "The folder {path} is no longer a worktree git knows. Check it for files you \
+                 want to keep, delete it by hand, then try again to finish."
+            );
+            assert_eq!(told, plain, "{got:?}");
+            assert!(output.exists());
+            assert_eq!(s.removed_notes(), 0);
+
+            std::fs::remove_dir_all(&s.wt.path).unwrap();
+            c.call(ask(false)).await.unwrap();
+            if discard {
+                let thread = s.store().thread(s.thread).unwrap();
+                assert_eq!(thread.worktree, None, "{got:?}");
+                let list = git(&s.root, &["worktree", "list", "--porcelain"]);
+                assert!(!list.contains(&s.wt.branch), "{got:?}: {list}");
+                c.call(Request::CleanUp {
+                    thread: s.thread,
+                    force: false,
+                })
+                .await
+                .unwrap();
+            }
+            s.assert_finished(&s.pr(), got).await;
+            served.stop().await;
+        }
+    }
+}
+
 /// Git was stopped halfway through a folder that couldn't be moved.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_half_removed_folder_git_refuses_is_finished_later() {

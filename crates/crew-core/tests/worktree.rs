@@ -1,11 +1,12 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::{git, repo, setup};
 use crew_core::slug::slugify;
-use crew_core::worktree::{self, At, FileChange};
+use crew_core::worktree::{self, At, FileChange, WorktreeError};
 
 #[test]
 fn slug_dedupes_and_truncates() {
@@ -231,6 +232,38 @@ fn only_the_expected_worktree_is_recognised() {
     assert!(is(&review, At::Commit(&base)));
     git(&review, &["commit", "-q", "--allow-empty", "-m", "more"]);
     assert!(!is(&review, At::Commit(&base)));
+}
+
+#[test]
+fn a_folder_git_removed_halfway_can_be_deleted_by_hand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = setup(tmp.path());
+    let remove = || worktree::remove(&root, &dest, "crew/t", true);
+    let keeps_gits_error = || matches!(remove(), Err(WorktreeError::Git { .. }));
+
+    let path = dest.to_str().unwrap();
+    git(&root, &["worktree", "lock", path]);
+    assert!(keeps_gits_error());
+    git(&root, &["worktree", "unlock", path]);
+    let away = tmp.path().join("away");
+    fs::rename(&root, &away).unwrap();
+    assert!(keeps_gits_error());
+    fs::rename(&away, &root).unwrap();
+
+    let read_only = dest.join("mod");
+    fs::create_dir(&read_only).unwrap();
+    fs::write(read_only.join("file"), "").unwrap();
+    let mode = |mode| fs::set_permissions(&read_only, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    for _ in 0..2 {
+        assert!(matches!(remove(), Err(WorktreeError::NotAWorktree(at)) if at == dest));
+    }
+
+    mode(0o755);
+    fs::remove_dir_all(&dest).unwrap();
+    remove().unwrap();
+    assert!(!git(&root, &["worktree", "list"]).contains("worktrees/demo/t"));
+    assert_eq!(git(&root, &["branch", "--list", "crew/t"]), "");
 }
 
 #[test]

@@ -2068,7 +2068,9 @@ impl Service {
         let (path, branch) = (wt.path.clone(), wt.branch.clone());
         let own = self.worktrees().to_path_buf();
         let result = blocking(move || {
-            let keep = !delete_branch && worktree::has_commits_beyond(&root, &wt.branch, &wt.base)?;
+            let keep = !delete_branch
+                && worktree::branch_exists(&root, &wt.branch)?
+                && worktree::has_commits_beyond(&root, &wt.branch, &wt.base)?;
             set_aside(&own, &root, &wt.path, At::Branch(&wt.branch));
             worktree::remove(&root, &wt.path, &wt.branch, !keep)?;
             Ok::<_, worktree::WorktreeError>(keep)

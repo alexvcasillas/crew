@@ -201,20 +201,22 @@ impl Daemon {
     }
 
     async fn client(&self) -> Client {
-        let mut c = Client {
-            stream: UnixStream::connect(self.home.join("crewd.sock"))
-                .await
-                .unwrap(),
-            next_id: 1,
-            pending: Vec::new(),
-        };
-        c.call(Request::Hello {
-            version: PROTO_VERSION,
-        })
-        .await
-        .unwrap();
-        c
+        connect(&self.home).await
     }
+}
+
+async fn connect(home: &Path) -> Client {
+    let mut c = Client {
+        stream: UnixStream::connect(home.join("crewd.sock")).await.unwrap(),
+        next_id: 1,
+        pending: Vec::new(),
+    };
+    c.call(Request::Hello {
+        version: PROTO_VERSION,
+    })
+    .await
+    .unwrap();
+    c
 }
 
 struct Client {
@@ -1457,7 +1459,8 @@ async fn a_clone_where_a_repos_worktree_was_is_left() {
         delete_branch: true,
         repos: None,
     };
-    c.call(discard).await.unwrap_err();
+    let told = c.call(discard).await.unwrap_err();
+    assert!(told.contains("no longer a worktree git knows"), "{told}");
     assert!(web.join(".git").is_dir());
 }
 

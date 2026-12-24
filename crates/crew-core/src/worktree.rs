@@ -17,6 +17,12 @@ pub enum WorktreeError {
     Io(#[from] std::io::Error),
     #[error("{0:?} must be a relative path inside the project")]
     BadPath(String),
+    #[error(
+        "The folder {} is no longer a worktree git knows. Check it for files you want to keep, \
+         delete it by hand, then try again to finish.",
+        .0.display()
+    )]
+    NotAWorktree(PathBuf),
 }
 
 pub type Result<T> = std::result::Result<T, WorktreeError>;
@@ -849,8 +855,12 @@ fn resolved(path: &Path) -> PathBuf {
 /// Whether `dest` is an unlocked worktree of the repo at `root` with `at` checked out. The
 /// list alone doesn't tell: it still names `dest` when something else was put there.
 pub fn is_worktree_on(root: &Path, dest: &Path, at: At) -> bool {
-    if !dest.symlink_metadata().is_ok_and(|m| m.is_dir()) || !is_recorded(root, dest) {
+    if !dest.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return false;
+    }
+    match record_of(root, dest) {
+        Ok(Some(record)) if !record.join("locked").exists() => {}
+        _ => return false,
     }
     let Ok(Some(found)) = listed(root, dest) else {
         return false;
@@ -861,26 +871,24 @@ pub fn is_worktree_on(root: &Path, dest: &Path, at: At) -> bool {
     }
 }
 
-/// Whether `dest/.git` and an unlocked record in the repo at `root` point at each other.
-fn is_recorded(root: &Path, dest: &Path) -> bool {
+/// The record in the repo at `root` that `dest/.git` points at, and that points back.
+fn record_of(root: &Path, dest: &Path) -> Result<Option<PathBuf>> {
     let link = dest.join(".git");
     let record = fs::read_to_string(&link)
         .ok()
         .and_then(|s| fs::canonicalize(dest.join(s.strip_prefix("gitdir:")?.trim())).ok());
     let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    let common = git(root, args)
-        .ok()
-        .and_then(|s| fs::canonicalize(s.trim()).ok());
-    let (Some(record), Some(common)) = (record, common) else {
-        return false;
+    let common = fs::canonicalize(git(root, args)?.trim())?;
+    let Some(record) = record else {
+        return Ok(None);
     };
     let back = fs::read_to_string(record.join("gitdir"))
         .ok()
         .and_then(|s| fs::canonicalize(record.join(s.trim())).ok());
-    record.parent() == Some(common.join("worktrees").as_path())
+    let known = record.parent() == Some(common.join("worktrees").as_path())
         && back.is_some()
-        && back == fs::canonicalize(&link).ok()
-        && !record.join("locked").exists()
+        && back == fs::canonicalize(&link).ok();
+    Ok(known.then_some(record))
 }
 
 /// Removes the worktree at `dest` with git's record of it, also when the folder is gone.
@@ -905,6 +913,10 @@ pub fn drop_worktree(root: &Path, dest: &Path) -> Result<()> {
         ],
     )
     .map(drop)
+    .map_err(|e| match record_of(root, &dest) {
+        Ok(None) if dest.exists() => WorktreeError::NotAWorktree(dest),
+        _ => e,
+    })
 }
 
 /// `dest` may be gone already, and the branch too.
