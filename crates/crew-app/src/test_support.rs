@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crew_proto::{ClientMsg, PROTO_VERSION, ServerMsg, read_frame, write_frame};
 
@@ -120,17 +120,40 @@ impl Daemon {
             });
         });
         let socket = home.join("crewd.sock");
-        for _ in 0..500 {
-            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-                return Self {
-                    stop: Some(stop),
-                    thread: Some(thread),
-                };
-            }
+        let started = Instant::now();
+        while !answers_hello(&socket) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "crewd did not start"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
-        panic!("crewd did not start");
+        Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        }
     }
+}
+
+/// crewd listens before it clears out leftover folders, and answers only after that. A test that
+/// makes a folder as soon as it can connect may see it deleted.
+fn answers_hello(socket: &Path) -> bool {
+    let hello = async {
+        let mut stream = tokio::net::UnixStream::connect(socket).await.ok()?;
+        let req = crew_proto::Request::Hello {
+            version: PROTO_VERSION,
+        };
+        write_frame(&mut stream, &ClientMsg::Request { id: 0, req })
+            .await
+            .ok()?;
+        read_frame::<_, ServerMsg>(&mut stream).await.ok()?
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), hello).await })
+        .is_ok_and(|answer| answer.is_some())
 }
 
 impl Drop for Daemon {
