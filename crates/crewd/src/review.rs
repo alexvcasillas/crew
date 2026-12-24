@@ -7,6 +7,7 @@ use crew_proto::{
 
 use crate::build_folders::for_repo;
 use crate::prs::GhError;
+use crate::removals::set_aside;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,6 +452,7 @@ impl Service {
             review.path.clone(),
             review.number,
         );
+        let own = self.worktrees().to_path_buf();
         let removed = blocking(move || {
             // Only our own checkout goes; a folder that isn't one is left.
             if path.exists() && !worktree::is_detached_worktree(&src, &path) {
@@ -460,6 +462,7 @@ impl Service {
                 ));
                 return Ok(());
             }
+            set_aside(&own, &path);
             worktree::remove_review(&src, &path, number)
         })
         .await;

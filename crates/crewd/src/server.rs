@@ -232,6 +232,7 @@ pub async fn serve_until(
     service.migrate_lean();
     service.sweep_server_files();
     service.sweep_scratch();
+    service.sweep_removing();
     service.sweep_starts();
     let sweeper = service.sweep_blocked();
     let updates = opts.update_checks.then(|| service.watch_updates());

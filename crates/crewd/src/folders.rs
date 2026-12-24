@@ -12,6 +12,7 @@ use crew_core::store::{Author, RepoWorktree, RunFilter, StoredProject, ThreadWor
 use crew_core::worktree::{self, Diff};
 use crew_proto::{FolderInfo, OutsideFile, RepoChanges, SetupFile, SetupFileSize, ThreadChanges};
 
+use crate::removals::set_aside;
 use crate::service::{Db, Reply, Service, State, blocking, json, log, same_folder};
 
 /// Ignored folders never offered as setup files: built or downloaded, not set up by hand.
@@ -204,6 +205,7 @@ fn remove_repo_worktrees(
         }
         let done = (|| {
             let keep = !delete_branch && worktree::has_commits_beyond(&src, &wt.branch, &r.base)?;
+            set_aside(own, &dest);
             worktree::remove(&src, &dest, &wt.branch, !keep)?;
             Ok::<_, worktree::WorktreeError>(keep)
         })();

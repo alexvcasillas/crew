@@ -1091,6 +1091,7 @@ async fn discard_removes_worktree() {
     .await
     .unwrap();
     assert!(!wt_path.exists());
+    assert!(d.home.join("removing").is_dir(), "it was moved first");
     assert_eq!(git(&d.root(), &["branch", "--list", "crew/fix-login"]), "");
     assert!(thread_of(&mut c, &s).await.worktree.is_none());
     let diff: Diff = c.ok(Request::ThreadDiff { thread: s.thread }).await;

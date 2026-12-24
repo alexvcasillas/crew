@@ -198,6 +198,7 @@ async fn a_working_run_is_stopped_only_when_asked() {
     // Stopped first, so its clean worktree is freed too.
     assert!(t.worktree.is_none());
     assert!(!d.home.join("worktrees/demo/fix-login").exists());
+    assert!(d.home.join("removing").is_dir(), "it was moved first");
     assert!(has_branch(&d.root(), "crew/fix-login"));
 }
 

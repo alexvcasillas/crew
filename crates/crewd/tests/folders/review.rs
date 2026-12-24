@@ -520,6 +520,7 @@ async fn a_merged_review_loses_its_checkout_only() {
     let review = w.review_where(|r| !r.checked_out).await;
     assert_eq!(review.state, crew_core::store::PrState::Merged);
     assert!(!path.exists());
+    assert!(w.d.home.join("removing").is_dir(), "it was moved first");
     assert_eq!(
         git(&w.root, &["branch", "-a"]),
         branches,

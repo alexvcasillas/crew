@@ -12,6 +12,7 @@ use crew_proto::ServerMsg;
 use crate::build_folders::for_repo;
 use crate::folders::copied_in;
 use crate::prs::is_copied;
+use crate::removals::set_aside;
 use crate::service::{Db, Reply, Service, blocking, log};
 
 /// A stopped run ends within the runner's kill and reader grace; past this its worktree is kept.
@@ -247,6 +248,7 @@ fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, left: &Left) -> F
     }
     for repo in &repos {
         let (src, dest) = (root.join(repo), wt.path.join(repo));
+        set_aside(own, &dest);
         if let Err(e) = worktree::remove(&src, &dest, &wt.branch, false) {
             return Freed::Kept(format!("a worktree git couldn't remove ({e})"));
         }
