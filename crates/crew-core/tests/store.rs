@@ -3946,6 +3946,14 @@ fn v33_database_migrates_to_v34() {
     let fresh = rusqlite::Connection::open(&fresh_path).unwrap();
     assert_eq!(index_names(&migrated), index_names(&fresh));
     assert_eq!(table_shapes(&migrated), table_shapes(&fresh));
+    let plan: Vec<String> = migrated
+        .prepare("EXPLAIN QUERY PLAN SELECT * FROM asks WHERE from_thread = 'x' OR to_thread = 'x'")
+        .unwrap()
+        .query_map([], |r| r.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!plan.iter().any(|p| p.starts_with("SCAN")), "{plan:?}");
 }
 
 fn origin(store: &Store, reply: crew_core::ids::MessageId) -> ThreadOrigin {

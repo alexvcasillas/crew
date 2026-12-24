@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::claude::{is_crew, write_private};
 use super::{Caps, Invocation, Lean, PrepareError, RunRequest, RuntimeAdapter};
-use crate::mcp_sources::{CliHomes, Source, claude_servers, resolve};
+use crate::mcp_sources::{CliHomes, Source, claude_servers, grok_servers, plain_name, resolve};
 use crate::runner::{LineParser, StreamCli};
 use crate::service::log;
 
@@ -20,6 +20,8 @@ pub const GROK_SIGNED_OUT: &str = "Grok is signed out. Run `grok login`.";
 pub const NEEDS_APPROVAL: &str = "Needs approval";
 const REFUSED: &str = "User cancelled the execution for tool";
 const CREW_SERVER: &str = "crew_run";
+/// The only built-in tools of a run that answers another project.
+const READS: &str = "read_file,grep,list_dir";
 
 /// Grok reads these at startup. A lean run keeps Claude's skills and rules.
 pub const LEAN_ENV: [(&str, &str); 9] = [
@@ -118,10 +120,22 @@ impl RuntimeAdapter for GrokAdapter {
         for rule in SOURCE_DENIES {
             args.extend(["--deny".into(), rule.into()]);
         }
-        // Plan mode alone still lets Grok edit and run what its own rules allow.
-        for tool in ["Edit", "Write", "Bash", "Agent"] {
-            if req.question {
-                args.extend(["--deny".into(), tool.into()]);
+        let main = req.project_root.unwrap_or(&req.cwd);
+        // Plan mode alone still lets Grok edit and run what its own rules allow. A deny beats
+        // every allow rule, and no hook can lift one.
+        if req.question {
+            args.extend(["--tools", READS, "--disallowed-tools", "Agent"].map(String::from));
+            let servers = grok_servers(&req.cwd, main, req.homes)
+                .into_iter()
+                // Grok loads no server with another name, and a rule it can't read stops it.
+                .filter(|n| *n != CREW_SERVER && plain_name(n))
+                .map(|n| format!("MCPTool({n}__*)"));
+            for rule in ["Edit", "Write", "Bash"]
+                .map(String::from)
+                .into_iter()
+                .chain(servers)
+            {
+                args.extend(["--deny".into(), rule]);
             }
         }
         for command in req.mcp.iter().flat_map(|m| &m.block) {
@@ -157,11 +171,12 @@ impl RuntimeAdapter for GrokAdapter {
         }
 
         let mut files = Vec::new();
+        let none = AgentTools::default();
         let servers = agent_servers(
             req.mcp.as_ref(),
-            req.tools,
+            if req.question { &none } else { req.tools },
             &req.cwd,
-            req.project_root.unwrap_or(&req.cwd),
+            main,
             req.homes,
             TOOL_TIMEOUT,
         );
@@ -204,6 +219,9 @@ impl RuntimeAdapter for GrokAdapter {
         // Claude's `defaultMode` would otherwise seed Grok's auto mode over the flag.
         if spec.permission_mode != PermissionMode::Auto {
             env.push(("GROK_AUTO_PERMISSION_MODE".into(), "0".into()));
+        }
+        if req.question {
+            env.push(("GROK_WORKFLOWS".into(), "0".into()));
         }
         Ok(Invocation::Grok(
             ClaudeInvocation {
@@ -713,7 +731,7 @@ mod tests {
             scratch: Some(&scratch),
             homes: &CliHomes {
                 claude: Some(home),
-                codex: None,
+                ..Default::default()
             },
         }) else {
             panic!("not a Grok run")
@@ -736,16 +754,40 @@ mod tests {
     }
 
     #[test]
-    fn a_question_denies_edits_commands_and_subagents() {
+    fn a_question_may_use_only_what_reads() {
         let tmp = tempfile::tempdir().unwrap();
-        let denied = |question| {
-            let (args, _) = prepare_as(tmp.path(), &[], true, &[], question);
-            ["Edit", "Write", "Bash", "Agent"]
-                .iter()
-                .filter(|t| args.windows(2).any(|w| w[0] == "--deny" && w[1] == **t))
-                .count()
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::write(
+            tmp.path().join("work/.mcp.json"),
+            json!({"mcpServers": {"db": {"command": "db"}}}).to_string(),
+        )
+        .unwrap();
+        let has = |args: &[String], flag: &str, value: &str| {
+            args.windows(2).any(|w| w[0] == flag && w[1] == value)
         };
-        assert_eq!((denied(true), denied(false)), (4, 0));
+        let (args, env) = prepare_as(tmp.path(), &["linear"], true, &[], true);
+        for (flag, value) in [
+            ("--tools", "read_file,grep,list_dir"),
+            ("--disallowed-tools", "Agent"),
+            ("--deny", "Edit"),
+            ("--deny", "Write"),
+            ("--deny", "Bash"),
+            ("--deny", "MCPTool(db__*)"),
+        ] {
+            assert!(has(&args, flag, value), "{flag} {value}: {args:?}");
+        }
+        assert_eq!(servers(&args), ["crew_run"], "not even the ones it keeps");
+        assert!(env.contains(&("GROK_WORKFLOWS".into(), "0".into())));
+
+        let (args, env) = prepare_as(tmp.path(), &["linear"], true, &[], false);
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--tools" || a == "--disallowed-tools")
+        );
+        assert!(!has(&args, "--deny", "Bash"));
+        assert_eq!(servers(&args), ["crew_run", "linear"]);
+        assert!(!env.iter().any(|(k, _)| k == "GROK_WORKFLOWS"));
     }
 
     #[test]
@@ -793,7 +835,7 @@ mod tests {
         };
         let homes = CliHomes {
             claude: None,
-            codex: None,
+            ..Default::default()
         };
         let servers = agent_servers(
             Some(&mcp),

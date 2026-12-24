@@ -12,6 +12,8 @@ pub struct CliHomes {
     pub claude: Option<PathBuf>,
     /// Codex's home, usually `~/.codex`.
     pub codex: Option<PathBuf>,
+    /// Grok's home, usually `~/.grok`.
+    pub grok: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -29,6 +31,11 @@ pub enum Source {
     User,
     Plugin(String),
     Connector,
+}
+
+pub fn plain_name(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// A name as Claude Code puts it in tool names.
@@ -190,7 +197,10 @@ fn plugin_servers(root: &Path) -> BTreeMap<String, Value> {
     if let Some(v) = read_json(&root.join(".mcp.json")) {
         found.extend(servers_of(v.get("mcpServers").or(Some(&v))));
     }
-    if let Some(manifest) = read_json(&root.join(".claude-plugin/plugin.json")) {
+    if let Some(manifest) = [".claude-plugin/plugin.json", "plugin.json"]
+        .iter()
+        .find_map(|file| read_json(&root.join(file)))
+    {
         match manifest.get("mcpServers") {
             Some(Value::String(file)) => {
                 if let Some(v) = read_json(&root.join(file)) {
@@ -341,9 +351,12 @@ pub fn list(
 
 /// The names of the servers in Codex's `config.toml`, from its `[mcp_servers.<name>]` tables.
 pub fn codex_servers(homes: &CliHomes) -> Vec<String> {
-    let Some(text) = codex_config(homes) else {
-        return Vec::new();
-    };
+    codex_config(homes)
+        .map(|text| toml_servers(&text))
+        .unwrap_or_default()
+}
+
+fn toml_servers(text: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for line in text.lines() {
         let Some(rest) = line.trim().strip_prefix("[mcp_servers.") else {
@@ -360,6 +373,82 @@ pub fn codex_servers(homes: &CliHomes) -> Vec<String> {
     names
 }
 
+/// Where an administrator's Codex rules are.
+const SYSTEM_RULES: &str = "/etc/codex/rules";
+
+/// Whether Codex's read-only sandbox holds. A rule that allows a command runs it outside the
+/// sandbox, and no setting turns rules off. One that can't be read counts as allowing.
+pub fn codex_reads_only(homes: &CliHomes) -> bool {
+    let dirs = homes.codex.iter().map(|h| h.join("rules"));
+    dirs.chain([PathBuf::from(SYSTEM_RULES)])
+        .all(|dir| match std::fs::read_dir(&dir) {
+            Ok(files) => files.flatten().all(|f| {
+                let path = f.path();
+                path.extension().is_none_or(|e| e != "rules")
+                    || std::fs::read_to_string(&path).is_ok_and(|text| allows_nothing(&text))
+            }),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        })
+}
+
+/// A rule without a decision allows.
+fn allows_nothing(rules: &str) -> bool {
+    let bare = |line: &str| -> String {
+        line.chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| if c == '\'' { '"' } else { c })
+            .collect()
+    };
+    let lines = || rules.lines().filter(|l| !l.trim_start().starts_with('#'));
+    let whole: String = lines().map(bare).collect();
+    let code: String = lines()
+        .map(|l| bare(l.split('#').next().unwrap_or_default()))
+        .collect();
+    !whole.contains("decision=\"allow\"")
+        && code.split("_rule(").skip(1).all(|rule| {
+            ["prompt", "forbidden", "deny"]
+                .iter()
+                .any(|d| rule.contains(&format!("decision=\"{d}\"")))
+        })
+}
+
+/// The names of the servers a Grok run in `project` could load besides Crew's: Grok has no way to
+/// leave them out.
+pub fn grok_servers(project: &Path, main: &Path, homes: &CliHomes) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    let folders = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+    };
+    let mut plugins: Vec<PathBuf> = Vec::new();
+    let project_homes = project
+        .ancestors()
+        .chain([main])
+        .map(|dir| dir.join(".grok"));
+    for home in project_homes.chain(homes.grok.clone()) {
+        if let Ok(text) = std::fs::read_to_string(home.join("config.toml")) {
+            names.extend(toml_servers(&text));
+        }
+        plugins.extend(folders(home.join("plugins")));
+        plugins.extend(folders(home.join("installed-plugins")));
+    }
+    for dir in project.ancestors().chain([main]) {
+        if let Some(v) = read_json(&dir.join(".mcp.json")) {
+            names.extend(servers_of(v.get("mcpServers")).into_keys());
+        }
+    }
+    if let Some(home) = &homes.claude {
+        plugins.extend(enabled_plugins(home).into_iter().map(|(_, root)| root));
+    }
+    for root in plugins {
+        names.extend(plugin_servers(&root).into_keys());
+    }
+    names.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +457,81 @@ mod tests {
     fn write(path: &Path, v: &Value) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, v.to_string()).unwrap();
+    }
+
+    #[test]
+    fn only_rules_that_let_nothing_out_hold_codex_to_reading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let homes = CliHomes {
+            codex: Some(tmp.path().into()),
+            ..Default::default()
+        };
+        assert!(codex_reads_only(&homes));
+        let dir = tmp.path().join("rules");
+        std::fs::create_dir(&dir).unwrap();
+        for (rules, held) in [
+            ("", true),
+            ("# prefix_rule(pattern=[\"git\"])", true),
+            (
+                "prefix_rule(pattern=[\"rm\"], decision = \"forbidden\")",
+                true,
+            ),
+            (
+                "prefix_rule(\n  pattern=[\"rm\"],\n  decision='prompt',\n)",
+                true,
+            ),
+            ("prefix_rule(pattern=[\"git\"])", false),
+            (
+                "prefix_rule(pattern=[\"git\"]) # not decision=\"prompt\"",
+                false,
+            ),
+            ("prefix_rule(pattern=[\"git\"], decision=\"allow\")", false),
+            (
+                "prefix_rule(pattern=[\"a\"], decision=\"prompt\")\nprefix_rule(pattern=[\"b\"], decision=\"allow\")",
+                false,
+            ),
+        ] {
+            std::fs::write(dir.join("default.rules"), rules).unwrap();
+            assert_eq!(codex_reads_only(&homes), held, "{rules}");
+        }
+        std::fs::write(dir.join("default.rules"), [0xff, 0xfe]).unwrap();
+        assert!(!codex_reads_only(&homes), "unreadable");
+    }
+
+    #[test]
+    fn grok_servers_come_from_every_file_grok_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grok = tmp.path().join(".grok");
+        let project = tmp.path().join("work");
+        std::fs::create_dir_all(project.join(".grok")).unwrap();
+        std::fs::create_dir_all(&grok).unwrap();
+        std::fs::write(
+            grok.join("config.toml"),
+            "[mcp_servers.mail]\ncommand = \"m\"\n[mcp_servers.\"odd name\".env]\nA = \"1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".grok/config.toml"),
+            "[mcp_servers.deploy]\ncommand = \"d\"\n",
+        )
+        .unwrap();
+        write(
+            &project.join(".mcp.json"),
+            &json!({"mcpServers": {"db": {"command": "db"}}}),
+        );
+        write(
+            &grok.join("plugins/tools/plugin.json"),
+            &json!({"mcpServers": {"shell": {"command": "s"}}}),
+        );
+        let found = grok_servers(
+            &project,
+            &project,
+            &CliHomes {
+                grok: Some(grok),
+                ..Default::default()
+            },
+        );
+        assert_eq!(found, ["db", "deploy", "mail", "odd name", "shell"]);
     }
 
     #[test]
@@ -405,7 +569,7 @@ mod tests {
         );
         let homes = CliHomes {
             claude: Some(home),
-            codex: None,
+            ..Default::default()
         };
         let names: Vec<String> = [
             "db",
@@ -441,8 +605,8 @@ mod tests {
         )
         .unwrap();
         let homes = CliHomes {
-            claude: None,
             codex: Some(tmp.path().into()),
+            ..Default::default()
         };
         assert_eq!(codex_servers(&homes), ["node_repl", "dotted.name"]);
         assert!(!codex_notifies(&homes));

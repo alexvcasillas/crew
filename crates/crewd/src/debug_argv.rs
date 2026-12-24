@@ -129,8 +129,7 @@ pub fn argv(opts: &ArgvOptions) -> Result<String> {
             ("gemini", c.bin, c.args, c.env, None)
         }
         Invocation::Codex(c, lean) => {
-            let mut args = c.args();
-            args.extend(lean);
+            let args = c.args_with(&lean);
             let dev = c.developer_instructions.clone();
             let sandbox = serde_json::to_value(c.sandbox()).expect("a sandbox mode serializes");
             out.push(format!("SANDBOX={}", sandbox.as_str().unwrap_or_default()));

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crew_core::agent::AgentSpec;
+use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::ask::{
     self, AskDecision, AskInputs, AskState, FREE_ASKS, NewAsk, StoredAsk, can_answer,
 };
@@ -12,9 +12,11 @@ use crew_core::ids::{AgentId, ApprovalId, AskId, ChannelId, ProjectId, RunId, Th
 use crew_core::scheduler::Job;
 use crew_core::store::{
     ApprovalKind, ApprovalStatus, Author, Store, StoreError, StoredMessage, StoredProject,
+    StoredRun,
 };
 use crew_proto::{ProjectAsks, Request, ServerMsg};
 
+use crate::mcp_sources::codex_reads_only;
 use crate::service::{Db, Pending, Reply, Service, State, json, log, same_folder};
 
 const OFF: &str = "Asking other projects is off for this project.";
@@ -32,17 +34,24 @@ fn err(e: StoreError) -> String {
     e.to_string()
 }
 
-fn able(work: bool, spec: &AgentSpec) -> bool {
-    if work {
+/// What an ask needs of the agent that gets it.
+#[derive(Clone, Copy)]
+struct Need {
+    work: bool,
+    codex_reads: bool,
+}
+
+fn able(need: Need, spec: &AgentSpec) -> bool {
+    if need.work {
         spec.permission_mode.edits()
     } else {
-        can_answer(&spec.runtime)
+        can_answer(&spec.runtime, need.codex_reads)
     }
 }
 
-fn members(store: &Store, project: ProjectId, work: bool) -> Result<Vec<Member>, StoreError> {
+fn members(store: &Store, project: ProjectId, need: Need) -> Result<Vec<Member>, StoreError> {
     let mut all = store.project_agents(project)?;
-    all.retain(|(_, spec, _)| able(work, spec));
+    all.retain(|(_, spec, _)| able(need, spec));
     Ok(all)
 }
 
@@ -99,7 +108,7 @@ fn find_project(
     }
 }
 
-fn find_agent(all: &[Member], wanted: &str, work: bool, project: &str) -> Result<AgentId, String> {
+fn find_agent(all: &[Member], wanted: &str, need: Need, project: &str) -> Result<AgentId, String> {
     let wanted = wanted.trim().trim_start_matches('@');
     let every = || all.iter().map(|(_, s, _)| s.name.as_str());
     let Some((id, spec, _)) = all
@@ -111,16 +120,21 @@ fn find_agent(all: &[Member], wanted: &str, work: bool, project: &str) -> Result
             names(every())
         ));
     };
-    if able(work, spec) {
+    if able(need, spec) {
         return Ok(*id);
     }
     let can = names(
         all.iter()
-            .filter(|(_, s, _)| able(work, s))
+            .filter(|(_, s, _)| able(need, s))
             .map(|(_, s, _)| s.name.as_str()),
     );
-    Err(if work {
+    Err(if need.work {
         format!("{} can't change files. These can: {can}.", spec.name)
+    } else if spec.runtime == Runtime::Codex {
+        format!(
+            "{} can't answer questions: rules in ~/.codex/rules let Codex run commands outside its sandbox. These can answer: {can}.",
+            spec.name
+        )
     } else {
         format!(
             "{} can't answer questions, only work. These can answer: {can}.",
@@ -132,13 +146,13 @@ fn find_agent(all: &[Member], wanted: &str, work: bool, project: &str) -> Result
 fn default_agent(
     store: &Store,
     to: ProjectId,
-    work: bool,
+    need: Need,
     asker: AgentId,
 ) -> Result<Option<AgentId>, StoreError> {
-    if work {
+    if need.work {
         store.worker(to, asker)
     } else {
-        store.answerer(to)
+        store.answerer(to, need.codex_reads)
     }
 }
 
@@ -157,10 +171,10 @@ struct Sent {
     run: RunId,
 }
 
-fn send(store: &Store, id: AskId) -> Result<Sent, StoreError> {
+fn send(store: &Store, id: AskId, need: Need) -> Result<Sent, StoreError> {
     let ask = store.ask(id)?;
     store.ensure_project_open(ask.to_project)?;
-    let member = members(store, ask.to_project, ask.work)?
+    let member = members(store, ask.to_project, need)?
         .into_iter()
         .find(|(a, ..)| *a == ask.to_agent);
     let Some((_, _, channel)) = member else {
@@ -180,6 +194,7 @@ fn send(store: &Store, id: AskId) -> Result<Sent, StoreError> {
         }
     };
     let message = store.add_message(thread, Author::Agent(ask.from_agent), &ask.body, None)?;
+    store.set_message_ask(message, id)?;
     let run = store.create_run(thread, ask.to_agent)?;
     store.set_run_request(run, message, None)?;
     if !store.send_ask(id, thread, run)? {
@@ -221,8 +236,9 @@ impl Service {
                 json(self.asks_changed(&mut db, project).map_err(err)?)
             }
             Request::SetAnswerer { project, agent } => {
+                let need = self.need(false);
                 let mut db = self.db();
-                let can = members(&db.store, project, false).map_err(err)?;
+                let can = members(&db.store, project, need).map_err(err)?;
                 if !can.iter().any(|(a, ..)| *a == agent) {
                     return Err(CANT.into());
                 }
@@ -255,6 +271,7 @@ impl Service {
             let thread = db.store.run(run).map_err(err)?.thread;
             db.store.project_of_thread(thread).map_err(err)?
         };
+        let need = self.need(work);
         let found = find_project(&open, from.id, wanted, folder.as_ref());
         let told = {
             let mut state = self.state();
@@ -279,11 +296,11 @@ impl Service {
             }
             let to = found?;
             db.store.ensure_project_open(to.id).map_err(err)?;
-            let default = default_agent(&db.store, to.id, work, stored.agent).map_err(err)?;
+            let default = default_agent(&db.store, to.id, need, stored.agent).map_err(err)?;
             let to_agent = match agent.map(str::trim).filter(|a| !a.is_empty()) {
                 Some(name) => {
                     let all = db.store.project_agents(to.id).map_err(err)?;
-                    find_agent(&all, name, work, &to.name)?
+                    find_agent(&all, name, need, &to.name)?
                 }
                 None => default.ok_or_else(|| format!("No agent in {} can do this.", to.name))?,
             };
@@ -302,12 +319,12 @@ impl Service {
                 retry_of: None,
             };
             if ask::decide(&inputs) == AskDecision::Go {
-                self.ask_now(&mut state, &mut db, &new).map_err(err)?;
+                self.ask_now(&mut state, &mut db, &new, need).map_err(err)?;
                 format!("Asked {}.", to.name)
             } else if crate::jobs::denies_asks(&db, &stored) {
                 return Err(crate::jobs::JOB_DENIED.into());
             } else {
-                self.ask_first(&mut db, &new).map_err(err)?;
+                self.ask_first(&mut db, &new, need).map_err(err)?;
                 "Asked the user first.".to_string()
             }
         };
@@ -318,7 +335,7 @@ impl Service {
     }
 
     /// With a card.
-    fn ask_first(&self, db: &mut Db, new: &NewAsk) -> Result<(), StoreError> {
+    fn ask_first(&self, db: &mut Db, new: &NewAsk, need: Need) -> Result<(), StoreError> {
         let (id, message) = db.store.in_transaction(|s| {
             let id = s.create_ask(new)?;
             let ask = s.ask(id)?;
@@ -331,7 +348,7 @@ impl Service {
                 body: ask.body.clone(),
                 work: ask.work,
                 asked: if sent >= FREE_ASKS { sent } else { 0 },
-                agents: members(s, ask.to_project, ask.work)?
+                agents: members(s, ask.to_project, need)?
                     .into_iter()
                     .map(|(a, ..)| a)
                     .collect(),
@@ -353,14 +370,20 @@ impl Service {
     }
 
     /// Without a card.
-    fn ask_now(&self, state: &mut State, db: &mut Db, new: &NewAsk) -> Result<(), StoreError> {
+    fn ask_now(
+        &self,
+        state: &mut State,
+        db: &mut Db,
+        new: &NewAsk,
+        need: Need,
+    ) -> Result<(), StoreError> {
         let (id, message, sent) = db.store.in_transaction(|s| {
             let id = s.create_ask(new)?;
             let ask = s.ask(id)?;
             let name = s.agent(ask.from_agent)?.spec.name;
             let body = format!("{name} asked {}.", ask.to_name);
             let message = s.add_ask_message(ask.from_thread, &body, ask.from_run, None, id)?;
-            Ok((id, message, send(s, id)?))
+            Ok((id, message, send(s, id, need)?))
         })?;
         let ask = self.start_answer(state, db, id, sent)?;
         self.publish_message(db, ask.from_thread, message)?;
@@ -392,7 +415,13 @@ impl Service {
             run,
             thread,
             agent: ask.to_agent,
-            prompt: ask::asked_prompt(&name, &ask.from_name, ask.work, &ask.body),
+            prompt: ask::asked_prompt(
+                &name,
+                &ask.from_name,
+                ask.work,
+                &ask.body,
+                &db.store.agent(ask.to_agent)?.spec.runtime,
+            ),
         });
         let pending = Pending {
             skill: None,
@@ -427,12 +456,13 @@ impl Service {
                     .map_err(err)?;
             } else {
                 let ask = db.store.ask(id).map_err(err)?;
+                let need = self.need(ask.work);
                 let text = text.map_or(ask.body.clone(), |t| t.trim().to_string());
                 if text.is_empty() {
                     return Err("Write something first.".into());
                 }
                 let agent = agent.unwrap_or(ask.to_agent);
-                let can = members(&db.store, ask.to_project, ask.work).map_err(err)?;
+                let can = members(&db.store, ask.to_project, need).map_err(err)?;
                 if !can.iter().any(|(a, ..)| *a == agent) {
                     return Err(CANT.into());
                 }
@@ -445,7 +475,7 @@ impl Service {
                         if always {
                             s.allow_asks(ask.from_project, ask.to_project, true)?;
                         }
-                        send(s, id)
+                        send(s, id, need)
                     })
                     .map_err(err)?;
                 self.publish_approval(&mut db, approval).map_err(err)?;
@@ -466,6 +496,7 @@ impl Service {
             let mut state = self.state();
             let mut db = self.db();
             let ask = db.store.ask(id).map_err(err)?;
+            let need = self.need(ask.work);
             if ask.retried {
                 return Err("That was asked again already.".into());
             }
@@ -481,11 +512,12 @@ impl Service {
             if asker.deleted_at.is_some() {
                 return Err(format!("{} was deleted.", asker.spec.name));
             }
-            let can = members(&db.store, ask.to_project, ask.work).map_err(err)?;
+            let can = members(&db.store, ask.to_project, need).map_err(err)?;
             let to_agent = match can.iter().any(|(a, ..)| *a == ask.to_agent) {
                 true => Some(ask.to_agent),
-                false => default_agent(&db.store, ask.to_project, ask.work, ask.from_agent)
-                    .map_err(err)?,
+                false => {
+                    default_agent(&db.store, ask.to_project, need, ask.from_agent).map_err(err)?
+                }
             };
             let new = NewAsk {
                 run: ask.from_run,
@@ -497,9 +529,9 @@ impl Service {
                 retry_of: Some(id),
             };
             if ask.work {
-                self.ask_first(&mut db, &new).map_err(err)?;
+                self.ask_first(&mut db, &new, need).map_err(err)?;
             } else {
-                self.ask_now(&mut state, &mut db, &new).map_err(err)?;
+                self.ask_now(&mut state, &mut db, &new, need).map_err(err)?;
             }
             self.publish_ask(&mut db, id).map_err(err)?;
         }
@@ -805,11 +837,12 @@ impl Service {
     }
 
     fn project_asks(&self, db: &Db, project: ProjectId) -> Result<ProjectAsks, StoreError> {
+        let need = self.need(false);
         Ok(ProjectAsks {
             on: db.store.asks_on(project)?,
             allowed: db.store.asks_allowed(project)?,
-            answerer: db.store.answerer(project)?,
-            agents: members(&db.store, project, false)?
+            answerer: db.store.answerer(project, need.codex_reads)?,
+            agents: members(&db.store, project, need)?
                 .into_iter()
                 .map(|(a, ..)| a)
                 .collect(),
@@ -831,9 +864,37 @@ impl Service {
         Ok(ask)
     }
 
-    /// Whether a run gets the tool.
-    pub(crate) fn can_ask(&self, db: &Db, project: ProjectId) -> Result<bool, StoreError> {
-        Ok(db.store.asks_on(project)? && db.store.projects()?.len() > 1)
+    fn need(&self, work: bool) -> Need {
+        Need {
+            work,
+            codex_reads: work || codex_reads_only(&self.cli_homes()),
+        }
+    }
+
+    /// Whether a run gets the tool. In a job that denies asks, only a question that needs no card
+    /// can get through.
+    pub(crate) fn can_ask(
+        &self,
+        db: &Db,
+        project: ProjectId,
+        run: &StoredRun,
+    ) -> Result<bool, StoreError> {
+        if run.compact || run.ask.is_some() || !db.store.asks_on(project)? {
+            return Ok(false);
+        }
+        if !crate::jobs::denies_asks(db, run) {
+            return Ok(db.store.projects()?.len() > 1);
+        }
+        if db.store.asks_sent(run.thread)? >= FREE_ASKS {
+            return Ok(false);
+        }
+        let need = self.need(false);
+        for to in db.store.asks_allowed(project)? {
+            if db.store.answerer(to, need.codex_reads)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -843,7 +904,7 @@ pub(crate) fn only_answers(store: &Store, run: RunId) -> bool {
     ask.is_some_and(|id| store.ask(id).is_ok_and(|a| !a.work))
 }
 
-/// The messages as `agent` may read them: another project's answer is marked, and what the agent
+/// The messages as `agent` may read them: what another project's agent wrote is marked, and what the agent
 /// was told in the session it goes on in is left out.
 pub(crate) fn asks_told(
     store: &Store,
@@ -856,6 +917,14 @@ pub(crate) fn asks_told(
         if let Some(id) = m.ask {
             let ask = store.ask(id)?;
             let outcome = ask.outcome == Some(m.id);
+            if m.author != Author::System {
+                let from = store.agent(ask.from_agent)?.spec.name;
+                let to = store.agent(ask.to_agent)?.spec.name;
+                m.body = ask::asked_before(&from, &ask.from_name, &to, ask.work, &m.body);
+                m.author = Author::System;
+                out.push(m);
+                continue;
+            }
             if resuming && ask.from_agent == agent {
                 let unread = outcome
                     && ask.reply_run.is_some_and(|run| {

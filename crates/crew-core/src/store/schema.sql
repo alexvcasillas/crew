@@ -327,3 +327,4 @@ CREATE TABLE asks (
     ended_at INTEGER
 );
 CREATE INDEX asks_by_thread ON asks(from_thread, created_at);
+CREATE INDEX asks_by_answering_thread ON asks(to_thread);

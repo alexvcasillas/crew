@@ -4,7 +4,7 @@ use uuid::Uuid;
 use super::{Caps, Invocation, Lean, PrepareError, RunRequest, RuntimeAdapter};
 use crate::codex_asks::CREW_SERVER;
 use crate::codex_runner::{CodexInvocation, Resume};
-use crate::mcp_sources::{codex_notifies, codex_servers};
+use crate::mcp_sources::{codex_notifies, codex_reads_only, codex_servers, plain_name};
 use crate::service::log;
 
 pub struct CodexAdapter;
@@ -36,6 +36,9 @@ impl RuntimeAdapter for CodexAdapter {
 
     fn prepare(&self, req: RunRequest<'_>) -> Result<Invocation, PrepareError> {
         let spec = req.agent;
+        if req.question && !codex_reads_only(req.homes) {
+            return Err(PrepareError::CodexRules);
+        }
         // Codex reads anywhere but writes only in its folder, so the
         // original folder needs no grant to be read.
         let original = req.read_only_root.map(|root| {
@@ -61,11 +64,12 @@ impl RuntimeAdapter for CodexAdapter {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        let lean = lean_args(
-            &codex_servers(req.homes),
-            codex_notifies(req.homes),
-            req.tools,
-        );
+        let servers = codex_servers(req.homes);
+        let lean = if req.question {
+            question_args(&servers)
+        } else {
+            lean_args(&servers, codex_notifies(req.homes), req.tools)
+        };
         let trusted = req.project_root.unwrap_or(&req.cwd).to_path_buf();
         Ok(Invocation::Codex(
             Box::new(CodexInvocation {
@@ -92,6 +96,52 @@ impl RuntimeAdapter for CodexAdapter {
     }
 }
 
+/// The read-only sandbox holds commands and subagents, but not servers, hooks, apps or plugins.
+const QUESTION_ARGS: [&str; 15] = [
+    "notify=[]",
+    "web_search=\"disabled\"",
+    "agents.enabled=false",
+    "features.multi_agent=false",
+    "features.multi_agent_v2=false",
+    "features.hooks=false",
+    "features.plugins=false",
+    "features.remote_plugin=false",
+    "features.apps=false",
+    "features.computer_use=false",
+    "features.browser_use=false",
+    "features.browser_use_external=false",
+    "features.skill_mcp_dependency_install=false",
+    "features.image_generation=false",
+    "features.memories=false",
+];
+
+/// Turns off everything that could act for a question's run, whatever the agent keeps.
+fn question_args(user_servers: &[String]) -> Vec<String> {
+    let (simple, odd): (Vec<_>, Vec<_>) = user_servers
+        .iter()
+        .filter(|n| *n != CREW_SERVER)
+        .partition(|n| plain_name(n));
+    let odd: Vec<String> = odd
+        .iter()
+        .map(|n| {
+            let key = serde_json::to_string(n).expect("a string serializes");
+            format!("{key}={{enabled=false}}")
+        })
+        .collect();
+    // The table replaces every `mcp_servers` setting before it, so it goes first.
+    (!odd.is_empty())
+        .then(|| format!("mcp_servers={{{}}}", odd.join(",")))
+        .into_iter()
+        .chain(
+            simple
+                .iter()
+                .map(|n| format!("mcp_servers.{n}.enabled=false")),
+        )
+        .chain(QUESTION_ARGS.map(String::from))
+        .flat_map(|setting| ["-c".to_string(), setting])
+        .collect()
+}
+
 /// Turns off each of the user's servers the agent doesn't keep and, unless it keeps the user's
 /// plugins and hooks, the notify hook.
 fn lean_args(user_servers: &[String], notifies: bool, tools: &AgentTools) -> Vec<String> {
@@ -101,10 +151,7 @@ fn lean_args(user_servers: &[String], notifies: bool, tools: &AgentTools) -> Vec
             continue;
         }
         // Codex splits `-c` keys on dots and doesn't read quotes.
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        if !plain_name(name) {
             log(format!(
                 "can't turn off Codex MCP server {name} for one run"
             ));
@@ -129,12 +176,23 @@ mod tests {
     use crate::service::CliBins;
 
     fn lean_args(kept: &[&str], user_plugins: bool) -> Vec<String> {
+        args_for(kept, user_plugins, false, "").unwrap()
+    }
+
+    fn args_for(
+        kept: &[&str],
+        user_plugins: bool,
+        question: bool,
+        rules: &str,
+    ) -> Result<Vec<String>, PrepareError> {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("config.toml"),
-            "notify = [\"say\"]\n[mcp_servers.a]\ncommand = \"a\"\n[mcp_servers.b]\ncommand = \"b\"\n",
+            "notify = [\"say\"]\n[mcp_servers.a]\ncommand = \"a\"\n[mcp_servers.b]\ncommand = \"b\"\n[mcp_servers.\"c.d\"]\ncommand = \"c\"\n",
         )
         .unwrap();
+        std::fs::create_dir(tmp.path().join("rules")).unwrap();
+        std::fs::write(tmp.path().join("rules/default.rules"), rules).unwrap();
         let spec = AgentSpec {
             name: "Astra".into(),
             role: "Engineer".into(),
@@ -160,7 +218,7 @@ mod tests {
             user_plugins,
             migrated: true,
         };
-        let Ok(Invocation::Codex(_, lean)) = CodexAdapter.prepare(RunRequest {
+        let inv = CodexAdapter.prepare(RunRequest {
             agent: &spec,
             prompt: "hi".into(),
             cwd: tmp.path().into(),
@@ -170,7 +228,7 @@ mod tests {
             mcp: None,
             context: &context,
             extra_allowed: &[],
-            question: false,
+            question,
             read_only_root: None,
             files_dir: None,
             project_root: None,
@@ -178,13 +236,51 @@ mod tests {
             tools: &tools,
             scratch: None,
             homes: &CliHomes {
-                claude: None,
                 codex: Some(tmp.path().into()),
+                ..Default::default()
             },
-        }) else {
+        })?;
+        let Invocation::Codex(_, lean) = inv else {
             panic!("not a Codex run")
         };
-        lean
+        Ok(lean)
+    }
+
+    #[test]
+    fn a_question_loads_nothing_that_could_act_for_it() {
+        let args = args_for(&["b"], true, true, "").unwrap();
+        for setting in [
+            "mcp_servers.a.enabled=false",
+            "mcp_servers.b.enabled=false",
+            r#"mcp_servers={"c.d"={enabled=false}}"#,
+            "notify=[]",
+            r#"web_search="disabled""#,
+            "agents.enabled=false",
+            "features.multi_agent=false",
+            "features.hooks=false",
+            "features.plugins=false",
+            "features.apps=false",
+        ] {
+            let at = args.iter().position(|a| a == setting);
+            assert!(
+                at.is_some_and(|i| args[i - 1] == "-c"),
+                "{setting}: {args:?}"
+            );
+        }
+        assert!(
+            args[1].starts_with("mcp_servers={"),
+            "it replaces what's before it"
+        );
+    }
+
+    #[test]
+    fn an_allow_rule_keeps_codex_from_answering_but_not_from_working() {
+        let rule = "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")";
+        assert_eq!(
+            args_for(&[], false, true, rule),
+            Err(PrepareError::CodexRules)
+        );
+        assert!(args_for(&[], false, false, rule).is_ok());
     }
 
     #[test]

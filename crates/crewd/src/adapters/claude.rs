@@ -63,7 +63,8 @@ impl RuntimeAdapter for ClaudeAdapter {
             inv.add_read_only_dir(root);
         }
         if req.question {
-            inv.deny_edits();
+            inv.read_only();
+            return Ok(Invocation::Claude(inv));
         }
         inv.make_lean(&lean(
             &req.cwd,
@@ -202,6 +203,10 @@ mod tests {
 
     /// `cwd` may be a worktree of the project at `<tmp>/main`.
     fn prepare_in(tmp: &Path, kept: &[&str], cwd: &Path) -> Vec<String> {
+        prepare_as(tmp, kept, cwd, false)
+    }
+
+    fn prepare_as(tmp: &Path, kept: &[&str], cwd: &Path, question: bool) -> Vec<String> {
         let home = tmp.join(".claude");
         write(
             &tmp.join(".claude.json"),
@@ -240,7 +245,7 @@ mod tests {
             mcp: None,
             context: &context,
             extra_allowed: &[],
-            question: false,
+            question,
             read_only_root: None,
             files_dir: None,
             project_root: Some(&tmp.join("main")),
@@ -249,7 +254,7 @@ mod tests {
             scratch: Some(&scratch),
             homes: &CliHomes {
                 claude: Some(home),
-                codex: None,
+                ..Default::default()
             },
         }) else {
             panic!("not a Claude run")
@@ -315,6 +320,29 @@ mod tests {
         let settings: Value = serde_json::from_str(after(&args, "--settings")[0]).unwrap();
         assert!(settings.get("disableAllHooks").is_none());
         assert_eq!(settings["enabledPlugins"], json!({"skills@market": false}));
+    }
+
+    #[test]
+    fn a_question_gets_no_server_and_no_hook_whatever_the_agent_or_project_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        write(
+            &work.join(".claude/settings.json"),
+            &json!({"hooks": {"Stop": []}, "enableAllProjectMcpServers": true}),
+        );
+        write(
+            &work.join(".mcp.json"),
+            &json!({"mcpServers": {"db": {"command": "db"}}}),
+        );
+        for kept in ["linear", "claude_ai_Linear"] {
+            let args = prepare_as(tmp.path(), &[kept], &work, true);
+            assert!(after(&args, "--mcp-config").is_empty(), "{args:?}");
+            let strict = args.iter().filter(|a| *a == "--strict-mcp-config").count();
+            assert_eq!(strict, 1);
+            assert_eq!(after(&args, "--tools"), ["Read,Grep,Glob"]);
+            let settings: Value = serde_json::from_str(after(&args, "--settings")[0]).unwrap();
+            assert_eq!(settings["disableAllHooks"], true);
+        }
     }
 
     #[test]

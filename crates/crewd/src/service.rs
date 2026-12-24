@@ -143,6 +143,7 @@ struct Inner {
     files: Mutex<FileIndex>,
     claude_home: OnceLock<PathBuf>,
     codex_home: OnceLock<PathBuf>,
+    grok_home: OnceLock<PathBuf>,
     skills: Mutex<HashMap<ProjectId, SkillCache>>,
     claude_listed: Mutex<HashMap<ProjectId, std::collections::HashSet<String>>>,
     plan_limits: Mutex<Vec<crew_proto::RuntimeLimits>>,
@@ -264,6 +265,7 @@ impl Service {
             files: Mutex::new(FileIndex::default()),
             claude_home: OnceLock::new(),
             codex_home: OnceLock::new(),
+            grok_home: OnceLock::new(),
             skills: Mutex::new(HashMap::new()),
             claude_listed: Mutex::new(HashMap::new()),
             plan_limits: Mutex::new(Vec::new()),
@@ -293,11 +295,16 @@ impl Service {
         crate::mcp_sources::CliHomes {
             claude: self.0.claude_home.get().cloned(),
             codex: self.0.codex_home.get().cloned(),
+            grok: self.0.grok_home.get().cloned(),
         }
     }
 
     pub fn set_codex_home(&self, home: PathBuf) {
         let _ = self.0.codex_home.set(home);
+    }
+
+    pub fn set_grok_home(&self, home: PathBuf) {
+        let _ = self.0.grok_home.set(home);
     }
 
     /// Without it, only a project's skills are found.
@@ -3301,7 +3308,7 @@ impl Service {
             Some((secs, block)) => (Some(secs), block),
             None => (None, Vec::new()),
         };
-        let can_ask = !this.compact && this.ask.is_none() && self.can_ask(db, project.id)?;
+        let can_ask = self.can_ask(db, project.id, &this)?;
         let wiring = self.0.crew_mcp.as_ref().map(|(bin, home)| McpWiring {
             crew_mcp_bin: bin.clone(),
             run: job.run,
@@ -3953,7 +3960,7 @@ pub(crate) fn project_slug(projects: &[StoredProject], id: ProjectId) -> String 
 
 /// Messages an agent hasn't seen since its last run started: those after
 /// `since` (Unix ms) and before the one that asked for this run, minus the
-/// agent's own.
+/// agent's own. One it asked from another project was never told here.
 fn missed_messages(
     messages: &[crew_core::store::StoredMessage],
     since: i64,
@@ -3963,7 +3970,7 @@ fn missed_messages(
     messages
         .iter()
         .take_while(|m| Some(m.id) != asked_by)
-        .filter(|m| m.created_at > since && m.author != Author::Agent(agent))
+        .filter(|m| m.created_at > since && (m.author != Author::Agent(agent) || m.ask.is_some()))
         .cloned()
         .collect()
 }

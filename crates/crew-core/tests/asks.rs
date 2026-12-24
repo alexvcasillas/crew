@@ -262,7 +262,7 @@ fn a_removed_project_is_no_longer_allowed() {
 #[test]
 fn a_read_only_agent_answers_until_one_is_chosen() {
     let w = two();
-    let answerer = || w.store.answerer(w.there).unwrap();
+    let answerer = || w.store.answerer(w.there, true).unwrap();
     assert_eq!(answerer(), Some(w.scout));
     w.store.set_answerer(w.there, w.forge).unwrap();
     assert_eq!(answerer(), Some(w.forge));
@@ -280,9 +280,21 @@ fn an_agent_that_cant_be_held_to_reading_never_answers() {
         .create_agent(&spec("Gem", Runtime::Gemini, PermissionMode::ReadOnly))
         .unwrap();
     w.store.set_answerer(w.there, gem).unwrap();
-    assert_eq!(w.store.answerer(w.there).unwrap(), Some(w.scout));
+    assert_eq!(w.store.answerer(w.there, true).unwrap(), Some(w.scout));
     w.store.delete_agent(w.scout).unwrap();
-    assert_eq!(w.store.answerer(w.there).unwrap(), Some(w.forge));
+    assert_eq!(w.store.answerer(w.there, true).unwrap(), Some(w.forge));
+}
+
+#[test]
+fn a_codex_agent_answers_only_while_its_sandbox_holds() {
+    let w = two();
+    let cody = w
+        .store
+        .create_agent(&spec("Cody", Runtime::Codex, PermissionMode::ReadOnly))
+        .unwrap();
+    w.store.set_answerer(w.there, cody).unwrap();
+    assert_eq!(w.store.answerer(w.there, true).unwrap(), Some(cody));
+    assert_eq!(w.store.answerer(w.there, false).unwrap(), Some(w.scout));
 }
 
 #[test]

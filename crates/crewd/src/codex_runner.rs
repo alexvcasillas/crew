@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crew_core::agent::PermissionMode;
 use crew_core::claude::McpWiring;
+use crew_core::claude::command::ToolNames;
 use crew_core::codex::proto::{
     ApprovalPolicy, FileChange, InitializeParams, ItemNotification, SandboxMode,
     ServerNotification, ThreadItem, ThreadResumeParams, ThreadStartParams, ThreadStartResponse,
@@ -42,9 +43,6 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 const NOT_HANDLED: i64 = -32601;
 const STOPPED: &str = "Stopped.";
 const UNFINISHED: &str = "Didn't finish.";
-/// Codex asks through its own app-server, so it has no use for `approve`.
-const CODEX_CREW_TOOLS: &str = "handoff";
-const CODEX_JOB_TOOLS: &str = "handoff,report";
 
 /// An error means it couldn't be asked.
 pub type Ask = Box<
@@ -104,9 +102,15 @@ impl CodexInvocation {
         if let Some(root) = &self.trusted {
             // A dotted key would split the path at its dots; an inline table keeps it whole.
             let key = serde_json::to_string(&root.to_string_lossy()).expect("a string serializes");
+            // A question loads none of the project's own Codex settings, hooks or rules.
+            let level = if self.question {
+                "untrusted"
+            } else {
+                "trusted"
+            };
             args.extend([
                 "-c".into(),
-                format!("projects={{{key}={{trust_level=\"trusted\"}}}}"),
+                format!("projects={{{key}={{trust_level=\"{level}\"}}}}"),
             ]);
         }
         if let Some(tokens) = self.compact_at {
@@ -118,22 +122,11 @@ impl CodexInvocation {
         if let Some(mcp) = &self.mcp {
             // JSON strings and arrays of strings are valid TOML values.
             let text = |v: &str| serde_json::to_string(v).expect("a string serializes");
-            let mut tools = String::from(if mcp.report {
-                CODEX_JOB_TOOLS
-            } else {
-                CODEX_CREW_TOOLS
-            });
-            if !mcp.view_image {
-                tools.push_str(",no_view_image");
-            }
-            if mcp.checks.is_some() {
-                tools.push_str(",checks");
-            }
             let run_args = [
                 String::from("--run"),
                 mcp.run.to_string(),
                 "--tools".into(),
-                tools,
+                mcp.tools(ToolNames::Codex).join(","),
             ];
             for setting in [
                 format!(
@@ -159,6 +152,13 @@ impl CodexInvocation {
                 args.push(setting);
             }
         }
+        args
+    }
+
+    /// With `lean` before its own settings: a table in it would replace Crew's server.
+    pub fn args_with(&self, lean: &[String]) -> Vec<String> {
+        let mut args = self.args();
+        args.splice(1..1, lean.iter().cloned());
         args
     }
 
@@ -274,7 +274,7 @@ pub fn spawn_codex_run(
     spawn_codex_run_with(inv, Vec::new(), hooks, priority)
 }
 
-/// Like [`spawn_codex_run`], with `extra` after the invocation's own arguments.
+/// Like [`spawn_codex_run`], with `extra` before the invocation's own settings.
 pub fn spawn_codex_run_with(
     inv: CodexInvocation,
     extra: Vec<String>,
@@ -314,8 +314,7 @@ async fn run(
     }
 
     let mut cmd = Command::new(&inv.bin);
-    cmd.args(inv.args())
-        .args(&extra)
+    cmd.args(inv.args_with(&extra))
         .envs(inv.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&inv.cwd)
         .stdin(Stdio::piped())
@@ -908,6 +907,54 @@ mod tests {
                 format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff"]"#),
                 "-c".into(),
                 r#"mcp_servers.crew_run.env.CREW_HOME="/work/home""#.into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tools_follow_what_the_run_may_do() {
+        let run = RunId::new();
+        let tools = |ask: bool, question: bool| {
+            let mut i = inv(PermissionMode::ReadOnly);
+            i.question = question;
+            i.mcp = Some(McpWiring {
+                crew_mcp_bin: "/work/bin/crew-mcp".into(),
+                run,
+                crew_home: "/work/home".into(),
+                report: false,
+                review: false,
+                approve_drafts: false,
+                checks: None,
+                block: Vec::new(),
+                view_image: false,
+                ask,
+                question,
+            });
+            let args = i.args();
+            let start = format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools",""#);
+            let found = args.iter().find_map(|a| a.strip_prefix(&start));
+            found
+                .unwrap_or_default()
+                .trim_end_matches("\"]")
+                .to_string()
+        };
+        assert_eq!(tools(false, false), "handoff,no_view_image");
+        assert_eq!(tools(true, false), "handoff,ask_project,no_view_image");
+        assert_eq!(tools(false, true), "question,no_view_image");
+    }
+
+    /// Codex would run what the project's own rules and hooks say.
+    #[test]
+    fn a_question_run_doesnt_trust_the_project() {
+        let mut i = inv(PermissionMode::ReadOnly);
+        i.question = true;
+        i.trusted = Some("/work/demo".into());
+        assert_eq!(
+            i.args(),
+            [
+                "app-server",
+                "-c",
+                r#"projects={"/work/demo"={trust_level="untrusted"}}"#
             ]
         );
     }

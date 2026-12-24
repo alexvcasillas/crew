@@ -234,11 +234,16 @@ impl Store {
         ask: AskId,
     ) -> Result<MessageId> {
         let id = self.insert_message(t, super::Author::System, body, Some(run), approval, false)?;
+        self.set_message_ask(id, ask)?;
+        Ok(id)
+    }
+
+    pub fn set_message_ask(&self, message: MessageId, ask: AskId) -> Result<()> {
         self.conn.execute(
             "UPDATE messages SET ask = ?2 WHERE id = ?1",
-            params![id.to_string(), ask.to_string()],
+            params![message.to_string(), ask.to_string()],
         )?;
-        Ok(id)
+        Ok(())
     }
 
     pub fn asks_on(&self, p: ProjectId) -> Result<bool> {
@@ -305,10 +310,12 @@ impl Store {
 
     /// Who answers questions other projects ask `p`: the chosen agent, else its first read-only
     /// one, else its first that can be held to reading.
-    pub fn answerer(&self, p: ProjectId) -> Result<Option<AgentId>> {
+    pub fn answerer(&self, p: ProjectId, codex_reads: bool) -> Result<Option<AgentId>> {
         let agents = self.project_agents(p)?;
         let chosen = self.setting(&format!("asks_answerer:{p}"))?;
-        let mut can = agents.iter().filter(|(_, s, _)| can_answer(&s.runtime));
+        let mut can = agents
+            .iter()
+            .filter(|(_, s, _)| can_answer(&s.runtime, codex_reads));
         Ok(can
             .clone()
             .find(|(a, ..)| Some(a.to_string()) == chosen)
@@ -326,7 +333,7 @@ impl Store {
                 .iter()
                 .any(|(b, s, _)| *b == a && s.permission_mode.edits())
         };
-        let answerer = self.answerer(p)?;
+        let answerer = self.answerer(p, true)?;
         Ok(answerer
             .into_iter()
             .chain([asker])

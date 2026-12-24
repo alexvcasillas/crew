@@ -78,9 +78,13 @@ pub trait RuntimeAdapter: Send + Sync {
     fn prepare(&self, req: RunRequest<'_>) -> Result<Invocation, PrepareError>;
 }
 
+pub const CODEX_RULES: &str = "Codex can't be held to reading here: your rules in ~/.codex/rules let commands run outside its sandbox.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PrepareError {
     NotYetSupported(Runtime),
+    /// The user's own rules let some commands run outside Codex's sandbox.
+    CodexRules,
 }
 
 impl std::error::Error for PrepareError {}
@@ -91,6 +95,7 @@ impl std::fmt::Display for PrepareError {
             PrepareError::NotYetSupported(r) => {
                 write!(f, "{} agents arrive in a later Crew update.", r.label())
             }
+            PrepareError::CodexRules => f.write_str(CODEX_RULES),
         }
     }
 }
@@ -106,7 +111,7 @@ pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
 
 pub enum Invocation {
     Claude(ClaudeInvocation),
-    /// With the lean `-c` overrides, which go after its own.
+    /// With the lean `-c` overrides, which go before its own.
     Codex(Box<CodexInvocation>, Vec<String>),
     /// With the files it was given in its scratch folder.
     Grok(ClaudeInvocation, Vec<PathBuf>),

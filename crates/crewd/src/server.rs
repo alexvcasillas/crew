@@ -56,6 +56,8 @@ pub struct ServeOptions {
     /// Codex's home, read for the user's MCP servers so a lean run can turn them off. `None`
     /// reads nothing.
     pub codex_home: Option<PathBuf>,
+    /// Grok's home, read for the user's MCP servers so a question's run can be denied them.
+    pub grok_home: Option<PathBuf>,
     /// For tests only: extra time each change count of a channel overview
     /// takes, to make counts slow. Leave it at zero.
     pub count_delay: Duration,
@@ -106,6 +108,7 @@ impl Default for ServeOptions {
             count_delay: Duration::ZERO,
             claude_home: None,
             codex_home: None,
+            grok_home: None,
             no_title_runs: false,
             gh_bin: None,
             gh_timeout: None,
@@ -242,6 +245,9 @@ pub async fn serve_until(
     }
     if let Some(home) = &opts.codex_home {
         service.set_codex_home(home.clone());
+    }
+    if let Some(home) = opts.grok_home {
+        service.set_grok_home(home);
     }
     service.set_library(crate::library::Library::new(
         opts.library,

@@ -184,6 +184,7 @@ impl Workspace {
                 .state()
                 .messages(thread)
                 .iter()
+                .filter(|m| m.author == crew_core::store::Author::System)
                 .filter_map(|m| Some(self.state().ask(m.ask?)?.from_agent))
                 .collect();
             if askers.len() > 1 {

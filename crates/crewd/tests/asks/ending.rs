@@ -327,30 +327,7 @@ async fn an_answer_goes_on_in_the_session_of_the_job_that_asked() {
     let d = Daemon::start().await;
     let mut c = d.client().await;
     let chat = setup(&d, &mut c).await;
-    let channels: Vec<StoredChannel> = c
-        .ok(Request::ListChannels {
-            project: chat.pulse,
-        })
-        .await;
-    let job: JobId = c
-        .ok(Request::CreateJob {
-            job: NewJob {
-                name: "Nightly".into(),
-                body: "check it HOLD-a".into(),
-                skill: None,
-                model_override: None,
-                agent: chat.forge,
-                channel: channels[0].id,
-                repeat: Repeat::Daily {
-                    at: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-                },
-                tell: Tell::EveryRun,
-                on_ask: OnAsk::Wait,
-                missed: Missed::Skip,
-                enabled: false,
-            },
-        })
-        .await;
+    let job = nightly(&mut c, &chat, OnAsk::Wait).await;
     c.call(Request::RunJobNow { job }).await.unwrap();
     d.until_calls(1).await;
     let run = runs(&mut c).await[0].clone();
@@ -365,4 +342,68 @@ async fn an_answer_goes_on_in_the_session_of_the_job_that_asked() {
     let done = c.until_state(AskState::Answered).await;
     let reply = until_ended(&mut c, done.reply_run.unwrap()).await;
     assert_eq!(reply.session_id, run.session_id);
+}
+
+async fn nightly(c: &mut Client, chat: &Chat, on_ask: OnAsk) -> JobId {
+    let channels: Vec<StoredChannel> = c
+        .ok(Request::ListChannels {
+            project: chat.pulse,
+        })
+        .await;
+    c.ok(Request::CreateJob {
+        job: NewJob {
+            name: "Nightly".into(),
+            body: "check it HOLD-a".into(),
+            skill: None,
+            model_override: None,
+            agent: chat.forge,
+            channel: channels[0].id,
+            repeat: Repeat::Daily {
+                at: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            },
+            tell: Tell::EveryRun,
+            on_ask,
+            missed: Missed::Skip,
+            enabled: false,
+        },
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_denies_asks_gets_the_tool_only_when_no_card_would_come() {
+    let d = Daemon::start().await;
+    let mut c = d.client().await;
+    let chat = setup(&d, &mut c).await;
+    d.release("a");
+    let job = nightly(&mut c, &chat, OnAsk::Deny).await;
+    let has = async |c: &mut Client, n: usize| {
+        c.call(Request::RunJobNow { job }).await.unwrap();
+        let calls = d.until_calls(n).await;
+        timeout(WAIT, async {
+            while runs(c).await.iter().any(|r| r.ended_at.is_none()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        ["--allowedTools", "--mcp-config", "--append-system-prompt"]
+            .map(|flag| after(&calls[n - 1], flag).contains("ask_project"))
+    };
+    assert_eq!(has(&mut c, 1).await, [false; 3]);
+
+    let asked = ask(&d, &mut c, &chat, "When?").await;
+    c.call(Request::AnswerAsk {
+        approval: asked.approval.unwrap(),
+        allow: true,
+        always: true,
+        text: None,
+        agent: None,
+    })
+    .await
+    .unwrap();
+    let done = c.until_state(AskState::Answered).await;
+    until_ended(&mut c, done.reply_run.unwrap()).await;
+    let n = d.calls().len() + 1;
+    assert_eq!(has(&mut c, n).await, [true; 3]);
 }
