@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::approval_card::{input_text, outside_sandbox, outside_sandbox_line};
+use super::asks::asks_for;
 use super::common::{
     chip, clock, cut_start, dot, elapsed, monogram, now_ms, rolling_text, runtime_badge_for,
     runtime_chip, spinner, status_word,
@@ -1125,6 +1126,13 @@ impl Workspace {
                     .map_or_else(|| "an agent".to_string(), |a| a.spec.name.clone());
                 (true, *paused, format!("Wants to bring in {to}"), false)
             }
+            // Its exact text is on the card only.
+            ApprovalKind::Ask { project, work, .. } => (
+                false,
+                true,
+                format!("Wants to {}", asks_for(project, *work)),
+                false,
+            ),
             ApprovalKind::Permission { tool, input, .. }
             | ApprovalKind::Blocked { tool, input, .. } => {
                 let text = input_text(input);
@@ -1149,7 +1157,9 @@ impl Workspace {
             ApprovalKind::Permission { input, .. } => outside_sandbox(input),
             _ => false,
         };
-        row.state = if handoff {
+        row.state = if let ApprovalKind::Ask { work, .. } = approval.kind {
+            if work { "Work" } else { "Question" }
+        } else if handoff {
             "Handoff"
         } else if blocked {
             "Blocked"
@@ -1873,6 +1883,7 @@ mod tests {
             after: None,
             spend: Default::default(),
             compact: false,
+            ask: None,
         };
         let (a, b, c) = (run(30), run(20), run(20));
         let mut known = vec![a.clone(), b.clone()];

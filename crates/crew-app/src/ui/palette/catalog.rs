@@ -563,6 +563,30 @@ static SETTINGS: &[SettingEntry] = &[
         ],
         &[],
     ),
+    entry(
+        Page::Projects,
+        Scope::Project,
+        "field-project-asks",
+        "Agents can ask other projects",
+        &["question", "cross", "another", "permission"],
+        &["Off", "On"],
+    ),
+    entry(
+        Page::Projects,
+        Scope::Project,
+        "field-project-asks-allowed",
+        "Always allowed",
+        &["ask", "question", "projects", "permission"],
+        &[],
+    ),
+    entry(
+        Page::Projects,
+        Scope::Project,
+        "field-project-answerer",
+        "Who answers questions here",
+        &["ask", "default", "other projects"],
+        &[],
+    ),
 ];
 
 pub fn settings_entries() -> &'static [SettingEntry] {

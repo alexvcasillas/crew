@@ -10,6 +10,7 @@ use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::asks::{asks_for, swap_icon};
 use super::common::{clean_line, clean_lines, clock, monogram, runtime_badge};
 use super::thread_settings::effective;
 use super::thread_view::indented;
@@ -139,6 +140,22 @@ pub fn decided_text(
         (ApprovalKind::Handoff { to, .. }, _) => {
             format!("Handoff to {} no longer needed", name_of(*to))
         }
+        (
+            ApprovalKind::Ask {
+                from,
+                project,
+                work,
+                ..
+            },
+            status,
+        ) => {
+            let what = asks_for(project, *work);
+            match status {
+                ApprovalStatus::Approved => format!("You let {} {what}", name_of(*from)),
+                ApprovalStatus::Declined => format!("You didn't let {} {what}", name_of(*from)),
+                _ => format!("{} no longer needs to {what}", name_of(*from)),
+            }
+        }
         (ApprovalKind::Permission { tool, .. }, ApprovalStatus::Approved) => {
             format!("{} allowed by you", tool_label(tool))
         }
@@ -170,7 +187,7 @@ pub fn decided_text(
 }
 
 impl Workspace {
-    fn name_of(&self, agent: AgentId) -> String {
+    pub(super) fn name_of(&self, agent: AgentId) -> String {
         self.state()
             .agent(agent)
             .map_or_else(|| "An agent".to_string(), |a| a.spec.name.clone())
@@ -181,6 +198,25 @@ impl Workspace {
         &mut self,
         approval: ApprovalId,
         approve: bool,
+        brief: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let req = match self.ask_answer(approval, approve, false, brief.clone()) {
+            Some(answer) => answer,
+            None => Request::Decide {
+                approval,
+                approve,
+                brief: brief.clone(),
+            },
+        };
+        self.send_decision(approval, req, brief, window, cx);
+    }
+
+    pub(super) fn send_decision(
+        &mut self,
+        approval: ApprovalId,
+        req: Request,
         brief: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -196,13 +232,9 @@ impl Workspace {
             .is_some_and(|e| e.approval == approval)
         {
             self.editing = None;
-            edited = thread.zip(brief.clone());
+            edited = thread.zip(brief);
         }
-        let answer = self.client.request(Request::Decide {
-            approval,
-            approve,
-            brief,
-        });
+        let answer = self.client.request(req);
         self.await_decision(approval, answer, edited, window, cx);
     }
 
@@ -293,7 +325,7 @@ impl Workspace {
                 .filter(|a| !self.deciding.contains(&a.id))
                 .find(|a| match &a.kind {
                     ApprovalKind::Handoff { paused, .. } => !paused,
-                    ApprovalKind::Blocked { .. } => false,
+                    ApprovalKind::Blocked { .. } | ApprovalKind::Ask { .. } => false,
                     ApprovalKind::Permission { input, .. } => {
                         !from_composer && !outside_sandbox(input)
                     }
@@ -342,6 +374,7 @@ impl Workspace {
             ApprovalKind::Handoff { paused: true, .. } => {
                 self.render_paused(approval, cx).into_any_element()
             }
+            ApprovalKind::Ask { .. } => self.render_ask_card(approval, cx),
             ApprovalKind::Handoff {
                 from, to, brief, ..
             } => self
@@ -479,6 +512,10 @@ impl Workspace {
             ApprovalStatus::Declined => (IconName::CircleX, "text-tertiary"),
             _ => (IconName::Minus, "text-tertiary"),
         };
+        let icon = match approval.kind {
+            ApprovalKind::Ask { .. } => swap_icon("text-tertiary"),
+            _ => Icon::new(icon).size(ui_px(12.)).text_color(color(token)),
+        };
         indented(
             div()
                 .id(format!("approval-{}", approval.id))
@@ -488,7 +525,7 @@ impl Workspace {
                 .text_size(scale::text(12.))
                 .text_color(color("text-tertiary"))
                 .aria_label(text.clone())
-                .child(Icon::new(icon).size(ui_px(12.)).text_color(color(token)))
+                .child(icon)
                 .child(text)
                 .test_support(),
         )
@@ -785,7 +822,7 @@ impl Workspace {
     }
 }
 
-fn decline(id: ApprovalId, label: &'static str, cx: &mut Context<Workspace>) -> Button {
+pub(super) fn decline(id: ApprovalId, label: &'static str, cx: &mut Context<Workspace>) -> Button {
     Button::new(format!("approval-decline-{id}"))
         .ghost()
         .small()
@@ -795,7 +832,7 @@ fn decline(id: ApprovalId, label: &'static str, cx: &mut Context<Workspace>) -> 
         }))
 }
 
-fn needs_you_card(id: ApprovalId, wants: &str, shown: &str) -> Stateful<Div> {
+pub(super) fn needs_you_card(id: ApprovalId, wants: &str, shown: &str) -> Stateful<Div> {
     let label = format!("Needs you · {wants}");
     div()
         .id(format!("approval-{id}"))
@@ -861,7 +898,7 @@ fn mono_box(id: String, text: String) -> impl IntoElement {
         .test_support()
 }
 
-fn card_footer(buttons: Vec<AnyElement>, hint: bool) -> impl IntoElement {
+pub(super) fn card_footer(buttons: Vec<AnyElement>, hint: bool) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -933,6 +970,28 @@ mod tests {
             full_command(&sneaky).as_deref(),
             Some("ab\nc d[2J\nl3\nl4…")
         );
+    }
+
+    #[test]
+    fn a_decided_ask_names_the_project() {
+        let mut a = StoredApproval {
+            id: ApprovalId::new(),
+            thread: ThreadId::new(),
+            run: RunId::new(),
+            kind: crate::model::tests::ask_kind(false),
+            status: ApprovalStatus::Approved,
+            created_at: 0,
+            decided_at: None,
+        };
+        let text = |a: &StoredApproval| decided_text(a, |_| "Forge".into(), "Forge");
+        assert_eq!(text(&a), "You let Forge ask supakit");
+        a.status = ApprovalStatus::Declined;
+        assert_eq!(text(&a), "You didn't let Forge ask supakit");
+        a.status = ApprovalStatus::Cancelled;
+        assert_eq!(text(&a), "Forge no longer needs to ask supakit");
+        a.kind = crate::model::tests::ask_kind(true);
+        a.status = ApprovalStatus::Approved;
+        assert_eq!(text(&a), "You let Forge give supakit work");
     }
 
     #[test]

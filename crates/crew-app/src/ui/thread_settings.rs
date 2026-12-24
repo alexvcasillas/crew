@@ -783,6 +783,7 @@ mod tests {
             title_source: Default::default(),
             fresh_starts: Vec::new(),
             origin: None,
+            ask: None,
         };
         assert_eq!(effective(&t, (None, None)), (HandoffPolicy::AskFirst, 3));
         assert_eq!(

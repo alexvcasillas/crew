@@ -51,6 +51,7 @@ impl Workspace {
         let names: Vec<String> = state.agents().iter().map(|a| a.spec.name.clone()).collect();
 
         let mut items = self.render_origin(cx);
+        items.extend(self.render_asked_from(t, cx));
         let live = state.live_runs(thread);
         let pending = state.pending_approvals(thread);
         // A pending ask of a live run stands right under the run's card.
@@ -116,13 +117,31 @@ impl Workspace {
                     continue;
                 }
             }
+            if let (Author::System, Some(ask)) =
+                (&message.author, message.ask.and_then(|a| state.ask(a)))
+            {
+                let approval = message.approval.and_then(|a| state.approval(a));
+                match approval {
+                    _ if ask.outcome == Some(message.id) => {
+                        items.extend(self.render_ask_outcome(ask, message, &names, cx));
+                        continue;
+                    }
+                    Some(a) if !under_run(a) && carded.insert(a.id) => {
+                        items.push(self.render_approval(a, cx));
+                    }
+                    Some(_) => {}
+                    None => items.push(self.render_ask_sent(ask)),
+                }
+                items.extend(self.render_ask_wait(ask, cx));
+                continue;
+            }
             if let Some(approval) = message.approval.and_then(|a| state.approval(a)) {
                 // An answered permission ask tags its run's step instead,
                 // and an ask or stopped call no longer needed shows nowhere.
                 let answered = match &approval.kind {
                     ApprovalKind::Permission { .. } => approval.status != ApprovalStatus::Pending,
                     ApprovalKind::Blocked { .. } => approval.status == ApprovalStatus::Cancelled,
-                    ApprovalKind::Handoff { .. } => false,
+                    ApprovalKind::Handoff { .. } | ApprovalKind::Ask { .. } => false,
                 };
                 if !answered && !under_run(approval) && carded.insert(approval.id) {
                     items.push(self.render_approval(approval, cx));
@@ -1097,7 +1116,7 @@ fn body_spans(body: &str, names: &[String]) -> Vec<(Range<usize>, Span)> {
 }
 
 /// Text runs share one size and have no corner radius.
-fn styled_body(body: &str, names: &[String]) -> StyledText {
+pub(super) fn styled_body(body: &str, names: &[String]) -> StyledText {
     StyledText::new(body.to_string()).with_runs(body_runs(body, names))
 }
 

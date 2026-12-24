@@ -988,6 +988,7 @@ mod tests {
             after: None,
             spend: Default::default(),
             compact: false,
+            ask: None,
         };
         assert_eq!(
             super::run_state(&run).0,

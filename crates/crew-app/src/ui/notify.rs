@@ -9,6 +9,7 @@ use crew_core::ids::{ApprovalId, RunId, ThreadId};
 use crew_core::store::{ApprovalKind, Author, StoredApproval, short_input, stopper_name};
 use gpui_kit::*;
 
+use super::asks::asks_for;
 use super::workspace::Workspace;
 use crate::prefs::NotifyPrefs;
 
@@ -52,6 +53,16 @@ pub fn ask_body(
         ApprovalKind::Handoff { to, brief, .. } => {
             format!("Wants to bring in {}: {}", name_of(*to), first_line(brief))
         }
+        ApprovalKind::Ask {
+            project,
+            work,
+            body,
+            ..
+        } => format!(
+            "Wants to {}: {}",
+            asks_for(project, *work),
+            first_line(body)
+        ),
     }
 }
 
@@ -282,6 +293,14 @@ mod tests {
         assert_eq!(
             ask_body(&handoff, &Runtime::ClaudeCode, name),
             "Wants to bring in Sentinel: Review the diff"
+        );
+        assert_eq!(
+            ask_body(
+                &crate::model::tests::ask_kind(false),
+                &Runtime::ClaudeCode,
+                name
+            ),
+            "Wants to ask supakit: Is the day in UTC?"
         );
     }
 

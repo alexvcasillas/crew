@@ -568,6 +568,15 @@ async fn approval_text(
             let runtime = names.runs.get(&approval.run).map(|(_, r)| r);
             blocked_text_for(runtime.unwrap_or(&Runtime::ClaudeCode), &name, tool, input)
         }
+        ApprovalKind::Ask {
+            from,
+            project,
+            work,
+            ..
+        } => {
+            let from = names.of_agent(ctl, *from).await?;
+            crew_core::ask::ask_text(&from, project, *work)
+        }
         ApprovalKind::Handoff {
             from, to, paused, ..
         } => {
@@ -759,6 +768,8 @@ async fn watch(
             | ServerMsg::ControlChanged { .. }
             | ServerMsg::ThreadReviewChanged { .. }
             | ServerMsg::DraftsChanged { .. }
+            | ServerMsg::Ask { .. }
+            | ServerMsg::ProjectAsksChanged { .. }
             | ServerMsg::AiApprovalChanged { .. }
             | ServerMsg::GhStatusChanged { .. }
             | ServerMsg::TerminalSessionChanged { .. }

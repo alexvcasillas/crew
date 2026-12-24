@@ -141,6 +141,7 @@ pub struct Workspace {
     pub(super) editing: Option<BriefEditor>,
     pub(super) open_inputs: HashSet<ApprovalId>,
     pub(super) deciding: Waiting<ApprovalId>,
+    pub(super) ask_picks: super::asks::Picks,
     /// Until you do, it follows the window's width.
     pub(super) context: super::context::ContextPopover,
     pub(super) inspector_open: Option<bool>,
@@ -267,6 +268,7 @@ impl Workspace {
             editors: crate::editor::detect_installed(),
             runtimes: Vec::new(),
             deciding: Waiting::default(),
+            ask_picks: Default::default(),
             pr_acting: Waiting::default(),
         };
         shared
@@ -444,6 +446,7 @@ impl Workspace {
             editing: None,
             open_inputs: HashSet::new(),
             deciding: shared.deciding,
+            ask_picks: shared.ask_picks,
             context: super::context::ContextPopover::new(cx.focus_handle()),
             inspector_open: None,
             inspector_shown: false,

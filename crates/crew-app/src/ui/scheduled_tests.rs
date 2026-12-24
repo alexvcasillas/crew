@@ -103,6 +103,7 @@ pub(super) fn run(job: &StoredJob, status: RunStatus, found: Option<bool>, ago: 
         after: None,
         spend: Default::default(),
         compact: false,
+        ask: None,
     }
 }
 
@@ -152,6 +153,7 @@ fn message(
             job_message: false,
             edited: false,
             attachments: vec![],
+            ask: None,
         },
     }
 }

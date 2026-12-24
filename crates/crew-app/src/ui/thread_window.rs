@@ -54,6 +54,7 @@ pub(super) struct Shared {
     pub(super) editors: Vec<String>,
     pub(super) runtimes: Vec<RuntimeInfo>,
     pub(super) deciding: Waiting<ApprovalId>,
+    pub(super) ask_picks: super::asks::Picks,
     pub(super) pr_acting: Waiting<PrActing>,
 }
 
@@ -563,6 +564,7 @@ impl Workspace {
             editors: self.editors.clone(),
             runtimes: self.runtimes.clone(),
             deciding: self.deciding.clone(),
+            ask_picks: self.ask_picks.clone(),
             pr_acting: self.pr_acting.clone(),
         };
         let conn = self.conn.clone();
