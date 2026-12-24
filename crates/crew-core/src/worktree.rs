@@ -809,22 +809,108 @@ pub fn ignored_top_level(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// A `dest` that is already gone is pruned instead, and a branch may be gone too.
+/// What a worktree Crew made has checked out.
+#[derive(Debug, Clone, Copy)]
+pub enum At<'a> {
+    Branch(&'a str),
+    Commit(&'a str),
+}
+
+struct Listed {
+    path: PathBuf,
+    head: Option<String>,
+    branch: Option<String>,
+}
+
+/// Git's own record of the worktree at `dest`, which may be gone; never the main one.
+fn listed(root: &Path, dest: &Path) -> Result<Option<Listed>> {
+    let want = resolved(dest);
+    let out = git(root, ["worktree", "list", "--porcelain"])?;
+    Ok(out.split("\n\n").skip(1).find_map(|block| {
+        let value = |key: &str| block.lines().find_map(|l| l.strip_prefix(key));
+        let path = PathBuf::from(value("worktree ")?);
+        (resolved(&path) == want).then(|| Listed {
+            path,
+            head: value("HEAD ").map(str::to_string),
+            branch: value("branch refs/heads/").map(str::to_string),
+        })
+    }))
+}
+
+/// `path` without symlinks, as far as it exists.
+fn resolved(path: &Path) -> PathBuf {
+    match (fs::canonicalize(path), path.parent(), path.file_name()) {
+        (Ok(real), _, _) => real,
+        (Err(_), Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Whether `dest` is an unlocked worktree of the repo at `root` with `at` checked out. The
+/// list alone doesn't tell: it still names `dest` when something else was put there.
+pub fn is_worktree_on(root: &Path, dest: &Path, at: At) -> bool {
+    if !dest.symlink_metadata().is_ok_and(|m| m.is_dir()) || !is_recorded(root, dest) {
+        return false;
+    }
+    let Ok(Some(found)) = listed(root, dest) else {
+        return false;
+    };
+    match at {
+        At::Branch(branch) => found.branch.as_deref() == Some(branch),
+        At::Commit(sha) => found.branch.is_none() && found.head.as_deref() == Some(sha),
+    }
+}
+
+/// Whether `dest/.git` and an unlocked record in the repo at `root` point at each other.
+fn is_recorded(root: &Path, dest: &Path) -> bool {
+    let link = dest.join(".git");
+    let record = fs::read_to_string(&link)
+        .ok()
+        .and_then(|s| fs::canonicalize(dest.join(s.strip_prefix("gitdir:")?.trim())).ok());
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let common = git(root, args)
+        .ok()
+        .and_then(|s| fs::canonicalize(s.trim()).ok());
+    let (Some(record), Some(common)) = (record, common) else {
+        return false;
+    };
+    let back = fs::read_to_string(record.join("gitdir"))
+        .ok()
+        .and_then(|s| fs::canonicalize(record.join(s.trim())).ok());
+    record.parent() == Some(common.join("worktrees").as_path())
+        && back.is_some()
+        && back == fs::canonicalize(&link).ok()
+        && !record.join("locked").exists()
+}
+
+/// Removes the worktree at `dest` with git's record of it, also when the folder is gone.
+/// `git worktree prune` would take the records of other missing worktrees too.
+pub fn drop_worktree(root: &Path, dest: &Path) -> Result<()> {
+    let dest = if dest.exists() {
+        dest.to_path_buf()
+    } else {
+        // Git finds a missing one only by the path it has on record.
+        match listed(root, dest)? {
+            Some(found) => found.path,
+            None => return Ok(()),
+        }
+    };
+    git(
+        root,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--force"),
+            dest.as_os_str(),
+        ],
+    )
+    .map(drop)
+}
+
+/// `dest` may be gone already, and the branch too.
 pub fn remove(root: &Path, dest: &Path, branch: &str, delete_branch: bool) -> Result<()> {
     let _ = drop_checkpoints(root, &checkpoint_ref(branch, ""));
-    if dest.exists() {
-        git(
-            root,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("remove"),
-                OsStr::new("--force"),
-                dest.as_os_str(),
-            ],
-        )?;
-    } else {
-        git(root, ["worktree", "prune"])?;
-    }
+    drop_worktree(root, dest)?;
     if delete_branch && branch_exists(root, branch)? {
         git(root, ["branch", "-q", "-D", branch])?;
     }
@@ -1120,19 +1206,7 @@ pub fn move_detached(dest: &Path, sha: &str) -> Result<()> {
 /// Removes the worktree at `dest` and the ref [`fetch_pull`] kept for
 /// pull request `number`. Nothing else: no branch is touched.
 pub fn remove_review(root: &Path, dest: &Path, number: u64) -> Result<()> {
-    if dest.exists() {
-        git(
-            root,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("remove"),
-                OsStr::new("--force"),
-                dest.as_os_str(),
-            ],
-        )?;
-    } else {
-        git(root, ["worktree", "prune"])?;
-    }
+    drop_worktree(root, dest)?;
     let refname = pull_ref(number);
     let known = command(root)
         .args(["rev-parse", "-q", "--verify", refname.as_str()])
@@ -1277,25 +1351,12 @@ fn merge_each(
 /// Removes what [`combine`] made at `dest` for `prs`, even when the folder is
 /// gone already.
 pub fn remove_combined(root: &Path, dest: &Path, prs: &[u64]) -> Result<()> {
-    let removed = if dest.exists() {
-        let removed = git(
-            root,
-            [
-                OsStr::new("worktree"),
-                OsStr::new("remove"),
-                OsStr::new("--force"),
-                dest.as_os_str(),
-            ],
-        );
-        if dest.exists() {
-            fs::remove_dir_all(dest)?;
-        }
-        removed.is_ok()
-    } else {
-        false
-    };
-    if !removed {
-        git(root, ["worktree", "prune"])?;
+    let removed = drop_worktree(root, dest);
+    if dest.exists() {
+        fs::remove_dir_all(dest)?;
+    }
+    if removed.is_err() {
+        drop_worktree(root, dest)?;
     }
     for pr in prs {
         let refname = try_ref(*pr);
