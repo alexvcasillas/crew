@@ -553,6 +553,27 @@ impl Followups {
     }
 }
 
+/// All of an ask. Each line of its text is set off, so none passes for one of ours, and a control
+/// character can't hide any of it.
+fn ask_lines(from: &str, to: &str, project: &str, body: &str, work: bool) -> String {
+    let ask = crew_core::ask::ask_text(from, project, work);
+    let does = if work {
+        "does it and changes files"
+    } else {
+        "answers and only reads"
+    };
+    let mut text = format!("{ask} {to} {does}:");
+    for line in body.lines() {
+        text.push_str("\n  | ");
+        text.extend(line.chars().map(|c| match c {
+            '\t' => ' ',
+            c if c.is_control() => char::REPLACEMENT_CHARACTER,
+            c => c,
+        }));
+    }
+    text
+}
+
 async fn approval_text(
     names: &mut Names,
     ctl: &mut Client,
@@ -570,12 +591,15 @@ async fn approval_text(
         }
         ApprovalKind::Ask {
             from,
+            to,
             project,
+            body,
             work,
             ..
         } => {
             let from = names.of_agent(ctl, *from).await?;
-            crew_core::ask::ask_text(&from, project, *work)
+            let to = names.of_agent(ctl, *to).await?;
+            ask_lines(&from, &to, project, body, *work)
         }
         ApprovalKind::Handoff {
             from, to, paused, ..
@@ -620,6 +644,7 @@ async fn watch(
     // The reason a run failed, taken from its last error or failed turn.
     let mut reasons: HashMap<RunId, String> = HashMap::new();
     let mut asked: HashSet<ApprovalId> = HashSet::new();
+    let mut asks: HashMap<_, Box<crew_core::ask::StoredAsk>> = HashMap::new();
     sub.call(Request::Subscribe { thread }).await?;
     // Crewd answers this only after it wrote the thread's history, so the
     // history is what is buffered now.
@@ -700,10 +725,15 @@ async fn watch(
                         .seen
                         .insert((run, matches!(message.author, Author::Agent(_))));
                 }
-                let author = match message.author {
-                    Author::You => "you".to_string(),
-                    Author::System => "system".to_string(),
-                    Author::Agent(a) => names.of_agent(&mut ctl, a).await?,
+                let ask = message.ask.and_then(|id| asks.get(&id));
+                let elsewhere = ask.and_then(|a| a.wrote(message.id, &message.author));
+                let author = match (elsewhere, message.author) {
+                    (Some((a, project)), _) => {
+                        format!("{} in {project}", names.of_agent(&mut ctl, a).await?)
+                    }
+                    (None, Author::You) => "you".to_string(),
+                    (None, Author::System) => "system".to_string(),
+                    (None, Author::Agent(a)) => names.of_agent(&mut ctl, a).await?,
                 };
                 println!("{author}: {}", message.body);
             }
@@ -711,7 +741,8 @@ async fn watch(
                 ApprovalStatus::Pending => {
                     if asked.insert(approval.id) {
                         let text = approval_text(&mut names, &mut ctl, &approval).await?;
-                        println!("[?] {text}  (crew approve {})", short(approval.id));
+                        let gap = if text.contains('\n') { "\n" } else { "" };
+                        println!("[?] {text}{gap}  (crew approve {})", short(approval.id));
                     }
                     idle_since = None;
                     if until_ask {
@@ -732,6 +763,9 @@ async fn watch(
                     }
                 }
             },
+            ServerMsg::Ask { ask } => {
+                asks.insert(ask.id, ask);
+            }
             // What was printed stays printed.
             ServerMsg::MessageRemoved { .. } | ServerMsg::RunRemoved { .. } => {}
             // Responses are read elsewhere, the rest only reach SubscribeAll.
@@ -768,7 +802,6 @@ async fn watch(
             | ServerMsg::ControlChanged { .. }
             | ServerMsg::ThreadReviewChanged { .. }
             | ServerMsg::DraftsChanged { .. }
-            | ServerMsg::Ask { .. }
             | ServerMsg::ProjectAsksChanged { .. }
             | ServerMsg::AiApprovalChanged { .. }
             | ServerMsg::GhStatusChanged { .. }
@@ -861,6 +894,15 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Approve { approval, brief } => {
             let approval = resolve_approval(&mut c, &approval).await?;
+            let pending: Vec<StoredApproval> =
+                c.ask(Request::ListApprovals { thread: None }).await?;
+            let ask = pending
+                .iter()
+                .find(|a| a.id == approval && matches!(a.kind, ApprovalKind::Ask { .. }));
+            if let Some(ask) = ask {
+                let mut names = Names::load(&mut c).await?;
+                println!("{}", approval_text(&mut names, &mut c, ask).await?);
+            }
             c.call(Request::Decide {
                 approval,
                 approve: true,
