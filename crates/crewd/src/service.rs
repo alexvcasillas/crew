@@ -2850,13 +2850,18 @@ impl Service {
                 if let Some(dir) = &scratch {
                     inv.push_env("TMPDIR", format!("{}/", dir.display()));
                 }
-                let files = scratch
+                let mut files = scratch
                     .as_deref()
                     .map(|dir| inv.files_in(dir))
                     .unwrap_or_default();
+                let record = self.run_record(job.run);
+                files.extend(record.clone());
                 let files = RemoveOnDrop(files);
                 let gemini = matches!(inv, crate::adapters::Invocation::Gemini(..));
                 let (handle, rx, join) = inv.spawn(self.codex_hooks(job.thread, job.run), priority);
+                if let Some(record) = record {
+                    handle.record_in(record);
+                }
                 // The files go when the process ends, before its end is told.
                 let join = tokio::spawn(async move {
                     let outcome = join

@@ -329,7 +329,7 @@ async fn run(
         Err(e) => return RunOutcome::Failed(start_error(&e)),
     };
     if let Some(id) = child.id() {
-        let _ = pid.set(id);
+        pid.set(id);
     }
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
     let mut group = Group(pgid);

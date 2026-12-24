@@ -2,10 +2,10 @@ use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crew_core::claude::{ClaudeInvocation, StreamParser};
@@ -72,12 +72,46 @@ pub struct RunHandle {
 }
 
 /// Where a run's pid goes once its process starts. The process is its own process group.
-pub type PidSlot = Arc<OnceLock<u32>>;
+#[derive(Clone, Default)]
+pub struct PidSlot(Arc<Mutex<Started>>);
+
+#[derive(Default)]
+struct Started {
+    pid: Option<u32>,
+    record: Option<PathBuf>,
+}
+
+impl PidSlot {
+    pub(crate) fn set(&self, pid: u32) {
+        self.change(|s| s.pid = Some(pid));
+    }
+
+    fn get(&self) -> Option<u32> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).pid
+    }
+
+    pub(crate) fn record_in(&self, record: PathBuf) {
+        self.change(|s| s.record = Some(record));
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Started)) {
+        let mut started = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut started);
+        if let (Some(pid), Some(record)) = (started.pid, &started.record) {
+            crate::leftovers::note(record, pid as i32);
+        }
+    }
+}
 
 impl RunHandle {
     /// The process id, or `None` if the process didn't start (yet).
     pub fn pid(&self) -> Option<u32> {
-        self.pid.get().copied()
+        self.pid.get()
+    }
+
+    /// Notes the process in `record` as soon as it starts, for the next crewd.
+    pub(crate) fn record_in(&self, record: PathBuf) {
+        self.pid.record_in(record);
     }
 
     /// Like [`RunHandle::idle`], plus the slot for its pid.
@@ -338,7 +372,7 @@ pub fn spawn_stream_run_with(
 
     let slot = PidSlot::default();
     if let Some(pid) = pid {
-        let _ = slot.set(pid);
+        slot.set(pid);
     }
     (RunHandle { pid: slot, stop_tx }, rx, join)
 }

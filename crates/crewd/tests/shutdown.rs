@@ -47,12 +47,15 @@ impl Drop for AgentGroup {
     }
 }
 
-/// Writes a fake claude that saves its pid to `pid_file`, then sleeps.
+/// Writes a fake claude whose runs save their pid to `pid_file`, then sleep. Crew also asks it for its version.
 fn sleeping_script(dir: &Path, pid_file: &Path) -> PathBuf {
     let path = dir.join("claude-sleeps.sh");
     std::fs::write(
         &path,
-        format!("#!/bin/sh\necho $$ > '{}'\nsleep 60\n", pid_file.display()),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *stream-json*) echo $$ > '{}'; sleep 60 ;; esac\n",
+            pid_file.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -234,27 +237,91 @@ fn runs_of(home: &Path, thread: ThreadId) -> Vec<StoredRun> {
         .unwrap()
 }
 
+fn start_crewd(dir: &Path, pid_file: &Path) -> Crewd {
+    Crewd(
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
+            // Never the real logs, Keychain or network.
+            .env("CREW_USAGE_SCAN", "off")
+            .env("CREW_LIVE_LIMITS", "off")
+            .env("CREW_HOME", dir.join("crew"))
+            .env("CREW_CLAUDE_BIN", sleeping_script(dir, pid_file))
+            // Never the real claude or codex home.
+            .env("CREW_CLAUDE_HOME", dir.join("claude"))
+            // So a leftover shows up in scripts/test.sh's check.
+            .current_dir(dir)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap(),
+    )
+}
+
+async fn kill_hard(crewd: &mut Crewd) {
+    let pid = Pid::from_raw(crewd.0.id().unwrap() as i32);
+    kill(pid, Signal::SIGKILL).unwrap();
+    crewd.0.wait().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_ends_what_a_killed_crewd_left_running() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("crew");
+    let pid_file = tmp.path().join("agent.pid");
+    let _agent = AgentGroup(pid_file.clone());
+    let mut crewd = start_crewd(tmp.path(), &pid_file);
+    let mut c = Client::connect(&home.join("crewd.sock")).await;
+    let thread = start_long_run(&mut c, tmp.path()).await;
+    let pgid = agent_pid(&pid_file).await;
+    let run = runs_of(&home, thread)[0].id;
+    kill_hard(&mut crewd).await;
+    assert_eq!(killpg(pgid, None), Ok(()), "nothing was left to end");
+
+    let _crewd = start_crewd(tmp.path(), &pid_file);
+    Client::connect(&home.join("crewd.sock")).await;
+    assert_group_gone(pgid).await;
+    assert!(!home.join(format!("runs/{run}.pgid")).exists());
+}
+
+/// The id of a run's process now belongs to a process of someone else's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_never_ends_a_process_that_only_has_the_same_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("crew");
+    let pid_file = tmp.path().join("agent.pid");
+    let _agent = AgentGroup(pid_file.clone());
+    let mut crewd = start_crewd(tmp.path(), &pid_file);
+    let mut c = Client::connect(&home.join("crewd.sock")).await;
+    let thread = start_long_run(&mut c, tmp.path()).await;
+    let pgid = agent_pid(&pid_file).await;
+    let run = runs_of(&home, thread)[0].id;
+    let record = home.join(format!("runs/{run}.pgid"));
+    let kept = std::fs::read_to_string(&record).unwrap();
+    kill_hard(&mut crewd).await;
+    let started: u64 = kept.split(' ').nth(1).unwrap().parse().unwrap();
+
+    for (name, text) in [
+        ("later", format!("{pgid} {}", started + 1)),
+        ("no-time", pgid.to_string()),
+        ("half", format!("{pgid} ")),
+        ("own-group", format!("0 {started}")),
+        ("everyone", format!("-1 {started}")),
+    ] {
+        std::fs::remove_file(&record).ok();
+        std::fs::write(home.join(format!("runs/{name}.pgid")), text).unwrap();
+    }
+    let _crewd = start_crewd(tmp.path(), &pid_file);
+    Client::connect(&home.join("crewd.sock")).await;
+    assert_eq!(killpg(pgid, None), Ok(()), "a stranger was killed");
+    let left = std::fs::read_dir(home.join("runs")).unwrap().count();
+    assert_eq!(left, 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_stops_agents_and_marks_runs_interrupted() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("crew");
     let pid_file = tmp.path().join("agent.pid");
     let _agent = AgentGroup(pid_file.clone());
-    let mut crewd = Crewd(
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"))
-            // Never the real logs, Keychain or network.
-            .env("CREW_USAGE_SCAN", "off")
-            .env("CREW_LIVE_LIMITS", "off")
-            .env("CREW_HOME", &home)
-            .env("CREW_CLAUDE_BIN", sleeping_script(tmp.path(), &pid_file))
-            // Never the real claude home.
-            .env("CREW_CLAUDE_HOME", tmp.path().join("claude"))
-            // So a leftover shows up in scripts/test.sh's check.
-            .current_dir(tmp.path())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap(),
-    );
+    let mut crewd = start_crewd(tmp.path(), &pid_file);
 
     let mut c = Client::connect(&home.join("crewd.sock")).await;
     let thread = start_long_run(&mut c, tmp.path()).await;

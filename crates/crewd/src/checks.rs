@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 
+use crate::leftovers;
 use crate::runner::{Group, join_until, output_pipe, set_build_caps, set_priority, signal_group};
 use crate::service::{Service, log, now_ms};
 
@@ -555,35 +556,6 @@ fn count_lines(path: &Path) -> u64 {
     n
 }
 
-/// The process group's leader's start time, so a recorded group is only
-/// killed while it is still the same one.
-#[cfg(target_os = "macos")]
-fn start_time(pid: i32) -> Option<u64> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: the buffer is a `proc_bsdinfo` of `size` bytes, which PROC_PIDTBSDINFO fills.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if n != size {
-        return None;
-    }
-    // SAFETY: filled in full, checked above.
-    let info = unsafe { info.assume_init() };
-    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn start_time(_pid: i32) -> Option<u64> {
-    None
-}
-
 pub(crate) struct Spawned<'a> {
     pub check: &'a Check,
     pub argv: Vec<String>,
@@ -683,10 +655,8 @@ pub(crate) async fn execute(s: Spawned<'_>) -> Ran {
     drop(cmd);
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
     let mut group = Group(pgid);
-    if let (Some(record), Some(pgid)) = (&s.record, pgid)
-        && let Some(start) = start_time(pgid.as_raw())
-    {
-        let _ = std::fs::write(record, format!("{} {start}", pgid.as_raw()));
+    if let (Some(record), Some(pgid)) = (&s.record, pgid) {
+        leftovers::note(record, pgid.as_raw());
     }
 
     let reader = tokio::spawn(async move {
@@ -1265,8 +1235,11 @@ impl Service {
         self.record_check(record);
     }
 
-    /// Ends what checks of a crewd that stopped without cleaning up left running.
-    pub(crate) fn sweep_check_groups(&self) {
+    /// Ends the runs and checks a crewd that stopped without cleaning up left running.
+    pub(crate) fn end_leftovers(&self) {
+        if let Ok(files) = std::fs::read_dir(self.run_records()) {
+            leftovers::end(files);
+        }
         let Ok(read) = std::fs::read_dir(self.scratch_root()) else {
             return;
         };
@@ -1274,23 +1247,7 @@ impl Service {
             let Ok(files) = std::fs::read_dir(dir.path().join("checks")) else {
                 continue;
             };
-            for f in files.flatten() {
-                let path = f.path();
-                if path.extension().is_none_or(|e| e != "pgid") {
-                    continue;
-                }
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    let mut parts = text.split_whitespace();
-                    let pgid = parts.next().and_then(|p| p.parse::<i32>().ok());
-                    let start = parts.next().and_then(|s| s.parse::<u64>().ok());
-                    if let (Some(pgid), Some(start)) = (pgid, start)
-                        && start_time(pgid) == Some(start)
-                    {
-                        signal_group(Some(Pid::from_raw(pgid)), Signal::SIGKILL);
-                    }
-                }
-                let _ = std::fs::remove_file(&path);
-            }
+            leftovers::end(files);
         }
     }
 

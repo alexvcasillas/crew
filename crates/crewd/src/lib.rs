@@ -19,6 +19,7 @@ mod from_reply;
 mod install;
 mod jobs;
 pub mod lean_migration;
+mod leftovers;
 mod library;
 pub mod mcp_sources;
 mod overview;
