@@ -11,8 +11,12 @@ pub(crate) const STEERED_AWAY: &str =
 const STEERED: &str =
     "Your last run was stopped so you could take this message now. Its changes so far are kept.";
 
-pub(crate) fn tell_steered(job: &mut Job) {
-    job.prompt = format!("{STEERED}\n\n{}", job.prompt);
+/// `asker`: the project whose question or work the stopped run was on.
+pub(crate) fn tell_steered(job: &mut Job, asker: Option<String>) {
+    let back = asker.map_or(String::new(), |p| {
+        format!(" Your final reply still goes back to it, the project {p}.")
+    });
+    job.prompt = format!("{STEERED}{back}\n\n{}", job.prompt);
 }
 
 fn mentioned(body: &str, names: &[&str]) -> Vec<String> {
@@ -58,12 +62,16 @@ impl Service {
         let stored = db.store.message(message).map_err(|e| e.to_string())?;
         let thread = stored.thread;
         for run in runs {
+            let ask = db.store.run(run).ok().and_then(|r| r.ask);
             state.scheduler.remove(run);
             state.pending.remove(&run);
             state.retry_rules.remove(&run);
             state.steering.remove(&run);
             db.store.delete_queued_run(run).map_err(|e| e.to_string())?;
             self.publish(&mut db, thread, ServerMsg::RunRemoved { thread, run });
+            if ask.is_some() {
+                self.conclude_in(&mut state, &mut db, thread);
+            }
         }
         db.store
             .delete_message(message)
@@ -73,6 +81,9 @@ impl Service {
             thread,
             ServerMsg::MessageRemoved { thread, message },
         );
+        drop(db);
+        drop(state);
+        self.start_ready();
         Ok(stored.body)
     }
 

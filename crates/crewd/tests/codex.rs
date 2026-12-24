@@ -589,6 +589,99 @@ async fn read_only_agents_are_refused_writes_without_asking() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_question_from_another_project_is_answered_reading_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let asks = |id: u32, cmd: &str, decision: &str| {
+        [
+            item(
+                "item/started",
+                command(&format!("exec-{id}"), cmd, "inProgress"),
+            ),
+            json!({"request": "item/commandExecution/requestApproval", "id": id, "params": approval_params(&format!("exec-{id}"), cmd), "reply": {"decision": decision}}),
+        ]
+    };
+    let mut steps = start();
+    steps.extend(asks(0, "mkdir sub", "accept"));
+    steps.extend(finish("Asked."));
+    scenario(dir, 1, steps);
+    let mut steps = start();
+    steps.extend(asks(1, "rm -rf sub", "decline"));
+    steps.extend(finish("It is local."));
+    scenario(dir, 2, steps);
+    scenario(
+        dir,
+        3,
+        [opening("thread/resume", json!({})), finish("Thanks.")].concat(),
+    );
+    let d = Daemon::start(codex_script(dir, 0), None).await;
+    let mut c = d.client().await;
+    let thread = setup(
+        &mut c,
+        &d.tmp.path().join("repo"),
+        PermissionMode::EditFiles,
+    )
+    .await;
+    let root = d.tmp.path().join("kit");
+    git_repo(&root);
+    let project: crew_core::ids::ProjectId = c
+        .ok(Request::CreateProject {
+            name: "supakit".into(),
+            root: root.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        })
+        .await;
+    let _: crew_core::ids::ChannelId = c
+        .ok(Request::CreateChannel {
+            project,
+            name: "general".into(),
+            agents: Vec::new(),
+            own_agents: false,
+        })
+        .await;
+    let run = ask_forge(&mut c, thread, "@Forge ask supakit").await;
+    let held = c.until_asked().await;
+    c.call(Request::AskProject {
+        run,
+        project: "supakit".into(),
+        text: "Which day?".into(),
+        changes_files: false,
+        agent: None,
+    })
+    .await
+    .unwrap();
+    let card = c.until_asked().await;
+    c.decide(held.id, true).await;
+    c.until_ended(run).await;
+    c.decide(card.id, true).await;
+    let seen = c
+        .until(|m| matches!(m, ServerMsg::Ask { ask } if ask.outcome.is_some()))
+        .await;
+    let Some(ServerMsg::Ask { ask }) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!(ask.state, crew_core::ask::AskState::Answered, "{ask:?}");
+    c.call(Request::Subscribe {
+        thread: ask.to_thread.unwrap(),
+    })
+    .await
+    .unwrap();
+    let seen = c
+        .until(
+            |m| matches!(m, ServerMsg::Message { message, .. } if matches!(message.author, Author::Agent(_)) && message.body == "It is local."),
+        )
+        .await;
+    assert!(system_texts(&seen).contains(&"Forge can only read here.".to_string()));
+    let sent = messages(dir, 2);
+    let began = sent.iter().find(|m| m["method"] == "thread/start").unwrap();
+    assert_eq!(began["params"]["sandbox"], "read-only");
+    c.until_ended(ask.reply_run.unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn edit_agents_write_in_the_worktree_and_file_changes_ask() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

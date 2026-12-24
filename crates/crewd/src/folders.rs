@@ -1140,7 +1140,10 @@ impl Service {
             .store
             .agent(job.agent)
             .is_ok_and(|a| a.spec.permission_mode.edits());
-        if !writes || db.store.run(job.run).is_ok_and(|r| r.compact) {
+        if !writes
+            || db.store.run(job.run).is_ok_and(|r| r.compact)
+            || crate::asks::only_answers(&db.store, job.run)
+        {
             return None;
         }
         let thread = db.store.thread(job.thread).ok()?;

@@ -81,13 +81,27 @@ pub(crate) struct Scope<'a> {
     pub(crate) cwd: &'a Path,
     /// A `ReadOnly` agent: it is never granted writes.
     pub(crate) read_only: bool,
+    /// It answers another project's question: nothing is granted, and nobody is asked.
+    pub(crate) question: bool,
     pub(crate) agent: &'a str,
 }
 
 pub(crate) fn map_request(method: &str, params: &Value, scope: &Scope) -> Mapped {
     let crew_wired = scope.crew_wired;
     let read_only_note = || format!("{} is read-only.", scope.agent);
+    let no = |kind: ReplyKind| Mapped::Declined {
+        reply: kind.reply(Answer::No),
+        note: format!("{} can only read here.", scope.agent),
+    };
     match ServerRequest::parse(method, params) {
+        ServerRequest::CommandApproval(_) | ServerRequest::FileChangeApproval(_)
+            if scope.question =>
+        {
+            no(ReplyKind::Approval)
+        }
+        ServerRequest::PermissionsApproval(_) if scope.question => {
+            no(ReplyKind::Permissions(json!({})))
+        }
         ServerRequest::CommandApproval(p) => {
             let command = p.command.unwrap_or_default();
             let mut input = json!({"command": command, "cwd": p.cwd.unwrap_or_default()});
@@ -156,6 +170,7 @@ pub(crate) fn map_request(method: &str, params: &Value, scope: &Scope) -> Mapped
         ServerRequest::McpElicitation(p) if crew_wired && p.server_name == CREW_SERVER => {
             Mapped::Reply(ReplyKind::Elicitation.reply(Answer::Yes))
         }
+        ServerRequest::McpElicitation(_) if scope.question => no(ReplyKind::Elicitation),
         ServerRequest::McpElicitation(p) => {
             let input = p
                 .meta
@@ -473,6 +488,7 @@ mod tests {
             crew_wired: wired,
             cwd,
             read_only,
+            question: false,
             agent: "Scout",
         }
     }
@@ -554,6 +570,39 @@ mod tests {
         );
         assert_eq!(label("ls -la", &["ls -la"]), Some(json!("ls -la")));
         assert_eq!(label("/bin/zsh -lc 'ls'", &[]), None);
+    }
+
+    #[test]
+    fn a_question_is_granted_nothing_and_asks_nobody() {
+        let files = HashMap::new();
+        let scope = Scope {
+            question: true,
+            ..scope(&files, true, Path::new("/work/demo"), true)
+        };
+        for (method, params) in [
+            (
+                "item/commandExecution/requestApproval",
+                command("/bin/zsh -lc 'mkdir sub'", &["mkdir sub"]),
+            ),
+            (
+                "item/fileChange/requestApproval",
+                json!({"itemId": "exec-9"}),
+            ),
+            (
+                "item/permissions/requestApproval",
+                json!({"itemId": "i1", "permissions": {"network": {"enabled": true}}}),
+            ),
+            (
+                "mcpServer/elicitation/request",
+                json!({"serverName": "linear", "message": "run tool \"save\"?", "threadId": "t"}),
+            ),
+        ] {
+            let got = map_request(method, &params, &scope);
+            let Mapped::Declined { note, .. } = got else {
+                panic!("{method}: {got:?}")
+            };
+            assert_eq!(note, "Scout can only read here.");
+        }
     }
 
     #[test]

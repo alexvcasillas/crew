@@ -51,6 +51,7 @@ impl Workspace {
         let names: Vec<String> = state.agents().iter().map(|a| a.spec.name.clone()).collect();
 
         let mut items = self.render_origin(cx);
+        items.extend(self.render_asked_from(t, cx));
         let live = state.live_runs(thread);
         let pending = state.pending_approvals(thread);
         // A pending ask of a live run stands right under the run's card.
@@ -116,13 +117,31 @@ impl Workspace {
                     continue;
                 }
             }
+            if let (Author::System, Some(ask)) =
+                (&message.author, message.ask.and_then(|a| state.ask(a)))
+            {
+                let approval = message.approval.and_then(|a| state.approval(a));
+                match approval {
+                    _ if ask.outcome == Some(message.id) => {
+                        items.extend(self.render_ask_outcome(ask, message, &names, cx));
+                        continue;
+                    }
+                    Some(a) if !under_run(a) && carded.insert(a.id) => {
+                        items.push(self.render_approval(a, cx));
+                    }
+                    Some(_) => {}
+                    None => items.push(self.render_ask_sent(ask)),
+                }
+                items.extend(self.render_ask_wait(ask, cx));
+                continue;
+            }
             if let Some(approval) = message.approval.and_then(|a| state.approval(a)) {
                 // An answered permission ask tags its run's step instead,
                 // and an ask or stopped call no longer needed shows nowhere.
                 let answered = match &approval.kind {
                     ApprovalKind::Permission { .. } => approval.status != ApprovalStatus::Pending,
                     ApprovalKind::Blocked { .. } => approval.status == ApprovalStatus::Cancelled,
-                    ApprovalKind::Handoff { .. } => false,
+                    ApprovalKind::Handoff { .. } | ApprovalKind::Ask { .. } => false,
                 };
                 if !answered && !under_run(approval) && carded.insert(approval.id) {
                     items.push(self.render_approval(approval, cx));
@@ -808,8 +827,8 @@ enum Entry<'a> {
 
 /// The thread as it reads: whatever answers a message (its runs' replies,
 /// asks and cards) sits right under it, rather than where it landed in
-/// time. `nest` off keeps the messages in time order, for a job's thread
-/// whose folds need it.
+/// time. What a run asked another project comes after its reply. `nest` off
+/// keeps the messages in time order, for a job's thread whose folds need it.
 fn reading_order<'a>(
     state: &'a State,
     messages: &[StoredMessage],
@@ -831,6 +850,21 @@ fn reading_order<'a>(
         match run.and_then(asked_by).filter(|p| nest && *p < ix) {
             Some(parent) => under[parent].push(ix),
             None => roots.push(ix),
+        }
+    }
+    if nest {
+        let replies: HashMap<RunId, usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches!(m.author, Author::Agent(_)))
+            .filter_map(|(ix, m)| Some((m.run?, ix)))
+            .collect();
+        for group in under.iter_mut().chain([&mut roots]) {
+            group.sort_by_key(|&ix| {
+                let ask = messages[ix].ask.and_then(|a| state.ask(a));
+                let reply = ask.and_then(|a| replies.get(&a.from_run));
+                (reply.map_or(ix, |&reply| reply.max(ix)), ask.is_some())
+            });
         }
     }
     let mut cards: Vec<Vec<&StoredRun>> = vec![Vec::new(); messages.len()];
@@ -1097,7 +1131,7 @@ fn body_spans(body: &str, names: &[String]) -> Vec<(Range<usize>, Span)> {
 }
 
 /// Text runs share one size and have no corner radius.
-fn styled_body(body: &str, names: &[String]) -> StyledText {
+pub(super) fn styled_body(body: &str, names: &[String]) -> StyledText {
     StyledText::new(body.to_string()).with_runs(body_runs(body, names))
 }
 

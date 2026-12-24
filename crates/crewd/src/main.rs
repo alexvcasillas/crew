@@ -40,6 +40,9 @@ fn options() -> Result<(PathBuf, ServeOptions), String> {
     opts.codex_home = non_empty(std::env::var_os("CODEX_HOME"))
         .map(PathBuf::from)
         .or_else(|| non_empty(std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".codex")));
+    opts.grok_home = non_empty(std::env::var_os("GROK_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| non_empty(std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".grok")));
     opts.usage = crewd::UsageOptions::from_env(&|k| std::env::var_os(k));
     opts.library.source = library_source();
     Ok((home, opts))
@@ -89,6 +92,7 @@ fn debug_argv(args: &[String]) -> Result<String, String> {
         homes: crewd::mcp_sources::CliHomes {
             claude: opts.claude_home,
             codex: opts.codex_home,
+            grok: opts.grok_home,
         },
     };
     crewd::debug_argv::argv(&argv).map_err(|e| format!("{e:#}"))

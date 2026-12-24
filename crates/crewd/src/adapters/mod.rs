@@ -53,6 +53,8 @@ pub struct RunRequest<'a> {
     pub mcp: Option<McpWiring>,
     pub context: &'a CrewContext,
     pub extra_allowed: &'a [String],
+    /// It answers another project's question, so it's held to reading whatever the agent may do.
+    pub question: bool,
     pub read_only_root: Option<&'a Path>,
     /// The files sent in the thread: the agent may read them, never write there.
     pub files_dir: Option<&'a Path>,
@@ -76,9 +78,15 @@ pub trait RuntimeAdapter: Send + Sync {
     fn prepare(&self, req: RunRequest<'_>) -> Result<Invocation, PrepareError>;
 }
 
+pub const CODEX_RULES: &str = "Codex can't be held to reading here: your rules in ~/.codex/rules let commands run outside its sandbox.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PrepareError {
     NotYetSupported(Runtime),
+    /// The user's own rules let some commands run outside Codex's sandbox.
+    CodexRules,
+    /// What this file says, or what can't be read in it, could let the run do more than read.
+    NotHeld(Runtime, PathBuf),
 }
 
 impl std::error::Error for PrepareError {}
@@ -89,6 +97,13 @@ impl std::fmt::Display for PrepareError {
             PrepareError::NotYetSupported(r) => {
                 write!(f, "{} agents arrive in a later Crew update.", r.label())
             }
+            PrepareError::CodexRules => f.write_str(CODEX_RULES),
+            PrepareError::NotHeld(r, path) => write!(
+                f,
+                "{} can't be held to reading here because of {}.",
+                r.label(),
+                path.display()
+            ),
         }
     }
 }
@@ -104,7 +119,7 @@ pub fn adapter_for(r: &Runtime) -> &'static dyn RuntimeAdapter {
 
 pub enum Invocation {
     Claude(ClaudeInvocation),
-    /// With the lean `-c` overrides, which go after its own.
+    /// With the lean `-c` overrides, which go before its own.
     Codex(Box<CodexInvocation>, Vec<String>),
     /// With the files it was given in its scratch folder.
     Grok(ClaudeInvocation, Vec<PathBuf>),

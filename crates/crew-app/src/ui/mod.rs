@@ -1,6 +1,9 @@
 mod activity;
 mod agent_view;
 mod approval_card;
+mod asks;
+#[cfg(test)]
+mod asks_tests;
 mod attach;
 mod changes;
 mod channel_view;

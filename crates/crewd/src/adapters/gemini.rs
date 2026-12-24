@@ -157,10 +157,10 @@ impl RuntimeAdapter for GeminiAdapter {
         let settings = json!({ "permissions": { "allow": allow, "deny": deny } });
 
         let rules = [
-            crew_core::claude::command::with_checks(
+            crew_core::claude::command::with_tools(
                 req.context.render_codex(
                     spec,
-                    req.mcp.is_some(),
+                    req.mcp.as_ref().is_some_and(|m| !m.question),
                     crew_core::claude::command::ToolNames::Gemini,
                 ),
                 req.mcp.as_ref(),

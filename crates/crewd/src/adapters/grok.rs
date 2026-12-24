@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::claude::{is_crew, write_private};
 use super::{Caps, Invocation, Lean, PrepareError, RunRequest, RuntimeAdapter};
-use crate::mcp_sources::{CliHomes, Source, claude_servers, resolve};
+use crate::mcp_sources::{CliHomes, Source, claude_servers, grok_servers, plain_name, resolve};
 use crate::runner::{LineParser, StreamCli};
 use crate::service::log;
 
@@ -20,6 +20,8 @@ pub const GROK_SIGNED_OUT: &str = "Grok is signed out. Run `grok login`.";
 pub const NEEDS_APPROVAL: &str = "Needs approval";
 const REFUSED: &str = "User cancelled the execution for tool";
 const CREW_SERVER: &str = "crew_run";
+/// The only built-in tools of a run that answers another project.
+const READS: &str = "read_file,grep,list_dir";
 
 /// Grok reads these at startup. A lean run keeps Claude's skills and rules.
 pub const LEAN_ENV: [(&str, &str); 9] = [
@@ -97,10 +99,10 @@ impl RuntimeAdapter for GrokAdapter {
         }
         args.extend(session);
         let rules = [
-            crew_core::claude::command::with_checks(
+            crew_core::claude::command::with_tools(
                 req.context.render_codex(
                     spec,
-                    req.mcp.is_some(),
+                    req.mcp.as_ref().is_some_and(|m| !m.question),
                     crew_core::claude::command::ToolNames::Grok,
                 ),
                 req.mcp.as_ref(),
@@ -117,6 +119,30 @@ impl RuntimeAdapter for GrokAdapter {
         }
         for rule in SOURCE_DENIES {
             args.extend(["--deny".into(), rule.into()]);
+        }
+        let main = req.project_root.unwrap_or(&req.cwd);
+        // Plan mode alone still lets Grok edit and run what its own rules allow. A deny beats
+        // every allow rule, and no hook can lift one.
+        if req.question {
+            args.extend(["--tools", READS, "--disallowed-tools", "Agent"].map(String::from));
+            let folders: Vec<&Path> = req.cwd.ancestors().chain([main]).collect();
+            let found = grok_servers(&folders, req.homes);
+            if let Some(path) = found.unsure {
+                return Err(PrepareError::NotHeld(Runtime::Grok, path));
+            }
+            let servers = found
+                .names
+                .into_iter()
+                // Grok loads no server with another name, and a rule it can't read stops it.
+                .filter(|n| *n != CREW_SERVER && plain_name(n))
+                .map(|n| format!("MCPTool({n}__*)"));
+            for rule in ["Edit", "Write", "Bash"]
+                .map(String::from)
+                .into_iter()
+                .chain(servers)
+            {
+                args.extend(["--deny".into(), rule]);
+            }
         }
         for command in req.mcp.iter().flat_map(|m| &m.block) {
             args.extend([
@@ -151,11 +177,12 @@ impl RuntimeAdapter for GrokAdapter {
         }
 
         let mut files = Vec::new();
+        let none = AgentTools::default();
         let servers = agent_servers(
             req.mcp.as_ref(),
-            req.tools,
+            if req.question { &none } else { req.tools },
             &req.cwd,
-            req.project_root.unwrap_or(&req.cwd),
+            main,
             req.homes,
             TOOL_TIMEOUT,
         );
@@ -198,6 +225,9 @@ impl RuntimeAdapter for GrokAdapter {
         // Claude's `defaultMode` would otherwise seed Grok's auto mode over the flag.
         if spec.permission_mode != PermissionMode::Auto {
             env.push(("GROK_AUTO_PERMISSION_MODE".into(), "0".into()));
+        }
+        if req.question {
+            env.push(("GROK_WORKFLOWS".into(), "0".into()));
         }
         Ok(Invocation::Grok(
             ClaudeInvocation {
@@ -619,7 +649,7 @@ mod tests {
     }
 
     fn prepare(tmp: &Path, kept: &[&str], wired: bool) -> (Vec<String>, Vec<(String, String)>) {
-        prepare_blocking(tmp, kept, wired, &[])
+        prepare_as(tmp, kept, wired, &[], false)
     }
 
     fn prepare_blocking(
@@ -628,6 +658,29 @@ mod tests {
         wired: bool,
         block: &[&str],
     ) -> (Vec<String>, Vec<(String, String)>) {
+        prepare_as(tmp, kept, wired, block, false)
+    }
+
+    fn prepare_as(
+        tmp: &Path,
+        kept: &[&str],
+        wired: bool,
+        block: &[&str],
+        question: bool,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        match try_prepare(tmp, kept, wired, block, question) {
+            Ok(Invocation::Grok(inv, _)) => (inv.args, inv.env),
+            _ => panic!("not a Grok run"),
+        }
+    }
+
+    fn try_prepare(
+        tmp: &Path,
+        kept: &[&str],
+        wired: bool,
+        block: &[&str],
+        question: bool,
+    ) -> Result<Invocation, PrepareError> {
         let home = tmp.join(".claude");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
@@ -675,8 +728,10 @@ mod tests {
             checks: None,
             block: block.iter().map(|b| b.to_string()).collect(),
             view_image: true,
+            ask: false,
+            question: false,
         });
-        let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
+        GrokAdapter.prepare(RunRequest {
             agent: &agent,
             prompt: "hi".into(),
             cwd,
@@ -686,6 +741,7 @@ mod tests {
             mcp,
             context: &context,
             extra_allowed: &[],
+            question,
             read_only_root: None,
             files_dir: None,
             project_root: None,
@@ -694,12 +750,9 @@ mod tests {
             scratch: Some(&scratch),
             homes: &CliHomes {
                 claude: Some(home),
-                codex: None,
+                ..Default::default()
             },
-        }) else {
-            panic!("not a Grok run")
-        };
-        (inv.args, inv.env)
+        })
     }
 
     fn servers(args: &[String]) -> Vec<String> {
@@ -714,6 +767,55 @@ mod tests {
             .iter()
             .map(|s| s["name"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_question_may_use_only_what_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        std::fs::write(
+            tmp.path().join("work/.mcp.json"),
+            json!({"mcpServers": {"db": {"command": "db"}}}).to_string(),
+        )
+        .unwrap();
+        let has = |args: &[String], flag: &str, value: &str| {
+            args.windows(2).any(|w| w[0] == flag && w[1] == value)
+        };
+        let (args, env) = prepare_as(tmp.path(), &["linear"], true, &[], true);
+        for (flag, value) in [
+            ("--tools", "read_file,grep,list_dir"),
+            ("--disallowed-tools", "Agent"),
+            ("--deny", "Edit"),
+            ("--deny", "Write"),
+            ("--deny", "Bash"),
+            ("--deny", "MCPTool(db__*)"),
+        ] {
+            assert!(has(&args, flag, value), "{flag} {value}: {args:?}");
+        }
+        assert_eq!(servers(&args), ["crew_run"], "not even the ones it keeps");
+        assert!(env.contains(&("GROK_WORKFLOWS".into(), "0".into())));
+
+        let (args, env) = prepare_as(tmp.path(), &["linear"], true, &[], false);
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--tools" || a == "--disallowed-tools")
+        );
+        assert!(!has(&args, "--deny", "Bash"));
+        assert_eq!(servers(&args), ["crew_run", "linear"]);
+        assert!(!env.iter().any(|(k, _)| k == "GROK_WORKFLOWS"));
+    }
+
+    /// It may name a server that Crew then couldn't deny.
+    #[test]
+    fn a_config_that_cant_be_read_keeps_grok_from_answering_but_not_from_working() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("work/.grok/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[mcp_servers").unwrap();
+        let run = |question| try_prepare(tmp.path(), &[], true, &[], question).map(|_| ());
+        assert_eq!(run(true), Err(PrepareError::NotHeld(Runtime::Grok, config)));
+        assert_eq!(run(false), Ok(()));
     }
 
     #[test]
@@ -751,6 +853,8 @@ mod tests {
             checks: Some(630),
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         };
         let tools = AgentTools {
             mcp_servers: Vec::new(),
@@ -759,7 +863,7 @@ mod tests {
         };
         let homes = CliHomes {
             claude: None,
-            codex: None,
+            ..Default::default()
         };
         let servers = agent_servers(
             Some(&mcp),

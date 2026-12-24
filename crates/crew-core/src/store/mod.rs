@@ -1,4 +1,5 @@
 mod approval;
+mod ask;
 mod check_run;
 mod draft;
 mod job;
@@ -26,7 +27,8 @@ use crate::agent::{AgentSpec, AgentTools, Runtime};
 use crate::attachment::{Attachment, AttachmentKind};
 use crate::event::{Event, RunStatus, Spend};
 use crate::ids::{
-    AgentId, ApprovalId, AttachmentId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId,
+    AgentId, ApprovalId, AskId, AttachmentId, ChannelId, JobId, MessageId, ProjectId, RunId,
+    ThreadId,
 };
 use crate::policy::HandoffPolicy;
 use crate::project_kind::{ProjectKind, WorkMode};
@@ -48,7 +50,7 @@ pub use usage::{FileStat, ScanProgress, UsageChunk, UsageFile};
 const SCHEMA: &str = include_str!("schema.sql");
 pub const REMOVED: &str = "That project was removed.";
 pub const ARCHIVED: &str = "That channel is archived.";
-const SCHEMA_VERSION: i64 = 33;
+const SCHEMA_VERSION: i64 = 34;
 /// `MIGRATIONS[n]` moves a database from version `n + 1` to `n + 2`.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v2.sql"),
@@ -83,6 +85,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrate_v31.sql"),
     include_str!("migrate_v32.sql"),
     include_str!("migrate_v33.sql"),
+    include_str!("migrate_v34.sql"),
 ];
 
 /// How agent runs and everything they start are scheduled next to the user's own apps.
@@ -245,6 +248,9 @@ pub struct StoredMessage {
     /// Changed while its run was queued.
     #[serde(default)]
     pub edited: bool,
+    /// The ask of another project this line shows.
+    #[serde(default)]
+    pub ask: Option<AskId>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
@@ -337,6 +343,9 @@ pub struct StoredThread {
     pub fresh_starts: Vec<FreshStart>,
     #[serde(default)]
     pub origin: Option<Box<ThreadOrigin>>,
+    /// The other project's ask that opened it.
+    #[serde(default)]
+    pub ask: Option<AskId>,
 }
 
 /// The agent's reply a thread was started from.
@@ -454,6 +463,9 @@ pub struct StoredRun {
     /// It only compacts the agent's session, for no message.
     #[serde(default)]
     pub compact: bool,
+    /// The other project's ask it answers or works on, or follows from.
+    #[serde(default)]
+    pub ask: Option<AskId>,
 }
 
 impl StoredRun {
@@ -2045,7 +2057,8 @@ impl Store {
     pub fn create_retry_run(&self, t: ThreadId, a: AgentId, of: RunId) -> Result<RunId> {
         let id = self.create_run(t, a)?;
         self.conn.execute(
-            "UPDATE runs SET retry_of = ?2 WHERE id = ?1",
+            "UPDATE runs SET retry_of = ?2, ask = (SELECT ask FROM runs WHERE id = ?2)
+             WHERE id = ?1",
             params![id.to_string(), of.to_string()],
         )?;
         Ok(id)
@@ -2054,7 +2067,8 @@ impl Store {
     pub fn create_handoff_run(&self, t: ThreadId, a: AgentId, from: RunId) -> Result<RunId> {
         let id = self.create_run(t, a)?;
         self.conn.execute(
-            "UPDATE runs SET handed_from = ?2 WHERE id = ?1",
+            "UPDATE runs SET handed_from = ?2, ask = (SELECT ask FROM runs WHERE id = ?2)
+             WHERE id = ?1",
             params![id.to_string(), from.to_string()],
         )?;
         Ok(id)
@@ -2498,7 +2512,8 @@ fn read_channel(r: &Row) -> rusqlite::Result<Result<StoredChannel>> {
 
 const THREAD_COLUMNS: &str = "SELECT id, channel_id, title, created_at, worktree_path,
      worktree_branch, worktree_base, handoff_policy, handoff_budget, handoffs_used,
-     worktree_ready, archived_at, worktree_repos, title_source, fresh_starts, origin FROM threads";
+     worktree_ready, archived_at, worktree_repos, title_source, fresh_starts, origin, ask
+     FROM threads";
 
 fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
     let path: Option<String> = r.get(4)?;
@@ -2527,6 +2542,7 @@ fn read_thread(r: &Row) -> rusqlite::Result<Result<StoredThread>> {
         title_source: TitleSource::parse(&r.get::<_, String>(13)?),
         fresh_starts: Vec::new(),
         origin: None,
+        ask: ask_col(r, 16)?,
     };
     let fresh: String = r.get(14)?;
     let origin: Option<String> = r.get(15)?;
@@ -2556,7 +2572,7 @@ const RUN_COLUMNS: &str =
      waiting_for, skill, model_override, message_id, job_id, found, summary, missed,
      awake_ms, ord, COALESCE(handed_from, retry_of),
      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros,
-     compact
+     compact, ask
      FROM runs";
 
 fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
@@ -2604,6 +2620,7 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
             }
         },
         compact: r.get(24)?,
+        ask: ask_col(r, 25)?,
     };
     let runtime: String = r.get(7)?;
     Ok(parse_status(&status).and_then(|status| {
@@ -2616,7 +2633,7 @@ fn read_run(r: &Row) -> rusqlite::Result<Result<StoredRun>> {
 }
 
 const MESSAGE_COLUMNS: &str = "id, author_kind, author_agent, body, created_at, run_id, approval_id, quiet, \
-     job_message, thread_id, edited";
+     job_message, thread_id, edited, ask";
 
 fn message_row(r: &Row) -> rusqlite::Result<StoredMessage> {
     let id = MessageId(uuid_col(r, 0)?);
@@ -2643,8 +2660,14 @@ fn message_row(r: &Row) -> rusqlite::Result<StoredMessage> {
         quiet: r.get(7)?,
         job_message: r.get(8)?,
         edited: r.get(10)?,
+        ask: ask_col(r, 11)?,
         attachments: vec![],
     })
+}
+
+fn ask_col(r: &Row, idx: usize) -> rusqlite::Result<Option<AskId>> {
+    let text: Option<String> = r.get(idx)?;
+    Ok(text.and_then(|t| Uuid::parse_str(&t).ok()).map(AskId))
 }
 
 /// Its message's id, then the attachment.

@@ -875,10 +875,10 @@ fn typing_lists_commands_then_settings(cx: &mut TestAppContext) {
     assert_eq!(keys_of(cx, window, 2).as_deref(), Some("⌘0"));
 
     press(cx, window, "cmd-a backspace");
-    search(cx, window, "gen", "Settings · 12");
+    search(cx, window, "gen", "Settings · 13");
     assert_eq!(
         section_titles(cx, window),
-        ["Channels · 1", "Settings · 12", "Actions"]
+        ["Channels · 1", "Settings · 13", "Actions"]
     );
     assert_eq!(
         rows(cx, window)[..2],
@@ -946,7 +946,7 @@ fn codex_agents_have_no_tools_row(cx: &mut TestAppContext) {
     wait_for_agent(cx, &ws, codex);
 
     open_palette(cx, window);
-    search(cx, window, "always allow", "Settings · 1");
+    search(cx, window, "always allow", "Settings · 2");
     assert_eq!(
         rows(cx, window)[0],
         (

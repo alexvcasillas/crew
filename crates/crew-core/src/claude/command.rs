@@ -27,6 +27,9 @@ pub const CHECK_TOOLS: [&str; 3] = [
     "mcp__crew_run__run_build",
     "mcp__crew_run__run_check",
 ];
+/// The only built-in tools of a run that answers another project.
+const READS: &str = "Read,Grep,Glob";
+pub const ASK_TOOL: &str = "mcp__crew_run__ask_project";
 /// Added to a Claude agent's Crew instructions when its checks are on.
 pub const CHECKS_LINE: &str = "Use run_tests, run_build and run_check for tests, builds and lint, not the shell; view_image for screenshots.";
 
@@ -51,12 +54,28 @@ impl ToolNames {
     }
 }
 
-/// `text` with the checks line after it when the run has the check tools. Codex has its own image
+/// `text` with a line for each tool the run was given: asking other projects, and its checks. Codex has its own image
 /// viewer, so its line leaves out Crew's.
-pub fn with_checks(text: String, mcp: Option<&McpWiring>, names: ToolNames) -> String {
-    let Some(m) = mcp.filter(|m| m.checks.is_some()) else {
-        return text;
-    };
+pub fn with_tools(text: String, mcp: Option<&McpWiring>, names: ToolNames) -> String {
+    let t = |name| names.tool(name);
+    let asks = mcp.filter(|m| m.ask).map(|_| {
+        format!(
+            "To ask another of the user's projects, use {}.",
+            t("ask_project")
+        )
+    });
+    let checks = mcp
+        .filter(|m| m.checks.is_some())
+        .map(|m| checks_line(m, names));
+    [Some(text), asks, checks]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn checks_line(m: &McpWiring, names: ToolNames) -> String {
     let t = |name| names.tool(name);
     let mut line = format!(
         "Use {}, {} and {} for tests, builds and lint, not the shell",
@@ -68,11 +87,7 @@ pub fn with_checks(text: String, mcp: Option<&McpWiring>, names: ToolNames) -> S
         line += &format!("; {} for screenshots", t("view_image"));
     }
     line.push('.');
-    if text.is_empty() {
-        line
-    } else {
-        format!("{text}\n{line}")
-    }
+    line
 }
 
 /// Edits an `EditFiles` agent may make without asking when crew-mcp is
@@ -207,6 +222,10 @@ pub struct McpWiring {
     pub block: Vec<String>,
     /// Serve Crew's `view_image`. Off for Codex, which has its own.
     pub view_image: bool,
+    /// It may ask other projects.
+    pub ask: bool,
+    /// It answers another project's question: no handoffs, and nobody to ask for permission.
+    pub question: bool,
 }
 
 /// The deny rule for a blocked check command, in Claude's and Grok's words.
@@ -243,15 +262,26 @@ struct CrewEnv {
 }
 
 impl McpWiring {
+    /// What crew-mcp serves this run. Codex asks through its own app-server and reviews without
+    /// drafts, so it gets neither of those.
+    pub fn tools(&self, names: ToolNames) -> Vec<&'static str> {
+        let codex = names == ToolNames::Codex;
+        let review = self.review && !codex;
+        let mut tools = vec![if self.question { "question" } else { "handoff" }];
+        tools.extend((!self.question && !codex).then_some("approve"));
+        tools.extend(self.ask.then_some("ask_project"));
+        tools.extend((!self.view_image).then_some("no_view_image"));
+        tools.extend(self.report.then_some("report"));
+        tools.extend(self.checks.map(|_| "checks"));
+        tools.extend(review.then_some("review"));
+        tools.extend((review && self.approve_drafts).then_some("approve_draft"));
+        tools
+    }
+
     pub fn config_json(&self) -> String {
         let mut args = vec!["--run".into(), self.run.to_string()];
-        if self.report || self.review || self.checks.is_some() || !self.view_image {
-            let mut tools = vec!["handoff", "approve"];
-            tools.extend((!self.view_image).then_some("no_view_image"));
-            tools.extend(self.report.then_some("report"));
-            tools.extend(self.checks.map(|_| "checks"));
-            tools.extend(self.review.then_some("review"));
-            tools.extend((self.review && self.approve_drafts).then_some("approve_draft"));
+        let tools = self.tools(ToolNames::Claude);
+        if tools != ["handoff", "approve"] {
             args.extend(["--tools".into(), tools.join(",")]);
         }
         let config = McpConfig {
@@ -506,6 +536,42 @@ pub struct LeanClaude {
 }
 
 impl ClaudeInvocation {
+    /// Holds a question's run to [`READS`] and Crew's own tools. Deny rules beat every allow rule,
+    /// and no hook can lift one. Hooks run commands themselves, so they're off; only an
+    /// organisation's managed ones can't be.
+    pub fn read_only(&mut self) {
+        self.make_lean(&LeanClaude {
+            strict: true,
+            disable_hooks: true,
+            ..LeanClaude::default()
+        });
+        self.merge_settings(|value| {
+            let mut deny = value["permissions"]["deny"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            deny.extend(
+                [
+                    "Edit",
+                    "Write",
+                    "MultiEdit",
+                    "NotebookEdit",
+                    "Bash",
+                    "Agent",
+                ]
+                .map(Into::into),
+            );
+            value["permissions"]["deny"] = deny.into();
+        });
+        let at = self.prompt_at();
+        self.args.splice(
+            at..at,
+            ["--tools", READS, "--disable-slash-commands"].map(String::from),
+        );
+        self.env
+            .push(("CLAUDE_CODE_DISABLE_ARTIFACT".into(), "1".into()));
+    }
+
     pub fn make_lean(&mut self, lean: &LeanClaude) {
         let mut flags: Vec<String> = Vec::new();
         if lean.strict {
@@ -628,9 +694,9 @@ pub fn build_claude(
         }
     }
     let system = [
-        context.map(|c| c.render(agent, mcp.is_some())),
+        context.map(|c| c.render(agent, mcp.as_ref().is_some_and(|m| !m.question))),
         Some(agent.instructions.clone()),
-        Some(with_checks(String::new(), mcp.as_ref(), ToolNames::Claude)),
+        Some(with_tools(String::new(), mcp.as_ref(), ToolNames::Claude)),
     ]
     .into_iter()
     .flatten()
@@ -652,7 +718,9 @@ pub fn build_claude(
             .iter()
             .map(|t| scoped_edit(t))
             .chain(extra.iter().copied())
-            .chain([HANDOFF_TOOL, ATTACH_TOOL, VIEW_TOOL])
+            .chain((!mcp.question).then_some(HANDOFF_TOOL))
+            .chain(mcp.ask.then_some(ASK_TOOL))
+            .chain([ATTACH_TOOL, VIEW_TOOL])
             .chain(CHECK_TOOLS.iter().copied().filter(|_| mcp.checks.is_some()))
             .chain(mcp.report.then_some(REPORT_TOOL))
             .chain(REVIEW_TOOLS.iter().copied().filter(|_| mcp.review))
@@ -884,6 +952,8 @@ mod tests {
             run,
             crew_home: PathBuf::from("/work/crew \"home\""),
             report: false,
+            ask: false,
+            question: false,
         }
     }
 
@@ -1077,6 +1147,8 @@ mod tests {
             checks: None,
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         };
         let context = CrewContext {
             review: Some(Reviewing {
@@ -1451,6 +1523,8 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
             checks: None,
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         }
     }
 
@@ -1618,6 +1692,85 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
     }
 
     #[test]
+    fn asking_adds_one_tool_and_one_short_line() {
+        let mut w = wired();
+        assert!(!w.config_json().contains("--tools"));
+        w.ask = true;
+        assert!(w.config_json().contains("\"handoff,approve,ask_project\""));
+        let line = with_tools(String::new(), Some(&w), ToolNames::Codex);
+        assert_eq!(
+            line,
+            "To ask another of the user's projects, use mcp__crew_run__ask_project."
+        );
+        assert!(line.len().div_ceil(4) < 20);
+        let inv = build_claude(
+            &agent(PermissionMode::Auto),
+            "hi",
+            Path::new("/work/demo"),
+            SessionArg::New(Uuid::nil()),
+            Some(w),
+            None,
+            &[],
+        );
+        assert!(after(&inv.args, "--allowedTools")[0].contains(ASK_TOOL));
+    }
+
+    #[test]
+    fn a_question_run_can_neither_hand_off_nor_ask_for_permission() {
+        let mut w = wired();
+        w.question = true;
+        let context = CrewContext {
+            project: "supakit".into(),
+            team: Vec::new(),
+            in_place: false,
+            review: None,
+        };
+        let inv = build_claude(
+            &agent(PermissionMode::ReadOnly),
+            "hi",
+            Path::new("/work/demo"),
+            SessionArg::New(Uuid::nil()),
+            Some(w),
+            Some(&context),
+            &[],
+        );
+        let config = after(&inv.args, "--mcp-config")[0];
+        assert!(config.contains("\"--tools\",\"question\""), "{config}");
+        assert!(!after(&inv.args, "--allowedTools")[0].contains(HANDOFF_TOOL));
+        assert!(!after(&inv.args, "--append-system-prompt")[0].contains("handoff"));
+        assert_eq!(after(&inv.args, "--permission-mode"), ["plan"]);
+    }
+
+    #[test]
+    fn a_question_may_use_only_what_reads() {
+        let mut inv = lean_inv(SessionArg::New(Uuid::nil()), &LeanClaude::default());
+        inv.read_only();
+        assert_eq!(after(&inv.args, "--tools"), ["Read,Grep,Glob"]);
+        for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
+            assert!(inv.args.contains(&flag.to_string()), "{flag}");
+        }
+        let settings: serde_json::Value =
+            serde_json::from_str(after(&inv.args, "--settings")[0]).unwrap();
+        assert_eq!(settings["disableAllHooks"], true);
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        for tool in [
+            "Edit",
+            "Write",
+            "MultiEdit",
+            "NotebookEdit",
+            "Bash",
+            "Agent",
+        ] {
+            assert!(deny.contains(&tool.into()), "{tool}");
+        }
+        assert!(
+            inv.env
+                .contains(&("CLAUDE_CODE_DISABLE_ARTIFACT".into(), "1".into()))
+        );
+        assert_eq!(inv.args.last().unwrap(), "hi");
+    }
+
+    #[test]
     fn guidance_line_added_once() {
         let on = checks_inv(Some(630));
         let prompts = after(&on.args, "--append-system-prompt");
@@ -1630,17 +1783,17 @@ Build in this folder's own build folder, never a new CARGO_TARGET_DIR or output 
         let mut w = wired();
         w.checks = Some(1);
         assert_eq!(
-            with_checks(String::new(), Some(&w), ToolNames::Claude),
+            with_tools(String::new(), Some(&w), ToolNames::Claude),
             CHECKS_LINE
         );
-        assert_eq!(with_checks("x".into(), None, ToolNames::Codex), "x");
+        assert_eq!(with_tools("x".into(), None, ToolNames::Codex), "x");
         assert_eq!(
-            with_checks(String::new(), Some(&w), ToolNames::Grok),
+            with_tools(String::new(), Some(&w), ToolNames::Grok),
             "Use crew_run__run_tests, crew_run__run_build and crew_run__run_check for tests, builds and lint, not the shell; crew_run__view_image for screenshots."
         );
         w.view_image = false;
         assert_eq!(
-            with_checks("x".into(), Some(&w), ToolNames::Codex),
+            with_tools("x".into(), Some(&w), ToolNames::Codex),
             "x\nUse mcp__crew_run__run_tests, mcp__crew_run__run_build and mcp__crew_run__run_check for tests, builds and lint, not the shell."
         );
         assert!(

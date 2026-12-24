@@ -1,5 +1,6 @@
 pub mod adapters;
 mod approvals;
+mod asks;
 mod attachments;
 mod background;
 mod build_folders;
@@ -18,6 +19,7 @@ mod from_reply;
 mod install;
 mod jobs;
 pub mod lean_migration;
+mod leftovers;
 mod library;
 pub mod mcp_sources;
 mod overview;

@@ -753,3 +753,64 @@ async fn view_image_returns_image_content() {
         }
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_project_is_only_served_when_asked_for() {
+    let (_tmp, home) = home();
+    let mut mcp = Mcp::start(&home);
+    let reply = mcp
+        .request(
+            1,
+            "tools/call",
+            json!({"name": "ask_project", "arguments": {"project": "supakit", "text": "Why?"}}),
+        )
+        .await;
+    assert_eq!(reply["error"]["code"], -32602);
+
+    let mut mcp = Mcp::start_with(&home, &["--tools", "handoff,approve,ask_project"]);
+    let reply = mcp.request(1, "tools/list", json!({})).await;
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    let tool = tools.iter().find(|t| t["name"] == "ask_project").unwrap();
+    assert_eq!(tool["inputSchema"]["required"], json!(["project", "text"]));
+    let agent = tool["inputSchema"]["properties"]["agent"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(agent.contains("user named"), "{agent}");
+    // Every run pays for it.
+    assert!(tool.to_string().len() < 700, "{}", tool.to_string().len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_project_forwards_to_crewd() {
+    let (_tmp, home) = home();
+    let mut seen = fake_crewd(&home, Duration::ZERO, answer(|_| Ok(json!("Asked."))));
+    let mut mcp = Mcp::start_with(&home, &["--tools", "ask_project"]);
+    let (text, is_error) = mcp
+        .call(
+            1,
+            "ask_project",
+            json!({"project": "supakit", "text": "Why?"}),
+        )
+        .await;
+    assert_eq!((text.as_str(), is_error), ("Asked.", false));
+    mcp.call(
+        2,
+        "ask_project",
+        json!({"project": "supakit", "text": "Fix it", "changes_files": true, "agent": "Luna"}),
+    )
+    .await;
+    for (body, work, agent) in [("Why?", false, None), ("Fix it", true, Some("Luna"))] {
+        assert_eq!(
+            seen.recv().await.unwrap(),
+            Request::AskProject {
+                run: mcp.run,
+                project: "supakit".into(),
+                text: body.into(),
+                changes_files: work,
+                agent: agent.map(String::from),
+            }
+        );
+    }
+    let (_, is_error) = mcp.call(3, "ask_project", json!({"project": "x"})).await;
+    assert!(is_error);
+}

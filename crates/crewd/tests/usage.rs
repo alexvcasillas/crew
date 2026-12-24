@@ -880,8 +880,8 @@ fn usage_options_from_env_follow_the_folder_rules() {
 }
 
 #[test]
-fn the_protocol_version_is_32() {
-    assert_eq!(PROTO_VERSION, 32);
+fn the_protocol_version_is_33() {
+    assert_eq!(PROTO_VERSION, 33);
 }
 
 /// A `security` that never answers, as when macOS waits on a Keychain

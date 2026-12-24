@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crew_core::agent::PermissionMode;
 use crew_core::claude::McpWiring;
+use crew_core::claude::command::ToolNames;
 use crew_core::codex::proto::{
     ApprovalPolicy, FileChange, InitializeParams, ItemNotification, SandboxMode,
     ServerNotification, ThreadItem, ThreadResumeParams, ThreadStartParams, ThreadStartResponse,
@@ -42,9 +43,6 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 const NOT_HANDLED: i64 = -32601;
 const STOPPED: &str = "Stopped.";
 const UNFINISHED: &str = "Didn't finish.";
-/// Codex asks through its own app-server, so it has no use for `approve`.
-const CODEX_CREW_TOOLS: &str = "handoff";
-const CODEX_JOB_TOOLS: &str = "handoff,report";
 
 /// An error means it couldn't be asked.
 pub type Ask = Box<
@@ -79,6 +77,8 @@ pub struct CodexInvocation {
     /// In tokens; `None` keeps Codex's own limit.
     pub compact_at: Option<u64>,
     pub permission_mode: PermissionMode,
+    /// It answers another project's question, so whatever it asks for is declined.
+    pub question: bool,
     pub developer_instructions: String,
     pub prompt: String,
     pub skill: Option<(String, String)>,
@@ -91,21 +91,30 @@ pub struct CodexInvocation {
     pub compact: bool,
     pub mcp: Option<McpWiring>,
     pub env: Vec<(String, String)>,
-    /// The folder Codex trusts for this run: the project's own, as Codex trusts a worktree's repo.
-    /// Passed as a setting, so Codex doesn't write a trust entry into `~/.codex/config.toml`.
-    pub trusted: Option<PathBuf>,
+    /// The project's folder, which Codex trusts for this run, as it trusts a worktree's repo. For a
+    /// question, every folder it must not trust. Passed as a setting, so Codex doesn't write a trust
+    /// entry into `~/.codex/config.toml`.
+    pub trust: Vec<PathBuf>,
 }
 
 impl CodexInvocation {
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["app-server".to_string()];
-        if let Some(root) = &self.trusted {
-            // A dotted key would split the path at its dots; an inline table keeps it whole.
-            let key = serde_json::to_string(&root.to_string_lossy()).expect("a string serializes");
-            args.extend([
-                "-c".into(),
-                format!("projects={{{key}={{trust_level=\"trusted\"}}}}"),
-            ]);
+        if !self.trust.is_empty() {
+            // A question loads none of the project's own Codex settings, hooks or rules.
+            let level = if self.question {
+                "untrusted"
+            } else {
+                "trusted"
+            };
+            // A dotted key would split a path at its dots; an inline table keeps it whole.
+            let entry = |dir: &PathBuf| {
+                let key =
+                    serde_json::to_string(&dir.to_string_lossy()).expect("a string serializes");
+                format!("{key}={{trust_level=\"{level}\"}}")
+            };
+            let entries: Vec<String> = self.trust.iter().map(entry).collect();
+            args.extend(["-c".into(), format!("projects={{{}}}", entries.join(","))]);
         }
         if let Some(tokens) = self.compact_at {
             args.extend([
@@ -116,22 +125,11 @@ impl CodexInvocation {
         if let Some(mcp) = &self.mcp {
             // JSON strings and arrays of strings are valid TOML values.
             let text = |v: &str| serde_json::to_string(v).expect("a string serializes");
-            let mut tools = String::from(if mcp.report {
-                CODEX_JOB_TOOLS
-            } else {
-                CODEX_CREW_TOOLS
-            });
-            if !mcp.view_image {
-                tools.push_str(",no_view_image");
-            }
-            if mcp.checks.is_some() {
-                tools.push_str(",checks");
-            }
             let run_args = [
                 String::from("--run"),
                 mcp.run.to_string(),
                 "--tools".into(),
-                tools,
+                mcp.tools(ToolNames::Codex).join(","),
             ];
             for setting in [
                 format!(
@@ -157,6 +155,13 @@ impl CodexInvocation {
                 args.push(setting);
             }
         }
+        args
+    }
+
+    /// With `lean` before its own settings: a table in it would replace Crew's server.
+    pub fn args_with(&self, lean: &[String]) -> Vec<String> {
+        let mut args = self.args();
+        args.splice(1..1, lean.iter().cloned());
         args
     }
 
@@ -272,7 +277,7 @@ pub fn spawn_codex_run(
     spawn_codex_run_with(inv, Vec::new(), hooks, priority)
 }
 
-/// Like [`spawn_codex_run`], with `extra` after the invocation's own arguments.
+/// Like [`spawn_codex_run`], with `extra` before the invocation's own settings.
 pub fn spawn_codex_run_with(
     inv: CodexInvocation,
     extra: Vec<String>,
@@ -312,8 +317,7 @@ async fn run(
     }
 
     let mut cmd = Command::new(&inv.bin);
-    cmd.args(inv.args())
-        .args(&extra)
+    cmd.args(inv.args_with(&extra))
         .envs(inv.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&inv.cwd)
         .stdin(Stdio::piped())
@@ -328,7 +332,7 @@ async fn run(
         Err(e) => return RunOutcome::Failed(start_error(&e)),
     };
     if let Some(id) = child.id() {
-        let _ = pid.set(id);
+        pid.set(id);
     }
     let pgid = child.id().map(|p| Pid::from_raw(p as i32));
     let mut group = Group(pgid);
@@ -668,6 +672,7 @@ impl<'a> Driver<'a> {
             crew_wired: self.inv.mcp.is_some(),
             cwd: &self.inv.cwd,
             read_only: self.inv.permission_mode == PermissionMode::ReadOnly,
+            question: self.inv.question,
             agent: &self.inv.agent,
         };
         let AskFor {
@@ -780,6 +785,7 @@ mod tests {
             cwd: "/work/demo".into(),
             model: "gpt-test".into(),
             permission_mode: mode,
+            question: false,
             effort: None,
             compact_at: None,
             developer_instructions: "Be brief.".into(),
@@ -790,7 +796,7 @@ mod tests {
             images: Vec::new(),
             mcp: None,
             env: Vec::new(),
-            trusted: None,
+            trust: Vec::new(),
         }
     }
 
@@ -798,7 +804,7 @@ mod tests {
     #[test]
     fn the_project_is_trusted_for_the_run_only() {
         let mut i = inv(PermissionMode::EditFiles);
-        i.trusted = Some("/work/my.repo \"x\"".into());
+        i.trust = vec!["/work/my.repo \"x\"".into()];
         assert_eq!(
             i.args(),
             [
@@ -891,6 +897,8 @@ mod tests {
             checks: None,
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         });
         assert_eq!(
             i.args(),
@@ -902,6 +910,54 @@ mod tests {
                 format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff"]"#),
                 "-c".into(),
                 r#"mcp_servers.crew_run.env.CREW_HOME="/work/home""#.into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tools_follow_what_the_run_may_do() {
+        let run = RunId::new();
+        let tools = |ask: bool, question: bool| {
+            let mut i = inv(PermissionMode::ReadOnly);
+            i.question = question;
+            i.mcp = Some(McpWiring {
+                crew_mcp_bin: "/work/bin/crew-mcp".into(),
+                run,
+                crew_home: "/work/home".into(),
+                report: false,
+                review: false,
+                approve_drafts: false,
+                checks: None,
+                block: Vec::new(),
+                view_image: false,
+                ask,
+                question,
+            });
+            let args = i.args();
+            let start = format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools",""#);
+            let found = args.iter().find_map(|a| a.strip_prefix(&start));
+            found
+                .unwrap_or_default()
+                .trim_end_matches("\"]")
+                .to_string()
+        };
+        assert_eq!(tools(false, false), "handoff,no_view_image");
+        assert_eq!(tools(true, false), "handoff,ask_project,no_view_image");
+        assert_eq!(tools(false, true), "question,no_view_image");
+    }
+
+    /// Codex would run what the project's own rules and hooks say.
+    #[test]
+    fn a_question_run_doesnt_trust_the_project() {
+        let mut i = inv(PermissionMode::ReadOnly);
+        i.question = true;
+        i.trust = vec!["/work/demo".into(), "/work".into()];
+        assert_eq!(
+            i.args(),
+            [
+                "app-server",
+                "-c",
+                r#"projects={"/work/demo"={trust_level="untrusted"},"/work"={trust_level="untrusted"}}"#
             ]
         );
     }
@@ -920,6 +976,8 @@ mod tests {
             checks: None,
             block: Vec::new(),
             view_image: true,
+            ask: false,
+            question: false,
         });
         let tools =
             format!(r#"mcp_servers.crew_run.args=["--run","{run}","--tools","handoff,report"]"#);
@@ -961,6 +1019,8 @@ mod tests {
             checks: Some(630),
             block: Vec::new(),
             view_image: false,
+            ask: false,
+            question: false,
         });
         let args = i.args();
         assert!(

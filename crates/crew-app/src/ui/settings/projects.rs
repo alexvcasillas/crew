@@ -296,6 +296,7 @@ impl Workspace {
                 _build_load: Some(build_load),
             });
         }
+        self.load_project_asks(project, window, cx);
         cx.notify();
     }
 
@@ -875,7 +876,8 @@ impl Workspace {
                                 .into_any_element(),
                             None => help("Looking for build folders…").into_any_element(),
                         },
-                    ))),
+                    ))
+                    .children(self.render_ask_fields(project, &jump, cx))),
             )
             .test_support()
             .into_any_element()

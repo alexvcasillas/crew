@@ -6,18 +6,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use crew_core::agent::PermissionMode;
+use crew_core::ask::StoredAsk;
 use crew_core::claude::transcript::TranscriptItem;
 use crew_core::event::{Event, RunStatus, ToolKind};
 use crew_core::ids::{
-    AgentId, ApprovalId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId,
+    AgentId, ApprovalId, AskId, ChannelId, JobId, MessageId, ProjectId, RunId, ThreadId,
 };
 use crew_core::policy::HandoffPolicy;
 use crew_core::store::{
-    AgentPriority, ApprovalStatus, Author, Cleanup, Limits, PrState, StoredAgent, StoredApproval,
-    StoredChannel, StoredJob, StoredMessage, StoredProject, StoredRun, StoredThread, ThreadPr,
-    TitleSettings, TitleSource,
+    AgentPriority, ApprovalKind, ApprovalStatus, Author, Cleanup, Limits, PrState, StoredAgent,
+    StoredApproval, StoredChannel, StoredJob, StoredMessage, StoredProject, StoredRun,
+    StoredThread, ThreadPr, TitleSettings, TitleSource,
 };
-use crew_proto::{GhStatus, PrSettings, ServerMsg, TerminalSession};
+use crew_proto::{GhStatus, PrSettings, ProjectAsks, ServerMsg, TerminalSession};
 
 use crate::check_tags::{CheckTags, Tag};
 
@@ -168,6 +169,9 @@ pub struct State {
     messages: HashMap<ThreadId, Vec<StoredMessage>>,
     /// Pending ones and those decided since connecting.
     approvals: HashMap<ApprovalId, StoredApproval>,
+    /// Those from or to threads watched since connecting.
+    asks: HashMap<AskId, StoredAsk>,
+    project_asks: HashMap<ProjectId, ProjectAsks>,
     logs: HashMap<ThreadId, EventLog>,
     /// Handoff settings sent to crewd and not yet reported back.
     sent_channel_handoffs: HashMap<ChannelId, Handoff>,
@@ -388,6 +392,12 @@ impl State {
                 self.runs.remove(&run);
             }
             ServerMsg::Approval { approval, .. } => self.add_approval(approval),
+            ServerMsg::Ask { ask } => {
+                self.asks.insert(ask.id, *ask);
+            }
+            ServerMsg::ProjectAsksChanged { project, asks } => {
+                self.project_asks.insert(project, asks);
+            }
             ServerMsg::Event {
                 thread,
                 run,
@@ -475,6 +485,11 @@ impl State {
         self.sent_channel_handoffs
             .retain(|c, _| channels.contains_key(c));
         self.terminal.retain(|_, s| s.project != project);
+        self.project_asks.remove(&project);
+        self.asks.retain(|_, a| {
+            threads.contains_key(&a.from_thread)
+                || a.to_thread.is_some_and(|t| threads.contains_key(&t))
+        });
     }
 
     /// Watched threads stay watched with empty logs, for their backlog to
@@ -1262,10 +1277,22 @@ impl State {
             .values()
             .filter(|a| {
                 a.status == ApprovalStatus::Pending
-                    && !matches!(a.kind, crew_core::store::ApprovalKind::Blocked { .. })
+                    && !matches!(
+                        a.kind,
+                        ApprovalKind::Blocked { .. } | ApprovalKind::Ask { .. }
+                    )
             })
             .map(|a| a.run)
             .collect()
+    }
+
+    pub fn ask(&self, id: AskId) -> Option<&StoredAsk> {
+        self.asks.get(&id)
+    }
+
+    /// `None` until crewd is asked.
+    pub fn project_asks(&self, project: ProjectId) -> Option<&ProjectAsks> {
+        self.project_asks.get(&project)
     }
 
     pub fn working_agents(&self) -> Vec<AgentId> {
@@ -1715,6 +1742,7 @@ pub(crate) mod tests {
             title_source: Default::default(),
             fresh_starts: Vec::new(),
             origin: None,
+            ask: None,
         }
     }
 
@@ -1763,6 +1791,7 @@ pub(crate) mod tests {
             after: None,
             spend: Default::default(),
             compact: false,
+            ask: None,
         }
     }
 
@@ -1779,6 +1808,20 @@ pub(crate) mod tests {
             job_message: false,
             edited: false,
             attachments: vec![],
+            ask: None,
+        }
+    }
+
+    pub(crate) fn ask_kind(work: bool) -> ApprovalKind {
+        ApprovalKind::Ask {
+            ask: AskId::new(),
+            from: AgentId::new(),
+            to: AgentId::new(),
+            project: "supakit".into(),
+            body: "Is the day in UTC?\nOr local?".into(),
+            work,
+            asked: 0,
+            agents: vec![],
         }
     }
 
@@ -1897,6 +1940,75 @@ pub(crate) mod tests {
             },
         });
         assert_eq!(state.slots_held(), (2, 1));
+    }
+
+    #[test]
+    fn asking_another_project_holds_no_run_up() {
+        let (mut state, _, _, t) = one_thread();
+        let asking = run(t.id, RunStatus::Working, 1);
+        state.apply(status(&asking));
+        state.apply(ServerMsg::Approval {
+            thread: t.id,
+            approval: StoredApproval {
+                run: asking.id,
+                kind: ask_kind(false),
+                ..approval(t.id, 4)
+            },
+        });
+        let now = state.running_now(None, 5);
+        assert_eq!(now.needs_you.len(), 1);
+        assert_eq!(now.working.len(), 1, "it still works");
+    }
+
+    #[test]
+    fn an_ask_stays_while_either_of_its_projects_does() {
+        let (mut state, from, _, asking) = one_thread();
+        let to = project(2);
+        let there = channel(to.id);
+        let answering = thread(there.id, "Question from supapulse", 2);
+        state.apply(ServerMsg::ProjectChanged {
+            project: to.clone(),
+        });
+        state.apply(ServerMsg::ChannelChanged {
+            channel: there.clone(),
+        });
+        state.apply(ServerMsg::ThreadCreated {
+            channel: there.id,
+            thread: answering.clone(),
+        });
+        let ask = StoredAsk {
+            id: AskId::new(),
+            from_project: from.id,
+            from_name: "supapulse".into(),
+            from_thread: asking.id,
+            from_title: asking.title.clone(),
+            from_run: RunId::new(),
+            from_agent: AgentId::new(),
+            to_project: to.id,
+            to_name: "supakit".into(),
+            to_agent: AgentId::new(),
+            work: false,
+            body: "q".into(),
+            state: crew_core::ask::AskState::Answered,
+            approval: None,
+            to_thread: Some(answering.id),
+            to_run: None,
+            reason: None,
+            reply_run: None,
+            outcome: None,
+            retried: false,
+            created_at: 1,
+            sent_at: None,
+            ended_at: None,
+            took_ms: None,
+            cost_micros: None,
+        };
+        let id = ask.id;
+        state.apply(ServerMsg::Ask { ask: Box::new(ask) });
+        state.apply(ServerMsg::ProjectRemoved { project: from.id });
+        assert!(state.ask(id).is_some());
+        state.apply(ServerMsg::ProjectRemoved { project: to.id });
+        assert!(state.ask(id).is_none());
     }
 
     #[test]

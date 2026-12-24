@@ -51,7 +51,8 @@ CREATE TABLE threads (
     title_source TEXT NOT NULL DEFAULT 'first_line',
     first_title TEXT,
     fresh_starts TEXT NOT NULL DEFAULT '[]',
-    origin TEXT
+    origin TEXT,
+    ask TEXT
 );
 
 CREATE TABLE messages (
@@ -66,7 +67,8 @@ CREATE TABLE messages (
     approval_id TEXT REFERENCES approvals(id),
     quiet INTEGER NOT NULL DEFAULT 0,
     job_message INTEGER NOT NULL DEFAULT 0,
-    edited INTEGER NOT NULL DEFAULT 0
+    edited INTEGER NOT NULL DEFAULT 0,
+    ask TEXT
 );
 CREATE INDEX messages_by_thread ON messages(thread_id, ord);
 
@@ -131,7 +133,8 @@ CREATE TABLE runs (
     awake_ms INTEGER,
     retry_of TEXT REFERENCES runs(id),
     compact INTEGER NOT NULL DEFAULT 0,
-    wrote INTEGER
+    wrote INTEGER,
+    ask TEXT
 );
 CREATE INDEX runs_by_thread ON runs(thread_id);
 CREATE INDEX runs_by_status ON runs(status);
@@ -302,3 +305,27 @@ CREATE TABLE packed_events (
     last_seq INTEGER NOT NULL,
     events BLOB NOT NULL
 );
+CREATE TABLE asks (
+    id TEXT PRIMARY KEY,
+    from_thread TEXT NOT NULL REFERENCES threads(id),
+    from_run TEXT NOT NULL REFERENCES runs(id),
+    from_agent TEXT NOT NULL REFERENCES agents(id),
+    to_project TEXT NOT NULL REFERENCES projects(id),
+    to_agent TEXT NOT NULL REFERENCES agents(id),
+    work INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    state TEXT NOT NULL,
+    approval_id TEXT REFERENCES approvals(id),
+    to_thread TEXT REFERENCES threads(id),
+    to_run TEXT,
+    reason TEXT,
+    reply_run TEXT,
+    outcome TEXT,
+    retry_of TEXT REFERENCES asks(id),
+    created_at INTEGER NOT NULL,
+    sent_at INTEGER,
+    ended_at INTEGER
+);
+CREATE INDEX asks_by_thread ON asks(from_thread, created_at);
+CREATE INDEX asks_by_answering_thread ON asks(to_thread);
+CREATE INDEX runs_by_ask ON runs(ask) WHERE ask IS NOT NULL;

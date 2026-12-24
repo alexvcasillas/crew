@@ -18,6 +18,7 @@ use crate::service::{Db, Service, State};
 const RUN_STOPPED: &str = "The run was stopped.";
 /// A day, in minutes.
 const BLOCKED_TTL_MINUTES: u32 = 24 * 60;
+const ONLY_READS: &str = "You can only read here.";
 const DECLINED: &str = "The user declined this.";
 
 pub(crate) struct PermissionWait {
@@ -86,10 +87,15 @@ impl Service {
         }
         let mut db = self.db();
         let stored = db.store.run(run).map_err(store_err)?;
-        if crate::jobs::denies_asks(&db, &stored) {
+        let refused = if crate::asks::only_answers(&db.store, run) {
+            Some(ONLY_READS)
+        } else {
+            crate::jobs::denies_asks(&db, &stored).then_some(crate::jobs::JOB_DENIED)
+        };
+        if let Some(why) = refused {
             let _ = tx.send(PermissionAnswer {
                 allow: false,
-                message: Some(crate::jobs::JOB_DENIED.into()),
+                message: Some(why.into()),
             });
             return Ok(PermissionWait {
                 approval: None,
@@ -167,6 +173,9 @@ impl Service {
         reason: String,
     ) {
         let mut db = self.db();
+        if crate::asks::only_answers(&db.store, run) {
+            return;
+        }
         let result = (|| -> Result<(), StoreError> {
             let stored = db.store.run(run)?;
             let agents = db.store.agents_with_deleted()?;
@@ -240,6 +249,9 @@ impl Service {
                 return Err("That run isn't running.".into());
             }
             let mut db = self.db();
+            if crate::asks::only_answers(&db.store, run) {
+                return Err("You can only answer the question here.".into());
+            }
             let stored = db.store.run(run).map_err(store_err)?;
             let agents = db.store.agents().map_err(store_err)?;
             let wanted = agent.trim().trim_start_matches('@');
@@ -379,6 +391,10 @@ impl Service {
         approve: bool,
         brief: Option<String>,
     ) -> Result<(), String> {
+        let asked = self.db().store.approval(id).map_err(store_err)?;
+        if matches!(asked.kind, ApprovalKind::Ask { .. }) {
+            return self.answer_ask(id, approve, false, brief, None);
+        }
         {
             let mut state = self.state();
             let mut db = self.db();
@@ -466,7 +482,7 @@ impl Service {
                 },
             );
             match decided.kind {
-                ApprovalKind::Blocked { .. } => {}
+                ApprovalKind::Blocked { .. } | ApprovalKind::Ask { .. } => {}
                 ApprovalKind::Permission { .. } => {
                     if let Some(tx) = state.waiting.remove(&id) {
                         let message = (!approve).then(|| DECLINED.to_string());
@@ -490,8 +506,10 @@ impl Service {
                         }
                         None => format!("Declined {to_name}."),
                     };
-                    self.add_approval_message(&mut db, decided.thread, &body, decided.run, id)
-                        .map_err(store_err)?;
+                    let noted =
+                        self.add_approval_message(&mut db, decided.thread, &body, decided.run, id);
+                    self.answer_ended(&mut state, &mut db, decided.run, false);
+                    noted.map_err(store_err)?;
                 }
             }
         }
@@ -682,7 +700,7 @@ impl Service {
         Ok(())
     }
 
-    fn publish_approval(&self, db: &mut Db, id: ApprovalId) -> Result<(), StoreError> {
+    pub(crate) fn publish_approval(&self, db: &mut Db, id: ApprovalId) -> Result<(), StoreError> {
         let approval = db.store.approval(id)?;
         let thread = approval.thread;
         self.publish(db, thread, ServerMsg::Approval { thread, approval });

@@ -850,6 +850,7 @@ mod tests {
                 after: None,
                 spend: Default::default(),
                 compact: false,
+                ask: None,
             },
             ms: 1,
             files: 0,

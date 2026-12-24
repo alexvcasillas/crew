@@ -12,6 +12,7 @@ use gpui_kit::component::{Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::super::asks::asks_for;
 use super::super::channel_view::card::{MenuFor, thread_menu};
 use super::super::channel_view::{CardStatus, card_status};
 use super::super::common::{elapsed, now_ms, provider_icon, rolling_text, spinner};
@@ -184,6 +185,9 @@ pub(crate) fn wants(
 ) -> String {
     match kind {
         ApprovalKind::Handoff { to, .. } => format!("wants to bring in {}", name_of(*to)),
+        ApprovalKind::Ask { project, work, .. } => {
+            format!("wants to {}", asks_for(project, *work))
+        }
         ApprovalKind::Permission { tool, .. } | ApprovalKind::Blocked { tool, .. } => {
             if tool == "Bash" {
                 "wants to run a command".into()
@@ -1669,5 +1673,8 @@ mod tests {
             paused: false,
         };
         assert_eq!(wants(&handoff, name), "wants to bring in Scout");
+        let ask = crate::model::tests::ask_kind;
+        assert_eq!(wants(&ask(false), name), "wants to ask supakit");
+        assert_eq!(wants(&ask(true), name), "wants to give supakit work");
     }
 }

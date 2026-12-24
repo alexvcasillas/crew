@@ -455,6 +455,7 @@ mod tests {
             job_message: false,
             edited: false,
             attachments: vec![],
+            ask: None,
         }
     }
 

@@ -56,6 +56,8 @@ pub struct ServeOptions {
     /// Codex's home, read for the user's MCP servers so a lean run can turn them off. `None`
     /// reads nothing.
     pub codex_home: Option<PathBuf>,
+    /// Grok's home, read for the user's MCP servers so a question's run can be denied them.
+    pub grok_home: Option<PathBuf>,
     /// For tests only: extra time each change count of a channel overview
     /// takes, to make counts slow. Leave it at zero.
     pub count_delay: Duration,
@@ -106,6 +108,7 @@ impl Default for ServeOptions {
             count_delay: Duration::ZERO,
             claude_home: None,
             codex_home: None,
+            grok_home: None,
             no_title_runs: false,
             gh_bin: None,
             gh_timeout: None,
@@ -219,7 +222,7 @@ pub async fn serve_until(
     service.set_gh(opts.gh_bin, opts.gh_timeout);
     service.set_check_reply_deadline(opts.check_reply_deadline);
     service.checks().set_path(opts.check_path);
-    service.sweep_check_groups();
+    service.end_leftovers();
     // Folders may have gained or lost repos while crewd was off. Walking
     // them can take a while, so it runs beside serving; clients hear of
     // each change.
@@ -243,6 +246,9 @@ pub async fn serve_until(
     if let Some(home) = &opts.codex_home {
         service.set_codex_home(home.clone());
     }
+    if let Some(home) = opts.grok_home {
+        service.set_grok_home(home);
+    }
     service.set_library(crate::library::Library::new(
         opts.library,
         &abs_home,
@@ -254,6 +260,7 @@ pub async fn serve_until(
         .map(|claude_home| service.watch_terminal(claude_home, terminal_stopped));
     service.clean_test_builds();
     let usage = service.start_usage(opts.usage);
+    service.recover_asks();
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
@@ -345,13 +352,14 @@ enum Who {
 }
 
 /// What a connection from inside an agent run may ask: hand off, ask
-/// you for a permission and, in a job run, report what it found, all only
+/// another project, ask you for a permission and, in a job run, report what it found, all only
 /// for its own run. crew-mcp needs nothing else. A connection whose run
 /// couldn't be told may only say hello.
 fn agent_may(req: &Request, own: Option<RunId>) -> bool {
     match req {
         Request::Hello { .. } => true,
         Request::Handoff { run, .. }
+        | Request::AskProject { run, .. }
         | Request::AttachImage { run, .. }
         | Request::RunCheck { run, .. }
         | Request::ViewImage { run, .. }
@@ -839,6 +847,37 @@ mod tests {
         };
         assert!(agent_may(&hello, None));
         assert!(!agent_may(&Request::StopAll, Some(a)));
+    }
+
+    #[test]
+    fn agents_ask_a_project_as_their_own_run_and_never_answer_the_card() {
+        let (a, b) = (RunId::new(), RunId::new());
+        let ask = |run| Request::AskProject {
+            run,
+            project: "supakit".into(),
+            text: "When does the week start?".into(),
+            changes_files: false,
+            agent: None,
+        };
+        assert!(agent_may(&ask(a), Some(a)));
+        assert!(!agent_may(&ask(b), Some(a)));
+        assert!(!agent_may(&ask(a), None));
+        let project = crew_core::ids::ProjectId::new();
+        for req in [
+            Request::AnswerAsk {
+                approval: crew_core::ids::ApprovalId::new(),
+                allow: true,
+                always: true,
+                text: None,
+                agent: None,
+            },
+            Request::RetryAsk {
+                ask: crew_core::ids::AskId::new(),
+            },
+            Request::SetAsksOn { project, on: true },
+        ] {
+            assert!(!agent_may(&req, Some(a)));
+        }
     }
 
     #[test]

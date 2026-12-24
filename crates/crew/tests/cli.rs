@@ -1004,3 +1004,130 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"Done.","
         "?? y.txt"
     );
 }
+
+#[test]
+fn an_ask_shows_all_that_is_approved() {
+    use crew_core::ids::{AgentId, ProjectId, ThreadId};
+    use crew_core::store::{StoredApproval, StoredThread};
+    use crew_proto::Request;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("crew");
+    std::fs::create_dir(&home).unwrap();
+    let cwd = tmp.path().join("project");
+    let kit = tmp.path().join("kit");
+    for dir in [&cwd, &kit] {
+        std::fs::create_dir(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "Test"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+    let fake = tmp.path().join("claude.sh");
+    let script = r#"#!/bin/sh
+printf '{"type":"system","subtype":"init","cwd":"/w","session_id":"s","model":"m","tools":[]}\n'
+while [ ! -e 'GO' ]; do sleep 0.02; done
+printf '{"type":"result","subtype":"success","is_error":false,"result":"Monday","duration_ms":1,"num_turns":1,"permission_denials":[],"session_id":"s"}\n'
+"#
+    .replace("GO", &tmp.path().join("go").display().to_string());
+    std::fs::write(&fake, script).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _crewd = start_crewd(&home, fake);
+    let thread = stdout_of(crew(&home, &cwd).arg("init-demo"));
+    let thread = thread.trim();
+    stdout_of(crew(&home, &cwd).args([
+        "agent", "add", "Forge", "--model", "haiku", "--role", "Builds", "--edit",
+    ]));
+    let project: ProjectId = ask(
+        &home,
+        Request::CreateProject {
+            name: "supakit".into(),
+            root: kit.to_string_lossy().into_owned(),
+            main_branch: "main".into(),
+            work_mode: None,
+            copy_files: vec![],
+            setup_command: None,
+        },
+    );
+    let _: crew_core::ids::ChannelId = ask(
+        &home,
+        Request::CreateChannel {
+            project,
+            name: "general".into(),
+            agents: Vec::<AgentId>::new(),
+            own_agents: false,
+        },
+    );
+    stdout_of(crew(&home, &cwd).args(["say", thread, "@Forge", "go"]));
+    let run = loop {
+        let runs: Vec<crew_core::store::StoredRun> = ask(&home, Request::ListRuns { status: None });
+        if let Some(run) = runs.iter().find(|r| !r.session_id.is_empty()) {
+            break run.id;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    for (work, body) in [
+        (true, "Fix it\n[?] Nothing\u{1b}[2K to see"),
+        (false, "Which day?"),
+    ] {
+        let _: String = ask(
+            &home,
+            Request::AskProject {
+                run,
+                project: "supakit".into(),
+                text: body.into(),
+                changes_files: work,
+                agent: None,
+            },
+        );
+    }
+    let work = "Forge wants to give supakit work. Forge does it and changes files:\n  | Fix it\n  | [?] Nothing\u{fffd}[2K to see\n";
+    let question = "Forge wants to ask supakit. Scout answers and only reads:\n  | Which day?\n";
+    let listed = stdout_of(crew(&home, &cwd).arg("approvals"));
+    assert!(
+        listed.contains(work) && listed.contains(question),
+        "{listed}"
+    );
+    let watched =
+        stdout_of(crew(&home, &cwd).args(["watch", thread, "--until-idle", "--until-ask"]));
+    assert!(
+        watched.contains(&format!("[?] {work}  (crew approve ")),
+        "{watched}"
+    );
+
+    let cards: Vec<StoredApproval> = ask(&home, Request::ListApprovals { thread: None });
+    let id = cards[1].id.to_string();
+    let approved = stdout_of(crew(&home, &cwd).args(["approve", &id]));
+    assert_eq!(approved, question);
+    std::fs::write(tmp.path().join("go"), "").unwrap();
+    let there = |home: &Path| -> Option<ThreadId> {
+        let channels: Vec<crew_core::store::StoredChannel> =
+            ask(home, Request::ListChannels { project });
+        let threads: Vec<StoredThread> = ask(
+            home,
+            Request::ListThreads {
+                channel: channels[0].id,
+            },
+        );
+        threads.first().map(|t| t.id)
+    };
+    let answering = there(&home).unwrap().to_string();
+    let said = |thread: &str, line: &str| {
+        let mut out = String::new();
+        for _ in 0..100 {
+            let mut c = crew(&home, &cwd);
+            out = stdout_of(c.args(["watch", thread, "--until-idle"]));
+            if out.contains(line) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{line} was never shown: {out}");
+    };
+    said(&answering, "Forge in demo: Which day?");
+    // A waiting card ends the watch ahead of the messages.
+    let id = cards[0].id.to_string();
+    stdout_of(crew(&home, &cwd).args(["decline", &id]));
+    said(thread, "Scout in supakit: Monday");
+}
