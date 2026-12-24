@@ -437,7 +437,7 @@ impl Workspace {
         if let Some(took) = ask.took_ms {
             rest.push_str(&format!(" · {}", elapsed(took)));
         }
-        if let Some(cost) = ask.cost_micros {
+        if let Some(cost) = ask.cost_micros.filter(|cost| *cost > 0) {
             rest.push_str(&format!(" · {}", super::usage::money(cost)));
         }
         let doc = self.docs.get(DocKey::Message(message.id), &message.body);

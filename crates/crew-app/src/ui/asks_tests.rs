@@ -348,6 +348,9 @@ fn always_allow_asks_the_next_one_at_once(cx: &mut TestAppContext) {
     assert_eq!(next.approval, None);
     let sent = t.label(cx, format!("ask-sent-{}", next.id));
     assert!(sent.starts_with("Forge asked supakit"), "{sent}");
+    t.until(cx, &next, AskState::Answered);
+    let head = t.label(cx, format!("ask-answer-{}", next.id));
+    assert!(!head.contains('$'), "it cost nothing more: {head}");
 
     let asks = t.settings(cx, t.w.project);
     assert_eq!(asks.allowed, [t.other]);
