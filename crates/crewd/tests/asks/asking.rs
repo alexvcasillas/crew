@@ -703,7 +703,7 @@ async fn no_chains_not_even_through_a_handoff() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_codex_agent_answers_only_while_no_rule_opens_its_sandbox() {
+async fn a_codex_agent_answers_only_while_it_can_be_held_to_reading() {
     let d = Daemon::start().await;
     let mut c = d.client().await;
     let chat = setup(&d, &mut c).await;
@@ -730,6 +730,12 @@ async fn a_codex_agent_answers_only_while_no_rule_opens_its_sandbox() {
     let asks: ProjectAsks = c.ok(Request::ProjectAsks { project }).await;
     assert!(!asks.agents.contains(&cody));
     assert_eq!(asks.answerer, Some(chat.scout));
+    std::fs::remove_dir_all(&rules).unwrap();
+    let asks: ProjectAsks = c.ok(Request::ProjectAsks { project }).await;
+    assert!(asks.agents.contains(&cody));
+    std::fs::write(d.dir().join("codex/config.toml"), "[mcp_servers").unwrap();
+    let asks: ProjectAsks = c.ok(Request::ProjectAsks { project }).await;
+    assert!(!asks.agents.contains(&cody));
     let run = post(&mut c, chat.thread, "@Forge go HOLD-a").await;
     let ask = Request::AskProject {
         run,
@@ -740,7 +746,7 @@ async fn a_codex_agent_answers_only_while_no_rule_opens_its_sandbox() {
     };
     assert_eq!(
         c.call(ask).await.unwrap_err(),
-        "Cody can't answer questions: rules in ~/.codex/rules let Codex run commands outside its sandbox. These can answer: Forge, Scout, Luna."
+        "Cody can't answer questions: with the rules and config in ~/.codex, Crew can't hold it to reading. These can answer: Forge, Scout, Luna."
     );
     d.release("a");
 }

@@ -91,27 +91,30 @@ pub struct CodexInvocation {
     pub compact: bool,
     pub mcp: Option<McpWiring>,
     pub env: Vec<(String, String)>,
-    /// The folder Codex trusts for this run: the project's own, as Codex trusts a worktree's repo.
-    /// Passed as a setting, so Codex doesn't write a trust entry into `~/.codex/config.toml`.
-    pub trusted: Option<PathBuf>,
+    /// The project's folder, which Codex trusts for this run, as it trusts a worktree's repo. For a
+    /// question, every folder it must not trust. Passed as a setting, so Codex doesn't write a trust
+    /// entry into `~/.codex/config.toml`.
+    pub trust: Vec<PathBuf>,
 }
 
 impl CodexInvocation {
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["app-server".to_string()];
-        if let Some(root) = &self.trusted {
-            // A dotted key would split the path at its dots; an inline table keeps it whole.
-            let key = serde_json::to_string(&root.to_string_lossy()).expect("a string serializes");
+        if !self.trust.is_empty() {
             // A question loads none of the project's own Codex settings, hooks or rules.
             let level = if self.question {
                 "untrusted"
             } else {
                 "trusted"
             };
-            args.extend([
-                "-c".into(),
-                format!("projects={{{key}={{trust_level=\"{level}\"}}}}"),
-            ]);
+            // A dotted key would split a path at its dots; an inline table keeps it whole.
+            let entry = |dir: &PathBuf| {
+                let key =
+                    serde_json::to_string(&dir.to_string_lossy()).expect("a string serializes");
+                format!("{key}={{trust_level=\"{level}\"}}")
+            };
+            let entries: Vec<String> = self.trust.iter().map(entry).collect();
+            args.extend(["-c".into(), format!("projects={{{}}}", entries.join(","))]);
         }
         if let Some(tokens) = self.compact_at {
             args.extend([
@@ -793,7 +796,7 @@ mod tests {
             images: Vec::new(),
             mcp: None,
             env: Vec::new(),
-            trusted: None,
+            trust: Vec::new(),
         }
     }
 
@@ -801,7 +804,7 @@ mod tests {
     #[test]
     fn the_project_is_trusted_for_the_run_only() {
         let mut i = inv(PermissionMode::EditFiles);
-        i.trusted = Some("/work/my.repo \"x\"".into());
+        i.trust = vec!["/work/my.repo \"x\"".into()];
         assert_eq!(
             i.args(),
             [
@@ -948,13 +951,13 @@ mod tests {
     fn a_question_run_doesnt_trust_the_project() {
         let mut i = inv(PermissionMode::ReadOnly);
         i.question = true;
-        i.trusted = Some("/work/demo".into());
+        i.trust = vec!["/work/demo".into(), "/work".into()];
         assert_eq!(
             i.args(),
             [
                 "app-server",
                 "-c",
-                r#"projects={"/work/demo"={trust_level="untrusted"}}"#
+                r#"projects={"/work/demo"={trust_level="untrusted"},"/work"={trust_level="untrusted"}}"#
             ]
         );
     }

@@ -298,19 +298,28 @@ pub fn resolve(names: &[String], project: &Path, main: &Path, homes: &CliHomes) 
     out
 }
 
-fn codex_config(homes: &CliHomes) -> Option<String> {
-    std::fs::read_to_string(homes.codex.as_ref()?.join("config.toml")).ok()
+/// A file that isn't there is empty.
+fn read_toml(path: &Path) -> Result<toml::Table, PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.parse().map_err(|_| path.to_path_buf()),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(toml::Table::new()),
+        Err(_) => Err(path.to_path_buf()),
+    }
+}
+
+fn toml_servers(path: &Path) -> Result<Vec<String>, PathBuf> {
+    match read_toml(path)?.remove("mcp_servers") {
+        None => Ok(Vec::new()),
+        Some(toml::Value::Table(servers)) => Ok(servers.into_iter().map(|(n, _)| n).collect()),
+        Some(_) => Err(path.to_path_buf()),
+    }
 }
 
 /// Whether Codex's `config.toml` sets a top-level `notify` hook.
 pub fn codex_notifies(homes: &CliHomes) -> bool {
-    let Some(text) = codex_config(homes) else {
-        return false;
-    };
-    text.lines()
-        .map(str::trim)
-        .take_while(|l| !l.starts_with('['))
-        .any(|l| l.split('=').next().is_some_and(|k| k.trim() == "notify"))
+    let config = homes.codex.as_ref().map(|h| h.join("config.toml"));
+    config.is_some_and(|c| read_toml(&c).is_ok_and(|t| t.contains_key("notify")))
 }
 
 /// What the agent editor lists for `runtime`: names and sources only.
@@ -342,6 +351,7 @@ pub fn list(
                 .collect()
         }
         crew_core::agent::Runtime::Codex => codex_servers(homes)
+            .names
             .into_iter()
             .map(|name| info(name, McpSource::User))
             .collect(),
@@ -349,38 +359,57 @@ pub fn list(
     }
 }
 
-/// The names of the servers in Codex's `config.toml`, from its `[mcp_servers.<name>]` tables.
-pub fn codex_servers(homes: &CliHomes) -> Vec<String> {
-    codex_config(homes)
-        .map(|text| toml_servers(&text))
-        .unwrap_or_default()
+/// The servers a CLI could load, from the user's own config.
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    pub names: BTreeSet<String>,
+    /// A file that could hold more, or settings Crew can't overrule.
+    pub unsure: Option<PathBuf>,
 }
 
-fn toml_servers(text: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("[mcp_servers.") else {
-            continue;
-        };
-        let name = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
-            None => rest.split(['.', ']']).next().unwrap_or_default(),
-        };
-        if !name.is_empty() && !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
+impl Found {
+    fn add(&mut self, names: Result<Vec<String>, PathBuf>) {
+        match names {
+            Ok(names) => self.names.extend(names),
+            Err(path) => {
+                self.unsure.get_or_insert(path);
+            }
         }
     }
-    names
+
+    /// For a file that may hold servers and isn't TOML.
+    fn check_json(&mut self, path: &Path) {
+        if path.exists() && read_json(path).is_none() {
+            self.add(Err(path.to_path_buf()));
+        }
+    }
 }
 
-/// Where an administrator's Codex rules are.
-const SYSTEM_RULES: &str = "/etc/codex/rules";
+pub fn codex_servers(homes: &CliHomes) -> Found {
+    codex_servers_in(homes, Path::new(ETC_CODEX))
+}
+
+fn codex_servers_in(homes: &CliHomes, etc: &Path) -> Found {
+    let mut found = Found::default();
+    for dir in homes.codex.iter().map(PathBuf::as_path).chain([etc]) {
+        found.add(toml_servers(&dir.join("config.toml")));
+    }
+    let managed = etc.join("managed_config.toml");
+    if managed.symlink_metadata().is_ok() {
+        found.add(Err(managed));
+    }
+    found
+}
+
+/// Where an administrator's Codex settings are.
+const ETC_CODEX: &str = "/etc/codex";
+const ETC_GROK: &str = "/etc/grok";
 
 /// Whether Codex's read-only sandbox holds. A rule that allows a command runs it outside the
 /// sandbox, and no setting turns rules off. One that can't be read counts as allowing.
 pub fn codex_reads_only(homes: &CliHomes) -> bool {
     let dirs = homes.codex.iter().map(|h| h.join("rules"));
-    dirs.chain([PathBuf::from(SYSTEM_RULES)])
+    dirs.chain([Path::new(ETC_CODEX).join("rules")])
         .all(|dir| match std::fs::read_dir(&dir) {
             Ok(files) => files.flatten().all(|f| {
                 let path = f.path();
@@ -412,10 +441,14 @@ fn allows_nothing(rules: &str) -> bool {
         })
 }
 
-/// The names of the servers a Grok run in `project` could load besides Crew's: Grok has no way to
-/// leave them out.
-pub fn grok_servers(project: &Path, main: &Path, homes: &CliHomes) -> Vec<String> {
-    let mut names = BTreeSet::new();
+/// The servers a Grok run could load besides Crew's: Grok has no way to leave them out. `folders`
+/// are the run's own, those above it and its project's.
+pub fn grok_servers(folders: &[&Path], homes: &CliHomes) -> Found {
+    grok_servers_in(folders, homes, Path::new(ETC_GROK))
+}
+
+fn grok_servers_in(project: &[&Path], homes: &CliHomes, etc: &Path) -> Found {
+    let mut found = Found::default();
     let folders = |dir: PathBuf| {
         std::fs::read_dir(dir)
             .into_iter()
@@ -424,29 +457,33 @@ pub fn grok_servers(project: &Path, main: &Path, homes: &CliHomes) -> Vec<String
             .map(|e| e.path())
     };
     let mut plugins: Vec<PathBuf> = Vec::new();
-    let project_homes = project
-        .ancestors()
-        .chain([main])
-        .map(|dir| dir.join(".grok"));
-    for home in project_homes.chain(homes.grok.clone()) {
-        if let Ok(text) = std::fs::read_to_string(home.join("config.toml")) {
-            names.extend(toml_servers(&text));
+    let project_homes = project.iter().map(|dir| dir.join(".grok"));
+    for home in project_homes.chain(homes.grok.clone()).chain([etc.into()]) {
+        for file in ["config.toml", "managed_config.toml", "requirements.toml"] {
+            found.add(toml_servers(&home.join(file)));
         }
         plugins.extend(folders(home.join("plugins")));
         plugins.extend(folders(home.join("installed-plugins")));
     }
-    for dir in project.ancestors().chain([main]) {
-        if let Some(v) = read_json(&dir.join(".mcp.json")) {
-            names.extend(servers_of(v.get("mcpServers")).into_keys());
+    for dir in project {
+        let file = dir.join(".mcp.json");
+        found.check_json(&file);
+        if let Some(v) = read_json(&file) {
+            found
+                .names
+                .extend(servers_of(v.get("mcpServers")).into_keys());
         }
     }
     if let Some(home) = &homes.claude {
         plugins.extend(enabled_plugins(home).into_iter().map(|(_, root)| root));
     }
     for root in plugins {
-        names.extend(plugin_servers(&root).into_keys());
+        for file in [".mcp.json", ".claude-plugin/plugin.json", "plugin.json"] {
+            found.check_json(&root.join(file));
+        }
+        found.names.extend(plugin_servers(&root).into_keys());
     }
-    names.into_iter().collect()
+    found
 }
 
 #[cfg(test)]
@@ -523,15 +560,84 @@ mod tests {
             &grok.join("plugins/tools/plugin.json"),
             &json!({"mcpServers": {"shell": {"command": "s"}}}),
         );
-        let found = grok_servers(
-            &project,
-            &project,
-            &CliHomes {
-                grok: Some(grok),
-                ..Default::default()
-            },
-        );
-        assert_eq!(found, ["db", "deploy", "mail", "odd name", "shell"]);
+        let etc = tmp.path().join("etc");
+        std::fs::create_dir(&etc).unwrap();
+        for (dir, name) in [(&grok, "one"), (&etc, "two")] {
+            let inline = format!("mcp_servers = {{ {name} = {{ command = \"x\" }} }}\n");
+            std::fs::write(dir.join("managed_config.toml"), inline).unwrap();
+            let dotted = format!("mcp_servers.{name}-more.command = \"x\"\n");
+            std::fs::write(dir.join("requirements.toml"), dotted).unwrap();
+        }
+        let homes = CliHomes {
+            grok: Some(grok),
+            ..Default::default()
+        };
+        let found = || grok_servers_in(&[&project], &homes, &etc);
+        let all = [
+            "db", "deploy", "mail", "odd name", "one", "one-more", "shell", "two", "two-more",
+        ];
+        assert_eq!(found().names, all.map(String::from).into());
+        assert_eq!(found().unsure, None);
+        for file in [
+            project.join(".grok/config.toml"),
+            project.join(".mcp.json"),
+            etc.join("requirements.toml"),
+            homes
+                .grok
+                .as_ref()
+                .unwrap()
+                .join("plugins/tools/plugin.json"),
+        ] {
+            let was = std::fs::read(&file).unwrap();
+            std::fs::write(&file, "{ not = right").unwrap();
+            assert_eq!(found().unsure.as_ref(), Some(&file));
+            std::fs::write(&file, was).unwrap();
+        }
+    }
+
+    #[test]
+    fn codex_servers_are_found_however_they_are_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let etc = tmp.path().join("etc");
+        std::fs::create_dir(&etc).unwrap();
+        let homes = CliHomes {
+            codex: Some(tmp.path().into()),
+            ..Default::default()
+        };
+        let config = tmp.path().join("config.toml");
+        let found = || codex_servers_in(&homes, &etc);
+        assert_eq!(found(), Found::default(), "no config at all");
+        for text in [
+            "[mcp_servers.a]\ncommand = \"x\"\n[mcp_servers.\"b.c\"]\n",
+            "mcp_servers = { a = { command = \"x\" }, \"b.c\" = {} }",
+            "mcp_servers.a.command = \"x\"\nmcp_servers.\"b.c\".command = \"y\"",
+            "[mcp_servers]\na = { command = \"x\" }\n'b.c' = {}",
+            "[ mcp_servers . a ]\n[mcp_servers.'b.c'.env]\nKEY = \"s\"",
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(
+                found().names,
+                ["a", "b.c"].map(String::from).into(),
+                "{text}"
+            );
+            assert_eq!(found().unsure, None, "{text}");
+        }
+        let system = etc.join("config.toml");
+        std::fs::write(&system, "[mcp_servers.everyone]\n").unwrap();
+        assert!(found().names.contains("everyone"));
+
+        std::fs::write(&system, "[mcp_servers").unwrap();
+        assert_eq!(found().unsure, Some(system.clone()));
+        assert!(found().names.contains("a"), "what can be read still counts");
+        std::fs::remove_file(&system).unwrap();
+        for bad in [&b"mcp_servers = 1"[..], &[0xff, 0xfe]] {
+            std::fs::write(&config, bad).unwrap();
+            assert_eq!(found().unsure, Some(config.clone()));
+        }
+        std::fs::remove_file(&config).unwrap();
+        let managed = etc.join("managed_config.toml");
+        std::fs::write(&managed, "").unwrap();
+        assert_eq!(found().unsure, Some(managed), "it outranks Crew's settings");
     }
 
     #[test]
@@ -597,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_server_names_come_from_table_headers() {
+    fn codex_notifies_only_from_the_top_of_its_config() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("config.toml"),
@@ -608,7 +714,6 @@ mod tests {
             codex: Some(tmp.path().into()),
             ..Default::default()
         };
-        assert_eq!(codex_servers(&homes), ["node_repl", "dotted.name"]);
         assert!(!codex_notifies(&homes));
         std::fs::write(
             tmp.path().join("config.toml"),

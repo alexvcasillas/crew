@@ -85,6 +85,8 @@ pub enum PrepareError {
     NotYetSupported(Runtime),
     /// The user's own rules let some commands run outside Codex's sandbox.
     CodexRules,
+    /// What this file says, or what can't be read in it, could let the run do more than read.
+    NotHeld(Runtime, PathBuf),
 }
 
 impl std::error::Error for PrepareError {}
@@ -96,6 +98,12 @@ impl std::fmt::Display for PrepareError {
                 write!(f, "{} agents arrive in a later Crew update.", r.label())
             }
             PrepareError::CodexRules => f.write_str(CODEX_RULES),
+            PrepareError::NotHeld(r, path) => write!(
+                f,
+                "{} can't be held to reading here because of {}.",
+                r.label(),
+                path.display()
+            ),
         }
     }
 }

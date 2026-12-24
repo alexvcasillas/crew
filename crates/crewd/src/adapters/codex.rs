@@ -1,10 +1,12 @@
+use std::path::{Path, PathBuf};
+
 use crew_core::agent::{AgentTools, Runtime};
 use uuid::Uuid;
 
 use super::{Caps, Invocation, Lean, PrepareError, RunRequest, RuntimeAdapter};
 use crate::codex_asks::CREW_SERVER;
 use crate::codex_runner::{CodexInvocation, Resume};
-use crate::mcp_sources::{codex_notifies, codex_reads_only, codex_servers, plain_name};
+use crate::mcp_sources::{CliHomes, codex_notifies, codex_reads_only, codex_servers, plain_name};
 use crate::service::log;
 
 pub struct CodexAdapter;
@@ -64,13 +66,17 @@ impl RuntimeAdapter for CodexAdapter {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        let servers = codex_servers(req.homes);
+        let servers = held(req.homes, req.question)?;
         let lean = if req.question {
             question_args(&servers)
         } else {
             lean_args(&servers, codex_notifies(req.homes), req.tools)
         };
-        let trusted = req.project_root.unwrap_or(&req.cwd).to_path_buf();
+        let trust = if req.question {
+            untrusted(&req.cwd)?
+        } else {
+            vec![req.project_root.unwrap_or(&req.cwd).to_path_buf()]
+        };
         Ok(Invocation::Codex(
             Box::new(CodexInvocation {
                 bin: crate::runtimes::codex_bin(req.bins),
@@ -89,11 +95,29 @@ impl RuntimeAdapter for CodexAdapter {
                 images: Vec::new(),
                 mcp: req.mcp,
                 env: Vec::new(),
-                trusted: Some(trusted),
+                trust,
             }),
             lean,
         ))
     }
+}
+
+/// The user's servers. A question needs them all.
+fn held(homes: &CliHomes, question: bool) -> Result<Vec<String>, PrepareError> {
+    let found = codex_servers(homes);
+    match found.unsure {
+        Some(path) if question => Err(PrepareError::NotHeld(Runtime::Codex, path)),
+        _ => Ok(found.names.into_iter().collect()),
+    }
+}
+
+/// Codex loads a project's settings from its root down to `cwd`, and takes a folder's trust from
+/// its real path. Every folder above is named, as the user's config says what makes a root.
+fn untrusted(cwd: &Path) -> Result<Vec<PathBuf>, PrepareError> {
+    let real = cwd
+        .canonicalize()
+        .map_err(|_| PrepareError::NotHeld(Runtime::Codex, cwd.to_path_buf()))?;
+    Ok(real.ancestors().map(Path::to_path_buf).collect())
 }
 
 /// The read-only sandbox holds commands and subagents, but not servers, hooks, apps or plugins.
@@ -172,7 +196,6 @@ mod tests {
     use crew_core::claude::CrewContext;
 
     use super::*;
-    use crate::mcp_sources::CliHomes;
     use crate::service::CliBins;
 
     fn lean_args(kept: &[&str], user_plugins: bool) -> Vec<String> {
@@ -186,13 +209,25 @@ mod tests {
         rules: &str,
     ) -> Result<Vec<String>, PrepareError> {
         let tmp = tempfile::tempdir().unwrap();
+        prepare_in(tmp.path(), tmp.path(), kept, user_plugins, question, rules)
+            .map(|(_, lean)| lean)
+    }
+
+    fn prepare_in(
+        home: &Path,
+        cwd: &Path,
+        kept: &[&str],
+        user_plugins: bool,
+        question: bool,
+        rules: &str,
+    ) -> Result<(CodexInvocation, Vec<String>), PrepareError> {
         std::fs::write(
-            tmp.path().join("config.toml"),
+            home.join("config.toml"),
             "notify = [\"say\"]\n[mcp_servers.a]\ncommand = \"a\"\n[mcp_servers.b]\ncommand = \"b\"\n[mcp_servers.\"c.d\"]\ncommand = \"c\"\n",
         )
         .unwrap();
-        std::fs::create_dir(tmp.path().join("rules")).unwrap();
-        std::fs::write(tmp.path().join("rules/default.rules"), rules).unwrap();
+        std::fs::create_dir_all(home.join("rules")).unwrap();
+        std::fs::write(home.join("rules/default.rules"), rules).unwrap();
         let spec = AgentSpec {
             name: "Astra".into(),
             role: "Engineer".into(),
@@ -221,7 +256,7 @@ mod tests {
         let inv = CodexAdapter.prepare(RunRequest {
             agent: &spec,
             prompt: "hi".into(),
-            cwd: tmp.path().into(),
+            cwd: cwd.into(),
             resume: None,
             new_session: Uuid::nil(),
             skill: None,
@@ -236,14 +271,57 @@ mod tests {
             tools: &tools,
             scratch: None,
             homes: &CliHomes {
-                codex: Some(tmp.path().into()),
+                codex: Some(home.into()),
                 ..Default::default()
             },
         })?;
-        let Invocation::Codex(_, lean) = inv else {
+        let Invocation::Codex(inv, lean) = inv else {
             panic!("not a Codex run")
         };
-        Ok(lean)
+        Ok((*inv, lean))
+    }
+
+    /// Codex looks a folder's trust up by its real path, and loads rules from every folder it trusts
+    /// from the git root down.
+    #[test]
+    fn a_question_trusts_no_real_folder_it_could_load_settings_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().join("repo/apps/web");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir(tmp.path().join("repo/.git")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let home = tmp.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let args = |question| {
+            let (inv, _) = prepare_in(&home, &link, &[], false, question, "").unwrap();
+            inv.args()[2].clone()
+        };
+        let asked = args(true);
+        for dir in [&real, &real.join("../..").canonicalize().unwrap()] {
+            let entry = format!("\"{}\"={{trust_level=\"untrusted\"}}", dir.display());
+            assert!(asked.contains(&entry), "{entry}: {asked}");
+        }
+        assert!(!asked.contains("\"trusted\""), "{asked}");
+        assert_eq!(
+            args(false),
+            format!(
+                "projects={{\"{}\"={{trust_level=\"trusted\"}}}}",
+                link.display()
+            )
+        );
+    }
+
+    #[test]
+    fn codex_answers_nothing_where_its_folder_cant_be_made_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone");
+        let run = |question| prepare_in(tmp.path(), &gone, &[], false, question, "").map(|_| ());
+        assert_eq!(
+            run(true),
+            Err(PrepareError::NotHeld(Runtime::Codex, gone.clone()))
+        );
+        assert_eq!(run(false), Ok(()));
     }
 
     #[test]
@@ -281,6 +359,23 @@ mod tests {
             Err(PrepareError::CodexRules)
         );
         assert!(args_for(&[], false, false, rule).is_ok());
+    }
+
+    /// It may name a server that Crew then couldn't turn off.
+    #[test]
+    fn a_config_that_cant_be_read_keeps_codex_from_answering_but_not_from_working() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.toml");
+        std::fs::write(&config, "[mcp_servers").unwrap();
+        let homes = CliHomes {
+            codex: Some(tmp.path().into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            held(&homes, true),
+            Err(PrepareError::NotHeld(Runtime::Codex, config))
+        );
+        assert_eq!(held(&homes, false), Ok(Vec::new()));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::{
     status_text, uuid_col,
 };
 use crate::agent::AgentSpec;
-use crate::ask::{AskState, NewAsk, StoredAsk, can_answer};
+use crate::ask::{AskState, NewAsk, Reads, StoredAsk, can_answer};
 use crate::event::RunStatus;
 use crate::ids::{AgentId, ApprovalId, AskId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
 
@@ -358,12 +358,12 @@ impl Store {
 
     /// Who answers questions other projects ask `p`: the chosen agent, else its first read-only
     /// one, else its first that can be held to reading.
-    pub fn answerer(&self, p: ProjectId, codex_reads: bool) -> Result<Option<AgentId>> {
+    pub fn answerer(&self, p: ProjectId, reads: Reads) -> Result<Option<AgentId>> {
         let agents = self.project_agents(p)?;
         let chosen = self.setting(&format!("asks_answerer:{p}"))?;
         let mut can = agents
             .iter()
-            .filter(|(_, s, _)| can_answer(&s.runtime, codex_reads));
+            .filter(|(_, s, _)| can_answer(&s.runtime, reads));
         Ok(can
             .clone()
             .find(|(a, ..)| Some(a.to_string()) == chosen)
@@ -381,7 +381,7 @@ impl Store {
                 .iter()
                 .any(|(b, s, _)| *b == a && s.permission_mode.edits())
         };
-        let answerer = self.answerer(p, true)?;
+        let answerer = self.answerer(p, Reads::ALL)?;
         Ok(answerer
             .into_iter()
             .chain([asker])

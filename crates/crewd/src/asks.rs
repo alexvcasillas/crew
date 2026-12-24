@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crew_core::agent::{AgentSpec, Runtime};
 use crew_core::ask::{
-    self, AskDecision, AskInputs, AskState, FREE_ASKS, NewAsk, StoredAsk, can_answer,
+    self, AskDecision, AskInputs, AskState, FREE_ASKS, NewAsk, Reads, StoredAsk, can_answer,
 };
 use crew_core::event::RunStatus;
 use crew_core::ids::{AgentId, ApprovalId, AskId, ChannelId, ProjectId, RunId, ThreadId};
@@ -16,7 +16,7 @@ use crew_core::store::{
 };
 use crew_proto::{ProjectAsks, Request, ServerMsg};
 
-use crate::mcp_sources::codex_reads_only;
+use crate::mcp_sources::{codex_reads_only, codex_servers, grok_servers};
 use crate::service::{Db, Pending, Reply, Service, State, json, log, same_folder};
 
 const OFF: &str = "Asking other projects is off for this project.";
@@ -38,14 +38,14 @@ fn err(e: StoreError) -> String {
 #[derive(Clone, Copy)]
 struct Need {
     work: bool,
-    codex_reads: bool,
+    reads: Reads,
 }
 
 fn able(need: Need, spec: &AgentSpec) -> bool {
     if need.work {
         spec.permission_mode.edits()
     } else {
-        can_answer(&spec.runtime, need.codex_reads)
+        can_answer(&spec.runtime, need.reads)
     }
 }
 
@@ -132,7 +132,12 @@ fn find_agent(all: &[Member], wanted: &str, need: Need, project: &str) -> Result
         format!("{} can't change files. These can: {can}.", spec.name)
     } else if spec.runtime == Runtime::Codex {
         format!(
-            "{} can't answer questions: rules in ~/.codex/rules let Codex run commands outside its sandbox. These can answer: {can}.",
+            "{} can't answer questions: with the rules and config in ~/.codex, Crew can't hold it to reading. These can answer: {can}.",
+            spec.name
+        )
+    } else if spec.runtime == Runtime::Grok {
+        format!(
+            "{} can't answer questions: with the config in ~/.grok, Crew can't hold it to reading. These can answer: {can}.",
             spec.name
         )
     } else {
@@ -152,7 +157,7 @@ fn default_agent(
     if need.work {
         store.worker(to, asker)
     } else {
-        store.answerer(to, need.codex_reads)
+        store.answerer(to, need.reads)
     }
 }
 
@@ -882,7 +887,7 @@ impl Service {
         Ok(ProjectAsks {
             on: db.store.asks_on(project)?,
             allowed: db.store.asks_allowed(project)?,
-            answerer: db.store.answerer(project, need.codex_reads)?,
+            answerer: db.store.answerer(project, need.reads)?,
             agents: members(&db.store, project, need)?
                 .into_iter()
                 .map(|(a, ..)| a)
@@ -906,10 +911,16 @@ impl Service {
     }
 
     fn need(&self, work: bool) -> Need {
-        Need {
-            work,
-            codex_reads: work || codex_reads_only(&self.cli_homes()),
-        }
+        let homes = self.cli_homes();
+        let reads = if work {
+            Reads::ALL
+        } else {
+            Reads {
+                codex: codex_reads_only(&homes) && codex_servers(&homes).unsure.is_none(),
+                grok: grok_servers(&[], &homes).unsure.is_none(),
+            }
+        };
+        Need { work, reads }
     }
 
     /// Whether a run gets the tool. In a job that denies asks, only a question that needs no card
@@ -931,7 +942,7 @@ impl Service {
         }
         let need = self.need(false);
         for to in db.store.asks_allowed(project)? {
-            if db.store.answerer(to, need.codex_reads)?.is_some() {
+            if db.store.answerer(to, need.reads)?.is_some() {
                 return Ok(true);
             }
         }

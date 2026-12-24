@@ -125,7 +125,13 @@ impl RuntimeAdapter for GrokAdapter {
         // every allow rule, and no hook can lift one.
         if req.question {
             args.extend(["--tools", READS, "--disallowed-tools", "Agent"].map(String::from));
-            let servers = grok_servers(&req.cwd, main, req.homes)
+            let folders: Vec<&Path> = req.cwd.ancestors().chain([main]).collect();
+            let found = grok_servers(&folders, req.homes);
+            if let Some(path) = found.unsure {
+                return Err(PrepareError::NotHeld(Runtime::Grok, path));
+            }
+            let servers = found
+                .names
                 .into_iter()
                 // Grok loads no server with another name, and a rule it can't read stops it.
                 .filter(|n| *n != CREW_SERVER && plain_name(n))
@@ -662,6 +668,19 @@ mod tests {
         block: &[&str],
         question: bool,
     ) -> (Vec<String>, Vec<(String, String)>) {
+        match try_prepare(tmp, kept, wired, block, question) {
+            Ok(Invocation::Grok(inv, _)) => (inv.args, inv.env),
+            _ => panic!("not a Grok run"),
+        }
+    }
+
+    fn try_prepare(
+        tmp: &Path,
+        kept: &[&str],
+        wired: bool,
+        block: &[&str],
+        question: bool,
+    ) -> Result<Invocation, PrepareError> {
         let home = tmp.join(".claude");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(
@@ -712,7 +731,7 @@ mod tests {
             ask: false,
             question: false,
         });
-        let Ok(Invocation::Grok(inv, _)) = GrokAdapter.prepare(RunRequest {
+        GrokAdapter.prepare(RunRequest {
             agent: &agent,
             prompt: "hi".into(),
             cwd,
@@ -733,10 +752,7 @@ mod tests {
                 claude: Some(home),
                 ..Default::default()
             },
-        }) else {
-            panic!("not a Grok run")
-        };
-        (inv.args, inv.env)
+        })
     }
 
     fn servers(args: &[String]) -> Vec<String> {
@@ -788,6 +804,18 @@ mod tests {
         assert!(!has(&args, "--deny", "Bash"));
         assert_eq!(servers(&args), ["crew_run", "linear"]);
         assert!(!env.iter().any(|(k, _)| k == "GROK_WORKFLOWS"));
+    }
+
+    /// It may name a server that Crew then couldn't deny.
+    #[test]
+    fn a_config_that_cant_be_read_keeps_grok_from_answering_but_not_from_working() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("work/.grok/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[mcp_servers").unwrap();
+        let run = |question| try_prepare(tmp.path(), &[], true, &[], question).map(|_| ());
+        assert_eq!(run(true), Err(PrepareError::NotHeld(Runtime::Grok, config)));
+        assert_eq!(run(false), Ok(()));
     }
 
     #[test]

@@ -43,13 +43,27 @@ pub fn decide(i: &AskInputs) -> AskDecision {
     }
 }
 
-/// Nothing holds a Gemini run to reading: its plan mode is only a way of working. `codex_reads`:
-/// no rule lets Codex run commands outside its sandbox.
-pub fn can_answer(runtime: &Runtime, codex_reads: bool) -> bool {
+/// Whether the user's own rules and config leave Crew able to hold each CLI to reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reads {
+    pub codex: bool,
+    pub grok: bool,
+}
+
+impl Reads {
+    pub const ALL: Reads = Reads {
+        codex: true,
+        grok: true,
+    };
+}
+
+/// Nothing holds a Gemini run to reading: its plan mode is only a way of working.
+pub fn can_answer(runtime: &Runtime, reads: Reads) -> bool {
     match runtime {
         Runtime::Gemini => false,
-        Runtime::Codex => codex_reads,
-        _ => true,
+        Runtime::Codex => reads.codex,
+        Runtime::Grok => reads.grok,
+        Runtime::ClaudeCode => true,
     }
 }
 
