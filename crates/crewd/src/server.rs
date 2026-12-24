@@ -223,6 +223,7 @@ pub async fn serve_until(
     service.set_check_reply_deadline(opts.check_reply_deadline);
     service.checks().set_path(opts.check_path);
     service.end_leftovers();
+    service.finish_removals();
     // Folders may have gained or lost repos while crewd was off. Walking
     // them can take a while, so it runs beside serving; clients hear of
     // each change.
@@ -232,6 +233,7 @@ pub async fn serve_until(
     service.migrate_lean();
     service.sweep_server_files();
     service.sweep_scratch();
+    service.sweep_removing();
     service.sweep_starts();
     let sweeper = service.sweep_blocked();
     let updates = opts.update_checks.then(|| service.watch_updates());

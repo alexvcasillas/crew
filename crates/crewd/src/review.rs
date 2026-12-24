@@ -1,12 +1,14 @@
+use crew_core::build_folders;
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
-use crew_core::{build_folders, worktree};
+use crew_core::worktree::{self, At};
 use crew_proto::{
     CheckState, FindingsTarget, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges,
 };
 
 use crate::build_folders::for_repo;
 use crate::prs::GhError;
+use crate::removals::set_aside;
 use crate::service::{Reply, Service, blocking, json, log, now_ms, project_slug};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,11 +448,13 @@ impl Service {
                 return false;
             }
         };
-        let (src, path, number) = (
+        let (src, path, head, number) = (
             src(&project, &review.repo),
             review.path.clone(),
+            review.head_sha.clone(),
             review.number,
         );
+        let own = self.worktrees().to_path_buf();
         let removed = blocking(move || {
             // Only our own checkout goes; a folder that isn't one is left.
             if path.exists() && !worktree::is_detached_worktree(&src, &path) {
@@ -460,6 +464,7 @@ impl Service {
                 ));
                 return Ok(());
             }
+            set_aside(&own, &src, &path, At::Commit(&head));
             worktree::remove_review(&src, &path, number)
         })
         .await;

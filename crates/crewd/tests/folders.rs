@@ -12,7 +12,7 @@ use crew_proto::{
     ChannelOverview, ClientMsg, FolderInfo, PROTO_VERSION, Request, ServerMsg, SetupFileSize,
     ThreadChanges, read_frame, write_frame,
 };
-use crewd::{ServeOptions, serve};
+use crewd::{ServeOptions, serve_until};
 use tempfile::TempDir;
 use tokio::net::UnixStream;
 use tokio::time::timeout;
@@ -138,6 +138,44 @@ fn repo(dir: &Path) {
 struct Daemon {
     tmp: TempDir,
     home: PathBuf,
+    served: Served,
+}
+
+/// A crewd that runs until it is stopped or the test ends.
+struct Served {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Served {
+    async fn start(home: &Path, opts: ServeOptions) -> Served {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let path = home.to_path_buf();
+        let task = tokio::spawn(async move {
+            let stopped = async {
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            if let Err(e) = serve_until(&path, opts, stopped).await {
+                panic!("serve failed: {e:#}");
+            }
+        });
+        let sock = home.join("crewd.sock");
+        timeout(WAIT, async {
+            while UnixStream::connect(&sock).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crewd did not start");
+        Served { stop, task }
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        timeout(WAIT, self.task).await.unwrap().unwrap();
+    }
 }
 
 impl Daemon {
@@ -158,38 +196,27 @@ impl Daemon {
     }
 
     async fn start_opts(tmp: TempDir, home: PathBuf, opts: ServeOptions) -> Daemon {
-        let path = home.clone();
-        tokio::spawn(async move {
-            if let Err(e) = serve(&path, opts).await {
-                panic!("serve failed: {e:#}");
-            }
-        });
-        let sock = home.join("crewd.sock");
-        timeout(WAIT, async {
-            while UnixStream::connect(&sock).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("crewd did not start");
-        Daemon { tmp, home }
+        let served = Served::start(&home, opts).await;
+        Daemon { tmp, home, served }
     }
 
     async fn client(&self) -> Client {
-        let mut c = Client {
-            stream: UnixStream::connect(self.home.join("crewd.sock"))
-                .await
-                .unwrap(),
-            next_id: 1,
-            pending: Vec::new(),
-        };
-        c.call(Request::Hello {
-            version: PROTO_VERSION,
-        })
-        .await
-        .unwrap();
-        c
+        connect(&self.home).await
     }
+}
+
+async fn connect(home: &Path) -> Client {
+    let mut c = Client {
+        stream: UnixStream::connect(home.join("crewd.sock")).await.unwrap(),
+        next_id: 1,
+        pending: Vec::new(),
+    };
+    c.call(Request::Hello {
+        version: PROTO_VERSION,
+    })
+    .await
+    .unwrap();
+    c
 }
 
 struct Client {
@@ -1409,6 +1436,32 @@ async fn a_repo_replaced_by_another_clone_still_lets_a_thread_be_discarded() {
             .count(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_where_a_repos_worktree_was_is_left() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(fake_claude(scripts.path())).await;
+    let mut c = d.client().await;
+    agents(&mut c).await;
+    let root = platform(d.tmp.path());
+    let (_, channel) = add_project(&mut c, &root, None).await;
+    let thread = new_thread(&mut c, channel, "Old").await;
+    set_edits(scripts.path(), &[("web/a.txt", "web change")]);
+    post(&mut c, thread, "@Forge go").await;
+    until_run(&mut c, thread, RunStatus::Done).await;
+    let web = real(&d.home).join("worktrees/platform/old/web");
+    std::fs::remove_dir_all(&web).unwrap();
+    repo(&web);
+
+    let discard = Request::Discard {
+        thread,
+        delete_branch: true,
+        repos: None,
+    };
+    let told = c.call(discard).await.unwrap_err();
+    assert!(told.contains("no longer a worktree git knows"), "{told}");
+    assert!(web.join(".git").is_dir());
 }
 
 #[tokio::test(flavor = "multi_thread")]

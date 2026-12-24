@@ -198,6 +198,7 @@ async fn a_working_run_is_stopped_only_when_asked() {
     // Stopped first, so its clean worktree is freed too.
     assert!(t.worktree.is_none());
     assert!(!d.home.join("worktrees/demo/fix-login").exists());
+    assert!(d.home.join("removing").is_dir(), "it was moved first");
     assert!(has_branch(&d.root(), "crew/fix-login"));
 }
 
@@ -229,6 +230,24 @@ async fn a_commit_off_the_branch_keeps_the_worktree() {
     let wt = d.home.join("worktrees/demo/fix-login");
     assert!(stored(&mut c, s.channel, s.thread).await.worktree.is_some());
     assert_eq!(git(&wt, &["rev-parse", "HEAD"]), sha);
+}
+
+/// Its other branches may hold commits that are nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_where_the_worktree_was_is_kept() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let root = d.root();
+    freed_or_kept(&mut c, &d, &s, |wt| {
+        std::fs::remove_dir_all(wt).unwrap();
+        let (from, to) = (root.to_str().unwrap(), wt.to_str().unwrap());
+        git(&root, &["clone", "-q", "-b", "crew/fix-login", from, to]);
+    })
+    .await;
+    assert!(d.home.join("worktrees/demo/fix-login/.git").is_dir());
+    assert!(stored(&mut c, s.channel, s.thread).await.worktree.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

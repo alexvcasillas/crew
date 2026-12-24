@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crew_core::agent::{AgentSpec, PermissionMode, Runtime};
 use crew_core::attachment::Attachment;
+use crew_core::build_folders;
 use crew_core::claude::{CrewContext, McpWiring, Teammate};
 use crew_core::event::{Event, RunStatus, ToolKind};
 use crew_core::ids::{AgentId, ApprovalId, ChannelId, MessageId, ProjectId, RunId, ThreadId};
@@ -21,7 +22,7 @@ use crew_core::store::{
     AgentPriority, ApprovalStatus, Author, RunFilter, Store, StoreError, StoredApproval,
     StoredProject, StoredRun, ThreadOrigin, ThreadWorktree, TitleMode, TitleModel, TitleSettings,
 };
-use crew_core::{build_folders, worktree};
+use crew_core::worktree::{self, At};
 use crew_proto::{
     ConnectScopes, Limits, PermissionAnswer, Request, ServerMsg, SkillInfo, SkillRef, SkillSource,
     skill_key,
@@ -37,6 +38,7 @@ use crate::attachments::with_files;
 use crate::build_folders::for_repo;
 use crate::codex_runner::Hooks;
 use crate::overview::{ChangeCache, LiveEdit};
+use crate::removals::set_aside;
 use crate::runner::{RunHandle, RunOutcome, spawn_setup};
 use crate::search::FileIndex;
 use crate::terminal::{Cmd, TerminalState};
@@ -2064,8 +2066,12 @@ impl Service {
             .map_err(|e| e.to_string())?
             .root;
         let (path, branch) = (wt.path.clone(), wt.branch.clone());
+        let own = self.worktrees().to_path_buf();
         let result = blocking(move || {
-            let keep = !delete_branch && worktree::has_commits_beyond(&root, &wt.branch, &wt.base)?;
+            let keep = !delete_branch
+                && worktree::branch_exists(&root, &wt.branch)?
+                && worktree::has_commits_beyond(&root, &wt.branch, &wt.base)?;
+            set_aside(&own, &root, &wt.path, At::Branch(&wt.branch));
             worktree::remove(&root, &wt.path, &wt.branch, !keep)?;
             Ok::<_, worktree::WorktreeError>(keep)
         })

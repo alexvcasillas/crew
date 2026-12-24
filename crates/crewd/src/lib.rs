@@ -31,6 +31,7 @@ mod pr_threads;
 mod profile;
 mod prs;
 mod queued;
+mod removals;
 mod review;
 mod review_drafts;
 pub mod runner;

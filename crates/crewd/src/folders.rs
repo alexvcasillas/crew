@@ -9,9 +9,10 @@ use crew_core::project_kind::{
 use crew_core::scheduler::Job;
 use crew_core::snapshot::{self, Before, Copy, RunSnapshot, Undo, plan_undo};
 use crew_core::store::{Author, RepoWorktree, RunFilter, StoredProject, ThreadWorktree};
-use crew_core::worktree::{self, Diff};
+use crew_core::worktree::{self, At, Diff};
 use crew_proto::{FolderInfo, OutsideFile, RepoChanges, SetupFile, SetupFileSize, ThreadChanges};
 
+use crate::removals::set_aside;
 use crate::service::{Db, Reply, Service, State, blocking, json, log, same_folder};
 
 /// Ignored folders never offered as setup files: built or downloaded, not set up by hand.
@@ -167,6 +168,11 @@ fn remove_repo_worktrees(
             continue;
         };
         let (src, dest) = (root.join(repo), wt.path.join(repo));
+        // A worktree has a file there: this is a repo of its own.
+        if dest.join(".git").is_dir() {
+            let e = worktree::WorktreeError::NotAWorktree(dest);
+            return (removed, kept, Some(e.to_string()));
+        }
         // The repo is gone from the folder: no git to ask, so only Crew's
         // own copy of it goes.
         if !src.join(".git").exists() {
@@ -188,14 +194,9 @@ fn remove_repo_worktrees(
             {
                 return (removed, kept, Some(format!("{repo}: {e}")));
             }
-            let pruned = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&src)
-                .args(["worktree", "prune"])
-                .output();
-            if let Err(e) = pruned {
+            if let Err(e) = worktree::drop_worktree(&src, &dest) {
                 log(format!(
-                    "couldn't prune worktrees of {}: {e}",
+                    "couldn't drop a worktree of {}: {e}",
                     src.display()
                 ));
             }
@@ -203,7 +204,10 @@ fn remove_repo_worktrees(
             continue;
         }
         let done = (|| {
-            let keep = !delete_branch && worktree::has_commits_beyond(&src, &wt.branch, &r.base)?;
+            let keep = !delete_branch
+                && worktree::branch_exists(&src, &wt.branch)?
+                && worktree::has_commits_beyond(&src, &wt.branch, &r.base)?;
+            set_aside(own, &src, &dest, At::Branch(&wt.branch));
             worktree::remove(&src, &dest, &wt.branch, !keep)?;
             Ok::<_, worktree::WorktreeError>(keep)
         })();

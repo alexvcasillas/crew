@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{ApprovalStatus, Author, ThreadWorktree};
-use crew_core::worktree;
+use crew_core::worktree::{self, At};
 use crew_proto::ServerMsg;
 
 use crate::build_folders::for_repo;
 use crate::folders::copied_in;
 use crate::prs::is_copied;
+use crate::removals::set_aside;
 use crate::service::{Db, Reply, Service, blocking, log};
 
 /// A stopped run ends within the runner's kill and reader grace; past this its worktree is kept.
@@ -247,6 +248,7 @@ fn free_worktree(root: &Path, own: &Path, wt: &ThreadWorktree, left: &Left) -> F
     }
     for repo in &repos {
         let (src, dest) = (root.join(repo), wt.path.join(repo));
+        set_aside(own, &src, &dest, At::Branch(&wt.branch));
         if let Err(e) = worktree::remove(&src, &dest, &wt.branch, false) {
             return Freed::Kept(format!("a worktree git couldn't remove ({e})"));
         }

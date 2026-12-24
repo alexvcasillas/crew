@@ -1,10 +1,12 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use common::{git, repo, setup};
 use crew_core::slug::slugify;
-use crew_core::worktree::{self, FileChange};
+use crew_core::worktree::{self, At, FileChange, WorktreeError};
 
 #[test]
 fn slug_dedupes_and_truncates() {
@@ -169,6 +171,107 @@ fn remove_deletes_dir_and_branch() {
     worktree::remove(&root, &dest2, "crew/t2", false).unwrap();
     assert_eq!(git(&root, &["branch", "--list", "crew/t2"]), "crew/t2");
     assert!(!git(&root, &["worktree", "list"]).contains("worktrees/demo/t2"));
+}
+
+/// One moved for a moment, or on a disk that isn't mounted.
+#[test]
+fn removing_a_missing_worktree_leaves_the_record_of_another() {
+    type Remove = fn(&Path, &Path) -> worktree::Result<()>;
+    let ways: [Remove; 3] = [
+        |root, dest| worktree::remove(root, dest, "crew/t", true),
+        |root, dest| worktree::remove_review(root, dest, 7),
+        |root, dest| worktree::remove_combined(root, dest, &[7]),
+    ];
+    for remove in ways {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, dest, base) = setup(tmp.path());
+        let (mine, away) = (tmp.path().join("mine"), tmp.path().join("away"));
+        worktree::add_detached(&root, &mine, &base).unwrap();
+        fs::write(mine.join("staged.txt"), "mine\n").unwrap();
+        git(&mine, &["add", "staged.txt"]);
+        fs::rename(&mine, &away).unwrap();
+        // Its parent goes too, so git can't resolve the path.
+        fs::remove_dir_all(dest.parent().unwrap()).unwrap();
+
+        remove(&root, &dest).unwrap();
+
+        assert!(!git(&root, &["worktree", "list"]).contains("worktrees/demo/t"));
+        fs::rename(&away, &mine).unwrap();
+        assert_eq!(git(&mine, &["status", "--porcelain"]), "A  staged.txt");
+    }
+}
+
+#[test]
+fn only_the_expected_worktree_is_recognised() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, base) = setup(tmp.path());
+    let is = |dest: &Path, at| worktree::is_worktree_on(&root, dest, at);
+    let on = At::Branch("crew/t");
+    assert!(is(&dest, on));
+    assert!(!is(&dest, At::Branch("main")));
+    assert!(!is(&dest, At::Commit(&base)));
+    assert!(!is(&root, At::Branch("main")));
+
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&dest, &link).unwrap();
+    assert!(!is(&link, on));
+
+    let path = dest.to_str().unwrap();
+    git(&root, &["worktree", "lock", path]);
+    assert!(!is(&dest, on));
+    git(&root, &["worktree", "unlock", path]);
+
+    // Git's list still names the path.
+    fs::rename(&dest, tmp.path().join("away")).unwrap();
+    let from = root.to_str().unwrap();
+    git(&root, &["clone", "-q", "-b", "crew/t", from, path]);
+    assert!(!is(&dest, on));
+
+    let review = tmp.path().join("review");
+    worktree::add_detached(&root, &review, &base).unwrap();
+    assert!(is(&review, At::Commit(&base)));
+    git(&review, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    assert!(!is(&review, At::Commit(&base)));
+}
+
+#[test]
+fn a_folder_git_removed_halfway_can_be_deleted_by_hand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _) = setup(tmp.path());
+    let remove = || worktree::remove(&root, &dest, "crew/t", true);
+    let keeps_gits_error = || matches!(remove(), Err(WorktreeError::Git { .. }));
+
+    let path = dest.to_str().unwrap();
+    git(&root, &["worktree", "lock", path]);
+    assert!(keeps_gits_error());
+    git(&root, &["worktree", "unlock", path]);
+    let away = tmp.path().join("away");
+    fs::rename(&root, &away).unwrap();
+    assert!(keeps_gits_error());
+    fs::rename(&away, &root).unwrap();
+
+    let read_only = dest.join("mod");
+    fs::create_dir(&read_only).unwrap();
+    fs::write(read_only.join("file"), "").unwrap();
+    let mode = |mode| fs::set_permissions(&read_only, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    for _ in 0..2 {
+        assert!(matches!(remove(), Err(WorktreeError::NotAWorktree(at)) if at == dest));
+    }
+
+    mode(0o755);
+    fs::remove_dir_all(&dest).unwrap();
+    remove().unwrap();
+    assert!(!git(&root, &["worktree", "list"]).contains("worktrees/demo/t"));
+    assert_eq!(git(&root, &["branch", "--list", "crew/t"]), "");
+}
+
+#[test]
+fn removing_again_what_is_gone_is_fine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    worktree::remove(&root, &dest, "crew/t", true).unwrap();
+    worktree::remove(&root, &dest, "crew/t", true).unwrap();
 }
 
 #[test]
