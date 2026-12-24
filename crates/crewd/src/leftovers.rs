@@ -1,12 +1,15 @@
-//! What a crewd that was killed left running. Each run and check notes its process group and when
-//! its leader started; the next crewd ends a group only while that is still the same process.
+//! What a crewd that was killed left running. Each run and check notes its process group, when its
+//! leader started and the folder of the note. The next crewd ends a group, and what its leader
+//! started in other groups, only while all of that still matches.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs::ReadDir;
 use std::path::{Path, PathBuf};
 
 use nix::sys::signal::Signal;
-use nix::unistd::{Pid, getpgid};
+use nix::unistd::{Pid, getpgid, getpgrp};
 
+use crate::peer::{ProcInfo, proc_info};
 use crate::runner::signal_group;
 use crate::service::Service;
 
@@ -27,9 +30,15 @@ impl Service {
 }
 
 pub(crate) fn note(record: &Path, pgid: i32) {
-    if let Some(start) = start_time(pgid) {
-        let _ = std::fs::write(record, format!("{pgid} {start}"));
+    if let Some((start, folder)) = start_time(pgid).zip(folder(record)) {
+        let _ = std::fs::write(record, format!("{pgid} {start} {folder}"));
     }
+}
+
+/// A copy of a Crew home is another folder, and its runs belong to the first one's crewd.
+fn folder(record: &Path) -> Option<String> {
+    let real = record.parent()?.canonicalize().ok()?;
+    Some(real.to_string_lossy().into_owned())
 }
 
 pub(crate) fn end(records: ReadDir) {
@@ -38,20 +47,70 @@ pub(crate) fn end(records: ReadDir) {
         if path.extension().is_none_or(|e| e != RECORD) {
             continue;
         }
-        if let Some(group) = std::fs::read_to_string(&path).ok().and_then(|t| same(&t)) {
-            signal_group(Some(group), Signal::SIGKILL);
+        if let Some(leader) = same(&path) {
+            let commands = commands_of(leader.as_raw(), getpgrp().as_raw(), &processes());
+            signal_group(Some(leader), Signal::SIGKILL);
+            for group in commands {
+                signal_group(Some(Pid::from_raw(group)), Signal::SIGKILL);
+            }
         }
         let _ = std::fs::remove_file(&path);
     }
 }
 
 /// The noted group, if its leader is still the process that was noted.
-fn same(record: &str) -> Option<Pid> {
-    let (pgid, start) = record.trim().split_once(' ')?;
-    let (pgid, start) = (pgid.parse::<i32>().ok()?, start.parse::<u64>().ok()?);
+fn same(record: &Path) -> Option<Pid> {
+    let text = std::fs::read_to_string(record).ok()?;
+    let mut parts = text.splitn(3, ' ');
+    let pgid = parts.next()?.parse::<i32>().ok()?;
+    let start = parts.next()?.parse::<u64>().ok()?;
+    let here = parts.next()? == folder(record)?;
     let group = Pid::from_raw(pgid);
     let leads = pgid > 1 && getpgid(Some(group)) == Ok(group);
-    (leads && start_time(pgid) == Some(start)).then_some(group)
+    (here && leads && start_time(pgid) == Some(start)).then_some(group)
+}
+
+/// The other process groups that `leader`'s descendants are in. A group led by a process that
+/// doesn't descend from it is someone else's, as is `own`.
+fn commands_of(leader: i32, own: i32, all: &HashMap<i32, ProcInfo>) -> BTreeSet<i32> {
+    let mut family = BTreeSet::from([leader]);
+    loop {
+        let before = family.len();
+        for (pid, p) in all {
+            if family.contains(&p.ppid) {
+                family.insert(*pid);
+            }
+        }
+        if family.len() == before {
+            break;
+        }
+    }
+    family
+        .iter()
+        .filter_map(|pid| all.get(pid).map(|p| p.pgid))
+        .filter(|g| *g > 1 && *g != leader && *g != own)
+        .filter(|g| family.contains(g) || !all.contains_key(g))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn processes() -> HashMap<i32, ProcInfo> {
+    // SAFETY: without a buffer it only returns how many processes there are.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    // Room for those that start in between.
+    let mut pids = vec![0i32; count.max(0) as usize + 256];
+    let size = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+    // SAFETY: the buffer holds `size` bytes.
+    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(got.max(0) as usize);
+    pids.into_iter()
+        .filter_map(|pid| Some((pid, proc_info(pid).ok()?)))
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn processes() -> HashMap<i32, ProcInfo> {
+    HashMap::new()
 }
 
 /// In microseconds.
@@ -84,7 +143,40 @@ fn start_time(_pid: i32) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::runner::PidSlot;
+
+    #[test]
+    fn only_groups_of_the_leaders_own_descendants_are_ended() {
+        let all: HashMap<i32, ProcInfo> = [
+            (200, 1, 200),
+            // In the leader's own group.
+            (210, 200, 200),
+            // A command, and one it started.
+            (300, 210, 300),
+            (310, 300, 310),
+            // What is left of a pipeline whose first process ended.
+            (321, 210, 320),
+            // In a group a stranger leads.
+            (330, 210, 500),
+            (500, 1, 500),
+            // The new crewd, started from inside the run.
+            (400, 210, 400),
+            // Strangers.
+            (600, 1, 600),
+            (610, 600, 610),
+        ]
+        .into_iter()
+        .map(|(pid, ppid, pgid)| (pid, ProcInfo { ppid, pgid }))
+        .collect();
+        assert_eq!(commands_of(200, 400, &all), BTreeSet::from([300, 310, 320]));
+    }
+
+    #[test]
+    fn the_running_processes_are_listed() {
+        let me = std::process::id() as i32;
+        assert_eq!(processes().get(&me).copied(), proc_info(me).ok());
+    }
 
     /// Codex's process starts a while after its run does.
     #[test]
