@@ -220,6 +220,16 @@ impl UsageTasks {
     }
 }
 
+// Without this, a server that ends by a panic leaves the indexer running, and the runtime waits for it.
+impl Drop for UsageTasks {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(());
+        }
+    }
+}
+
 impl Service {
     fn prices(&self) -> &PriceTable {
         self.usage().prices.get_or_init(PriceTable::bundled)
