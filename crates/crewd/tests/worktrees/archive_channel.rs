@@ -232,6 +232,24 @@ async fn a_commit_off_the_branch_keeps_the_worktree() {
     assert_eq!(git(&wt, &["rev-parse", "HEAD"]), sha);
 }
 
+/// Its other branches may hold commits that are nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_where_the_worktree_was_is_kept() {
+    let scripts = tempfile::tempdir().unwrap();
+    let d = Daemon::start(writing_script(scripts.path())).await;
+    let mut c = d.client().await;
+    let s = setup(&d, &mut c).await;
+    let root = d.root();
+    freed_or_kept(&mut c, &d, &s, |wt| {
+        std::fs::remove_dir_all(wt).unwrap();
+        let (from, to) = (root.to_str().unwrap(), wt.to_str().unwrap());
+        git(&root, &["clone", "-q", "-b", "crew/fix-login", from, to]);
+    })
+    .await;
+    assert!(d.home.join("worktrees/demo/fix-login/.git").is_dir());
+    assert!(stored(&mut c, s.channel, s.thread).await.worktree.is_some());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ignored_file_keeps_the_worktree_but_copied_files_dont() {
     let scripts = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
+use crew_core::build_folders;
 use crew_core::ids::{ChannelId, ThreadId};
 use crew_core::store::{Author, PrState, StoredProject, ThreadReview};
-use crew_core::{build_folders, worktree};
+use crew_core::worktree::{self, At};
 use crew_proto::{
     CheckState, FindingsTarget, GhStatus, PrDetails, PrLookup, ServerMsg, ThreadChanges,
 };
@@ -447,9 +448,10 @@ impl Service {
                 return false;
             }
         };
-        let (src, path, number) = (
+        let (src, path, head, number) = (
             src(&project, &review.repo),
             review.path.clone(),
+            review.head_sha.clone(),
             review.number,
         );
         let own = self.worktrees().to_path_buf();
@@ -462,7 +464,7 @@ impl Service {
                 ));
                 return Ok(());
             }
-            set_aside(&own, &path);
+            set_aside(&own, &src, &path, At::Commit(&head));
             worktree::remove_review(&src, &path, number)
         })
         .await;

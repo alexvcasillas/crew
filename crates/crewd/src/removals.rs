@@ -1,19 +1,22 @@
 //! Worktrees go in one step: the folder is renamed to `<home>/removing/<uuid>` and deleted from
 //! there, so a stopped crewd never leaves half of one in place.
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crew_core::store::{Cleanup, PrState, ThreadPr};
+use crew_core::worktree::{self, At};
 
 use crate::service::{Service, log};
 
-/// `own` is the folder of Crew's worktrees. A folder that stays where it is, such as a locked
-/// worktree, is left to git.
-pub(crate) fn set_aside(own: &Path, dir: &Path) {
-    if !dir.starts_with(own) || !dir.exists() || is_locked(dir) {
+/// `own` is the folder of Crew's worktrees. Only the worktree of `src` that Crew expects, with
+/// `at` checked out, is moved; anything else stays for git to remove or refuse.
+pub(crate) fn set_aside(own: &Path, src: &Path, dir: &Path, at: At) {
+    let root = removing(own);
+    if !dir.starts_with(own) || root.is_symlink() || !worktree::is_worktree_on(src, dir, at) {
         return;
     }
-    let root = removing(own);
     let to = root.join(uuid::Uuid::new_v4().to_string());
     let moved = std::fs::create_dir_all(&root).and_then(|()| std::fs::rename(dir, &to));
     match moved {
@@ -26,18 +29,49 @@ fn removing(own: &Path) -> PathBuf {
     own.parent().unwrap_or(own).join("removing")
 }
 
-fn is_locked(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join(".git"))
-        .ok()
-        .and_then(|s| Some(dir.join(s.strip_prefix("gitdir:")?.trim()).join("locked")))
-        .is_some_and(|lock| lock.exists())
+/// What [`set_aside`] moved there.
+fn moved_away(own: &Path) -> Vec<PathBuf> {
+    let root = removing(own);
+    if root.is_symlink() {
+        return Vec::new();
+    }
+    let is_ours = |name: &str| uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name);
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(is_ours))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// A read-only folder, such as one of Go's module cache, keeps its files from being deleted.
+fn delete_all(dir: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(dir).or_else(|_| {
+        make_writable(dir);
+        std::fs::remove_dir_all(dir)
+    })
+}
+
+fn make_writable(dir: &Path) {
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        // Not through a symlink.
+        let Some(meta) = dir.symlink_metadata().ok().filter(|m| m.is_dir()) else {
+            continue;
+        };
+        let mode = Permissions::from_mode(meta.permissions().mode() | 0o700);
+        let _ = std::fs::set_permissions(&dir, mode);
+        let inside = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        dirs.extend(inside.map(|e| e.path()));
+    }
 }
 
 /// In the background when there is a runtime.
 fn delete(dirs: Vec<PathBuf>) {
     let delete = move || {
         for dir in dirs {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
+            if let Err(e) = delete_all(&dir) {
                 log(format!("couldn't remove {}: {e}", dir.display()));
             }
         }
@@ -51,10 +85,7 @@ fn delete(dirs: Vec<PathBuf>) {
 impl Service {
     /// Deletes what a stopped crewd had moved away. Only at startup.
     pub(crate) fn sweep_removing(&self) {
-        let Ok(read) = std::fs::read_dir(removing(self.worktrees())) else {
-            return;
-        };
-        let left: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
+        let left = moved_away(self.worktrees());
         if !left.is_empty() {
             delete(left);
         }
@@ -128,30 +159,73 @@ pub(crate) fn is_done(pr: &ThreadPr) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_folder_goes_whole_and_a_locked_or_foreign_one_stays() {
-        let tmp = tempfile::tempdir().unwrap();
-        let own = tmp.path().join("worktrees");
-        let make = |dir: &Path, git: &str| {
-            std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join(".git"), git).unwrap();
-        };
-        let record = tmp.path().join("record");
-        std::fs::create_dir_all(&record).unwrap();
-        let gitdir = format!("gitdir: {}\n", record.display());
-        let (free, foreign) = (own.join("p/free"), tmp.path().join("foreign"));
-        make(&free, &gitdir);
-        make(&foreign, &gitdir);
-        set_aside(&own, &free);
-        set_aside(&own, &foreign);
-        assert!(!free.exists());
-        assert!(foreign.exists());
-        let left = std::fs::read_dir(tmp.path().join("removing")).unwrap();
-        assert_eq!(left.count(), 0);
+    const ID: &str = "6f1c1b1e-3c5a-4b7e-9a39-0d6b3b0c7a11";
 
-        std::fs::write(record.join("locked"), "").unwrap();
-        make(&free, &gitdir);
-        set_aside(&own, &free);
-        assert!(free.join(".git").exists());
+    fn git(dir: &Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["-c", "user.name=T", "-c", "user.email=t@example.com"]);
+        assert!(cmd.current_dir(dir).args(args).status().unwrap().success());
+    }
+
+    #[test]
+    fn only_crews_own_worktree_is_moved_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (own, src) = (tmp.path().join("worktrees"), tmp.path().join("src"));
+        std::fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let (free, foreign) = (own.join("p/free"), tmp.path().join("foreign"));
+        for (dir, branch) in [(&free, "free"), (&foreign, "foreign")] {
+            let dir = dir.to_str().unwrap();
+            git(&src, &["worktree", "add", "-q", "-b", branch, dir]);
+        }
+        set_aside(&own, &src, &foreign, At::Branch("foreign"));
+        set_aside(&own, &src, &free, At::Branch("other"));
+        assert!(foreign.exists() && free.exists());
+
+        let (root, elsewhere) = (removing(&own), tmp.path().join("elsewhere"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+        set_aside(&own, &src, &free, At::Branch("free"));
+        assert!(free.exists());
+        std::fs::remove_file(&root).unwrap();
+
+        set_aside(&own, &src, &free, At::Branch("free"));
+        assert!(!free.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_what_crew_moved_away_is_swept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (own, root) = (tmp.path().join("worktrees"), tmp.path().join("removing"));
+        std::fs::create_dir_all(root.join(ID)).unwrap();
+        std::fs::create_dir(root.join("mine")).unwrap();
+        assert_eq!(moved_away(&own), [root.join(ID)]);
+
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::rename(&root, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &root).unwrap();
+        assert!(moved_away(&own).is_empty());
+    }
+
+    #[test]
+    fn a_read_only_folder_is_deleted_and_a_link_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, outside) = (tmp.path().join(ID), tmp.path().join("outside"));
+        let read_only = Permissions::from_mode(0o555);
+        for made in [dir.join("mod/sub"), outside.clone()] {
+            std::fs::create_dir_all(&made).unwrap();
+            std::fs::write(made.join("file"), "").unwrap();
+            std::fs::set_permissions(&made, read_only.clone()).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, dir.join("mod/link")).unwrap();
+        std::fs::set_permissions(dir.join("mod"), read_only).unwrap();
+        delete(vec![dir.clone()]);
+        assert!(!dir.exists());
+        let mode = outside.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o555);
+        assert!(outside.join("file").exists());
+        make_writable(&outside);
     }
 }
