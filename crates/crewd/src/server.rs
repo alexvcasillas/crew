@@ -346,13 +346,14 @@ enum Who {
 }
 
 /// What a connection from inside an agent run may ask: hand off, ask
-/// you for a permission and, in a job run, report what it found, all only
+/// another project, ask you for a permission and, in a job run, report what it found, all only
 /// for its own run. crew-mcp needs nothing else. A connection whose run
 /// couldn't be told may only say hello.
 fn agent_may(req: &Request, own: Option<RunId>) -> bool {
     match req {
         Request::Hello { .. } => true,
         Request::Handoff { run, .. }
+        | Request::AskProject { run, .. }
         | Request::AttachImage { run, .. }
         | Request::RunCheck { run, .. }
         | Request::ViewImage { run, .. }
@@ -840,6 +841,37 @@ mod tests {
         };
         assert!(agent_may(&hello, None));
         assert!(!agent_may(&Request::StopAll, Some(a)));
+    }
+
+    #[test]
+    fn agents_ask_a_project_as_their_own_run_and_never_answer_the_card() {
+        let (a, b) = (RunId::new(), RunId::new());
+        let ask = |run| Request::AskProject {
+            run,
+            project: "supakit".into(),
+            text: "When does the week start?".into(),
+            changes_files: false,
+            agent: None,
+        };
+        assert!(agent_may(&ask(a), Some(a)));
+        assert!(!agent_may(&ask(b), Some(a)));
+        assert!(!agent_may(&ask(a), None));
+        let project = crew_core::ids::ProjectId::new();
+        for req in [
+            Request::AnswerAsk {
+                approval: crew_core::ids::ApprovalId::new(),
+                allow: true,
+                always: true,
+                text: None,
+                agent: None,
+            },
+            Request::RetryAsk {
+                ask: crew_core::ids::AskId::new(),
+            },
+            Request::SetAsksOn { project, on: true },
+        ] {
+            assert!(!agent_may(&req, Some(a)));
+        }
     }
 
     #[test]
