@@ -1,13 +1,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crew_core::event::RunStatus;
 use crew_proto::Request;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
-use super::test_ui::{WAIT, click, has, label_of, shows, wait_until};
+use super::test_ui::{click, has, label_of, shows, wait_until};
 use super::thread_tests::{go_to, open_thread, world};
+use super::usage_tests::run_done;
 use crate::test_support::{Daemon, fake_claude, short_home};
 
 fn session(path: &Path, n: usize) {
@@ -64,17 +64,7 @@ fn finished_run(
     // Let the run finish first: opening the thread then brings its events
     // as one backlog.
     w.post("@Forge go");
-    let started = Instant::now();
-    loop {
-        let done: Vec<crew_core::store::StoredRun> = w.ask(Request::ListRuns {
-            status: Some(RunStatus::Done),
-        });
-        if !done.is_empty() {
-            break;
-        }
-        assert!(started.elapsed() < WAIT, "the run never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    run_done(&w);
     (tmp, home, daemon, w)
 }
 
@@ -288,17 +278,7 @@ fn the_tab_is_complete_after_leaving_the_thread_and_coming_back(cx: &mut TestApp
 
     go_to(cx, window, &ws, w.channel, other);
     std::fs::write(&go, "").unwrap();
-    let started = Instant::now();
-    loop {
-        let done: Vec<crew_core::store::StoredRun> = w.ask(Request::ListRuns {
-            status: Some(RunStatus::Done),
-        });
-        if !done.is_empty() {
-            break;
-        }
-        assert!(started.elapsed() < WAIT, "the run never finished");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    run_done(&w);
     go_to(cx, window, &ws, w.channel, w.thread);
     wait_until(cx, "both commands", |cx| {
         has(cx, window, ("terminal-command", 1usize))

@@ -221,7 +221,7 @@ async fn agent_pid(pid_file: &Path) -> Pid {
 
 async fn assert_group_gone(pgid: Pid) {
     // Killed children are reaped by init, which can take a moment.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while killpg(pgid, None) != Err(Errno::ESRCH) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

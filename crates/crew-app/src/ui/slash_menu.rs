@@ -606,11 +606,15 @@ mod tests {
             })
             .collect();
         let e = entries(&list);
-        let started = std::time::Instant::now();
-        for q in ["s", "sk", "ski", "skill-1", "skill-12", "skill-123"] {
-            let _ = menu_rows(&e, q, &[]);
-        }
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        // The fastest of a few rounds, so other work on the machine doesn't count.
+        let took = (0..10).map(|_| {
+            let started = std::time::Instant::now();
+            for q in ["s", "sk", "ski", "skill-1", "skill-12", "skill-123"] {
+                let _ = menu_rows(&e, q, &[]);
+            }
+            started.elapsed()
+        });
+        assert!(took.min().unwrap() < std::time::Duration::from_millis(50));
         assert_eq!(flat(&menu_rows(&e, "skill-12", &[])).len(), 11);
     }
 }

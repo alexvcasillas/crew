@@ -884,14 +884,18 @@ fn slow_runtimes_fill_in_later(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
     let tmp = tempfile::tempdir().unwrap();
     let claude = tmp.path().join("claude-slow.sh");
+    let answer = tmp.path().join("answer");
     std::fs::write(
         &claude,
-        "#!/bin/sh\nsleep 4\ncase \"$1\" in\n  --version) echo '9.9.9 (Claude Code)';;\nesac\nexit 0\n",
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\ncase \"$1\" in\n  --version) echo '9.9.9 (Claude Code)';;\nesac\nexit 0\n",
+            answer.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = short_home();
-    // crewd answers with what it found after 100 ms; each CLI call takes 4 s.
+    // crewd answers with what it found after 100 ms; the CLI answers once `answer` exists.
     let _daemon = Daemon::start_with_options(
         home.path().to_path_buf(),
         crewd::ServeOptions {
@@ -903,13 +907,8 @@ fn slow_runtimes_fill_in_later(cx: &mut TestAppContext) {
     );
     let (window, ws) = open_tall(cx, home.path());
     wait_to_show(cx, window, "Your crew is getting ready");
-    let started = std::time::Instant::now();
     wait_to_show(cx, window, "Claude Code installed");
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(3500),
-        "found before the CLI answered: {:?}",
-        started.elapsed()
-    );
+    std::fs::write(&answer, "").unwrap();
     wait_to_show(cx, window, "Claude Code signed in");
     ws.read_with(cx, |ws, _| {
         assert_eq!(ws.runtimes[0].version.as_deref(), Some("9.9.9"));

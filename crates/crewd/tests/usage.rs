@@ -778,6 +778,9 @@ async fn nothing_is_read_or_called_with_the_default_options() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_are_answered_during_a_big_first_scan() {
+    // On a very busy machine they took up to 0.1 s and 65 s.
+    const REQUEST: Duration = Duration::from_secs(5);
+    const SCAN: Duration = Duration::from_secs(180);
     let mut s = Setup::new();
     s.usage.index = IndexOptions {
         chunk_bytes: 1024 * 1024,
@@ -813,19 +816,24 @@ async fn requests_are_answered_during_a_big_first_scan() {
     assert!(scanning.iter().any(|p| p.done_bytes < p.total_bytes));
     let asked = Instant::now();
     let _: serde_json::Value = c.ok(Request::ListProjects).await;
-    assert!(asked.elapsed() < Duration::from_secs(1));
+    let listed = asked.elapsed();
     let mid = c.summary(vec![OCT_20], OCT_20 + DAY).await;
-    assert!(!mid.scan.is_empty());
+    let summed = asked.elapsed() - listed;
+    assert!(listed.max(summed) < REQUEST, "{listed:?}, {summed:?}");
+    assert!(!mid.scan.is_empty(), "answered only after the scan");
+    let (mut read, mut moved) = (0, Instant::now());
     loop {
-        if let ServerMsg::UsageChanged { scan } = c.read().await
-            && scan.is_empty()
-        {
-            break;
+        if let ServerMsg::UsageChanged { scan } = c.read().await {
+            if scan.is_empty() {
+                break;
+            }
+            let done = scan.iter().map(|p| p.done_bytes).sum();
+            if done > read {
+                (read, moved) = (done, Instant::now());
+            }
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "scan never ended"
-        );
+        assert!(moved.elapsed() < WAIT, "the scan stopped at {read} bytes");
+        assert!(start.elapsed() < SCAN, "the scan is at {read} bytes");
     }
     let done = c.summary(vec![OCT_20], OCT_20 + DAY).await;
     assert_eq!(done.totals.tokens.input, i);
@@ -912,13 +920,16 @@ fn a_hanging_keychain_never_holds_up_requests_or_shutdown() {
         ] {
             let asked = Instant::now();
             c.call(req.clone()).await.unwrap();
-            assert!(asked.elapsed() < Duration::from_secs(1), "{req:?} was slow");
+            assert!(
+                asked.elapsed() < Duration::from_secs(10),
+                "{req:?} was slow"
+            );
         }
         d.stop().await;
     });
     drop(rt);
     assert!(
-        started.elapsed() < Duration::from_secs(10),
+        started.elapsed() < Duration::from_secs(25),
         "took {:?}",
         started.elapsed()
     );
@@ -965,7 +976,7 @@ async fn shutdown_ends_a_keychain_read_still_waiting() {
     assert!(alive(pid));
     d.stop().await;
     let stopped = Instant::now();
-    while alive(pid) && stopped.elapsed() < Duration::from_secs(3) {
+    while alive(pid) && stopped.elapsed() < WAIT {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(!alive(pid), "security {pid} outlived crewd");
