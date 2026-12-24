@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 use super::scheduled_tests::send;
 use super::test_ui::{
-    changes_within, click, has, label_of, open_tall, press, shows, type_text, wait_until,
+    bounds_of, changes_within, click, has, label_of, open_tall, press, shows, type_text, wait_until,
 };
 use super::thread_tests::{World, agent, go_to, world_named};
 use super::workspace::Workspace;
@@ -262,6 +262,29 @@ fn a_question_is_allowed_waited_for_and_answered(cx: &mut TestAppContext) {
     assert!(shows(cx, t.window, &format!("{QUESTION} HOLD-b")));
     t.click(cx, "ask-from-thread".into());
     t.ws.read_with(cx, |ws, _| assert_eq!(ws.nav.thread, Some(t.w.thread)));
+}
+
+#[gpui_kit::test]
+fn the_card_stands_under_the_reply_that_asked(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let ask = t.ask(cx, QUESTION, false);
+    let card = format!("approval-{}", card(&ask));
+    let reply = |cx: &mut TestAppContext| {
+        t.ws.read_with(cx, |ws, _| {
+            let messages = ws.state().messages(t.w.thread);
+            let reply = messages
+                .iter()
+                .find(|m| m.run == Some(ask.from_run) && m.ask.is_none())?;
+            Some(format!("message-body-{}", reply.id))
+        })
+    };
+    assert_eq!(reply(cx), None, "the run still works");
+    assert!(t.has(cx, card.clone()));
+    t.touch("a");
+    wait_until(cx, "Forge's reply", |cx| reply(cx).is_some());
+    let reply = reply(cx).unwrap();
+    let reply = bounds_of(cx, t.window, reply).unwrap();
+    assert!(reply.bottom() <= bounds_of(cx, t.window, card).unwrap().top());
 }
 
 #[gpui_kit::test]

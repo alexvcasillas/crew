@@ -827,8 +827,8 @@ enum Entry<'a> {
 
 /// The thread as it reads: whatever answers a message (its runs' replies,
 /// asks and cards) sits right under it, rather than where it landed in
-/// time. `nest` off keeps the messages in time order, for a job's thread
-/// whose folds need it.
+/// time. What a run asked another project comes after its reply. `nest` off
+/// keeps the messages in time order, for a job's thread whose folds need it.
 fn reading_order<'a>(
     state: &'a State,
     messages: &[StoredMessage],
@@ -850,6 +850,21 @@ fn reading_order<'a>(
         match run.and_then(asked_by).filter(|p| nest && *p < ix) {
             Some(parent) => under[parent].push(ix),
             None => roots.push(ix),
+        }
+    }
+    if nest {
+        let replies: HashMap<RunId, usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches!(m.author, Author::Agent(_)))
+            .filter_map(|(ix, m)| Some((m.run?, ix)))
+            .collect();
+        for group in under.iter_mut().chain([&mut roots]) {
+            group.sort_by_key(|&ix| {
+                let ask = messages[ix].ask.and_then(|a| state.ask(a));
+                let reply = ask.and_then(|a| replies.get(&a.from_run));
+                (reply.map_or(ix, |&reply| reply.max(ix)), ask.is_some())
+            });
         }
     }
     let mut cards: Vec<Vec<&StoredRun>> = vec![Vec::new(); messages.len()];
