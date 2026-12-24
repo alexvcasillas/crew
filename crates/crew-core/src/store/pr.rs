@@ -66,6 +66,9 @@ pub struct PrWatch {
     pub gave_up: bool,
     /// Times Auto-fix woke the agent for this pull request.
     pub woken: u32,
+    /// Its cleanup has begun: the branch's commit then, empty without a branch. The next crewd
+    /// finishes it. Kept here because older rows and crewds read this column as it is.
+    pub removing: Option<String>,
 }
 
 const COLUMNS: &str = "thread_id, repo, number, url, state, base, title, head_sha, seen_open, cleanup, checked_at, branch, watch";

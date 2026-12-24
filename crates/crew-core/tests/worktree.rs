@@ -172,6 +172,14 @@ fn remove_deletes_dir_and_branch() {
 }
 
 #[test]
+fn removing_again_what_is_gone_is_fine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, dest, _base) = setup(tmp.path());
+    worktree::remove(&root, &dest, "crew/t", true).unwrap();
+    worktree::remove(&root, &dest, "crew/t", true).unwrap();
+}
+
+#[test]
 fn commits_beyond_base_are_found() {
     let tmp = tempfile::tempdir().unwrap();
     let (root, dest, base) = setup(tmp.path());

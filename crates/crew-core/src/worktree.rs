@@ -809,7 +809,7 @@ pub fn ignored_top_level(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// A `dest` that is already gone is pruned instead.
+/// A `dest` that is already gone is pruned instead, and a branch may be gone too.
 pub fn remove(root: &Path, dest: &Path, branch: &str, delete_branch: bool) -> Result<()> {
     let _ = drop_checkpoints(root, &checkpoint_ref(branch, ""));
     if dest.exists() {
@@ -825,7 +825,7 @@ pub fn remove(root: &Path, dest: &Path, branch: &str, delete_branch: bool) -> Re
     } else {
         git(root, ["worktree", "prune"])?;
     }
-    if delete_branch {
+    if delete_branch && branch_exists(root, branch)? {
         git(root, ["branch", "-q", "-D", branch])?;
     }
     Ok(())

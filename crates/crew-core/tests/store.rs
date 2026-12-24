@@ -2800,6 +2800,7 @@ fn a_prs_watch_round_trips() {
         conflict: true,
         gave_up: true,
         woken: 2,
+        removing: Some("abc123".into()),
     };
     store.upsert_thread_pr(&saved).unwrap();
     assert_eq!(store.thread_prs().unwrap(), vec![saved]);
