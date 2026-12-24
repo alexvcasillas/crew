@@ -1,10 +1,12 @@
 //! Worktrees go in one step: the folder is renamed to `<home>/removing/<uuid>` and deleted from
 //! there, so a stopped crewd never leaves half of one in place.
 
+use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crew_core::ids::ThreadId;
 use crew_core::store::{Cleanup, PrState, ThreadPr};
 use crew_core::worktree::{self, At};
 
@@ -94,38 +96,47 @@ impl Service {
     /// Finishes the cleanups a stopped crewd had begun. Their threads are claimed before this
     /// returns; the rest runs in the background.
     pub(crate) fn finish_removals(&self) {
-        let begun: Vec<ThreadPr> = match self.db().store.thread_prs() {
+        let prs = match self.db().store.thread_prs() {
             Ok(prs) => prs,
             Err(e) => return log(format!("couldn't list begun cleanups: {e}")),
+        };
+        let mut begun: HashMap<ThreadId, Vec<ThreadPr>> = HashMap::new();
+        for pr in prs {
+            if pr.state == PrState::Merged && pr.watch.removing.is_some() {
+                begun.entry(pr.thread).or_default().push(pr);
+            }
         }
-        .into_iter()
-        .filter(|pr| pr.state == PrState::Merged && pr.watch.removing.is_some())
-        .collect();
+        // Not the project's folder: a thread without a worktree only loses its branch.
+        begun.retain(|thread, _| {
+            let claimed = self.claim_for_change(*thread, |name| format!("Stop {name} first."));
+            if let Err(e) = &claimed {
+                log(format!("couldn't finish a cleanup of thread {thread}: {e}"));
+            }
+            claimed.is_ok()
+        });
         if begun.is_empty() {
             return;
         }
-        let claim = |svc: &Service, pr: &ThreadPr| {
-            svc.claim_work(pr.thread, |name| format!("Stop {name} first."))
-        };
-        let begun: Vec<_> = begun
-            .into_iter()
-            .map(|pr| (claim(self, &pr).ok(), pr))
-            .collect();
         let svc = self.clone();
         tokio::spawn(async move {
-            for (claimed, pr) in begun {
-                // One before it may have held the same thread or folder.
-                let claimed = match claimed {
-                    Some(claimed) => Ok(claimed),
-                    None => claim(&svc, &pr),
-                };
-                match claimed {
-                    Ok((project, work)) => svc.clean_up_claimed(&pr, &project, &work).await,
-                    Err(e) => log(format!(
-                        "couldn't finish the cleanup of PR #{}: {e}",
-                        pr.number
-                    )),
+            for (thread, prs) in begun {
+                for pr in prs {
+                    // The one before it may have changed the worktree.
+                    let wt = svc.db().store.thread(thread).map(|t| t.worktree);
+                    match wt
+                        .map_err(|e| e.to_string())
+                        .and_then(|wt| svc.work_of(thread, wt))
+                    {
+                        Ok((project, work)) => svc.clean_up_claimed(&pr, &project, &work).await,
+                        Err(e) => log(format!(
+                            "couldn't finish the cleanup of PR #{}: {e}",
+                            pr.number
+                        )),
+                    }
                 }
+                svc.changes_may_differ(thread);
+                svc.release_change(thread);
+                svc.thread_overview_stale(thread);
             }
         });
     }

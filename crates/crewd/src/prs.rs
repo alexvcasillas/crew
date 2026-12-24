@@ -477,17 +477,35 @@ pub(crate) fn is_copied(copied: &[String], file: &str) -> bool {
 }
 
 /// What was saved since `known` was read and wins over `pr`, an older copy: auto-fix being
-/// flipped, and a removal that began or ended.
+/// flipped, a removal that began or ended, and how a cleanup went.
 fn keep_newer(store: &Store, pr: &mut ThreadPr, known: Option<&ThreadPr>) {
     let Some(saved) = saved_pr(store, pr) else {
         return;
     };
     pr.watch.removing = saved.watch.removing;
+    if known.is_none_or(|k| saved.cleanup != k.cleanup) {
+        pr.cleanup = saved.cleanup;
+    }
     if known.is_some_and(|k| saved.watch.auto_fix != k.watch.auto_fix) {
         pr.watch.auto_fix = saved.watch.auto_fix;
         pr.watch.woken = saved.watch.woken;
         pr.watch.gave_up = saved.watch.gave_up;
     }
+}
+
+/// Whether git stopped partway through deleting the worktree in place.
+async fn is_half_removed(pr: &ThreadPr, work: &Work) -> bool {
+    let Work::Copy(wt) = work else {
+        return false;
+    };
+    let dir = wt.path.join(&pr.repo);
+    blocking(move || {
+        let missing = |f: &String| dir.join(f).symlink_metadata().is_err();
+        let files = worktree::unsaved_files(&dir)?;
+        Ok::<_, worktree::WorktreeError>(dir.join(".git").exists() && files.iter().any(missing))
+    })
+    .await
+    .unwrap_or(false)
 }
 
 fn shows_the_same(a: &ThreadPr, b: &ThreadPr) -> bool {
@@ -1026,9 +1044,12 @@ impl Service {
         force: bool,
     ) -> Result<Option<String>, String> {
         let result = self.remove_merged(pr, project, work, force).await;
-        if !matches!(result, Ok(None))
-            && let Err(e) = self.set_removing(pr, None)
-        {
+        let over = match &result {
+            Ok(None) => false,
+            Ok(Some(_)) => true,
+            Err(_) => !is_half_removed(pr, work).await,
+        };
+        if over && let Err(e) = self.set_removing(pr, None) {
             log(format!(
                 "couldn't end the cleanup of PR #{}: {e}",
                 pr.number
@@ -1144,14 +1165,12 @@ impl Service {
             "PR #{} merged into {} · worktree and branch removed",
             pr.number, pr.base
         );
-        let mut done = ThreadPr {
-            cleanup: Some(Cleanup::Done { at: now_ms() }),
-            ..pr.clone()
-        };
+        let mut done = pr.clone();
         let mut db = self.db();
         // Before the note, which has the app draw the thread again.
         self.drop_files_after_merge(&db, pr.thread, &pr.repo);
         keep_newer(&db.store, &mut done, Some(pr));
+        done.cleanup = Some(Cleanup::Done { at: now_ms() });
         done.watch.removing = None;
         // Together, so a crash leaves both or neither.
         let note = db
@@ -1235,10 +1254,12 @@ impl Service {
                 continue;
             };
             self.clean_up_claimed(&pr, &project, &work).await;
+            self.after_change(pr.thread, &project, &work);
+            self.thread_overview_stale(pr.thread);
         }
     }
 
-    /// Releases the thread, and saves why when the work was left.
+    /// Saves why when the work was left. The caller holds the thread, and releases it.
     pub(crate) async fn clean_up_claimed(
         &self,
         pr: &ThreadPr,
@@ -1246,8 +1267,6 @@ impl Service {
         work: &Work,
     ) {
         let result = self.clean_up_held(pr, project, work, false).await;
-        self.after_change(pr.thread, project, work);
-        self.thread_overview_stale(pr.thread);
         let reason = match result {
             Ok(None) => return,
             Ok(Some(reason)) => reason,

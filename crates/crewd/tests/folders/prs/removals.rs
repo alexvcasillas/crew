@@ -4,6 +4,9 @@ use crew_core::store::Store;
 
 use super::*;
 
+/// A folder an earlier crewd had moved away.
+const HALF: &str = "removing/6f1c1b1e-3c5a-4b7e-9a39-0d6b3b0c7a11";
+
 /// How far the stopped crewd got, each step after the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 enum Got {
@@ -69,7 +72,7 @@ impl Stopped {
         pr.watch.removing = Some(tip);
         s.store().upsert_thread_pr(&pr).unwrap();
         if got >= Got::FolderMoved {
-            let moved = s.home.join("removing/half");
+            let moved = s.home.join(HALF);
             std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
             std::fs::rename(&s.wt.path, &moved).unwrap();
             std::fs::remove_file(moved.join("a.txt")).unwrap();
@@ -275,42 +278,49 @@ async fn a_locked_worktree_is_left_whole() {
     assert_ne!(w.branches(), "");
 }
 
-/// Both repos' cleanups had begun: one repo was moved away, the last still takes the folder along.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_folder_of_repos_is_finished() {
-    let Folder {
-        d,
-        mut c,
-        scripts,
-        root,
-        channel,
-        thread,
-    } = folder().await;
-    set_edits(
-        scripts.path(),
-        &[("api/a.txt", "api change"), ("web/new.txt", "web file")],
-    );
-    post(&mut c, thread, "@Forge fix it").await;
-    until_run(&mut c, thread, RunStatus::Done).await;
-    let wt = stored_thread(&mut c, channel, thread)
-        .await
-        .worktree
-        .unwrap();
-    for repo in ["api", "web"] {
-        let dir = wt.path.join(repo);
-        git(&dir, &["add", "-A"]);
-        git(&dir, &["commit", "-q", "-m", "fix login"]);
-        git(&dir, &["push", "-q", "-u", "origin", &wt.branch]);
-        let head = git(&dir, &["rev-parse", "HEAD"]);
-        let state = scripts.path().join("state");
-        set_pr_in(&state, repo, &wt.branch, 7, "OPEN", "development", &head);
-    }
-    c.call(Request::CheckPrs).await.unwrap();
-    let Daemon { tmp, home, served } = d;
-    served.stop().await;
-    let db = home.join("crew.db");
-    {
-        let store = Store::open(&db).unwrap();
+/// A stopped crewd's folder of repos with both cleanups begun.
+struct Repos {
+    d: Daemon,
+    scripts: TempDir,
+    root: PathBuf,
+    thread: ThreadId,
+    wt: ThreadWorktree,
+}
+
+impl Repos {
+    async fn begun(slow: bool) -> Repos {
+        let Folder {
+            d,
+            mut c,
+            scripts,
+            root,
+            channel,
+            thread,
+        } = folder().await;
+        set_edits(
+            scripts.path(),
+            &[("api/a.txt", "api change"), ("web/new.txt", "web file")],
+        );
+        post(&mut c, thread, "@Forge fix it").await;
+        until_run(&mut c, thread, RunStatus::Done).await;
+        let wt = stored_thread(&mut c, channel, thread)
+            .await
+            .worktree
+            .unwrap();
+        for repo in ["api", "web"] {
+            let dir = wt.path.join(repo);
+            git(&dir, &["add", "-A"]);
+            git(&dir, &["commit", "-q", "-m", "fix login"]);
+            git(&dir, &["push", "-q", "-u", "origin", &wt.branch]);
+            let head = git(&dir, &["rev-parse", "HEAD"]);
+            let state = scripts.path().join("state");
+            set_pr_in(&state, repo, &wt.branch, 7, "OPEN", "development", &head);
+        }
+        c.call(Request::CheckPrs).await.unwrap();
+        let Daemon { tmp, home, served } = d;
+        served.stop().await;
+        let store = Store::open(&home.join("crew.db")).unwrap();
+        store.set_auto_cleanup(false).unwrap();
         let prs = store.thread_prs_of(thread).unwrap();
         assert_eq!(prs.len(), 2);
         for mut pr in prs {
@@ -318,29 +328,209 @@ async fn a_folder_of_repos_is_finished() {
             pr.watch.removing = Some(pr.head_sha.clone());
             store.upsert_thread_pr(&pr).unwrap();
         }
+        let gh = scripts.path().join("gh.sh");
+        // Moved away before the next crewd is up.
+        std::fs::create_dir_all(home.join("removing")).unwrap();
+        std::fs::rename(wt.path.join("api"), home.join(HALF)).unwrap();
+        if slow {
+            // Git runs it for every ref it changes.
+            let hook = root.join("api/.git/hooks/reference-transaction");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, "#!/bin/sh\nsleep 0.1\n").unwrap();
+            let run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&hook, run).unwrap();
+        }
+        let served = Served::start(&home, World::opts(scripts.path(), gh)).await;
+        Repos {
+            d: Daemon { tmp, home, served },
+            scripts,
+            root,
+            thread,
+            wt,
+        }
     }
-    std::fs::create_dir_all(home.join("removing")).unwrap();
-    std::fs::rename(wt.path.join("api"), home.join("removing/half")).unwrap();
 
-    let gh = scripts.path().join("gh.sh");
-    let served = Served::start(&home, World::opts(scripts.path(), gh)).await;
-    let done = |pr: &ThreadPr| matches!(pr.cleanup, Some(Cleanup::Done { .. }));
-    let store = Store::open(&db).unwrap();
+    async fn finished(&self) -> Store {
+        let store = Store::open(&self.d.home.join("crew.db")).unwrap();
+        let done = |pr: &ThreadPr| matches!(pr.cleanup, Some(Cleanup::Done { .. }));
+        timeout(WAIT, async {
+            while !store.thread_prs_of(self.thread).unwrap().iter().all(done) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{:?}", store.thread_prs_of(self.thread)));
+        store
+    }
+}
+
+/// One repo was moved away; the last still takes the folder along.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_repos_is_finished() {
+    let r = Repos::begun(false).await;
+    let store = r.finished().await;
+    r.d.served.stop().await;
+    assert!(!r.wt.path.exists());
+    for repo in ["api", "web"] {
+        let src = r.root.join(repo);
+        assert!(!git(&src, &["branch", "-a"]).contains(&r.wt.branch));
+        assert!(!git(&src, &["worktree", "list"]).contains(&r.wt.branch));
+    }
+    let messages = store.messages(r.thread).unwrap();
+    assert_eq!(messages.iter().filter(|m| m.body == REMOVED).count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_all_of_a_threads_cleanups() {
+    let r = Repos::begun(true).await;
+    std::fs::write(r.scripts.path().join("edits"), "").unwrap();
+    let mut c = r.d.client().await;
+    post(&mut c, r.thread, "@Forge again").await;
+    r.finished().await;
+}
+
+/// A check that read the pull request before the cleanup was done saves it after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_under_way_keeps_the_cleanup_done() {
+    let s = Stopped::at(Got::Noted).await;
+    let mut pr = s.pr();
+    let tree = format!("{}^{{tree}}", s.wt.branch);
+    let args = ["commit-tree", &tree, "-p", &s.wt.branch, "-m", "Update"];
+    pr.head_sha = git(&s.root, &args);
+    pr.checked_at = 0;
+    s.store().upsert_thread_pr(&pr).unwrap();
+    let state = s.scripts.path().join("state");
+    set_pr_in(
+        &state,
+        "demo",
+        &s.wt.branch,
+        7,
+        "MERGED",
+        "development",
+        &pr.head_sha,
+    );
+    std::fs::write(state.join("delay"), "0.2").unwrap();
+    let served = s.serve().await;
     timeout(WAIT, async {
-        while !store.thread_prs_of(thread).unwrap().iter().all(done) {
+        while s.pr().checked_at == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the cleanups weren't finished");
+    .expect("the check didn't save");
+    // The rest of the same round.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     served.stop().await;
-    assert!(!wt.path.exists());
-    for repo in ["api", "web"] {
-        let src = root.join(repo);
-        assert!(!git(&src, &["branch", "-a"]).contains(&wt.branch));
-        assert!(!git(&src, &["worktree", "list"]).contains(&wt.branch));
+    s.assert_finished(&s.pr(), Got::Noted).await;
+}
+
+/// `main`'s git refuses it: its other branches may hold commits that are nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_where_the_worktree_was_is_left() {
+    let s = Stopped::at(Got::Noted).await;
+    std::fs::remove_dir_all(&s.wt.path).unwrap();
+    let (from, to) = (s.root.to_str().unwrap(), s.wt.path.to_str().unwrap());
+    git(&s.root, &["clone", "-q", "-b", &s.wt.branch, from, to]);
+    let pr = s.next_crewd().await;
+    assert!(
+        matches!(pr.cleanup, Some(Cleanup::Skipped { .. })),
+        "{pr:?}"
+    );
+    assert!(s.wt.path.join(".git").is_dir());
+    assert!(git(&s.root, &["branch"]).contains(&s.wt.branch));
+}
+
+/// Git was stopped halfway through a folder that couldn't be moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_removed_folder_git_refuses_is_finished_later() {
+    let s = Stopped::at(Got::Noted).await;
+    std::fs::remove_file(s.wt.path.join("a.txt")).unwrap();
+    let path = s.wt.path.to_str().unwrap();
+    git(&s.root, &["worktree", "lock", path]);
+    let served = s.serve().await;
+    timeout(WAIT, async {
+        while s.pr().cleanup.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the cleanup wasn't tried");
+    served.stop().await;
+    git(&s.root, &["worktree", "unlock", path]);
+    let served = s.serve().await;
+    timeout(WAIT, async {
+        while !matches!(s.pr().cleanup, Some(Cleanup::Done { .. })) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{:?}", s.pr()));
+    served.stop().await;
+    s.assert_finished(&s.pr(), Got::Noted).await;
+}
+
+const FOLDERS: usize = 150;
+
+fn crewd_process(s: &Stopped) -> tokio::process::Child {
+    let none = s.scripts.path().join("none");
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewd"));
+    for cli in ["CLAUDE", "CODEX", "GROK", "AGY"] {
+        cmd.env(format!("CREW_{cli}_BIN"), &none);
     }
-    let messages = store.messages(thread).unwrap();
-    assert_eq!(messages.iter().filter(|m| m.body == REMOVED).count(), 2);
-    drop(tmp);
+    for home in ["HOME", "CREW_CLAUDE_HOME", "CODEX_HOME", "GROK_HOME"] {
+        cmd.env(home, &none);
+    }
+    cmd.env("CREW_HOME", &s.home)
+        .env("CREW_USAGE_SCAN", "off")
+        .env("CREW_LIVE_LIMITS", "off")
+        // No real `gh` there.
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&s.home)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crewd_killed_while_deleting_is_finished_by_the_next() {
+    let s = Stopped::with(Got::Noted, |w| {
+        std::fs::write(w.root.join(".git/info/exclude"), "big/\n").unwrap();
+        for dir in 0..FOLDERS {
+            let dir = w.wt.path.join(format!("big/{dir}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in 0..100 {
+                std::fs::write(dir.join(file.to_string()), "").unwrap();
+            }
+        }
+    })
+    .await;
+    let left = || -> Option<usize> {
+        let moved = std::fs::read_dir(s.home.join("removing")).ok()?.next()?;
+        let big = moved.ok()?.path().join("big");
+        Some(std::fs::read_dir(big).ok()?.count())
+    };
+    let mut crewd = crewd_process(&s);
+    timeout(WAIT, async {
+        while left().is_none_or(|n| n == FOLDERS) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("nothing was being deleted");
+    // SIGKILL.
+    crewd.kill().await.unwrap();
+    let halfway = left().unwrap_or(0);
+    assert!(0 < halfway && halfway < FOLDERS, "{halfway} left");
+    assert!(!s.wt.path.exists());
+
+    let mut crewd = crewd_process(&s);
+    timeout(WAIT, async {
+        while !matches!(s.pr().cleanup, Some(Cleanup::Done { .. })) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the cleanup wasn't finished");
+    s.assert_finished(&s.pr(), Got::FolderMoved).await;
+    crewd.kill().await.unwrap();
 }
