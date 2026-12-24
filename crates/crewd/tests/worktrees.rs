@@ -1961,9 +1961,33 @@ async fn a_commit_or_a_discard_tells_the_app_the_counts_changed() {
     c.until_status(RunStatus::Done).await;
     let fix = summary(&overview(&mut c, s.channel).await, s.thread).clone();
     assert_eq!(fix.worktree, WorktreeState::Uncommitted { files: 1 });
+
+    // An overview may send a late message of its own, so nobody asks for this channel's.
+    let quiet: ChannelId = c
+        .ok(Request::CreateChannel {
+            project: s.project,
+            name: "quiet".into(),
+            agents: Vec::new(),
+            own_agents: false,
+        })
+        .await;
+    let discarded: ThreadId = c
+        .ok(Request::CreateThread {
+            channel: quiet,
+            title: "Discarded".into(),
+            first_line: false,
+        })
+        .await;
+    c.call(Request::Subscribe { thread: discarded })
+        .await
+        .unwrap();
+    post(&mut c, discarded, "@Forge fix it").await;
+    c.until_status(RunStatus::Done).await;
+
     let mut app = app_client(&d).await;
-    let is_stale = |m: &ServerMsg| matches!(m, ServerMsg::ChannelOverviewStale { channel } if *channel == s.channel);
-    let early = timeout(Duration::from_millis(300), app.until(is_stale)).await;
+    let stale = |of: ChannelId| move |m: &ServerMsg| matches!(m, ServerMsg::ChannelOverviewStale { channel } if *channel == of);
+    let any = |m: &ServerMsg| matches!(m, ServerMsg::ChannelOverviewStale { .. });
+    let early = timeout(Duration::from_millis(300), app.until(any)).await;
     assert!(early.is_err(), "nothing changed yet");
 
     let _: String = c
@@ -1973,20 +1997,20 @@ async fn a_commit_or_a_discard_tells_the_app_the_counts_changed() {
             message: "Add file".into(),
         })
         .await;
-    timeout(WAIT, app.until(is_stale))
+    timeout(WAIT, app.until(stale(s.channel)))
         .await
         .expect("told after the commit");
     let fix = summary(&overview(&mut c, s.channel).await, s.thread).clone();
     assert_eq!(fix.worktree, WorktreeState::Committed);
 
     c.call(Request::Discard {
-        thread: s.thread,
+        thread: discarded,
         repos: None,
         delete_branch: true,
     })
     .await
     .unwrap();
-    timeout(WAIT, app.until(is_stale))
+    timeout(WAIT, app.until(stale(quiet)))
         .await
         .expect("told after the discard");
 }

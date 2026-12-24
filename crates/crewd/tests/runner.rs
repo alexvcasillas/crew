@@ -147,9 +147,15 @@ async fn dropped_receiver_does_not_block_run() {
 
 #[tokio::test]
 async fn dropping_handle_stops_run() {
-    let inv = invocation(fake("claude_sleeps.sh"), vec![]);
+    let tmp = tempfile::tempdir().unwrap();
+    let notes = tmp.path().join("notes");
+    let inv = invocation(
+        fake("claude_notes_signal.pl"),
+        vec![notes.to_string_lossy().into_owned()],
+    );
     let (handle, _rx, join) = spawn_run(inv);
     let pid = Pid::from_raw(handle.pid().expect("spawned") as i32);
+    wait_for_pid_file(&notes).await;
     drop(handle);
 
     let outcome = tokio::time::timeout(WAIT, join)
@@ -158,6 +164,8 @@ async fn dropping_handle_stops_run() {
         .unwrap();
     assert_eq!(outcome, RunOutcome::Stopped);
     assert_eq!(kill(pid, None), Err(Errno::ESRCH), "leader still exists");
+    let notes = std::fs::read_to_string(&notes).unwrap();
+    assert_eq!(notes.lines().nth(1), Some("INT"), "the first signal");
 }
 
 #[tokio::test]

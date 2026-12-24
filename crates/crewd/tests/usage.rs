@@ -778,6 +778,9 @@ async fn nothing_is_read_or_called_with_the_default_options() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_are_answered_during_a_big_first_scan() {
+    // On a very busy machine they took up to 0.1 s and 65 s.
+    const REQUEST: Duration = Duration::from_secs(5);
+    const SCAN: Duration = Duration::from_secs(180);
     let mut s = Setup::new();
     s.usage.index = IndexOptions {
         chunk_bytes: 1024 * 1024,
@@ -811,10 +814,13 @@ async fn requests_are_answered_during_a_big_first_scan() {
         }
     };
     assert!(scanning.iter().any(|p| p.done_bytes < p.total_bytes));
+    let asked = Instant::now();
     let _: serde_json::Value = c.ok(Request::ListProjects).await;
+    let listed = asked.elapsed();
     let mid = c.summary(vec![OCT_20], OCT_20 + DAY).await;
+    let summed = asked.elapsed() - listed;
+    assert!(listed.max(summed) < REQUEST, "{listed:?}, {summed:?}");
     assert!(!mid.scan.is_empty(), "answered only after the scan");
-    // As long as it takes, while it gets on.
     let (mut read, mut moved) = (0, Instant::now());
     loop {
         if let ServerMsg::UsageChanged { scan } = c.read().await {
@@ -827,6 +833,7 @@ async fn requests_are_answered_during_a_big_first_scan() {
             }
         }
         assert!(moved.elapsed() < WAIT, "the scan stopped at {read} bytes");
+        assert!(start.elapsed() < SCAN, "the scan is at {read} bytes");
     }
     let done = c.summary(vec![OCT_20], OCT_20 + DAY).await;
     assert_eq!(done.totals.tokens.input, i);

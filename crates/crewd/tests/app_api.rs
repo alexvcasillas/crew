@@ -735,7 +735,11 @@ async fn slow_runtimes_answer_early_and_follow_up() {
     let mut app = d.client().await;
     app.call(Request::SubscribeAll).await.unwrap();
     let mut c = d.client().await;
+    let asked = std::time::Instant::now();
     let early: Vec<RuntimeInfo> = c.ok(Request::Runtimes).await;
+    // Due after 1 s; crewd gives up on the CLI after 5 s.
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(3), "answered in {took:?}");
     std::fs::write(dir.path().join("answer"), "").unwrap();
     let claude = early
         .iter()
