@@ -27,6 +27,21 @@ const TEXT_IN: Duration = Duration::from_secs(125);
 const MOST_BYTES: usize = 256 * 1024;
 const MOST_TEXT: usize = 16 * 1024;
 
+pub const BUNDLE_ID: &str = "anomaly.hex";
+pub const HOME_PAGE: &str = "https://anoma.ly/hex/";
+
+/// Where a running Hex says how to reach it.
+pub fn discovery() -> PathBuf {
+    let folder = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").map_or_else(
+        || {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            PathBuf::from(home).join("Library/Application Support/hex")
+        },
+        PathBuf::from,
+    );
+    folder.join("local-api.json")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Recording,

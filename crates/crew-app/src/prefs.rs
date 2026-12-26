@@ -479,12 +479,88 @@ impl NotifyPrefs {
     }
 }
 
+const VOICE_KEY: &str = "voice";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadAloud {
+    Off,
+    #[default]
+    InTalk,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speed {
+    Slower,
+    #[default]
+    Normal,
+    Faster,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct VoicePrefs {
+    /// Dictating with Hex.
+    pub speak: bool,
+    pub read: ReadAloud,
+    /// macOS's id of it, `None` for the Mac's own.
+    pub voice: Option<String>,
+    pub speed: Speed,
+    /// Talk sends after a few seconds, not only on a click.
+    pub sends_by_itself: bool,
+}
+
+impl Default for VoicePrefs {
+    fn default() -> Self {
+        Self {
+            speak: true,
+            read: ReadAloud::default(),
+            voice: None,
+            speed: Speed::default(),
+            sends_by_itself: true,
+        }
+    }
+}
+
+impl VoicePrefs {
+    /// Anything missing or unreadable takes its default.
+    pub fn load(crew_home: &Path) -> Self {
+        read(crew_home, VOICE_KEY)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
+    /// Blocks, so call it off the UI thread.
+    pub fn save(&self, crew_home: &Path) -> std::io::Result<()> {
+        write(crew_home, VOICE_KEY, serde_json::json!(self))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         APPEARANCE_KEY, Appearance, CODE_SIZES, Density, LineHeight, PREFS_FILE, ShowProjects,
         SidebarMode, SidebarPrefs, SortProjects, ZOOM_MIN, read, step_zoom, write,
     };
+    use super::{ReadAloud, Speed, VoicePrefs};
+
+    #[test]
+    fn voice_prefs_are_kept_and_fill_in_what_is_missing() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(VoicePrefs::load(home.path()), VoicePrefs::default());
+        write(home.path(), "voice", serde_json::json!({"read": "always"})).unwrap();
+        let prefs = VoicePrefs::load(home.path());
+        assert_eq!((prefs.read, prefs.speak), (ReadAloud::Always, true));
+        let prefs = VoicePrefs {
+            speed: Speed::Faster,
+            sends_by_itself: false,
+            ..prefs
+        };
+        prefs.save(home.path()).unwrap();
+        assert_eq!(VoicePrefs::load(home.path()), prefs);
+    }
 
     #[test]
     fn old_prefs_with_agents_still_load() {

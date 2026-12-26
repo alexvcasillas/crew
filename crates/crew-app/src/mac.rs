@@ -2,7 +2,7 @@
 //! are open.
 
 use std::cell::Cell;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString, c_char};
 use std::sync::OnceLock;
 
 use block2::RcBlock;
@@ -71,6 +71,38 @@ impl NativeWindow {
             // SAFETY: what `addObserverForName:` gave.
             let () = unsafe { msg_send![&*center, removeObserver: &*observer] };
         }
+    }
+}
+
+pub fn ns_string(text: &str) -> Retained<AnyObject> {
+    let text = CString::new(text.replace('\0', "")).unwrap_or_default();
+    // SAFETY: `text` is UTF-8 and ends with a zero; the string is a copy.
+    unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
+}
+
+pub fn rust_string(text: Option<Retained<AnyObject>>) -> String {
+    let Some(text) = text else {
+        return String::new();
+    };
+    // SAFETY: an NSString, which keeps what `UTF8String` gives while it lives.
+    unsafe {
+        let utf8: *const c_char = msg_send![&*text, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(utf8).to_string_lossy().into_owned()
+    }
+}
+
+pub fn has_app(bundle_id: &str) -> bool {
+    // SAFETY: the types these methods take.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let url: Option<Retained<AnyObject>> = msg_send![
+            &*workspace,
+            URLForApplicationWithBundleIdentifier: &*ns_string(bundle_id)
+        ];
+        url.is_some()
     }
 }
 
