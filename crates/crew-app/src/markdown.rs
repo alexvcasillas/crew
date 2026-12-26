@@ -456,7 +456,7 @@ pub fn mention_spans(body: &str, names: &[String]) -> Vec<Range<usize>> {
 }
 
 /// An address ends at a space or a quote, leaving out trailing punctuation and an unopened `)`.
-fn bare_urls(text: &str) -> Vec<Range<usize>> {
+pub fn bare_urls(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let lower = text.to_ascii_lowercase();
     let mut from = 0;
