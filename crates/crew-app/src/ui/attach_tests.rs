@@ -18,6 +18,16 @@ use super::thread_tests::{World, go_to, open_thread, world};
 use super::workspace::Workspace;
 use crate::test_support::{Daemon, fake_claude, short_home};
 
+/// A file crewd can't read.
+pub(super) fn gone(name: &str) -> AttachedFile {
+    AttachedFile {
+        path: Path::new("/nowhere").join(name),
+        name: name.into(),
+        size: 1,
+        pasted: false,
+    }
+}
+
 struct Setup {
     tmp: tempfile::TempDir,
     _home: tempfile::TempDir,
@@ -372,4 +382,42 @@ fn past_ten_files_the_rest_are_refused_and_the_row_stays_short(cx: &mut TestAppC
     );
     click(cx, s.window, "composer-files-more");
     wait_until(cx, "every chip", |cx| s.chips(cx).len() == 10);
+}
+
+#[gpui_kit::test]
+fn files_that_come_back_all_stay_until_you_remove_some(cx: &mut TestAppContext) {
+    let s = Setup::start(cx);
+    let composer = s.ws.read_with(cx, |ws, _| ws.composer.clone());
+    let six = |of: &str| -> Vec<_> { (0..6).map(|n| gone(&format!("{of}{n}.txt"))).collect() };
+    let count = |cx: &mut TestAppContext| composer.read_with(cx, |c, _| c.files().len());
+    let hint = |cx: &mut TestAppContext| label_of(cx, s.window, "composer-hint");
+    let send = |cx: &mut TestAppContext| {
+        cx.update_window(s.window, |_, window, cx| {
+            composer.update(cx, |c, cx| c.send(window, cx));
+            composer.read(cx).files().len()
+        })
+        .unwrap()
+    };
+    cx.update_window(s.window, |_, window, cx| {
+        composer.update(cx, |c, cx| {
+            c.set_files(six("a"), cx);
+            c.send(window, cx);
+            c.set_files(six("b"), cx);
+        });
+    })
+    .unwrap();
+    wait_until(cx, "crewd's refusal", |cx| {
+        s.ws.read_with(cx, |ws, _| ws.last_error.is_some())
+    });
+    assert_eq!(count(cx), 12);
+    assert_eq!(hint(cx).as_deref(), Some("Can't read a0.txt."));
+
+    assert_eq!(send(cx), 12, "too many to send");
+    cx.run_until_parked();
+    assert_eq!(hint(cx).as_deref(), Some("Up to 10 files per message."));
+    for _ in 0..2 {
+        click(cx, s.window, "composer-file-remove-0");
+    }
+    assert_eq!(count(cx), 10);
+    assert_eq!(send(cx), 0, "it goes");
 }

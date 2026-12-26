@@ -55,6 +55,7 @@ fn every_settings_field_has_a_catalog_entry(cx: &mut TestAppContext) {
 
     let pages = [
         (Page::General, "general"),
+        (Page::Voice, "voice"),
         (Page::Appearance, "appearance"),
         (Page::Themes, "themes"),
         (Page::Skills, "skills"),

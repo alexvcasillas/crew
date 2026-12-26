@@ -55,6 +55,8 @@ actions!(
         /// Try the open project's PRs together in one test build. No
         /// shortcut; the palette runs it.
         TryPrsTogether,
+        /// Speak into the message box while the keys are down (⌃V).
+        Speak,
         /// Compact the shown agent's context in the open thread. No
         /// shortcut; the palette runs it.
         CompactContext,
@@ -116,6 +118,7 @@ pub fn bindings() -> Vec<Shortcut> {
         outside_text("cmd-=", ZoomIn, "Bigger"),
         outside_text("cmd--", ZoomOut, "Smaller"),
         outside_text("cmd-0", ResetZoom, "Reset zoom"),
+        shortcut("ctrl-v", Speak, "Speak"),
     ]
 }
 
@@ -150,6 +153,8 @@ pub fn init(crew_home: &Path, cx: &mut App) {
     // ⌘+ too, which the shortcuts list shows as one row with ⌘=.
     cx.bind_keys([KeyBinding::new("cmd-+", ZoomIn, Some("!Input"))]);
     cx.bind_keys(crate::ui::composer::bindings());
+    cx.bind_keys(crate::ui::dictate::bindings());
+    cx.bind_keys(crate::ui::talk_bar::bindings());
     cx.bind_keys(crate::ui::context::bindings());
     cx.bind_keys(crate::ui::diff_view::bindings());
     cx.bind_keys(crate::ui::running_view::bindings());
@@ -276,6 +281,7 @@ mod tests {
                 "cmd-=",
                 "cmd--",
                 "cmd-0",
+                "ctrl-v",
             ]
         );
         let labels: Vec<&str> = bindings().iter().map(|s| s.label).collect();

@@ -2,7 +2,7 @@
 //! are open.
 
 use std::cell::Cell;
-use std::ffi::CStr;
+use std::ffi::{CStr, CString, c_char};
 use std::sync::OnceLock;
 
 use block2::RcBlock;
@@ -16,6 +16,22 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// Kept, so it can be used after GPUI's window is gone.
 pub struct NativeWindow(Retained<AnyObject>);
+
+/// Out of sight at once, while Crew is still busy with quitting.
+#[cfg(not(test))]
+pub fn fade_windows() {
+    // SAFETY: the types these methods take, on the main thread, where Crew quits.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let windows: Retained<AnyObject> = msg_send![&*app, windows];
+        let count: usize = msg_send![&*windows, count];
+        for ix in 0..count {
+            let window: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: ix];
+            let () = msg_send![&*window, setAlphaValue: 0f64];
+        }
+        let () = msg_send![class!(CATransaction), flush];
+    }
+}
 
 impl NativeWindow {
     pub fn of(window: &Window) -> Option<Self> {
@@ -71,6 +87,38 @@ impl NativeWindow {
             // SAFETY: what `addObserverForName:` gave.
             let () = unsafe { msg_send![&*center, removeObserver: &*observer] };
         }
+    }
+}
+
+pub fn ns_string(text: &str) -> Retained<AnyObject> {
+    let text = CString::new(text.replace('\0', "")).unwrap_or_default();
+    // SAFETY: `text` is UTF-8 and ends with a zero; the string is a copy.
+    unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
+}
+
+pub fn rust_string(text: Option<Retained<AnyObject>>) -> String {
+    let Some(text) = text else {
+        return String::new();
+    };
+    // SAFETY: an NSString, which keeps what `UTF8String` gives while it lives.
+    unsafe {
+        let utf8: *const c_char = msg_send![&*text, UTF8String];
+        if utf8.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(utf8).to_string_lossy().into_owned()
+    }
+}
+
+pub fn has_app(bundle_id: &str) -> bool {
+    // SAFETY: the types these methods take.
+    unsafe {
+        let workspace: Retained<AnyObject> = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let url: Option<Retained<AnyObject>> = msg_send![
+            &*workspace,
+            URLForApplicationWithBundleIdentifier: &*ns_string(bundle_id)
+        ];
+        url.is_some()
     }
 }
 

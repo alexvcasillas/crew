@@ -56,6 +56,7 @@ pub(super) struct Shared {
     pub(super) deciding: Waiting<ApprovalId>,
     pub(super) ask_picks: super::asks::Picks,
     pub(super) pr_acting: Waiting<PrActing>,
+    pub(super) voice: Entity<super::voice::Voice>,
 }
 
 /// What waits for crewd in any window, so another can't ask for it again.
@@ -308,7 +309,7 @@ impl Windows {
         }
     }
 
-    fn threads(&self) -> Vec<(ThreadId, Held)> {
+    pub(super) fn threads(&self) -> Vec<(ThreadId, Held)> {
         self.0.borrow().threads.clone()
     }
 }
@@ -493,7 +494,7 @@ impl Workspace {
     }
 
     /// `None` when it is gone.
-    fn archived(&self, thread: ThreadId) -> Option<bool> {
+    pub(super) fn archived(&self, thread: ThreadId) -> Option<bool> {
         let thread = self.state().thread(thread)?;
         let channel = self.state().channel(thread.channel)?;
         Some(thread.archived_at.is_some() || channel.archived_at.is_some())
@@ -566,6 +567,7 @@ impl Workspace {
             deciding: self.deciding.clone(),
             ask_picks: self.ask_picks.clone(),
             pr_acting: self.pr_acting.clone(),
+            voice: self.voice.clone(),
         };
         let conn = self.conn.clone();
         let bundled = self.bundled_crewd.clone();
@@ -705,8 +707,14 @@ impl Workspace {
     /// windows.
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.kind {
-            Kind::Main if self.windows.threads().is_empty() => true,
+            Kind::Main if self.windows.threads().is_empty() => {
+                self.voice
+                    .update(cx, |v, cx| v.leave(self.composer.entity_id(), cx));
+                true
+            }
             Kind::Main => {
+                self.voice
+                    .update(cx, |v, cx| v.end_talk_in(self.composer.entity_id(), cx));
                 self.windows.0.borrow_mut().main_hidden = true;
                 let windows = self.windows.clone();
                 let native = crate::mac::NativeWindow::of(window);
@@ -742,6 +750,7 @@ impl Workspace {
 
     fn leave_window(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         self.stash_draft(cx);
+        self.leave_voice(cx);
         let half = self.half_written(thread, cx);
         self.drop_review(cx);
         let unsent = Unsent {
@@ -953,7 +962,11 @@ impl Workspace {
                     .pr(ui_px(12.))
                     .children(run_now)
                     .children(clean_up)
-                    .child(self.render_activity_toggle(cx)),
+                    .child(self.render_activity_toggle(cx))
+                    .children(
+                        self.talk_button_shown(thread, cx)
+                            .then(|| self.render_talk_button(thread, true, cx)),
+                    ),
             )
             .into_any_element()
     }

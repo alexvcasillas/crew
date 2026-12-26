@@ -12,6 +12,7 @@ pub mod model;
 pub mod prefs;
 pub mod recents;
 pub mod seen;
+pub mod voice;
 
 #[cfg(test)]
 mod test_support;

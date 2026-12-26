@@ -13,6 +13,7 @@ pub mod skills;
 pub mod theme_editor;
 pub mod theme_preview;
 pub mod themes;
+pub mod voice;
 pub mod what_works;
 
 use std::cell::Cell;
@@ -39,6 +40,7 @@ pub use general::GeneralPage;
 pub use projects::ProjectsPage;
 pub use skills::SkillsPage;
 pub use themes::ThemesPage;
+pub use voice::VoicePage;
 
 actions!(
     settings,
@@ -71,6 +73,7 @@ pub fn bindings() -> Vec<KeyBinding> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     General,
+    Voice,
     Appearance,
     Themes,
     Skills,
@@ -82,8 +85,9 @@ pub enum Page {
     Shortcuts,
 }
 
-const PAGES: [(Page, &str, &str); 10] = [
+const PAGES: [(Page, &str, &str); 11] = [
     (Page::General, "settings-nav-general", "General"),
+    (Page::Voice, "settings-nav-voice", "Voice"),
     (Page::Appearance, "settings-nav-appearance", "Appearance"),
     (Page::Themes, "settings-nav-themes", "Themes"),
     (Page::Skills, "settings-nav-skills", "Skills"),
@@ -110,6 +114,7 @@ pub struct SettingsView {
     pub appearance: Option<AppearancePage>,
     pub skills: Option<SkillsPage>,
     pub general: Option<GeneralPage>,
+    pub voice: Option<VoicePage>,
     pub themes: ThemesPage,
     pub highlight: Option<(&'static str, Instant)>,
     scroll: ScrollHandle,
@@ -128,6 +133,7 @@ impl SettingsView {
             appearance: None,
             skills: None,
             general: None,
+            voice: None,
             themes: ThemesPage::default(),
             highlight: None,
             scroll: ScrollHandle::new(),
@@ -439,6 +445,7 @@ impl Workspace {
             Page::Appearance => self.appearance_page_opened(window, cx),
             Page::Skills => self.skills_page_opened(window, cx),
             Page::General => self.general_page_opened(window, cx),
+            Page::Voice => self.voice_page_opened(window, cx),
             Page::Disk => self.disk_page_opened(cx),
             Page::Runtimes => self.refresh_runtimes(cx),
             _ => {}
@@ -486,6 +493,7 @@ impl Workspace {
         };
         let page = match view.page {
             Page::General => self.render_general(cx).into_any_element(),
+            Page::Voice => self.render_voice_page(cx),
             Page::Appearance => self.render_appearance_page(cx),
             Page::Skills => self.render_skills_page(cx),
             Page::Agents => self.render_agents_page(cx),

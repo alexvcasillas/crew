@@ -554,6 +554,56 @@ fn a_failed_send_puts_back_the_skill_agent_and_model(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_skill_picked_since_stays_when_a_message_comes_back(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = short_home();
+    let _daemon = daemon(tmp.path(), home.path());
+    let w = skills_world(tmp.path(), home.path(), &["Forge", "Scout"]);
+    let (window, ws) = open_thread(cx, home.path(), &w);
+    click(cx, window, "composer-input");
+    type_text(cx, window, "/uns");
+    wait_to_show(cx, window, "/unslop");
+    press(cx, window, "enter");
+    click(cx, window, "runs-with-agent");
+    click(cx, window, ("runs-with-agent-option", 1usize));
+    click(cx, window, "runs-with-model");
+    click(cx, window, ("runs-with-model-option", 1usize));
+    let composer = ws.read_with(cx, |ws, _| ws.composer.clone());
+    let picked = composer.read_with(cx, |c, _| c.picked()).unwrap();
+    let stays = |cx: &mut TestAppContext, text: &str| {
+        assert_eq!(composer_text(cx, &ws), text);
+        let now = composer.read_with(cx, |c, _| c.picked()).expect("a skill");
+        assert_eq!(now.skill.name, "unslop");
+        assert_eq!(now.runtime_choice, picked.runtime_choice);
+        assert_eq!(now.picked_agent.as_deref(), Some("Scout"));
+        assert_eq!(now.model_choice.as_deref(), Some("sonnet"));
+        assert!(has(cx, window, "composer-skill"), "its chip too");
+    };
+
+    cx.update_window(window, |_, window, cx| {
+        composer.update(cx, |c, cx| {
+            c.set_text("First", window, cx);
+            c.set_files(vec![super::attach_tests::gone("plan.txt")], cx);
+            c.send(window, cx);
+            c.restore_pick(picked.clone(), window, cx);
+        });
+    })
+    .unwrap();
+    wait_until(cx, "crewd's refusal", |cx| {
+        ws.read_with(cx, |ws, _| ws.last_error.is_some())
+    });
+    stays(cx, "First");
+
+    cx.update_window(window, |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.put_back(w.thread, "Said".into(), vec![], window, cx);
+        });
+    })
+    .unwrap();
+    stays(cx, "First\n\nSaid");
+}
+
+#[gpui_kit::test]
 fn undo_after_deleting_the_chip_brings_the_skill_back(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let home = short_home();

@@ -210,7 +210,7 @@ fn seen_at_snapshot<'a>(
 }
 
 /// A scheduled job's run that finished without finding anything stays quiet. A failed one never does.
-fn quiet_job_run(found: bool, status: &RunStatus) -> bool {
+pub(super) fn quiet_job_run(found: bool, status: &RunStatus) -> bool {
     *status == RunStatus::Done && !found
 }
 

@@ -30,10 +30,11 @@ use super::settings::projects::{PickFolder, native_file_picker, native_picker};
 use super::settings::{Page, SettingsView, editor_items};
 use super::terminal_view::TerminalView;
 use super::thread_window::{Concerns, Kind, PrActing, Shared, Unsent, Waiting, Windows};
+use super::voice::Voice;
 use crate::app::{
     AddProject, ApproveLatest, ArchiveThread, BackToChannel, CloseWindow, CompactContext,
     NewScheduledJob, NewThread, OpenInWindow, OpenSettings, RenameThread, Search, ShowRunning,
-    ShowScheduled, ShowThreads, ShowUsage, StartFresh, StopAll, TryPrsTogether,
+    ShowScheduled, ShowThreads, ShowUsage, Speak, StartFresh, StopAll, TryPrsTogether,
 };
 use crate::client::{self, ClientEvent, ClientHandle};
 use crate::connection::{ConnectionConfig, ConnectionState};
@@ -97,6 +98,12 @@ pub struct Workspace {
     pub(super) starting: bool,
     pub(super) composer: Entity<Composer>,
     _composer_events: Subscription,
+    pub(super) voice: Entity<Voice>,
+    _voice_events: Subscription,
+    pub(super) speak_key: bool,
+    pub(super) voice_seen: super::talk_bar::Seen,
+    pub(super) talk_focus: FocusHandle,
+    _speak_lost: [Subscription; 2],
     pub(super) focus: FocusHandle,
     pub(super) nav: Nav,
     drafts: HashMap<DraftKey, String>,
@@ -270,6 +277,7 @@ impl Workspace {
             deciding: Waiting::default(),
             ask_picks: Default::default(),
             pr_acting: Waiting::default(),
+            voice: cx.new(|cx| Voice::new(conn.crew_home.clone(), cx)),
         };
         shared
             .windows
@@ -310,6 +318,8 @@ impl Workspace {
                 this.check_prs(cx);
                 this.rearm_context(cx);
                 this.rearm_ticker(cx);
+            } else {
+                this.speak_key_up(cx);
             }
         });
         let this = cx.weak_entity();
@@ -353,6 +363,10 @@ impl Workspace {
                     }
                 },
             );
+        let voice_events = cx.subscribe_in(&shared.voice, window, Self::voice_event);
+        composer.update(cx, |composer, cx| {
+            composer.set_voice(shared.voice.clone(), window, cx);
+        });
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             closing
@@ -377,6 +391,12 @@ impl Workspace {
         // Window-wide shortcuts such as Stop all need a focused element
         // inside the workspace, even before anything is clicked.
         let focus = cx.focus_handle();
+        let speak_lost = [
+            cx.on_focus_out(&focus, window, |this, _, _, cx| this.speak_key_up(cx)),
+            cx.observe_in(&shared.voice, window, |this, voice, window, cx| {
+                this.voice_changed(&voice, window, cx);
+            }),
+        ];
         let running = hooks.running.then(|| {
             RunningView::new(
                 cx.focus_handle(),
@@ -402,6 +422,12 @@ impl Workspace {
             starting: false,
             composer,
             _composer_events: composer_events,
+            voice: shared.voice,
+            _voice_events: voice_events,
+            speak_key: false,
+            voice_seen: Default::default(),
+            talk_focus: cx.focus_handle(),
+            _speak_lost: speak_lost,
             focus,
             nav: Nav {
                 viewed: seen.channels,
@@ -843,6 +869,7 @@ impl Workspace {
         for run in job_runs_ended {
             self.notify_found_run(run, window, cx);
         }
+        self.tell_voice(&runs_ended, window, cx);
         self.notify_after(&runs_ended, snapshot, window, cx);
         self.threads_touched(&touched, &stale, snapshot, cx);
         self.channel_touched(&touched, &stale, snapshot);
@@ -988,7 +1015,7 @@ impl Workspace {
     }
 
     /// A reply that mentions no one goes to it.
-    fn last_agent(&self) -> Option<String> {
+    pub(super) fn last_agent(&self) -> Option<String> {
         if let Some(draft) = self.open_draft() {
             return self.state.agent(draft.agent).map(|a| a.spec.name.clone());
         }
@@ -1523,8 +1550,7 @@ impl Workspace {
         }
     }
 
-    /// Unless you have written something else there since. Whether files came
-    /// back into the message box.
+    /// After what you have written there since. Whether files came back into the message box.
     fn restore_draft(
         &mut self,
         key: DraftKey,
@@ -1533,33 +1559,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.draft_key() == Some(key) {
-            let empty = {
-                let composer = self.composer.read(cx);
-                composer.text(cx).trim().is_empty()
-                    && composer.skill().is_none()
-                    && composer.files().is_empty()
-            };
-            if empty {
-                let picked = self.sent_picks.remove(&key);
-                let with_files = !files.is_empty();
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_text(&text, window, cx);
-                    composer.set_files(files, cx);
-                    if let Some(picked) = picked {
-                        composer.restore_pick(picked, window, cx);
-                    }
-                });
-                return with_files;
-            }
-        } else {
-            self.drafts.entry(key).or_insert(text);
-            if let Some(picked) = self.sent_picks.remove(&key) {
+        let picked = self.sent_picks.remove(&key);
+        if self.draft_key() != Some(key) {
+            self.add_to_draft(key, &text);
+            if let Some(picked) = picked {
                 self.draft_picks.entry(key).or_insert(picked);
             }
-            self.draft_files.entry(key).or_insert(files);
+            self.draft_files.entry(key).or_default().extend(files);
+            return false;
         }
-        false
+        let with_files = !files.is_empty();
+        self.composer.update(cx, |composer, cx| {
+            composer.add_back(&text, files, picked, window, cx);
+        });
+        with_files
     }
 
     /// Into the thread's message box, after what is there.
@@ -1578,26 +1591,29 @@ impl Workspace {
             return;
         }
         let key = DraftKey::Thread(thread);
-        let joined = |before: &str| {
-            if before.trim().is_empty() {
-                text.clone()
-            } else if text.trim().is_empty() {
-                before.to_string()
-            } else {
-                format!("{before}\n\n{text}")
-            }
-        };
         if self.draft_key() == Some(key) {
-            let text = joined(&self.composer.read(cx).text(cx));
             self.composer.update(cx, |composer, cx| {
-                composer.set_text(&text, window, cx);
-                composer.add_files(files, cx);
+                composer.add_back(&text, files, None, window, cx);
                 composer.focus(window, cx);
             });
         } else {
             self.draft_files.entry(key).or_default().extend(files);
-            let text = joined(self.drafts.get(&key).map_or("", String::as_str));
-            self.drafts.insert(key, text);
+            self.add_to_draft(key, &text);
+        }
+    }
+
+    fn add_to_draft(&mut self, key: DraftKey, text: &str) {
+        let draft = self.drafts.entry(key).or_default();
+        *draft = joined(draft, text);
+    }
+
+    /// The message box shows something else from now on: what was said and not sent stays with
+    /// its thread.
+    pub(super) fn leave_voice(&mut self, cx: &mut App) {
+        let place = self.composer.entity_id();
+        let said = self.voice.update(cx, |voice, cx| voice.leave(place, cx));
+        if let (Some(thread), Some(said)) = (self.nav.thread, said) {
+            self.add_to_draft(DraftKey::Thread(thread), &said);
         }
     }
 
@@ -1634,6 +1650,7 @@ impl Workspace {
     }
 
     pub(super) fn close_thread(&mut self, cx: &mut App) {
+        self.leave_voice(cx);
         self.leave_reply_draft();
         self.close_terminal(cx);
         self.drop_review(cx);
@@ -1674,7 +1691,7 @@ impl Workspace {
 
     /// The main window sends for all: it outlives the others, so a message crewd refuses comes
     /// back even if its window closed meanwhile.
-    fn send_from(
+    pub(super) fn send_from(
         &mut self,
         key: DraftKey,
         out: super::composer::Outgoing,
@@ -1695,6 +1712,7 @@ impl Workspace {
             skill_key,
             picked,
             files,
+            spoken,
         } = out;
         // Kept until crewd takes the message, to put back if it doesn't.
         match picked {
@@ -1824,11 +1842,17 @@ impl Workspace {
                             attachments,
                         })
                         .await;
-                    if let Err(e) = posted {
-                        return Err((e, Some((key, text, files))));
-                    }
-                    this.update(cx, |this, cx| this.sent(key, skill_key, files, cx))
-                        .ok();
+                    let id = match posted {
+                        Ok(id) => id,
+                        Err(e) => return Err((e, Some((key, text, files)))),
+                    };
+                    this.update(cx, |this, cx| {
+                        if spoken && let Ok(id) = serde_json::from_value(id) {
+                            this.voice.update(cx, |v, cx| v.mark_spoken(id, cx));
+                        }
+                        this.sent(key, skill_key, files, cx);
+                    })
+                    .ok();
                     Ok(())
                 });
             }
@@ -2216,6 +2240,16 @@ impl Workspace {
     }
 }
 
+pub(super) fn joined(before: &str, text: &str) -> String {
+    if before.trim().is_empty() {
+        text.to_string()
+    } else if text.trim().is_empty() {
+        before.to_string()
+    } else {
+        format!("{before}\n\n{text}")
+    }
+}
+
 fn touched_thread(msg: &crew_proto::ServerMsg) -> Option<ThreadId> {
     use crew_proto::ServerMsg;
     match msg {
@@ -2331,6 +2365,7 @@ impl Render for Workspace {
             || self.sidebar.switch_hovered
             || self.composer_mode() == super::composer::ComposerMode::NewThread;
         super::overlay::begin(!covered, window);
+        self.tell_voice_what_shows(cx);
         self.window_width = window.viewport_size().width;
         let wide = self.wide();
         let lights = crate::app::traffic_lights();
@@ -2420,6 +2455,17 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &AddProject, window, cx| this.open_add_project(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &Speak, window, cx| this.speak(window, cx)))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "v" {
+                    this.speak_key_up(cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                if !event.modifiers.control {
+                    this.speak_key_up(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(Page::General, window, cx);
@@ -2490,7 +2536,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn inspector_connected(&self) -> bool {
+    pub(super) fn inspector_connected(&self) -> bool {
         matches!(
             self.state.connection(),
             Some(ConnectionState::Connected | ConnectionState::Reconnecting)

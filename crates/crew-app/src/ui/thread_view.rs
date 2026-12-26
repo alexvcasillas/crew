@@ -19,7 +19,7 @@ use super::common::{
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
-use super::markdown_view::{DocKey, render_doc};
+use super::markdown_view::{DocKey, render_doc_read};
 use super::run_card::{decided_asks, summarize, summarize_asked};
 use super::thread_settings::policy_name;
 use super::thread_window::{Kind, OWN_WINDOW};
@@ -219,6 +219,20 @@ impl Workspace {
             + live_count
                 .as_ref()
                 .map_or(px(0.), |count| label_width(count) + ui_px(10.));
+        // Last: everything else was here before it.
+        let talk_room = scale::chrome(TALK_ROOM) + ui_px(12.);
+        let talk = self.talk_button_shown(thread, cx)
+            && (self.voice.read(cx).talks_in(thread)
+                || room - beside - talk_room >= title_width.min(scale::chrome(TITLE_FLOOR)));
+        let talk = talk.then(|| {
+            room -= talk_room;
+            let label = scale::chrome(TALK_LABEL_ROOM);
+            let labelled = room - beside - label >= title_width.min(scale::chrome(TITLE_MIN));
+            if labelled {
+                room -= label;
+            }
+            labelled
+        });
         let title_min = title_width
             .min(scale::chrome(TITLE_MIN))
             .min((room - beside).max(px(0.)));
@@ -229,139 +243,140 @@ impl Workspace {
             .thread_job(thread)
             .map(|job| self.render_job_header(job, cx))
             .unzip();
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(ui_px(12.))
-            .h(scale::row(44.))
-            .pl(scale::chrome(24.))
-            .pr(scale::chrome(16.))
-            .border_b_1()
-            .border_color(color("border-100"))
-            .child(
-                Button::new("thread-back")
-                    .ghost()
-                    .small()
-                    .label("‹")
-                    .accessibility_label(format!("Back to #{channel_name}"))
-                    .tooltip(format!("Back to #{channel_name}"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_place(Place::Channel(channel_id), window, cx);
-                    })),
-            )
-            .child(
-                // Title and channel share one line, as on the board.
-                // The channel label, also in the breadcrumb, is cut
-                // before the title. Both sit in boxes of the same line
-                // height, tops aligned, and the label drops by the
-                // gap between the two baselines.
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(ui_px(10.))
-                    .flex_grow(1.)
-                    .flex_shrink(TITLE_ROW_GIVES_WAY)
-                    // The channel label gets only what the PR chip leaves.
-                    .flex_basis(match job_tag {
-                        Some(_) => auto(),
-                        None => (title_width + beside).into(),
-                    })
-                    .min_w(title_min + beside)
-                    .child(
-                        div()
-                            .id("thread-title")
-                            .min_w(title_min)
-                            .truncate()
-                            .text_size(scale::text(14.))
-                            .line_height(header_line)
-                            .font_weight(weight(FontWeight::SEMIBOLD))
-                            .aria_label(t.title.clone())
-                            .when(generating, |el| {
-                                generating_title(el).aria_description("Generating a title")
-                            })
-                            .child(thread_title_text(
-                                "thread-title",
-                                &t.title,
-                                generating,
-                                state.title_replaced(thread),
-                            ))
-                            .test_support(),
-                    )
-                    .map(|row| match job_tag {
-                        // A job's thread: how it repeats, by the
-                        // title.
-                        Some(tag) => row.child(
+        let header =
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(ui_px(12.))
+                .h(scale::row(44.))
+                .pl(scale::chrome(24.))
+                .pr(scale::chrome(16.))
+                .border_b_1()
+                .border_color(color("border-100"))
+                .child(
+                    Button::new("thread-back")
+                        .ghost()
+                        .small()
+                        .label("‹")
+                        .accessibility_label(format!("Back to #{channel_name}"))
+                        .tooltip(format!("Back to #{channel_name}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_place(Place::Channel(channel_id), window, cx);
+                        })),
+                )
+                .child(
+                    // Title and channel share one line, as on the board.
+                    // The channel label, also in the breadcrumb, is cut
+                    // before the title. Both sit in boxes of the same line
+                    // height, tops aligned, and the label drops by the
+                    // gap between the two baselines.
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(ui_px(10.))
+                        .flex_grow(1.)
+                        .flex_shrink(TITLE_ROW_GIVES_WAY)
+                        // The channel label gets only what the PR chip leaves.
+                        .flex_basis(match job_tag {
+                            Some(_) => auto(),
+                            None => (title_width + beside).into(),
+                        })
+                        .min_w(title_min + beside)
+                        .child(
                             div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .h(header_line)
-                                .child(tag),
-                        ),
-                        None => row.child(
-                            link("thread-channel")
-                                .flex_shrink(GIVES_WAY_FIRST)
-                                .pt(label_drop)
-                                .text_size(scale::text(12.))
+                                .id("thread-title")
+                                .min_w(title_min)
+                                .truncate()
+                                .text_size(scale::text(14.))
                                 .line_height(header_line)
-                                .text_color(color("text-tertiary"))
-                                .hover(|s| s.text_color(color("text-secondary")).underline())
-                                .accessibility_label(format!("Thread in #{channel_name}"))
-                                .flex_basis(channel_width + px(1.))
-                                // A few letters or none: too narrow, the
-                                // text wraps onto a hidden line.
-                                .flex_wrap()
-                                .h(label_drop + header_line)
-                                .overflow_hidden()
-                                // Taffy breaks no line after zero width.
-                                .child(div().flex_none().w(px(1.)).h(header_line))
-                                .child(
-                                    div()
-                                        .id("thread-channel-text")
-                                        .flex_grow(1.)
-                                        .flex_basis(channel_width.min(ui_px(LABEL_MIN)))
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(channel_label)
-                                        .test_support(),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_place(Place::Channel(channel_id), window, cx);
-                                })),
-                        ),
-                    })
-                    .when_some(live_count, |row, count| {
-                        row.child(
-                            div()
-                                .id("thread-live-count")
-                                .flex_none()
-                                .pt(label_drop)
-                                .text_size(scale::text(12.))
-                                .line_height(header_line)
-                                .text_color(color("text-secondary"))
-                                .aria_label(count.clone())
-                                .child(count)
+                                .font_weight(weight(FontWeight::SEMIBOLD))
+                                .aria_label(t.title.clone())
+                                .when(generating, |el| {
+                                    generating_title(el).aria_description("Generating a title")
+                                })
+                                .child(thread_title_text(
+                                    "thread-title",
+                                    &t.title,
+                                    generating,
+                                    state.title_replaced(thread),
+                                ))
                                 .test_support(),
                         )
-                    }),
-            )
-            .when_some(run_now, |header, run_now| header.child(run_now))
-            .map(|header| {
-                if is_job {
-                    // The board is wide; narrower, the panel needs
-                    // the toggle.
-                    header
-                        .children(own_window.then(|| render_own_window_button(thread, cx)))
-                        .when(!self.wide(), |header| {
-                            header.child(self.render_activity_toggle(cx))
+                        .map(|row| match job_tag {
+                            // A job's thread: how it repeats, by the
+                            // title.
+                            Some(tag) => row.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .h(header_line)
+                                    .child(tag),
+                            ),
+                            None => row.child(
+                                link("thread-channel")
+                                    .flex_shrink(GIVES_WAY_FIRST)
+                                    .pt(label_drop)
+                                    .text_size(scale::text(12.))
+                                    .line_height(header_line)
+                                    .text_color(color("text-tertiary"))
+                                    .hover(|s| s.text_color(color("text-secondary")).underline())
+                                    .accessibility_label(format!("Thread in #{channel_name}"))
+                                    .flex_basis(channel_width + px(1.))
+                                    // A few letters or none: too narrow, the
+                                    // text wraps onto a hidden line.
+                                    .flex_wrap()
+                                    .h(label_drop + header_line)
+                                    .overflow_hidden()
+                                    // Taffy breaks no line after zero width.
+                                    .child(div().flex_none().w(px(1.)).h(header_line))
+                                    .child(
+                                        div()
+                                            .id("thread-channel-text")
+                                            .flex_grow(1.)
+                                            .flex_basis(channel_width.min(ui_px(LABEL_MIN)))
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(channel_label)
+                                            .test_support(),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_place(Place::Channel(channel_id), window, cx);
+                                    })),
+                            ),
                         })
-                } else {
-                    header.children(
-                        self.render_thread_controls(thread, policy, floor_gone, own_window, cx),
-                    )
-                }
-            });
+                        .when_some(live_count, |row, count| {
+                            row.child(
+                                div()
+                                    .id("thread-live-count")
+                                    .flex_none()
+                                    .pt(label_drop)
+                                    .text_size(scale::text(12.))
+                                    .line_height(header_line)
+                                    .text_color(color("text-secondary"))
+                                    .aria_label(count.clone())
+                                    .child(count)
+                                    .test_support(),
+                            )
+                        }),
+                )
+                .when_some(run_now, |header, run_now| header.child(run_now))
+                .map(|header| {
+                    if is_job {
+                        // The board is wide; narrower, the panel needs
+                        // the toggle.
+                        header
+                            .children(own_window.then(|| render_own_window_button(thread, cx)))
+                            .when(!self.wide(), |header| {
+                                header.child(self.render_activity_toggle(cx))
+                            })
+                    } else {
+                        header.children(self.render_thread_controls(
+                            thread, policy, floor_gone, own_window, talk, cx,
+                        ))
+                    }
+                });
         div()
             .id("thread-view")
             .size_full()
@@ -384,7 +399,7 @@ impl Workspace {
             )
             .map(|view| match self.render_archived(cx) {
                 Some(bar) => view.child(bar),
-                None => view.child(self.render_composer_area()),
+                None => view.child(self.render_composer_area(cx)),
             })
             .test_support()
             .into_any_element()
@@ -403,6 +418,7 @@ impl Workspace {
         policy: Option<HandoffPolicy>,
         floor_gone: bool,
         own_window: bool,
+        talk: Option<bool>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let handoffs = format!(
@@ -457,6 +473,10 @@ impl Workspace {
                 .test_support()
                 .into_any_element(),
         );
+        controls.extend(talk.map(|labelled| {
+            self.render_talk_button(thread, labelled, cx)
+                .into_any_element()
+        }));
         controls
     }
 
@@ -475,13 +495,18 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx)))
     }
 
-    pub(super) fn render_composer_area(&self) -> impl IntoElement + use<> {
+    pub(super) fn render_composer_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (bar, instead) = self.render_talk_bar(cx).unzip();
         div()
+            .flex()
+            .flex_col()
+            .gap(scale::row(8.))
             .flex_none()
             .px(scale::chrome(24.))
             .pb(scale::row(16.))
             .pt(scale::row(4.))
-            .child(self.composer.clone())
+            .children(bar)
+            .children((instead != Some(true)).then(|| self.composer.clone()))
     }
 
     pub(super) fn render_message(
@@ -498,6 +523,9 @@ impl Workspace {
         }
         if message.edited {
             time = format!("{time} · edited");
+        }
+        if self.voice.read(cx).was_spoken(id) {
+            time = format!("{time} · spoken");
         }
         if let Some(spent) = message
             .run
@@ -559,7 +587,13 @@ impl Workspace {
         let mut label = message.body.clone();
         let body = if matches!(message.author, Author::Agent(_)) {
             let doc = self.docs.get(DocKey::Message(id), &message.body);
-            render_doc(&doc, names, &format!("md-{id}")).into_any_element()
+            render_doc_read(
+                &doc,
+                names,
+                &format!("md-{id}"),
+                self.voice.read(cx).read_now(id),
+            )
+            .into_any_element()
         } else {
             let (body, skill) = self.render_your_body(message, names);
             if let Some(skill) = skill {
@@ -942,6 +976,9 @@ fn render_own_window_button(thread: ThreadId, cx: &mut Context<Workspace>) -> Bu
             this.open_in_window(thread, window, cx);
         }))
 }
+/// The Talk button with only its icon, and what its name adds.
+const TALK_ROOM: f32 = 24.;
+const TALK_LABEL_ROOM: f32 = 40.;
 /// Narrower, the status leaves the header.
 const TITLE_FLOOR: f32 = 40.;
 const LABEL_MIN: f32 = 40.;

@@ -72,6 +72,7 @@ pub fn read(var: impl Fn(&str) -> Option<String>) -> DevHooks {
                     "limits" => Some(Page::Limits),
                     "shortcuts" => Some(Page::Shortcuts),
                     "general" => Some(Page::General),
+                    "voice" => Some(Page::Voice),
                     "themes" => Some(Page::Themes),
                     _ => {
                         eprintln!("crew: CREW_APP_SHOW={v} names no settings page, ignored");
