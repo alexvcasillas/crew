@@ -376,7 +376,7 @@ impl Voice {
             hex::Event::Recording | hex::Event::Level(_) if !is_last => {}
             hex::Event::Recording => {
                 self.meter.borrow_mut().since = Some(Instant::now());
-                overlay::refresh(self.recordings[ix].window, cx);
+                cx.notify();
             }
             hex::Event::Level(db) => {
                 let mut meter = self.meter.borrow_mut();
@@ -553,9 +553,9 @@ impl Voice {
 
     /// Its window is hidden.
     pub(super) fn end_talk_in(&mut self, place: Place, cx: &mut Context<Self>) {
-        self.cancel(place, cx);
-        if self.talking.as_ref().is_some_and(|t| t.place == place) {
-            self.end_talk(cx);
+        let thread = self.talking.as_ref().map(|t| t.thread);
+        if let (Some(text), Some(thread)) = (self.leave(place, cx), thread) {
+            cx.emit(VoiceEvent::Kept { thread, text });
         }
     }
 
@@ -576,6 +576,7 @@ impl Voice {
         });
         self.perform(what, cx);
         self.talking = None;
+        self.read_next(cx);
         cx.notify();
         kept
     }
@@ -766,6 +767,11 @@ impl Voice {
             })
             .detach();
         cx.notify();
+    }
+
+    /// Whether Hex records by now. Starting can take it seconds.
+    pub(super) fn hears(&self) -> bool {
+        self.meter.borrow().since.is_some()
     }
 
     pub(super) fn meter(&self) -> Rc<RefCell<Meter>> {

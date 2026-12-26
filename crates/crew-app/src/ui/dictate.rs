@@ -29,6 +29,8 @@ actions!(
 
 pub(super) const DICTATING_CONTEXT: &str = "Dictating";
 const MIC: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v4"/></svg>"#;
+/// Until Hex records.
+pub(super) const GETTING_READY: &str = "Getting ready";
 const MARK_MENU_WIDTH: f32 = 240.;
 const MARK_ROW: f32 = 28.;
 
@@ -401,7 +403,11 @@ impl Composer {
             return None;
         }
         let on = self.speaking();
-        let label = if on { "Stop listening" } else { "Speak (⌃V)" };
+        let label = match self.speech.mic {
+            Mic::Listening { .. } if !voice.read(cx).hears() => "Stop",
+            _ if on => "Stop listening",
+            _ => "Speak (⌃V)",
+        };
         Some(
             Button::new("composer-mic")
                 .ghost()
@@ -422,10 +428,11 @@ impl Composer {
         if !self.speaking() {
             return None;
         }
-        let says = if finishing {
-            "Writing it down"
-        } else {
-            "Listening"
+        let hears = !finishing && voice.hears();
+        let says = match finishing {
+            true => "Writing it down",
+            false if hears => "Listening",
+            false => GETTING_READY,
         };
         let row = div()
             .id("composer-listening")
@@ -436,11 +443,11 @@ impl Composer {
             .px(ui_px(12.))
             .aria_label(says)
             .child(div().text_color(color("accent-blue")).child(says));
-        let row = if finishing {
-            row
-        } else {
+        let row = if hears {
             row.child(level_bars(voice.meter()))
                 .child(recorded_time(voice.meter()))
+        } else {
+            row
         };
         Some(row.test_support().into_any_element())
     }
@@ -448,10 +455,13 @@ impl Composer {
     pub(super) fn render_speaking_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let hint = |text: &'static str| div().flex_none().child(text);
         let held = self.speech.mic == Mic::Listening { held: true };
-        let says = match self.speech.mic {
-            Mic::Finishing => "Esc to cancel",
-            _ if held => "Let go of ⌃V when you're done · Esc to cancel",
-            _ => "Click the microphone when you're done · Esc to cancel",
+        let hears = |v: &Entity<Voice>| v.read(cx).hears();
+        let only_esc =
+            self.speech.mic == Mic::Finishing || !self.speech.voice.as_ref().is_some_and(hears);
+        let says = match held {
+            _ if only_esc => "Esc to cancel",
+            true => "Let go of ⌃V when you're done · Esc to cancel",
+            false => "Click the microphone when you're done · Esc to cancel",
         };
         let row = div()
             .id("composer-speaking-hint")
@@ -465,13 +475,13 @@ impl Composer {
             .text_size(scale::text(12.))
             .text_color(color("text-tertiary"))
             .aria_label(says);
-        let row = match self.speech.mic {
-            Mic::Finishing => row,
-            _ if held => row
+        let row = match held {
+            _ if only_esc => row,
+            true => row
                 .child(hint("Let go of"))
                 .child(key_box("⌃V"))
                 .child(hint("when you're done ·")),
-            _ => row.child(hint("Click the microphone when you're done ·")),
+            false => row.child(hint("Click the microphone when you're done ·")),
         };
         div()
             .flex()

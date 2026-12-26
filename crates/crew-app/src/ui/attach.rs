@@ -216,15 +216,18 @@ impl Composer {
         cx.notify();
     }
 
+    /// Files that come back can make more than a message takes: you choose which go.
     pub fn add_files(&mut self, files: Vec<AttachedFile>, cx: &mut Context<Self>) {
-        for file in files {
-            if self.files.list.len() < MAX_FILES {
-                self.files.list.push(file);
-            } else {
-                self.files.error = Some(TOO_MANY.into());
-            }
-        }
+        self.files.list.extend(files);
         cx.notify();
+    }
+
+    pub(super) fn too_many_files(&mut self, cx: &mut Context<Self>) -> bool {
+        let too_many = self.files.list.len() > MAX_FILES;
+        if too_many {
+            self.set_file_error(Some(TOO_MANY.into()), cx);
+        }
+        too_many
     }
 
     pub(super) fn take_files(&mut self) -> Vec<AttachedFile> {
@@ -515,10 +518,7 @@ impl Workspace {
             self.composer
                 .update(cx, |composer, cx| composer.checked(answer, window, cx));
         } else if let Ok(file) = answer {
-            let files = self.draft_files.entry(key).or_default();
-            if files.len() < MAX_FILES {
-                files.push(file);
-            }
+            self.draft_files.entry(key).or_default().push(file);
         }
     }
 }

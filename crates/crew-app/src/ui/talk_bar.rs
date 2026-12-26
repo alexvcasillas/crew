@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::composer::Outgoing;
-use super::dictate::{lit, mic_icon, trouble_says};
+use super::dictate::{GETTING_READY, lit, mic_icon, trouble_says};
 use super::notify::{ask_body, quiet_job_run};
 use super::thread_window::Kind;
 use super::voice::{Bar, News, Voice, VoiceEvent, level_bars};
@@ -375,7 +375,7 @@ impl Workspace {
             heard,
             seconds_left,
         } = voice.bar(self.composer.entity_id(), self.nav.thread?)?;
-        let (opening, meter) = (voice.opening(), voice.meter());
+        let (opening, hears, meter) = (voice.opening(), voice.hears(), voice.meter());
         let said = (!heard.is_empty()).then(|| format!("“{heard}”"));
         let to = |goes: &str| self.talks_to(heard, cx).map(|who| format!("{goes} {who}"));
         let blue = |i: Icon| i.text_color(color("accent-blue")).into_any_element();
@@ -391,6 +391,11 @@ impl Workspace {
                         .then(|| "Listens for your answer after this".to_string()),
                 )
             }
+            Phase::Listening if !hears => (
+                blue(mic_icon()),
+                GETTING_READY.into(),
+                said.or_else(|| to("Goes to")),
+            ),
             Phase::Listening => (
                 level_bars(meter).into_any_element(),
                 "Listening".into(),

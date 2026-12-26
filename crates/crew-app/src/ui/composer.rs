@@ -20,7 +20,7 @@ use super::runs_with::{
     RunsMenu, RunsWith, Target, model_name, resolve, skill_chip, wrong_runtime_note,
 };
 use super::slash_menu::{SkillEntry, entries, first_selected, flat, menu_rows, slash_at};
-use super::workspace::thread_title;
+use super::workspace::{joined, thread_title};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_px};
 
@@ -498,6 +498,24 @@ impl Composer {
         cx.notify();
     }
 
+    /// Adds what comes back after what is there. A skill picked since stays; otherwise `picked`
+    /// comes back too.
+    pub(super) fn add_back(
+        &mut self,
+        text: &str,
+        files: Vec<AttachedFile>,
+        picked: Option<Picked>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = self.picked().or(picked);
+        self.set_text(&joined(&self.text(cx), text), window, cx);
+        self.add_files(files, cx);
+        if let Some(picked) = picked {
+            self.restore_pick(picked, window, cx);
+        }
+    }
+
     fn clear_skill(&mut self) {
         self.skill = None;
         self.runtime_choice = None;
@@ -645,6 +663,9 @@ impl Composer {
         }
         if self.files.checking > 0 {
             self.files.send_when_checked = true;
+            return;
+        }
+        if self.too_many_files(cx) {
             return;
         }
         let mut outgoing = match self.runs_with(cx) {

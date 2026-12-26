@@ -305,12 +305,10 @@ fn the_microphone_fills_the_message_box_and_never_sends(cx: &mut TestAppContext)
     type_text(cx, t.window, "First this.");
     t.says("Forge, then have Sentinel look at it.");
     click(cx, t.window, "composer-mic");
-    t.hex.wait("recording", |s| s.recording);
+    wait_until(cx, "the recording", |cx| {
+        label_of(cx, t.window, "composer-mic").as_deref() == Some("Stop listening")
+    });
     assert!(has(cx, t.window, "composer-listening"));
-    assert_eq!(
-        label_of(cx, t.window, "composer-mic").as_deref(),
-        Some("Stop listening")
-    );
     assert!(!has(cx, t.window, "composer-send"));
     click(cx, t.window, "composer-mic");
     wait_until(cx, "the text", |cx| {
@@ -345,11 +343,11 @@ fn holding_the_key_records_until_it_comes_up(cx: &mut TestAppContext) {
     for _ in 0..3 {
         key(cx, t.window, true, true);
     }
-    assert!(
+    wait_until(cx, "the recording", |cx| {
         label_of(cx, t.window, "composer-speaking-hint")
             .unwrap()
             .starts_with("Let go of ⌃V")
-    );
+    });
     assert_eq!(t.counts(), (1, 0));
     key(cx, t.window, false, false);
     wait_until(cx, "the text", |cx| t.text(cx) == "Good.");
@@ -591,7 +589,8 @@ fn talk_reads_listens_and_sends_after_three_seconds(cx: &mut TestAppContext) {
     assert_eq!(t.hex.state().started, 0, "it doesn't hear itself");
 
     t.done_reading(cx);
-    assert_eq!(t.bar(cx), "Listening. Goes to Forge");
+    assert_eq!(t.bar(cx), "Getting ready. Goes to Forge");
+    t.wait_bar(cx, "Listening. Goes to Forge");
     t.answer(cx, "Good. Also do the threads list.");
     t.wait_bar(cx, "“Good. Also do the threads list.”");
     assert!(
@@ -1160,13 +1159,7 @@ fn a_refused_typed_message_joins_what_you_wrote_since(cx: &mut TestAppContext) {
             let composer = t.ws.read(cx).composer.clone();
             composer.update(cx, |c, cx| {
                 c.set_text("Read this", window, cx);
-                let gone = super::attach::AttachedFile {
-                    path: "/nowhere/plan.txt".into(),
-                    name: "plan.txt".into(),
-                    size: 1,
-                    pasted: false,
-                };
-                c.set_files(vec![gone], cx);
+                c.set_files(vec![super::attach_tests::gone("plan.txt")], cx);
                 c.send(window, cx);
             });
         })
@@ -1245,4 +1238,108 @@ fn talk_gives_way_to_every_other_control(cx: &mut TestAppContext) {
         }
     }
     assert_eq!(shown, [true; 2]);
+}
+
+#[gpui_kit::test]
+fn what_waits_is_read_once_the_window_being_read_is_gone(cx: &mut TestAppContext) {
+    let leaves: [fn(&Try, &mut TestAppContext, AnyWindowHandle); 3] = [
+        |_, cx, window| press(cx, window, "cmd-w"),
+        |t, cx, _| t.show(cx, t.other),
+        // Only hides it, as the other thread has a window.
+        |t, cx, _| press(cx, t.window, "cmd-w"),
+    ];
+    for (n, leave) in leaves.into_iter().enumerate() {
+        let t = Try::new(cx);
+        let away = third(&t, cx);
+        let (window, _) = t.move_out(cx, away);
+        let (read, waits) = match n {
+            0 => (away, t.w.thread),
+            _ => (t.w.thread, away),
+        };
+        t.prefs(cx, |p| p.read = ReadAloud::Always);
+        for (thread, body) in [(read, "One."), (waits, "Two.")] {
+            let live = t.run(cx, thread);
+            t.reply(cx, live, body);
+        }
+        assert_eq!(t.speaker.all(), [["One."]], "{n}");
+        leave(&t, cx, window);
+        cx.run_until_parked();
+        assert_eq!(t.speaker.all(), [["One."], ["Two."]], "{n}");
+        t.done_reading(cx);
+        let live = t.run(cx, waits);
+        t.reply(cx, live, "Three.");
+        assert_eq!(t.speaker.all().len(), 3, "{n}");
+    }
+}
+
+fn third(t: &Try, cx: &mut TestAppContext) -> ThreadId {
+    let id = t.w.ask(Request::CreateThread {
+        channel: t.w.channel,
+        title: "A third".into(),
+        first_line: false,
+    });
+    wait_until(cx, "the third thread", |cx| {
+        t.ws.read_with(cx, |ws, _| ws.state().thread(id).is_some())
+    });
+    id
+}
+
+#[gpui_kit::test]
+fn what_waits_is_not_read_while_you_dictate(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let (window, _) = t.move_out(cx, t.other);
+    t.prefs(cx, |p| p.read = ReadAloud::Always);
+    for (thread, body) in [(t.other, "One."), (t.w.thread, "Two.")] {
+        let live = t.run(cx, thread);
+        t.reply(cx, live, body);
+    }
+    t.says("Good.");
+    click(cx, t.window, "composer-mic");
+    t.hex.wait("recording", |s| s.recording);
+    press(cx, window, "cmd-w");
+    cx.run_until_parked();
+    assert_eq!(t.speaker.all(), [["One."]]);
+    assert!(!t.speaker.speaking());
+    assert!(t.hex.state().recording);
+    click(cx, t.window, "composer-mic");
+    wait_until(cx, "the text", |cx| t.text(cx) == "Good.");
+    assert_eq!(t.speaker.all(), [["One."], ["Two."]]);
+}
+
+#[gpui_kit::test]
+fn it_says_listening_only_once_hex_records(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.hex.state().slow = Duration::from_millis(600);
+    let label =
+        |cx: &mut TestAppContext, id: &'static str| label_of(cx, t.window, id).unwrap_or_default();
+    click(cx, t.window, "composer-mic");
+    assert_eq!(label(cx, "composer-listening"), "Getting ready");
+    assert_eq!(label(cx, "composer-speaking-hint"), "Esc to cancel");
+    assert_eq!(label(cx, "composer-mic"), "Stop");
+    wait_until(cx, "the recording", |cx| {
+        label(cx, "composer-listening") == "Listening"
+    });
+    assert!(t.hex.state().recording);
+    assert!(label(cx, "composer-speaking-hint").starts_with("Click the microphone"));
+    press(cx, t.window, "escape");
+    t.nothing_recorded(cx);
+
+    click(cx, t.window, "thread-talk");
+    assert_eq!(t.bar(cx), "Getting ready");
+    t.wait_bar(cx, "Listening");
+    assert!(t.hex.state().recording);
+}
+
+#[gpui_kit::test]
+fn it_is_not_listening_while_talk_writes_down(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.said_in_talk(cx, t.window, true);
+    key(cx, t.window, true, false);
+    let says = label_of(cx, t.window, "composer-listening");
+    assert_eq!(says.as_deref(), Some("Getting ready"));
+    wait_until(cx, "the new recording", |cx| {
+        label_of(cx, t.window, "composer-listening").as_deref() == Some("Listening")
+    });
+    let s = t.hex.state();
+    assert!(s.recording && s.started == 2);
 }

@@ -1570,13 +1570,7 @@ impl Workspace {
         }
         let with_files = !files.is_empty();
         self.composer.update(cx, |composer, cx| {
-            let picked = picked.filter(|_| composer.skill().is_none());
-            let text = joined(&composer.text(cx), &text);
-            composer.set_text(&text, window, cx);
-            composer.add_files(files, cx);
-            if let Some(picked) = picked {
-                composer.restore_pick(picked, window, cx);
-            }
+            composer.add_back(&text, files, picked, window, cx);
         });
         with_files
     }
@@ -1598,10 +1592,8 @@ impl Workspace {
         }
         let key = DraftKey::Thread(thread);
         if self.draft_key() == Some(key) {
-            let text = joined(&self.composer.read(cx).text(cx), &text);
             self.composer.update(cx, |composer, cx| {
-                composer.set_text(&text, window, cx);
-                composer.add_files(files, cx);
+                composer.add_back(&text, files, None, window, cx);
                 composer.focus(window, cx);
             });
         } else {
@@ -2248,7 +2240,7 @@ impl Workspace {
     }
 }
 
-fn joined(before: &str, text: &str) -> String {
+pub(super) fn joined(before: &str, text: &str) -> String {
     if before.trim().is_empty() {
         text.to_string()
     } else if text.trim().is_empty() {
