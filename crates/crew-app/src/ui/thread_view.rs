@@ -19,7 +19,7 @@ use super::common::{
 };
 use super::folder::{FolderMode, folder_mode, in_place_chip, mode_chip};
 use super::job_thread::{Quiet, found_reply, job_message_head, quiet_plan, tag, without_skill};
-use super::markdown_view::{DocKey, render_doc};
+use super::markdown_view::{DocKey, render_doc_read};
 use super::run_card::{decided_asks, summarize, summarize_asked};
 use super::thread_settings::policy_name;
 use super::thread_window::{Kind, OWN_WINDOW};
@@ -384,7 +384,7 @@ impl Workspace {
             )
             .map(|view| match self.render_archived(cx) {
                 Some(bar) => view.child(bar),
-                None => view.child(self.render_composer_area()),
+                None => view.child(self.render_composer_area(cx)),
             })
             .test_support()
             .into_any_element()
@@ -457,6 +457,8 @@ impl Workspace {
                 .test_support()
                 .into_any_element(),
         );
+        let talk = self.render_talk_button(thread, cx);
+        controls.extend(talk.map(IntoElement::into_any_element));
         controls
     }
 
@@ -475,13 +477,18 @@ impl Workspace {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx)))
     }
 
-    pub(super) fn render_composer_area(&self) -> impl IntoElement + use<> {
+    pub(super) fn render_composer_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (bar, instead) = self.render_talk_bar(cx).unzip();
         div()
+            .flex()
+            .flex_col()
+            .gap(scale::row(8.))
             .flex_none()
             .px(scale::chrome(24.))
             .pb(scale::row(16.))
             .pt(scale::row(4.))
-            .child(self.composer.clone())
+            .children(bar)
+            .children((instead != Some(true)).then(|| self.composer.clone()))
     }
 
     pub(super) fn render_message(
@@ -498,6 +505,9 @@ impl Workspace {
         }
         if message.edited {
             time = format!("{time} · edited");
+        }
+        if self.voice.read(cx).was_spoken(id) {
+            time = format!("{time} · spoken");
         }
         if let Some(spent) = message
             .run
@@ -559,7 +569,13 @@ impl Workspace {
         let mut label = message.body.clone();
         let body = if matches!(message.author, Author::Agent(_)) {
             let doc = self.docs.get(DocKey::Message(id), &message.body);
-            render_doc(&doc, names, &format!("md-{id}")).into_any_element()
+            render_doc_read(
+                &doc,
+                names,
+                &format!("md-{id}"),
+                self.voice.read(cx).read_now(id),
+            )
+            .into_any_element()
         } else {
             let (body, skill) = self.render_your_body(message, names);
             if let Some(skill) = skill {

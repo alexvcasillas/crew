@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use crew_core::ids::ApprovalId;
+use crew_core::ids::{ApprovalId, MessageId};
 
 use super::say::Sentence;
 
@@ -24,6 +24,8 @@ pub enum Trouble {
 pub struct Say {
     pub who: String,
     pub question: bool,
+    /// The reply it is from, to show what is read.
+    pub message: Option<MessageId>,
     pub sentences: Vec<Sentence>,
 }
 
@@ -90,6 +92,8 @@ pub struct Talk {
     phase: Phase,
     pub reads: bool,
     pub sends_by_itself: bool,
+    /// Off, it only reads.
+    pub listens: bool,
     mic: Mic,
     /// You spoke since the microphone was turned on.
     spoke: bool,
@@ -113,6 +117,7 @@ impl Talk {
             phase: Phase::Waiting,
             reads,
             sends_by_itself,
+            listens: true,
             mic: Mic::Off,
             spoke: false,
             heard: String::new(),
@@ -128,6 +133,15 @@ impl Talk {
         }
     }
 
+    /// Only reads what comes, not the asks that were open already.
+    pub fn reader(open_asks: Vec<ApprovalId>) -> Self {
+        Self {
+            listens: false,
+            open_asks,
+            ..Self::new(true, false)
+        }
+    }
+
     /// Turned on. `working` while an agent has yet to reply.
     pub fn start(&mut self, working: bool, asks: Vec<(ApprovalId, Say)>) -> Vec<Do> {
         self.your_turn = !working;
@@ -136,6 +150,10 @@ impl Talk {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    pub fn open_asks(&self) -> &[ApprovalId] {
+        &self.open_asks
     }
 
     pub fn heard(&self) -> &str {
@@ -319,7 +337,7 @@ impl Talk {
             out.push(Do::Read(say.clone()));
             self.reading = Some((id, say));
             self.phase = Phase::Reading;
-        } else if self.open_asks.is_empty() && self.your_turn {
+        } else if self.open_asks.is_empty() && self.your_turn && self.listens {
             self.your_turn = false;
             self.phase = Phase::Listening;
             self.listen(out);
@@ -389,6 +407,7 @@ mod tests {
         Say {
             who: who.into(),
             question: false,
+            message: None,
             sentences: vec![Sentence::plain("Done.")],
         }
     }
@@ -632,6 +651,21 @@ mod tests {
             [Do::CancelListening]
         );
         assert_eq!(talk.step(Input::Asks(vec![])), [Do::Listen]);
+    }
+
+    #[test]
+    fn a_reader_reads_what_is_new_and_never_listens() {
+        let (old, new) = (ask("Forge"), ask("Sentinel"));
+        let mut talk = Talk::reader(vec![old.0]);
+        let out = talk.step(Input::Asks(vec![old, new.clone()]));
+        assert_eq!(out, vec![Do::Read(new.1)]);
+        assert_eq!(talk.step(Input::Asks(vec![])), vec![Do::StopReading]);
+        assert_eq!(
+            talk.step(Input::Reply(say("Forge"))),
+            vec![Do::Read(say("Forge"))]
+        );
+        assert_eq!(talk.step(Input::ReadDone), vec![]);
+        assert_eq!(talk.phase(), Phase::Waiting);
     }
 
     #[test]

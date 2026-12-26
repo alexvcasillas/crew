@@ -11,7 +11,7 @@ use crate::theme::scale::{self, code_family, ui_px, weight};
 
 pub const MENU_WIDTH: f32 = 420.;
 pub const NO_AGENTS: &str = "No agents yet. Add one in Settings.";
-const MENU_GAP: f32 = 6.;
+pub(super) const MENU_GAP: f32 = 6.;
 const ROW_HEIGHT: f32 = 44.;
 
 pub fn menu_height(rows: usize, any_agents: bool) -> f32 {

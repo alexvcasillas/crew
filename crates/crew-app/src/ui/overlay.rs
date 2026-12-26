@@ -17,6 +17,8 @@ type Paint = Rc<dyn Fn(Bounds<Pixels>, f32, &TextStyle, &mut Window, &mut App)>;
 pub(super) enum Plays {
     Once(Duration),
     Forever(Duration),
+    /// Drawn again on [`refresh`] only.
+    Asked,
 }
 
 impl Plays {
@@ -24,6 +26,7 @@ impl Plays {
     fn at(self, since: Instant, cx: &App) -> (f32, bool) {
         let done = |lasts: Duration| since.elapsed().as_secs_f32() / lasts.as_secs_f32();
         match self {
+            Plays::Asked => (0., false),
             Plays::Once(_) if cx.reduce_motion() => (1., false),
             Plays::Forever(_) if cx.reduce_motion() => (0., false),
             Plays::Once(lasts) => (done(lasts).min(1.), done(lasts) < 1.),
@@ -59,6 +62,7 @@ struct Marks {
     /// The views to draw at the next frame of the animations.
     movers: HashSet<EntityId>,
     waiting: bool,
+    overlay: Option<EntityId>,
 }
 
 thread_local! {
@@ -79,6 +83,14 @@ fn next_frame(window: &mut Window) {
     if !std::mem::replace(&mut marks.waiting, true) {
         drop(marks);
         wait(shared, window);
+    }
+}
+
+/// Draws what is [`Plays::Asked`] in a window again, and nothing under it.
+pub(super) fn refresh(window: WindowId, cx: &mut App) {
+    let overlay = WINDOWS.with(|w| w.borrow().get(&window).and_then(|m| m.borrow().overlay));
+    if let Some(overlay) = overlay {
+        cx.notify(overlay);
     }
 }
 
@@ -122,6 +134,7 @@ pub(crate) fn open_window(
                     WINDOWS.with(|w| w.borrow_mut().remove(&id));
                 })
                 .detach();
+                marks(window).borrow_mut().overlay = Some(cx.entity_id());
                 Overlay { workspace }
             }),
         })
@@ -211,10 +224,13 @@ pub(super) fn moving(
                 started.at
             });
             let text = window.text_style();
+            let lifts = {
+                let marks = marks.borrow();
+                marks.open || (matches!(plays, Plays::Asked) && marks.whole)
+            };
             #[cfg(test)]
-            super::common::test_motion::LIFTED
-                .with(|l| l.borrow_mut().insert(key.clone(), marks.borrow().open));
-            if marks.borrow().open {
+            super::common::test_motion::LIFTED.with(|l| l.borrow_mut().insert(key.clone(), lifts));
+            if lifts {
                 let mask = window.content_mask();
                 marks.borrow_mut().drawn.push(Mark {
                     bounds,

@@ -14,6 +14,7 @@ use gpui_kit::*;
 
 use super::attach::{AttachedFile, Files, Incoming};
 use super::common::{monogram, provider_icon};
+use super::dictate::{CancelDictation, DICTATING_CONTEXT, Speech};
 use super::mention_menu::{MentionAgent, matching, mention_at};
 use super::runs_with::{
     RunsMenu, RunsWith, Target, model_name, resolve, skill_chip, wrong_runtime_note,
@@ -45,7 +46,7 @@ const MENU_CONTEXT: &str = "Mentioning";
 const COMPOSER_CONTEXT: &str = "Composer";
 const NEW_THREAD_CONTEXT: &str = "NewThread";
 const PAPERCLIP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8v8.5a4 4 0 0 1-8 0V6.5a2.5 2.5 0 0 1 5 0V16a1 1 0 0 1-2 0V8"/></svg>"#;
-const FOOTER_BUTTON: f32 = 28.;
+pub(super) const FOOTER_BUTTON: f32 = 28.;
 const REPLY_PLACEHOLDER: &str = "Reply in thread";
 const FIRST_PLACEHOLDER: &str = "Describe the task. The first line becomes the title.";
 const EMPTY_PLACEHOLDER: &str = "Start a thread. Type @ to bring in an agent, / for a skill.";
@@ -131,6 +132,8 @@ pub struct Outgoing {
     /// The skill and choices as picked, to put back if the send fails.
     pub picked: Option<Box<Picked>>,
     pub files: Vec<AttachedFile>,
+    /// Said in Talk.
+    pub spoken: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -200,7 +203,7 @@ struct Slash {
 }
 
 pub struct Composer {
-    input: Entity<TextareaState>,
+    pub(super) input: Entity<TextareaState>,
     pub(super) agents: Vec<MentionAgent>,
     pub(super) project: String,
     hint: Option<String>,
@@ -246,6 +249,7 @@ pub struct Composer {
     start_when_found: bool,
     pub(super) files: Files,
     placeholder: &'static str,
+    pub(super) speech: Speech,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -272,7 +276,9 @@ impl Composer {
             InputEvent::PressEnter { .. } => this.start_review(cx),
             _ => {}
         });
+        let speech = Speech::new(&input, window, cx);
         Self {
+            speech,
             kind: ThreadKind::Task,
             pr_field,
             _pr_events: pr_events,
@@ -488,6 +494,7 @@ impl Composer {
         self.slash = None;
         self.slash_dismissed = None;
         self.clear_skill();
+        self.speech.forget();
         cx.notify();
     }
 
@@ -501,6 +508,8 @@ impl Composer {
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
         self.set_file_error(None, cx);
+        self.follow_marks(cx);
+        self.forget_trouble(cx);
         let input = self.input.read(cx);
         // Deleting the chip drops the skill; undo bringing the chip back
         // brings the skill back, with who and what was picked for it.
@@ -599,6 +608,9 @@ impl Composer {
     }
 
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settle_mark(window, cx) {
+            return;
+        }
         if let Some(slash) = &self.slash {
             let picked = self.skills_from.and_then(|_| {
                 let sections = menu_rows(&self.skills, &slash.query, &self.recent_skills);
@@ -644,6 +656,7 @@ impl Composer {
                 skill_key: None,
                 picked: None,
                 files: vec![],
+                spoken: false,
             },
             Some((skill, runs)) => {
                 let Some(agent) = runs.agent() else {
@@ -667,6 +680,7 @@ impl Composer {
                     skill_key: Some(skill.key()),
                     picked: self.picked().map(Box::new),
                     files: vec![],
+                    spoken: false,
                 }
             }
         };
@@ -679,6 +693,7 @@ impl Composer {
         self.slash = None;
         self.slash_dismissed = None;
         self.clear_skill();
+        self.speech.forget();
         cx.notify();
     }
 
@@ -1062,7 +1077,7 @@ impl Composer {
         }
     }
 
-    fn close_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
         if let Some(mention) = self.mention.take() {
             self.dismissed = Some(mention.at);
             cx.notify();
@@ -1074,6 +1089,9 @@ impl Composer {
     }
 
     fn move_selection(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.move_in_mark_menu(cx) {
+            return;
+        }
         if let Some(slash) = &mut self.slash {
             let n = flat(&menu_rows(&self.skills, &slash.query, &self.recent_skills)).len();
             if n > 0 {
@@ -1143,7 +1161,10 @@ impl Render for Composer {
             ),
             _ => None,
         };
+        let speaking = self.speaking();
         let context = match (&menu, self.mode) {
+            _ if speaking => DICTATING_CONTEXT,
+            _ if self.mark_menu_open() => MENU_CONTEXT,
             (Some(_), _) => MENU_CONTEXT,
             (None, ComposerMode::NewThread) => NEW_THREAD_CONTEXT,
             (None, _) => COMPOSER_CONTEXT,
@@ -1188,6 +1209,7 @@ impl Render for Composer {
             .flatten()
             .map(|error| div().flex().px(ui_px(8.)).pb(scale::row(8.)).child(error));
         let footer = match self.mode {
+            _ if speaking => Some(self.render_speaking_footer(cx)),
             _ if reply && runs_row.is_some() => None,
             ComposerMode::Reply | ComposerMode::FromReply => {
                 Some(self.render_reply_footer(cx).into_any_element())
@@ -1195,13 +1217,16 @@ impl Render for Composer {
             ComposerMode::NewThread => Some(self.render_new_thread_footer(cx).into_any_element()),
             ComposerMode::Empty => Some(self.render_empty_footer(cx).into_any_element()),
         };
+        let listening = self.render_listening(cx);
+        let bare = listening.is_some() && self.input.read(cx).value().is_empty();
         div()
             .id("composer")
             .relative()
+            .when(speaking, |c| c.track_focus(self.speech_focus()))
             .flex()
             .flex_col()
             .border_1()
-            .border_color(color(if new_thread || dropping {
+            .border_color(color(if new_thread || dropping || speaking {
                 "accent-blue"
             } else {
                 "border-200"
@@ -1226,7 +1251,12 @@ impl Render for Composer {
             .key_context(context)
             .on_action(cx.listener(|this, _: &MentionUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &MentionDown, _, cx| this.move_selection(1, cx)))
-            .on_action(cx.listener(|this, _: &MentionClose, _, cx| this.close_menu(cx)))
+            .on_action(cx.listener(|this, _: &MentionClose, _, cx| {
+                if !this.keep_word(cx) {
+                    this.close_menu(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CancelDictation, _, cx| this.cancel_dictation(cx)))
             .on_action(cx.listener(|this, _: &CancelNewThread, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &StartThread, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &EditLastQueued, _, cx| this.edit_last_queued(cx)))
@@ -1243,42 +1273,52 @@ impl Render for Composer {
             .children(empty_switch)
             .children(review_field)
             .children(files)
-            .child(
-                div()
-                    .id("composer-input")
-                    .map(|area| match self.mode {
-                        ComposerMode::Reply | ComposerMode::FromReply => {
-                            area.px(ui_px(4.)).pt(scale::row(4.))
-                        }
-                        ComposerMode::NewThread => area.px(ui_px(8.)).pt(scale::row(6.)),
-                        ComposerMode::Empty => area
-                            .px(ui_px(12.))
-                            .pt(scale::row(10.))
-                            .text_size(scale::text(15.)),
-                    })
-                    .child({
-                        let runtime = chip_runtime.unwrap_or(Runtime::ClaudeCode);
-                        let this = cx.weak_entity();
-                        Textarea::new(&self.input)
-                            .appearance(false)
-                            .on_paste(move |item, _, cx| {
-                                this.update(cx, |this, cx| this.paste(item, cx))
-                                    .unwrap_or(false)
-                            })
-                            .token(move |token, _, _| {
-                                skill_chip(
-                                    "composer-skill",
-                                    &runtime,
-                                    token.token().text().trim_start_matches('/'),
-                                )
-                                .h(token.line_height())
-                                .test_support()
-                            })
-                    })
-                    .test_support(),
-            )
+            .when(!bare, |c| {
+                c.child(
+                    div()
+                        .id("composer-input")
+                        .relative()
+                        .map(|area| match self.mode {
+                            ComposerMode::Reply | ComposerMode::FromReply => {
+                                area.px(ui_px(4.)).pt(scale::row(4.))
+                            }
+                            ComposerMode::NewThread => area.px(ui_px(8.)).pt(scale::row(6.)),
+                            ComposerMode::Empty => area
+                                .px(ui_px(12.))
+                                .pt(scale::row(10.))
+                                .text_size(scale::text(15.)),
+                        })
+                        .child({
+                            let runtime = chip_runtime.unwrap_or(Runtime::ClaudeCode);
+                            let this = cx.weak_entity();
+                            Textarea::new(&self.input)
+                                .appearance(false)
+                                .on_paste(move |item, _, cx| {
+                                    this.update(cx, |this, cx| this.paste(item, cx))
+                                        .unwrap_or(false)
+                                })
+                                .token(move |token, _, _| {
+                                    skill_chip(
+                                        "composer-skill",
+                                        &runtime,
+                                        token.token().text().trim_start_matches('/'),
+                                    )
+                                    .h(token.line_height())
+                                    .test_support()
+                                })
+                        })
+                        .children(self.render_marks(cx))
+                        .children(
+                            self.render_mark_menu(cx)
+                                .map(|menu| deferred(menu).with_priority(1)),
+                        )
+                        .test_support(),
+                )
+            })
+            .children(listening)
+            .children(self.render_voice_trouble(cx))
             .children(note)
-            .children(runs_row)
+            .children(runs_row.filter(|_| !speaking))
             .children(file_error)
             .children(footer)
             .children(menu.map(|menu| deferred(menu).with_priority(1)))
@@ -1299,7 +1339,7 @@ impl Composer {
             }))
     }
 
-    fn render_at_slash(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_at_slash(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.slash_menu_shown();
         div()
             .flex()
@@ -1330,6 +1370,7 @@ impl Composer {
                         .tooltip("Attach files")
                         .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
                 )
+                .children(self.render_mic(cx))
             })
     }
 
@@ -1349,9 +1390,10 @@ impl Composer {
                     .truncate()
                     .text_size(scale::text(12.))
                     .text_color(color("text-tertiary"))
-                    .when_some(self.hint.clone(), |hint, text| {
-                        hint.aria_label(text.clone()).child(text)
-                    })
+                    .when_some(
+                        self.goes_to(cx).or_else(|| self.hint.clone()),
+                        |hint, text| hint.aria_label(text.clone()).child(text),
+                    )
                     .test_support()
                     .into_any_element()
             }))

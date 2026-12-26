@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::markdown::{Align, Block, Doc, Text, opens, parse, with_code_gaps, with_mentions};
 use crate::theme::color;
 use crate::theme::scale::{self, code_family, ui_family, ui_px};
+use crate::voice::say::Sentence;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DocKey {
@@ -38,29 +39,46 @@ impl DocCache {
 }
 
 pub fn render_doc(doc: &Doc, names: &[String], id: &str) -> Div {
-    let mut next = 0;
-    blocks(&doc.blocks, names, id, &mut next)
+    render_doc_read(doc, names, id, None)
 }
 
-fn blocks(blocks: &[Block], names: &[String], id: &str, next: &mut usize) -> Div {
+/// With the sentence that is read aloud now.
+pub fn render_doc_read(doc: &Doc, names: &[String], id: &str, read: Option<&Sentence>) -> Div {
+    let mut next = 0;
+    blocks(&doc.blocks, names, id, &mut next, read)
+}
+
+fn blocks(
+    blocks: &[Block],
+    names: &[String],
+    id: &str,
+    next: &mut usize,
+    read: Option<&Sentence>,
+) -> Div {
     div()
         .flex()
         .flex_col()
         .min_w_0()
         .gap(ui_px(6.))
-        .children(blocks.iter().map(|b| block(b, names, id, next)))
+        .children(blocks.iter().map(|b| block(b, names, id, next, read)))
 }
 
-fn block(block: &Block, names: &[String], id: &str, next: &mut usize) -> AnyElement {
+fn block(
+    block: &Block,
+    names: &[String],
+    id: &str,
+    next: &mut usize,
+    read: Option<&Sentence>,
+) -> AnyElement {
     *next += 1;
     let key = format!("{id}-{next}");
     match block {
         Block::Paragraph(text) => {
-            rich_text(text, names, &key, FontWeight::NORMAL).into_any_element()
+            rich_text(text, names, &key, FontWeight::NORMAL, read).into_any_element()
         }
         Block::Heading(text) => div()
             .text_size(scale::text(14.))
-            .child(rich_text(text, names, &key, FontWeight::SEMIBOLD))
+            .child(rich_text(text, names, &key, FontWeight::SEMIBOLD, read))
             .into_any_element(),
         Block::Code(code) => code_block()
             .px(ui_px(10.))
@@ -89,7 +107,7 @@ fn block(block: &Block, names: &[String], id: &str, next: &mut usize) -> AnyElem
                             .text_color(color("text-secondary"))
                             .child(marker),
                     )
-                    .child(blocks(item, names, id, next).flex_1())
+                    .child(blocks(item, names, id, next, read).flex_1())
                     .test_support()
             }))
             .into_any_element(),
@@ -162,7 +180,7 @@ fn table(
                     .line_height(scale::line(line))
                     .when(align == Align::Center, |d| d.text_center())
                     .when(align == Align::Right, |d| d.text_right())
-                    .child(rich_text_in(cell, names, &cell_id, weight, token))
+                    .child(rich_text_in(cell, names, &cell_id, weight, token, None))
             }))
             .test_support()
     };
@@ -245,11 +263,45 @@ fn column_min_widths(head: &[Text], rows: &[Vec<Text>]) -> Vec<f32> {
         .collect()
 }
 
-fn rich_text(text: &Text, names: &[String], id: &str, weight: FontWeight) -> Div {
-    rich_text_in(text, names, id, weight, "text-primary")
+fn rich_text(
+    text: &Text,
+    names: &[String],
+    id: &str,
+    weight: FontWeight,
+    read: Option<&Sentence>,
+) -> Div {
+    rich_text_in(text, names, id, weight, "text-primary", read)
 }
 
-fn rich_text_in(text: &Text, names: &[String], id: &str, weight: FontWeight, token: &str) -> Div {
+/// The runs, split so that those in `range` stand on the blue of what is read.
+fn on_blue(runs: Vec<TextRun>, range: &std::ops::Range<usize>) -> Vec<TextRun> {
+    let mut at = 0;
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    for run in runs {
+        let end = at + run.len;
+        let (from, to) = (range.start.clamp(at, end), range.end.clamp(at, end));
+        for (len, read) in [(from - at, false), (to - from, true), (end - to, false)] {
+            if len > 0 {
+                let mut part = TextRun { len, ..run.clone() };
+                if read {
+                    part.background_color = Some(color("info-subtle"));
+                }
+                out.push(part);
+            }
+        }
+        at = end;
+    }
+    out
+}
+
+fn rich_text_in(
+    text: &Text,
+    names: &[String],
+    id: &str,
+    weight: FontWeight,
+    token: &str,
+    read: Option<&Sentence>,
+) -> Div {
     let plain = token;
     let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let runs: Vec<TextRun> = with_code_gaps(&text.text, with_mentions(text, names))
@@ -286,6 +338,10 @@ fn rich_text_in(text: &Text, names: &[String], id: &str, weight: FontWeight, tok
             }
         })
         .collect();
+    let runs = match read.filter(|r| r.text == text.text) {
+        Some(read) => on_blue(runs, &read.range),
+        None => runs,
+    };
     #[cfg(test)]
     let markers = bold_markers(&text.text, &runs, id);
     #[cfg(test)]
@@ -390,5 +446,33 @@ pub mod drawn {
                 .find(|(t, _)| t == text)
                 .map(|(_, p)| p.clone())
         })
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use gpui_kit::{Hsla, TextRun, font};
+
+    use super::on_blue;
+
+    fn run(len: usize) -> TextRun {
+        TextRun {
+            len,
+            font: font("x"),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    #[test]
+    fn only_the_sentence_that_is_read_stands_on_blue() {
+        let runs = on_blue(vec![run(4), run(6)], &(2..7));
+        let parts: Vec<_> = runs
+            .iter()
+            .map(|r| (r.len, r.background_color.is_some()))
+            .collect();
+        assert_eq!(parts, [(2, false), (2, true), (3, true), (3, false)]);
     }
 }

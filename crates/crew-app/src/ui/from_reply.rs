@@ -502,7 +502,7 @@ impl Workspace {
                     .gap(ui_px(12.))
                     .children(self.render_origin(cx)),
             )
-            .child(self.render_composer_area())
+            .child(self.render_composer_area(cx))
             .test_support()
             .into_any_element()
     }

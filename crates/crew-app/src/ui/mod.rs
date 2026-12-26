@@ -18,6 +18,7 @@ mod counting;
 #[cfg(debug_assertions)]
 mod dev_hooks;
 pub(crate) mod dialogs;
+pub(crate) mod dictate;
 pub mod diff_view;
 mod first_launch;
 mod folder;
@@ -52,6 +53,7 @@ pub(crate) mod sidebar;
 mod skills_cache;
 mod slash_menu;
 mod status_bar;
+pub(crate) mod talk_bar;
 mod terminal_tab;
 mod terminal_view;
 mod test_build;
@@ -60,6 +62,9 @@ mod thread_view;
 mod thread_window;
 mod title_bar;
 mod usage;
+mod voice;
+#[cfg(test)]
+mod voice_tests;
 pub mod workspace;
 
 #[cfg(test)]
