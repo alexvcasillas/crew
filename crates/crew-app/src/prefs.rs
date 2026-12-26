@@ -505,7 +505,7 @@ pub struct VoicePrefs {
     /// Dictating with Hex.
     pub speak: bool,
     pub read: ReadAloud,
-    /// macOS's id of it, `None` for the Mac's own.
+    /// macOS's id of it, `None` for the usual one.
     pub voice: Option<String>,
     pub speed: Speed,
     /// Talk sends after a few seconds, not only on a click.

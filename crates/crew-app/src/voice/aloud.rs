@@ -12,7 +12,7 @@ pub enum Spoken {
 }
 
 pub trait Speaker {
-    /// Stops what it was reading. `voice` is a [`MacVoice::id`], `None` for the Mac's own.
+    /// Stops what it was reading. `voice` is a [`MacVoice::id`], `None` for the usual one.
     fn speak(
         &self,
         sentences: Vec<String>,
@@ -31,9 +31,18 @@ pub struct MacVoice {
     pub language: String,
 }
 
+fn base(language: &str) -> String {
+    let base = language.split(['-', '_']).next();
+    base.unwrap_or("").to_lowercase()
+}
+
+/// The Mac's own language if it is English, as Crew and most replies are.
+fn usual_language(own: &str) -> &str {
+    if base(own) == "en" { own } else { "en-US" }
+}
+
 /// The ones to choose from: in the user's languages and English, by name.
 fn offered(mut all: Vec<MacVoice>, languages: &[String]) -> Vec<MacVoice> {
-    let base = |l: &str| l.split(['-', '_']).next().unwrap_or("").to_lowercase();
     let mut speaks: Vec<String> = languages.iter().map(|l| base(l)).collect();
     speaks.push("en".into());
     all.retain(|v| speaks.contains(&base(&v.language)));
@@ -64,7 +73,7 @@ mod mac {
     use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
     use objc2::{AnyThread, DefinedClass, class, define_class, msg_send};
 
-    use super::{MacVoice, Speaker, Spoken, offered};
+    use super::{MacVoice, Speaker, Spoken, offered, usual_language};
     use crate::mac::{ns_string, rust_string};
     use crate::prefs::Speed;
 
@@ -128,6 +137,17 @@ mod mac {
         })
     }
 
+    /// The voice while none is chosen.
+    fn usual(voices: &AnyClass) -> Option<Retained<AnyObject>> {
+        // SAFETY: the types these methods take.
+        unsafe {
+            let own: Option<Retained<AnyObject>> = msg_send![voices, currentLanguageCode];
+            let own = rust_string(own);
+            let language = ns_string(usual_language(&own));
+            msg_send![voices, voiceWithLanguage: &*language]
+        }
+    }
+
     #[derive(Default)]
     pub struct MacSpeaker {
         now: RefCell<Option<(Retained<AnyObject>, Retained<Delegate>)>>,
@@ -154,6 +174,7 @@ mod mac {
             unsafe {
                 let voice: Option<Retained<AnyObject>> =
                     voice.and_then(|id| msg_send![voices, voiceWithIdentifier: &*ns_string(id)]);
+                let voice = voice.or_else(|| usual(voices));
                 let utterances: Vec<Retained<AnyObject>> = sentences
                     .iter()
                     .map(|text| {
@@ -220,7 +241,7 @@ mod mac {
         }
     }
 
-    /// The Mac's own voice, and those to choose from. Slow the first time, so call it off the UI
+    /// The usual voice, and those to choose from. Slow the first time, so call it off the UI
     /// thread.
     pub fn voices() -> (Option<MacVoice>, Vec<MacVoice>) {
         const NOVELTY: usize = 1;
@@ -234,8 +255,6 @@ mod mac {
                 name: rust_string(msg_send![voice, name]),
                 language: rust_string(msg_send![voice, language]),
             };
-            let none = std::ptr::null::<AnyObject>();
-            let own: Option<Retained<AnyObject>> = msg_send![class, voiceWithLanguage: none];
             let list: Retained<AnyObject> = msg_send![class, speechVoices];
             let count: usize = msg_send![&*list, count];
             let mut all = Vec::new();
@@ -257,7 +276,7 @@ mod mac {
             let languages: Vec<String> = (0..count)
                 .map(|ix| rust_string(msg_send![&*languages, objectAtIndex: ix]))
                 .collect();
-            (own.map(|v| read(&v)), offered(all, &languages))
+            (usual(class).map(|v| read(&v)), offered(all, &languages))
         }
     }
 }
@@ -323,7 +342,7 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::{MacVoice, label, offered};
+    use super::{MacVoice, label, offered, usual_language};
 
     fn voice(name: &str, language: &str) -> MacVoice {
         MacVoice {
@@ -346,6 +365,12 @@ mod tests {
             .map(|v| v.name)
             .collect();
         assert_eq!(names, ["Daniel", "Mónica", "Samantha"]);
+    }
+
+    #[test]
+    fn reads_english_unless_told_otherwise() {
+        assert_eq!(usual_language("es-ES"), "en-US");
+        assert_eq!(usual_language("en-GB"), "en-GB");
     }
 
     #[test]

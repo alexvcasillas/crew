@@ -14,7 +14,9 @@ use gpui_kit::{
 };
 
 use super::scheduled_tests::{job, run, run_msg};
-use super::test_ui::{click, has, label_of, press, renders, shows, type_text, wait_until};
+use super::test_ui::{
+    bounds_of, click, has, label_of, press, renders, shows, type_text, wait_to_settle, wait_until,
+};
 use super::thread_tests::{World, open_thread, world_named};
 use super::voice::Voice;
 use super::workspace::{Place, Workspace};
@@ -479,6 +481,11 @@ fn a_misheard_name_is_offered_and_never_replaced_by_itself(cx: &mut TestAppConte
     assert_eq!(marks(cx), [supercut.clone(), supercut.clone()]);
 
     wait_until(cx, "the menu", |cx| has(cx, t.window, "mark-menu"));
+    wait_to_settle(cx, t.window, "mark-menu");
+    let menu = bounds_of(cx, t.window, "mark-menu").unwrap();
+    let area = bounds_of(cx, t.window, "composer-input").unwrap();
+    let gap = area.top() - menu.bottom();
+    assert!(gap.abs() < gpui_kit::px(12.), "{gap:?} from the word");
     assert_eq!(
         label_of(cx, t.window, "mark-use").as_deref(),
         Some("Use supakit")

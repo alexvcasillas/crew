@@ -4,13 +4,13 @@ use crew_core::agent::Runtime;
 use crew_core::event::RunStatus;
 use crew_core::ids::{ApprovalId, RunId, ThreadId};
 use crew_core::store::{Author, StoredApproval};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::composer::Outgoing;
-use super::dictate::{mic_icon, trouble_says};
+use super::dictate::{lit, mic_icon, trouble_says};
 use super::notify::{ask_body, quiet_job_run};
 use super::voice::{Bar, News, Voice, VoiceEvent, level_bars};
 use super::workspace::{DraftKey, Workspace};
@@ -323,11 +323,7 @@ impl Workspace {
                 .flex_none()
                 .icon(icon(CHAT))
                 .label("Talk")
-                .when(on, |b| {
-                    b.bg(color("info-subtle"))
-                        .border_color(color("info-border"))
-                        .text_color(color("accent-blue"))
-                })
+                .when(on, |b| b.custom(lit(cx)).border_color(color("info-border")))
                 .tooltip(label)
                 .accessibility_label(label)
                 .on_click(cx.listener(move |this, _, window, cx| {

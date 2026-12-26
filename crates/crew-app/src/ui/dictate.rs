@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -45,6 +45,15 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
 
 pub(super) fn mic_icon() -> Icon {
     Icon::default().data(MIC).size(ui_px(14.))
+}
+
+/// A button that is on, also under the pointer.
+pub(super) fn lit(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(color("info-subtle"))
+        .foreground(color("accent-blue"))
+        .hover(color("info-subtle"))
+        .active(color("info-subtle"))
 }
 
 /// Why it can't listen, and the button that helps.
@@ -399,9 +408,7 @@ impl Composer {
                 .small()
                 .w(ui_px(FOOTER_BUTTON))
                 .icon(mic_icon())
-                .when(on, |b| {
-                    b.bg(color("info-subtle")).text_color(color("accent-blue"))
-                })
+                .when(on, |b| b.custom(lit(cx)))
                 .tooltip(label)
                 .accessibility_label(label)
                 .on_click(cx.listener(|this, _, window, cx| this.dictate(false, window, cx))),
@@ -560,6 +567,7 @@ impl Composer {
                 },
             )
             .absolute()
+            .inset_0()
             .size_full()
             .into_any_element(),
         )
