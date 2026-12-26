@@ -55,7 +55,7 @@ impl Try {
             first_line: false,
         });
         let (window, ws) = open_thread(cx, home.path(), &w);
-        let (hex, speaker) = (FakeHex::new(), FakeSpeaker::default());
+        let (hex, speaker) = (FakeHex::start(), FakeSpeaker::default());
         let t = Self {
             home,
             _tmp: tmp,
@@ -631,9 +631,8 @@ fn nothing_said_answers_a_permission_request(cx: &mut TestAppContext) {
     // Dictating goes to the message box only.
     t.dictate(cx, "Yes, allow it. Approve.");
     assert_eq!(t.text(cx), "Yes, allow it. Approve.");
-    let pending = t.ws.read_with(cx, |ws, _| {
-        ws.state().approval(ask.id).map(|a| a.status.clone())
-    });
+    let pending =
+        t.ws.read_with(cx, |ws, _| ws.state().approval(ask.id).map(|a| a.status));
     assert_eq!(pending, Some(ApprovalStatus::Pending));
 
     // One that comes in while it listens stops that.
@@ -804,4 +803,31 @@ fn settings_are_kept_and_work_with_the_keyboard(cx: &mut TestAppContext) {
     click(cx, t.window, "voice-speak-off");
     press(cx, t.window, "escape");
     assert!(!has(cx, t.window, "composer-mic"));
+}
+
+#[gpui_kit::test]
+fn a_narrow_header_keeps_the_way_out_of_talk(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let least = gpui_kit::size(
+        gpui_kit::px(crate::app::WINDOW_MIN_WIDTH),
+        gpui_kit::px(crate::app::WINDOW_MIN_HEIGHT),
+    );
+    cx.simulate_window_resize(t.window, least);
+    let big = |zoom| crate::prefs::Appearance {
+        ui_size: 18,
+        zoom,
+        ..Default::default()
+    };
+    cx.update(|cx| crate::theme::scale::set_appearance(big(200), cx));
+    cx.run_until_parked();
+    assert!(!super::test_ui::has(cx, t.window, "thread-talk"));
+    cx.update(|cx| crate::theme::scale::set_appearance(big(100), cx));
+    cx.run_until_parked();
+    super::test_ui::click(cx, t.window, "thread-talk");
+    cx.update(|cx| crate::theme::scale::set_appearance(big(200), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        super::test_ui::label_of(cx, t.window, "thread-talk").as_deref(),
+        Some("End talk")
+    );
 }

@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn finishing_gives_the_text() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         hex.state().transcript = " Fix the\nlist. ".into();
         let (dictation, mut events) = recording(&hex);
         assert_eq!(block_on(events.next()), Some(Event::Level(-70.)));
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn silence_gives_no_text() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         let (dictation, events) = recording(&hex);
         dictation.finish();
         assert_eq!(last(events), Some(Event::Text(String::new())));
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn dropping_it_cancels_the_recording() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         let (dictation, events) = recording(&hex);
         drop(dictation);
         hex.wait("cancel", |s| s.cancelled == 1 && !s.recording);
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn dropping_it_before_hex_answered_cancels_too() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         hex.state().slow = Duration::from_millis(200);
         drop(Dictation::start(hex.discovery(), false));
         hex.wait("cancel", |s| s.started == 1 && s.cancelled == 1);
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn letting_go_before_hex_answered_finishes() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         hex.state().slow = Duration::from_millis(200);
         let (dictation, events) = Dictation::start(hex.discovery(), false);
         dictation.finish();
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn quitting_waits_for_the_cancel() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         let (dictation, _events) = recording(&hex);
         dictation.cancel_now();
         assert!(!hex.state().recording);
@@ -458,14 +458,14 @@ mod tests {
 
     #[test]
     fn a_long_recording_is_kept_alive() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         let (_dictation, _events) = recording(&hex);
         hex.wait("heartbeat", |s| s.heartbeats > 0);
     }
 
     #[test]
     fn it_tells_when_you_stop_speaking() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         let (_dictation, events) = Dictation::start(hex.discovery(), true);
         let mut heard = events.filter_map(|e| {
             std::future::ready(match e {
@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn it_says_why_it_cannot_listen() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         let fails = |discovery| last(Dictation::start(discovery, false).1);
         let failed = |why| Some(Event::Failed(why));
         for (answer, why) in [
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_huge_text_is_cut() {
-        let hex = FakeHex::new();
+        let hex = FakeHex::start();
         hex.state().transcript = "é".repeat(20_000);
         let (dictation, events) = recording(&hex);
         dictation.finish();

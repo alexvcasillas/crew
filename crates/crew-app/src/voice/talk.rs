@@ -204,7 +204,7 @@ impl Talk {
                 self.mic = Mic::Off;
                 self.add(&text);
                 if self.park {
-                    self.to_composer(&mut out);
+                    self.hand_over(&mut out);
                 } else if self.heard.is_empty() {
                     self.phase = Phase::Stuck(Trouble::Nothing);
                 } else {
@@ -220,7 +220,7 @@ impl Talk {
                 self.mic = Mic::Off;
                 if self.phase != Phase::Ready {
                     let parked = self.park;
-                    self.to_composer(&mut out);
+                    self.hand_over(&mut out);
                     if !parked {
                         self.phase = Phase::Stuck(why);
                     }
@@ -238,7 +238,7 @@ impl Talk {
                 Phase::Ready | Phase::Listening => {
                     self.stop_countdown(&mut out);
                     self.cancel(&mut out);
-                    self.to_composer(&mut out);
+                    self.hand_over(&mut out);
                 }
                 Phase::Transcribing => self.park = true,
                 Phase::Stuck(_) => self.phase = Phase::Waiting,
@@ -266,7 +266,7 @@ impl Talk {
                 }
                 self.stop_countdown(&mut out);
                 self.cancel(&mut out);
-                self.to_composer(&mut out);
+                self.hand_over(&mut out);
                 self.ended = true;
                 return out;
             }
@@ -303,7 +303,7 @@ impl Talk {
             Phase::Ready => {
                 self.stop_countdown(out);
                 self.cancel(out);
-                self.to_composer(out);
+                self.hand_over(out);
             }
             Phase::Listening if self.spoke => {
                 self.park = true;
@@ -390,7 +390,7 @@ impl Talk {
         out.push(Do::Send(std::mem::take(&mut self.heard)));
     }
 
-    fn to_composer(&mut self, out: &mut Vec<Do>) {
+    fn hand_over(&mut self, out: &mut Vec<Do>) {
         self.park = false;
         self.phase = Phase::Waiting;
         if !self.heard.is_empty() {

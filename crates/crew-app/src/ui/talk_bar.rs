@@ -298,38 +298,37 @@ impl Workspace {
 
     // What it looks like.
 
+    pub(super) fn talk_button_shown(&self, thread: ThreadId, cx: &App) -> bool {
+        self.voice.read(cx).prefs().speak
+            && self.archived(thread) == Some(false)
+            && self.state().thread_job(thread).is_none()
+    }
+
+    /// Without its name where the header is narrow.
     pub(super) fn render_talk_button(
         &self,
         thread: ThreadId,
+        labelled: bool,
         cx: &mut Context<Self>,
-    ) -> Option<Button> {
-        let voice = self.voice.read(cx);
-        if !voice.prefs().speak
-            || self.archived(thread) != Some(false)
-            || self.state().thread_job(thread).is_some()
-        {
-            return None;
-        }
-        let on = voice.talks_in(thread);
+    ) -> Button {
+        let on = self.voice.read(cx).talks_in(thread);
         let label = if on {
             "End talk"
         } else {
             "Talk in this thread"
         };
-        Some(
-            Button::new("thread-talk")
-                .outline()
-                .small()
-                .flex_none()
-                .icon(icon(CHAT))
-                .label("Talk")
-                .when(on, |b| b.custom(lit(cx)).border_color(color("info-border")))
-                .tooltip(label)
-                .accessibility_label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.toggle_talk(thread, window, cx);
-                })),
-        )
+        Button::new("thread-talk")
+            .outline()
+            .small()
+            .flex_none()
+            .icon(icon(CHAT))
+            .when(labelled, |b| b.label("Talk"))
+            .when(on, |b| b.custom(lit(cx)).border_color(color("info-border")))
+            .tooltip(label)
+            .accessibility_label(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_talk(thread, window, cx);
+            }))
     }
 
     /// Who a message said in Talk goes to.

@@ -963,7 +963,10 @@ impl Workspace {
                     .children(run_now)
                     .children(clean_up)
                     .child(self.render_activity_toggle(cx))
-                    .children(self.render_talk_button(thread, cx)),
+                    .children(
+                        self.talk_button_shown(thread, cx)
+                            .then(|| self.render_talk_button(thread, true, cx)),
+                    ),
             )
             .into_any_element()
     }

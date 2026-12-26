@@ -801,7 +801,7 @@ pub(super) fn recorded_time(meter: Rc<RefCell<Meter>>) -> impl IntoElement {
                 let label: SharedString = format!("{}:{:02}", secs / 60, secs % 60).into();
                 let size = text.font_size.to_pixels(window.rem_size());
                 let mut run = text.to_run(label.len());
-                run.color = faint.into();
+                run.color = faint;
                 let line = window.text_system().shape_line(label, size, &[run], None);
                 line.paint(
                     bounds.origin,
