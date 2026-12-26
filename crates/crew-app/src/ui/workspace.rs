@@ -1550,8 +1550,7 @@ impl Workspace {
         }
     }
 
-    /// Unless you have written something else there since. Whether files came
-    /// back into the message box.
+    /// After what you have written there since. Whether files came back into the message box.
     fn restore_draft(
         &mut self,
         key: DraftKey,
@@ -1560,33 +1559,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.draft_key() == Some(key) {
-            let empty = {
-                let composer = self.composer.read(cx);
-                composer.text(cx).trim().is_empty()
-                    && composer.skill().is_none()
-                    && composer.files().is_empty()
-            };
-            if empty {
-                let picked = self.sent_picks.remove(&key);
-                let with_files = !files.is_empty();
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_text(&text, window, cx);
-                    composer.set_files(files, cx);
-                    if let Some(picked) = picked {
-                        composer.restore_pick(picked, window, cx);
-                    }
-                });
-                return with_files;
-            }
-        } else {
-            self.drafts.entry(key).or_insert(text);
-            if let Some(picked) = self.sent_picks.remove(&key) {
+        let picked = self.sent_picks.remove(&key);
+        if self.draft_key() != Some(key) {
+            self.add_to_draft(key, &text);
+            if let Some(picked) = picked {
                 self.draft_picks.entry(key).or_insert(picked);
             }
-            self.draft_files.entry(key).or_insert(files);
+            self.draft_files.entry(key).or_default().extend(files);
+            return false;
         }
-        false
+        let with_files = !files.is_empty();
+        self.composer.update(cx, |composer, cx| {
+            let picked = picked.filter(|_| composer.skill().is_none());
+            let text = joined(&composer.text(cx), &text);
+            composer.set_text(&text, window, cx);
+            composer.add_files(files, cx);
+            if let Some(picked) = picked {
+                composer.restore_pick(picked, window, cx);
+            }
+        });
+        with_files
     }
 
     /// Into the thread's message box, after what is there.
