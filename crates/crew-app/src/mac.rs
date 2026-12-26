@@ -17,6 +17,22 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 /// Kept, so it can be used after GPUI's window is gone.
 pub struct NativeWindow(Retained<AnyObject>);
 
+/// Out of sight at once, while Crew is still busy with quitting.
+#[cfg(not(test))]
+pub fn fade_windows() {
+    // SAFETY: the types these methods take, on the main thread, where Crew quits.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let windows: Retained<AnyObject> = msg_send![&*app, windows];
+        let count: usize = msg_send![&*windows, count];
+        for ix in 0..count {
+            let window: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: ix];
+            let () = msg_send![&*window, setAlphaValue: 0f64];
+        }
+        let () = msg_send![class!(CATransaction), flush];
+    }
+}
+
 impl NativeWindow {
     pub fn of(window: &Window) -> Option<Self> {
         let handle = HasWindowHandle::window_handle(window).ok()?;

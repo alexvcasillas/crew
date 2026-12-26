@@ -19,6 +19,9 @@ pub trait Speaker {
         voice: Option<&str>,
         speed: Speed,
     ) -> UnboundedReceiver<Spoken>;
+    /// Finds `voice`, off the UI thread and before `speak`: macOS can take 0.1 s. `None` when it
+    /// is known already.
+    fn look_up(&self, voice: Option<&str>) -> Option<Box<dyn FnOnce() + Send>>;
     /// At once. Also lets go of what macOS holds for speaking.
     fn stop(&self);
 }
@@ -66,7 +69,7 @@ pub use mac::{MacSpeaker, voices};
 mod mac {
     use std::cell::RefCell;
     use std::ffi::CString;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex, PoisonError};
 
     use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
     use objc2::rc::Retained;
@@ -148,8 +151,29 @@ mod mac {
         }
     }
 
+    /// A voice, by the id that was asked for.
+    struct Found {
+        id: Option<String>,
+        voice: Option<Retained<AnyObject>>,
+    }
+
+    // SAFETY: an AVSpeechSynthesisVoice never changes.
+    unsafe impl Send for Found {}
+
+    fn find(id: Option<String>) -> Found {
+        let voice = speech_class("AVSpeechSynthesisVoice").and_then(|voices| {
+            let chosen: Option<Retained<AnyObject>> = id.as_deref().and_then(|id| {
+                // SAFETY: the types this method takes.
+                unsafe { msg_send![voices, voiceWithIdentifier: &*ns_string(id)] }
+            });
+            chosen.or_else(|| usual(voices))
+        });
+        Found { id, voice }
+    }
+
     #[derive(Default)]
     pub struct MacSpeaker {
+        found: Arc<Mutex<Option<Found>>>,
         now: RefCell<Option<(Retained<AnyObject>, Retained<Delegate>)>>,
     }
 
@@ -163,7 +187,11 @@ mod mac {
         ) -> Option<()> {
             let synthesizer = speech_class("AVSpeechSynthesizer")?;
             let utterance = speech_class("AVSpeechUtterance")?;
-            let voices = speech_class("AVSpeechSynthesisVoice")?;
+            let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+            let voice = found
+                .as_ref()
+                .filter(|f| f.id.as_deref() == voice)
+                .and_then(|f| f.voice.as_ref());
             // Of 0 to 1, where 0.5 is macOS's own.
             let rate: f32 = match speed {
                 Speed::Slower => 0.42,
@@ -172,16 +200,13 @@ mod mac {
             };
             // SAFETY: the types these methods take, on the main thread, where `Speaker` is used.
             unsafe {
-                let voice: Option<Retained<AnyObject>> =
-                    voice.and_then(|id| msg_send![voices, voiceWithIdentifier: &*ns_string(id)]);
-                let voice = voice.or_else(|| usual(voices));
                 let utterances: Vec<Retained<AnyObject>> = sentences
                     .iter()
                     .map(|text| {
                         let one: Retained<AnyObject> =
                             msg_send![utterance, speechUtteranceWithString: &*ns_string(text)];
                         let () = msg_send![&*one, setRate: rate];
-                        if let Some(voice) = &voice {
+                        if let Some(voice) = voice {
                             let () = msg_send![&*one, setVoice: &**voice];
                         }
                         #[cfg(debug_assertions)]
@@ -226,6 +251,18 @@ mod mac {
                 tells.unbounded_send(Spoken::Done).ok();
             }
             told
+        }
+
+        fn look_up(&self, voice: Option<&str>) -> Option<Box<dyn FnOnce() + Send>> {
+            let known = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+            if known.as_ref().is_some_and(|f| f.id.as_deref() == voice) {
+                return None;
+            }
+            let (found, id) = (self.found.clone(), voice.map(str::to_string));
+            Some(Box::new(move || {
+                let voice = find(id);
+                *found.lock().unwrap_or_else(PoisonError::into_inner) = Some(voice);
+            }))
         }
 
         fn stop(&self) {
@@ -285,6 +322,8 @@ mod mac {
 pub mod fake {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
     use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
@@ -293,13 +332,15 @@ pub mod fake {
 
     /// Reads nothing aloud: the test says how far it is.
     #[derive(Clone, Default)]
-    pub struct FakeSpeaker(Rc<RefCell<Said>>);
+    pub struct FakeSpeaker(Rc<RefCell<Said>>, Arc<AtomicBool>);
 
     #[derive(Default)]
     struct Said {
         all: Vec<Vec<String>>,
         now: Option<UnboundedSender<Spoken>>,
         stops: usize,
+        /// Whether the voice was looked up when it last spoke.
+        knew: bool,
     }
 
     impl Speaker for FakeSpeaker {
@@ -312,8 +353,16 @@ pub mod fake {
             let (tells, told) = unbounded();
             let mut said = self.0.borrow_mut();
             said.all.push(sentences);
+            said.knew = !self.1.load(Relaxed);
             said.now = Some(tells);
             told
+        }
+
+        fn look_up(&self, _: Option<&str>) -> Option<Box<dyn FnOnce() + Send>> {
+            let unknown = self.1.clone();
+            unknown
+                .load(Relaxed)
+                .then(|| Box::new(move || unknown.store(false, Relaxed)) as _)
         }
 
         fn stop(&self) {
@@ -326,6 +375,14 @@ pub mod fake {
     impl FakeSpeaker {
         pub fn all(&self) -> Vec<Vec<String>> {
             self.0.borrow().all.clone()
+        }
+
+        pub fn forget_voice(&self) {
+            self.1.store(true, Relaxed);
+        }
+
+        pub fn knew_its_voice(&self) -> bool {
+            self.0.borrow().knew
         }
 
         pub fn speaking(&self) -> bool {

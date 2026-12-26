@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::composer::Outgoing;
 use super::dictate::{lit, mic_icon, trouble_says};
 use super::notify::{ask_body, quiet_job_run};
+use super::thread_window::Kind;
 use super::voice::{Bar, News, Voice, VoiceEvent, level_bars};
 use super::workspace::{DraftKey, Workspace};
 use crate::model::State;
@@ -66,18 +67,21 @@ impl Workspace {
                     composer.heard(text, &known, window, cx);
                 });
             }
-            VoiceEvent::Kept {
-                place,
-                thread,
-                text,
-            } if *place == here => self.put_back(*thread, text.clone(), vec![], window, cx),
+            // Its window may be gone.
+            VoiceEvent::Kept { thread, text } if self.kind == Kind::Main => {
+                self.put_back(*thread, text.clone(), vec![], window, cx);
+            }
             VoiceEvent::Send {
                 place,
                 thread,
                 text,
             } if *place == here => {
+                let text = names::to_send(text, &self.known_names());
+                if text.is_empty() {
+                    return;
+                }
                 let out = Outgoing {
-                    text: names::draft(text, &self.known_names(), true).text,
+                    text,
                     skill: None,
                     model_override: None,
                     skill_key: None,

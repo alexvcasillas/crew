@@ -24,6 +24,10 @@ pub struct State {
     pub refuses: Option<(u16, &'static str)>,
     /// How long starting takes.
     pub slow: Duration,
+    /// How long writing down takes.
+    pub slow_text: Duration,
+    /// How many levels it gives before it ends them. 0 refuses to give any.
+    pub levels: usize,
     /// Requests without the token, or not from this Mac.
     pub refused: usize,
 }
@@ -52,6 +56,8 @@ impl FakeHex {
             transcript: String::new(),
             refuses: None,
             slow: Duration::ZERO,
+            slow_text: Duration::ZERO,
+            levels: usize::MAX,
             refused: 0,
         }));
         let shared = state.clone();
@@ -127,10 +133,14 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>) -> Option<()> {
             reply(&mut stream, 201, &body.to_string())
         }
         ("GET", "levels") => {
+            let most = state.lock().unwrap().levels;
+            if most == 0 {
+                return reply(&mut stream, 503, r#"{"code":"levels-unavailable"}"#);
+            }
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
                 .ok()?;
-            loop {
+            for _ in 0..most {
                 let (on, level) = {
                     let s = state.lock().unwrap();
                     (s.recording, s.level)
@@ -141,6 +151,7 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>) -> Option<()> {
                 write!(stream, "data: {{\"rmsDb\":{level},\"peakDb\":{level}}}\n\n").ok()?;
                 thread::sleep(Duration::from_millis(30));
             }
+            Some(())
         }
         ("POST", "heartbeat") => {
             state.lock().unwrap().heartbeats += 1;
@@ -156,6 +167,10 @@ fn answer(mut stream: TcpStream, state: &Mutex<State>) -> Option<()> {
             let mut s = state.lock().unwrap();
             s.recording = false;
             s.finished += 1;
+            let slow = s.slow_text;
+            drop(s);
+            thread::sleep(slow);
+            let s = state.lock().unwrap();
             if s.transcript.is_empty() {
                 return reply(&mut stream, 409, r#"{"code":"capture-discarded"}"#);
             }

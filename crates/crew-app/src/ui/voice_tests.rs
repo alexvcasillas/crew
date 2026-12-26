@@ -1,6 +1,7 @@
 //! Voice in the app: a fake Hex, a fake voice.
 
-use std::time::Duration;
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use crew_core::event::RunStatus;
 use crew_core::ids::{ApprovalId, MessageId, ThreadId};
@@ -18,7 +19,7 @@ use super::test_ui::{
     bounds_of, click, has, label_of, press, renders, shows, type_text, wait_to_settle, wait_until,
 };
 use super::thread_tests::{World, open_thread, world_named};
-use super::voice::Voice;
+use super::voice::{Mic, Voice};
 use super::workspace::{Place, Workspace};
 use crate::client::ClientEvent;
 use crate::prefs::{ReadAloud, VoicePrefs};
@@ -33,7 +34,7 @@ const QUIET: f32 = -70.;
 struct Try {
     home: tempfile::TempDir,
     _tmp: tempfile::TempDir,
-    _daemon: Daemon,
+    daemon: RefCell<Option<Daemon>>,
     w: World,
     other: ThreadId,
     hex: FakeHex,
@@ -59,7 +60,7 @@ impl Try {
         let t = Self {
             home,
             _tmp: tmp,
-            _daemon: daemon,
+            daemon: RefCell::new(Some(daemon)),
             w,
             other,
             hex,
@@ -216,6 +217,56 @@ impl Try {
         self.hex.state().level = LOUD;
         std::thread::sleep(Duration::from_millis(600));
         self.hex.state().level = QUIET;
+    }
+
+    /// Has said "Keep this." in Talk. `writes_down` once Hex is writing it down, slowly.
+    fn said_in_talk(&self, cx: &mut TestAppContext, window: AnyWindowHandle, writes_down: bool) {
+        click(cx, window, "thread-talk");
+        self.hex.wait("recording", |s| s.recording);
+        wait_until(cx, "levels", |cx| {
+            self.voice(cx).read_with(cx, |v, _| v.levels() > 5)
+        });
+        self.says("Keep this.");
+        self.hex.state().level = LOUD;
+        std::thread::sleep(Duration::from_millis(600));
+        cx.run_until_parked();
+        if writes_down {
+            self.hex.state().slow_text = Duration::from_millis(700);
+            self.hex.state().level = QUIET;
+            wait_until(cx, "the end of the recording", |_| {
+                !self.hex.state().recording
+            });
+        }
+        self.hex.state().level = QUIET;
+    }
+
+    fn show(&self, cx: &mut TestAppContext, thread: ThreadId) {
+        cx.update_window(self.window, |_, window, cx| {
+            self.ws.update(cx, |ws, cx| {
+                ws.open_place(Place::Thread(thread), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn move_out(
+        &self,
+        cx: &mut TestAppContext,
+        thread: ThreadId,
+    ) -> (AnyWindowHandle, Entity<Workspace>) {
+        cx.update_window(self.window, |_, window, cx| {
+            self.ws
+                .update(cx, |ws, cx| ws.open_in_window(thread, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (window, ws) = self
+            .ws
+            .read_with(cx, |ws, _| ws.windows.of(thread))
+            .expect("the thread's window");
+        wait_until(cx, "the thread", |cx| has(cx, window, "composer-mic"));
+        (window, ws)
     }
 
     fn nothing_recorded(&self, cx: &mut TestAppContext) {
@@ -822,12 +873,376 @@ fn a_narrow_header_keeps_the_way_out_of_talk(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!super::test_ui::has(cx, t.window, "thread-talk"));
     cx.update(|cx| crate::theme::scale::set_appearance(big(100), cx));
-    cx.run_until_parked();
+    let wide = gpui_kit::size(gpui_kit::px(1300.), least.height);
+    cx.simulate_window_resize(t.window, wide);
     super::test_ui::click(cx, t.window, "thread-talk");
+    cx.simulate_window_resize(t.window, least);
     cx.update(|cx| crate::theme::scale::set_appearance(big(200), cx));
     cx.run_until_parked();
     assert_eq!(
         super::test_ui::label_of(cx, t.window, "thread-talk").as_deref(),
         Some("End talk")
     );
+}
+
+fn dictate_over_talk(cx: &mut TestAppContext, writes_down: bool) {
+    let t = Try::new(cx);
+    t.said_in_talk(cx, t.window, writes_down);
+    let place = t.ws.read_with(cx, |ws, _| ws.composer.entity_id());
+    let mic = |cx: &mut TestAppContext| t.voice(cx).read_with(cx, |v, _| v.mic(place));
+    // Only then does losing the keyboard end what ⌃V records.
+    cx.update_window(t.window, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    key(cx, t.window, true, false);
+    wait_until(cx, "what was said in Talk", |cx| t.text(cx) == "Keep this.");
+    t.says("And this.");
+    wait_until(cx, "the new recording", |_| {
+        let s = t.hex.state();
+        s.recording && s.started == 2
+    });
+    assert!(has(cx, t.window, "composer-listening"));
+    assert_eq!(mic(cx), Mic::Listening { held: true });
+    key(cx, t.window, false, false);
+    wait_until(cx, "both", |cx| t.text(cx).contains("And this."));
+    assert!(t.text(cx).starts_with("Keep this."), "{}", t.text(cx));
+    assert_eq!(t.hex.state().cancelled, 0);
+    assert_eq!(t.yours(cx), vec![]);
+    wait_until(cx, "the end", |cx| mic(cx) == Mic::Off);
+    assert!(!has(cx, t.window, "talk-bar"));
+}
+
+#[gpui_kit::test]
+fn dictating_while_you_speak_in_talk_keeps_both(cx: &mut TestAppContext) {
+    dictate_over_talk(cx, false);
+}
+
+#[gpui_kit::test]
+fn dictating_while_talk_writes_down_keeps_both(cx: &mut TestAppContext) {
+    dictate_over_talk(cx, true);
+}
+
+#[gpui_kit::test]
+fn dictating_in_another_window_keeps_what_talk_heard(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let (window, ws) = t.move_out(cx, t.other);
+    t.said_in_talk(cx, t.window, true);
+    click(cx, window, "composer-mic");
+    wait_until(cx, "what was said in Talk", |cx| t.text(cx) == "Keep this.");
+    t.says("Over here.");
+    t.hex.wait("recording", |s| s.recording && s.started == 2);
+    click(cx, window, "composer-mic");
+    wait_until(cx, "the other text", |cx| text(cx, &ws) == "Over here.");
+    assert_eq!(t.text(cx), "Keep this.");
+}
+
+#[gpui_kit::test]
+fn ending_talk_keeps_what_is_being_written_down(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.said_in_talk(cx, t.window, true);
+    click(cx, t.window, "thread-talk");
+    assert!(!has(cx, t.window, "talk-bar"));
+    wait_until(cx, "the text", |cx| t.text(cx) == "Keep this.");
+    assert_eq!(t.yours(cx), vec![]);
+}
+
+#[gpui_kit::test]
+fn switching_threads_keeps_what_is_being_written_down(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.said_in_talk(cx, t.window, true);
+    t.show(cx, t.other);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.run_until_parked();
+    assert_eq!(t.text(cx), "", "it was said in the other thread");
+    t.show(cx, t.w.thread);
+    assert_eq!(t.text(cx), "Keep this.");
+}
+
+#[gpui_kit::test]
+fn closing_the_window_keeps_what_is_being_written_down(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let (window, _) = t.move_out(cx, t.w.thread);
+    t.said_in_talk(cx, window, true);
+    press(cx, window, "cmd-w");
+    assert_eq!(cx.windows().len(), 1);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.run_until_parked();
+    t.show(cx, t.w.thread);
+    assert_eq!(t.text(cx), "Keep this.");
+}
+
+#[gpui_kit::test]
+fn nothing_is_read_while_you_dictate(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.prefs(cx, |p| p.read = ReadAloud::Always);
+    for body in ["One.", "Two."] {
+        let live = t.run(cx, t.w.thread);
+        t.reply(cx, live, body);
+    }
+    assert_eq!(t.speaker.all(), [["One."]]);
+    t.says("Good.");
+    click(cx, t.window, "composer-mic");
+    assert!(!t.speaker.speaking());
+    t.hex.wait("recording", |s| s.recording);
+    let live = t.run(cx, t.w.thread);
+    t.reply(cx, live, "Three.");
+    assert!(!t.speaker.speaking());
+    assert_eq!(t.speaker.all().len(), 1);
+    click(cx, t.window, "composer-mic");
+    wait_until(cx, "the text", |cx| t.text(cx) == "Good.");
+    assert_eq!(t.speaker.all(), [["One."], ["Two."]]);
+    t.done_reading(cx);
+    assert_eq!(t.speaker.all().len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_question_is_read_once_and_not_after_its_answer(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let (window, _) = t.move_out(cx, t.other);
+    t.prefs(cx, |p| p.read = ReadAloud::Always);
+    let live = t.run(cx, t.w.thread);
+    t.reply(cx, live, "One.");
+    let live = t.run(cx, t.w.thread);
+    let mut here = t.asks(cx, &live);
+    t.done_reading(cx);
+    assert_eq!(t.speaker.all().len(), 2, "the question");
+    t.done_reading(cx);
+    assert_eq!(t.speaker.all().len(), 2);
+    assert!(!t.speaker.speaking());
+
+    here.status = ApprovalStatus::Approved;
+    t.tells_of(cx, &here);
+    t.reply(cx, live, "Two.");
+    assert_eq!(t.speaker.all().len(), 3);
+    // Both are answered before their turn.
+    for thread in [t.w.thread, t.other] {
+        let live = t.run(cx, thread);
+        let mut ask = t.asks(cx, &live);
+        ask.status = ApprovalStatus::Approved;
+        t.tells_of(cx, &ask);
+    }
+    t.done_reading(cx);
+    assert_eq!(t.speaker.all().len(), 3);
+    assert!(!has(cx, window, "talk-bar"));
+}
+
+#[gpui_kit::test]
+fn turned_off_nothing_that_waits_is_read(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    let first = t.run(cx, t.w.thread);
+    click(cx, t.window, "thread-talk");
+    t.reply(cx, first, "One.");
+    let second = t.run(cx, t.w.thread);
+    t.reply(cx, second, "Two.");
+    assert_eq!(t.speaker.all(), [["One."]]);
+    t.prefs(cx, |p| p.read = ReadAloud::Off);
+    cx.run_until_parked();
+    assert!(!t.speaker.speaking());
+    assert_eq!(t.speaker.all().len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_voice_is_looked_up_before_it_speaks_and_not_on_the_ui_thread(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.prefs(cx, |p| p.read = ReadAloud::Always);
+    t.speaker.forget_voice();
+    let live = t.run(cx, t.w.thread);
+    t.reply(cx, live, "One.");
+    assert!(t.speaker.speaking());
+    assert!(t.speaker.knew_its_voice(), "macOS is slow to find it");
+
+    // Stopped meanwhile, it stays silent.
+    t.done_reading(cx);
+    t.speaker.forget_voice();
+    let news = t.ws.read_with(cx, |ws, _| super::voice::News {
+        place: ws.composer.entity_id(),
+        window: t.window.window_id(),
+        thread: t.w.thread,
+        asks: vec![],
+        new_asks: vec![],
+        replies: vec![crate::voice::talk::Say {
+            who: "Forge".into(),
+            question: false,
+            message: None,
+            sentences: vec![crate::voice::say::Sentence::plain("Two.")],
+        }],
+    });
+    t.voice(cx).update(cx, |v, cx| {
+        v.tell(news, cx);
+        v.end_talk(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(t.speaker.all().len(), 1);
+}
+
+#[gpui_kit::test]
+fn talk_says_when_it_cannot_tell_that_you_stop(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.hex.state().levels = 0;
+    click(cx, t.window, "thread-talk");
+    t.wait_bar(cx, "Hex couldn't listen.");
+    t.nothing_recorded(cx);
+    assert_eq!(t.hex.state().cancelled, 1);
+    t.hex.state().levels = usize::MAX;
+    click(cx, t.window, "talk-help");
+    t.hex.wait("recording", |s| s.recording);
+    click(cx, t.window, "talk-end");
+    t.nothing_recorded(cx);
+
+    // In the message box you end it yourself.
+    t.hex.state().levels = 0;
+    t.says("Go on.");
+    click(cx, t.window, "composer-mic");
+    t.hex.wait("recording", |s| s.recording);
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(has(cx, t.window, "composer-listening"));
+    click(cx, t.window, "composer-mic");
+    wait_until(cx, "the text", |cx| t.text(cx) == "Go on.");
+}
+
+#[gpui_kit::test]
+fn quitting_while_it_starts_ends_the_recording(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.hex.state().slow = Duration::from_millis(1200);
+    click(cx, t.window, "composer-mic");
+    std::thread::sleep(Duration::from_millis(100));
+    cx.quit();
+    let s = t.hex.state();
+    assert_eq!((s.started, s.cancelled, s.recording), (1, 1, false));
+}
+
+#[gpui_kit::test]
+fn closing_the_last_window_while_it_starts_ends_the_recording(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.hex.state().slow = Duration::from_millis(1200);
+    click(cx, t.window, "composer-mic");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(VisualTestContext::from_window(t.window, cx).simulate_close());
+    cx.quit();
+    let s = t.hex.state();
+    assert_eq!((s.started, s.cancelled, s.recording), (1, 1, false));
+}
+
+#[gpui_kit::test]
+fn quitting_waits_for_nothing_else(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.hex.state().slow_text = Duration::from_secs(4);
+    t.says("Too late.");
+    click(cx, t.window, "composer-mic");
+    t.hex.wait("recording", |s| s.recording);
+    cx.run_until_parked();
+    click(cx, t.window, "composer-mic");
+    t.hex.wait("end of the recording", |s| !s.recording);
+    let asked = Instant::now();
+    cx.quit();
+    assert!(asked.elapsed() < Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn a_refused_message_is_added_to_the_draft(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    click(cx, t.window, "composer-input");
+    type_text(cx, t.window, "Mine.");
+    click(cx, t.window, "thread-talk");
+    t.answer(cx, "Do it.");
+    t.wait_bar(cx, "“Do it.”");
+    t.daemon.take();
+    click(cx, t.window, "talk-send");
+    wait_until(cx, "the spoken text", |cx| t.text(cx) == "Mine.\n\nDo it.");
+}
+
+#[gpui_kit::test]
+fn a_refused_typed_message_joins_what_you_wrote_since(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    for elsewhere in [false, true] {
+        cx.update_window(t.window, |_, window, cx| {
+            let composer = t.ws.read(cx).composer.clone();
+            composer.update(cx, |c, cx| {
+                c.set_text("Read this", window, cx);
+                let gone = super::attach::AttachedFile {
+                    path: "/nowhere/plan.txt".into(),
+                    name: "plan.txt".into(),
+                    size: 1,
+                    pasted: false,
+                };
+                c.set_files(vec![gone], cx);
+                c.send(window, cx);
+            });
+        })
+        .unwrap();
+        cx.update_window(t.window, |_, window, cx| {
+            let composer = t.ws.read(cx).composer.clone();
+            assert_eq!(composer.read(cx).text(cx), "");
+            composer.update(cx, |c, cx| c.set_text("Since", window, cx));
+            if elsewhere {
+                t.ws.update(cx, |ws, cx| {
+                    ws.open_place(Place::Thread(t.other), window, cx);
+                });
+            }
+            t.ws.update(cx, |ws, _| ws.last_error = None);
+        })
+        .unwrap();
+        wait_until(cx, "crewd's refusal", |cx| {
+            t.ws.read_with(cx, |ws, _| ws.last_error.is_some())
+        });
+        if elsewhere {
+            assert_eq!(t.text(cx), "");
+            t.show(cx, t.w.thread);
+        }
+        assert_eq!(t.text(cx), "Since\n\nRead this");
+        let files =
+            t.ws.read_with(cx, |ws, cx| ws.composer.read(cx).files().len());
+        assert_eq!(files, 1);
+    }
+}
+
+#[gpui_kit::test]
+fn nothing_said_in_talk_is_a_command(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    for (n, heard, sent) in [
+        (1, "/compact now.", "compact now."),
+        (2, "Forge, /compact", "@Forge compact"),
+    ] {
+        click(cx, t.window, "thread-talk");
+        t.answer(cx, heard);
+        t.wait_bar(cx, "compact");
+        click(cx, t.window, "talk-send");
+        wait_until(cx, "your message", |cx| t.yours(cx).len() == n);
+        assert_eq!(t.yours(cx)[n - 1].1, sent);
+        click(cx, t.window, "thread-talk");
+        t.nothing_recorded(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn talk_gives_way_to_every_other_control(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    t.run(cx, t.w.thread);
+    let mut shown = [false; 2];
+    for width in (720..1200).step_by(8) {
+        let size = gpui_kit::size(gpui_kit::px(width as f32), gpui_kit::px(700.));
+        cx.simulate_window_resize(t.window, size);
+        let mut controls = |cx: &mut TestAppContext, speak: bool| {
+            t.prefs(cx, |p| p.speak = speak);
+            cx.run_until_parked();
+            shown[usize::from(has(cx, t.window, "thread-talk"))] = true;
+            let width = |cx: &mut TestAppContext, id: &'static str| {
+                bounds_of(cx, t.window, id).map(|b| f32::from(b.size.width).round())
+            };
+            [
+                width(cx, "thread-own-window"),
+                width(cx, "thread-live-count"),
+                width(cx, "thread-handoffs"),
+            ]
+        };
+        let without = controls(cx, false);
+        for (with, without) in controls(cx, true).into_iter().zip(without) {
+            assert_eq!(with.is_some(), without.is_some(), "at {width}");
+            // Text boxes shrink by a hair beside others that shrink.
+            let lost = without.unwrap_or(0.) - with.unwrap_or(0.);
+            assert!(lost < 4., "{lost} px less at {width}");
+        }
+    }
+    assert_eq!(shown, [true; 2]);
 }

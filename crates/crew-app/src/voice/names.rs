@@ -817,6 +817,27 @@ const COMMON: &[&str] = &[
     "your",
 ];
 
+/// What Talk sends of `heard`: as [`draft`], but never a command, also not after a mention.
+pub fn to_send(heard: &str, known: &Known) -> String {
+    not_a_command(&draft(&not_a_command(heard), known, true).text)
+}
+
+fn not_a_command(text: &str) -> String {
+    let bare = |t: &str| {
+        t.trim_start_matches(|c: char| c == '/' || c.is_whitespace())
+            .to_string()
+    };
+    let (mut mentions, mut rest) = (String::new(), bare(text));
+    while rest.starts_with('@')
+        && let Some(end) = rest.find(char::is_whitespace)
+    {
+        mentions.push_str(&rest[..end]);
+        mentions.push(' ');
+        rest = bare(&rest[end..]);
+    }
+    mentions + &rest
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,6 +1008,23 @@ mod tests {
         ] {
             let d = draft(said, &known(), true);
             assert_eq!(d.marks, []);
+        }
+    }
+
+    #[test]
+    fn what_is_said_is_never_a_command() {
+        let sent = |heard: &str| to_send(heard, &known());
+        for (heard, says) in [
+            ("/compact", "compact"),
+            (" / /compact now", "compact now"),
+            ("Forge, /compact", "@Forge compact"),
+            ("/Forge, /compact", "@Forge compact"),
+            ("Security Engineer: //clear", "@Security-Engineer clear"),
+            ("Look in src/ui, and/or ask.", "Look in src/ui, and/or ask."),
+            ("Forge, use src/ui.", "@Forge use src/ui."),
+            ("/", ""),
+        ] {
+            assert_eq!(sent(heard), says, "{heard}");
         }
     }
 }

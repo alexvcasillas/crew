@@ -16,7 +16,7 @@ use crate::prefs::{ReadAloud, VoicePrefs};
 use crate::theme::color;
 use crate::theme::scale::{self, ui_px};
 use crate::voice::aloud::{Speaker, Spoken};
-use crate::voice::hex::{self, Dictation};
+use crate::voice::hex::{self, Dictation, Microphone};
 use crate::voice::say::Sentence;
 use crate::voice::speech_end::Heard;
 use crate::voice::talk::{Do, Input, Phase, Say, Talk, Trouble};
@@ -33,12 +33,8 @@ pub(super) type Place = EntityId;
 pub(super) enum VoiceEvent {
     /// Dictated into the composer.
     Heard { place: Place, text: String },
-    /// Said in Talk, but not sent.
-    Kept {
-        place: Place,
-        thread: ThreadId,
-        text: String,
-    },
+    /// Said in Talk, but not sent. For the thread's message box, wherever that is now.
+    Kept { thread: ThreadId, text: String },
     Send {
         place: Place,
         thread: ThreadId,
@@ -60,8 +56,13 @@ pub(super) enum Mic {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum By {
-    Composer { place: Place, held: bool },
+    Composer {
+        place: Place,
+        held: bool,
+    },
     Talk,
+    /// Said in Talk, which is over: only its text is still to come.
+    Left(ThreadId),
 }
 
 pub(super) struct Meter {
@@ -73,7 +74,7 @@ struct Recording {
     serial: u64,
     by: By,
     window: WindowId,
-    /// `None` until an earlier recording is over.
+    /// `None` until the one before it is over.
     dictation: Option<Dictation>,
     finishing: bool,
 }
@@ -107,10 +108,12 @@ pub(super) struct Voice {
     pub(super) speaker: Rc<dyn Speaker>,
     pub(super) has_hex: fn() -> bool,
     pub(super) open_hex: fn(),
-    recording: Option<Recording>,
+    /// The last one is what the microphone hears. One before it is still being written down.
+    recordings: Vec<Recording>,
     serial: u64,
     /// Done once Hex has let go of the last recording.
     last_over: Option<oneshot::Receiver<()>>,
+    microphone: Option<Microphone>,
     trouble: Option<(Place, Trouble)>,
     /// Asked macOS to open Hex.
     opening: bool,
@@ -129,8 +132,11 @@ impl Voice {
     pub(super) fn new(crew_home: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.on_app_quit(|this, _| {
             this.speaker.stop();
-            if let Some(dictation) = this.recording.take().and_then(|r| r.dictation) {
-                dictation.cancel_now();
+            this.recordings.clear();
+            if let Some(microphone) = this.microphone.take().filter(Microphone::is_used) {
+                #[cfg(not(test))]
+                crate::mac::fade_windows();
+                microphone.wait();
             }
             async {}
         })
@@ -162,9 +168,10 @@ impl Voice {
                         .ok()
                 });
             },
-            recording: None,
+            recordings: Vec::new(),
             serial: 0,
             last_over: None,
+            microphone: None,
             trouble: None,
             opening: false,
             talking: None,
@@ -198,16 +205,14 @@ impl Voice {
             self.end_talk(cx);
         }
         self.later.clear();
-        let (reads, by_itself) = (
-            self.prefs.read != ReadAloud::Off,
-            self.prefs.sends_by_itself,
-        );
         if let Some(t) = &mut self.talking {
-            t.talk.reads = reads;
-            t.talk.sends_by_itself = by_itself;
-            if !reads || (!t.talk.listens && self.prefs.read != ReadAloud::Always) {
-                self.step(Input::Skip, cx);
-            }
+            t.talk.sends_by_itself = self.prefs.sends_by_itself;
+            let reads = match self.prefs.read {
+                ReadAloud::Always => true,
+                ReadAloud::Off => false,
+                ReadAloud::InTalk => t.talk.listens,
+            };
+            self.step(Input::Reads(reads), cx);
         }
         cx.notify();
     }
@@ -215,17 +220,24 @@ impl Voice {
     // The composer's microphone.
 
     pub(super) fn mic(&self, place: Place) -> Mic {
-        match &self.recording {
-            Some(r) if matches!(r.by, By::Composer { place: p, .. } if p == place) => match r.by {
-                _ if r.finishing => Mic::Finishing,
-                By::Composer { held, .. } => Mic::Listening { held },
-                By::Talk => Mic::Off,
-            },
-            _ => match self.trouble {
-                Some((p, why)) if p == place => Mic::Stuck(why),
-                _ => Mic::Off,
-            },
+        for r in &self.recordings {
+            match r.by {
+                By::Composer { place: p, .. } if p == place && r.finishing => {
+                    return Mic::Finishing;
+                }
+                By::Composer { place: p, held } if p == place => return Mic::Listening { held },
+                _ => {}
+            }
         }
+        match self.trouble {
+            Some((p, why)) if p == place => Mic::Stuck(why),
+            _ => Mic::Off,
+        }
+    }
+
+    /// Whether it records in `place`'s message box, or writes that down.
+    fn dictates(&self, place: Place) -> bool {
+        matches!(self.mic(place), Mic::Listening { .. } | Mic::Finishing)
     }
 
     pub(super) fn opening(&self) -> bool {
@@ -244,21 +256,21 @@ impl Voice {
             return;
         }
         match self.mic(place) {
-            Mic::Listening { .. } => return self.finish(cx),
+            Mic::Listening { .. } => return self.finish(in_composer(place), cx),
             Mic::Finishing => return,
             Mic::Off | Mic::Stuck(_) => {}
         }
         self.trouble = None;
         self.opening = false;
-        self.step(Input::Hold(true), cx);
         self.record(By::Composer { place, held }, window, cx);
+        self.step(Input::Hold(true), cx);
         cx.notify();
     }
 
     /// ⌃V came up, or its window lost the keyboard.
     pub(super) fn let_go(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.mic(place) == (Mic::Listening { held: true }) {
-            self.finish(cx);
+            self.finish(in_composer(place), cx);
         }
     }
 
@@ -266,25 +278,22 @@ impl Voice {
     pub(super) fn cancel(&mut self, place: Place, cx: &mut Context<Self>) {
         if self.mic(place) != Mic::Off {
             self.trouble = None;
-            self.cancel_dictation(cx);
-            cx.notify();
-        }
-    }
-
-    fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
-        if self
-            .recording
-            .as_ref()
-            .is_some_and(|r| matches!(r.by, By::Composer { .. }))
-        {
-            self.recording = None;
+            self.recordings.retain(|r| !in_composer(place)(r.by));
             self.release(cx);
         }
     }
 
-    /// Whether Talk waits: you dictate, or can't see its bar.
+    /// Lets one that is being written down go on.
+    fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
+        self.recordings
+            .retain(|r| r.finishing || !matches!(r.by, By::Composer { .. }));
+        self.release(cx);
+    }
+
+    /// Whether nothing may be read and Talk doesn't listen: you dictate, in any window, or can't
+    /// see Talk's bar.
     fn holds(&self) -> bool {
-        self.recording.as_ref().is_some_and(|r| r.by != By::Talk)
+        self.recordings.iter().any(|r| r.by != By::Talk)
             || matches!(&self.talking, Some(t) if self.covered.contains(&t.place))
     }
 
@@ -295,8 +304,8 @@ impl Voice {
         cx.notify();
     }
 
-    fn finish(&mut self, cx: &mut Context<Self>) {
-        let Some(recording) = &mut self.recording else {
+    fn finish(&mut self, which: impl Fn(By) -> bool, cx: &mut Context<Self>) {
+        let Some(recording) = self.recordings.iter_mut().find(|r| which(r.by)) else {
             return;
         };
         if let Some(dictation) = &recording.dictation {
@@ -304,14 +313,22 @@ impl Voice {
             recording.finishing = true;
             cx.notify();
         } else {
-            self.recording_failed(Trouble::Nothing, cx);
+            let serial = recording.serial;
+            self.recording_failed(serial, Trouble::Nothing, cx);
         }
     }
 
     fn record(&mut self, by: By, window: WindowId, cx: &mut Context<Self>) {
         self.serial += 1;
         let serial = self.serial;
-        self.recording = Some(Recording {
+        self.recordings.retain(|r| r.dictation.is_some());
+        for before in &mut self.recordings {
+            if let (By::Composer { .. }, Some(dictation)) = (before.by, &before.dictation) {
+                dictation.finish();
+                before.finishing = true;
+            }
+        }
+        self.recordings.push(Recording {
             serial,
             by,
             window,
@@ -331,20 +348,17 @@ impl Voice {
             }
             let started = this.update(cx, |this, _| {
                 let discovery = this.discovery.clone();
-                let recording = this.recording.as_mut().filter(|r| r.serial == serial)?;
-                let (dictation, events) = Dictation::start(discovery, by == By::Talk);
+                let recording = this.recordings.iter_mut().find(|r| r.serial == serial)?;
+                let (dictation, events, microphone) = Dictation::start(discovery, by == By::Talk);
                 recording.dictation = Some(dictation);
+                this.microphone = Some(microphone);
                 Some(events)
             });
             if let Ok(Some(mut events)) = started {
                 // To the end, so that Hex is free once this is over.
                 while let Some(event) = events.next().await {
-                    this.update(cx, |this, cx| {
-                        if this.recording.as_ref().is_some_and(|r| r.serial == serial) {
-                            this.recorded(event, cx);
-                        }
-                    })
-                    .ok();
+                    this.update(cx, |this, cx| this.recorded(serial, event, cx))
+                        .ok();
                 }
             }
             drop(over);
@@ -352,14 +366,17 @@ impl Voice {
         .detach();
     }
 
-    fn recorded(&mut self, event: hex::Event, cx: &mut Context<Self>) {
-        let Some(recording) = &mut self.recording else {
+    fn recorded(&mut self, serial: u64, event: hex::Event, cx: &mut Context<Self>) {
+        let Some(ix) = self.recordings.iter().position(|r| r.serial == serial) else {
             return;
         };
+        let (by, finishing) = (self.recordings[ix].by, self.recordings[ix].finishing);
+        let is_last = ix + 1 == self.recordings.len();
         match event {
+            hex::Event::Recording | hex::Event::Level(_) if !is_last => {}
             hex::Event::Recording => {
                 self.meter.borrow_mut().since = Some(Instant::now());
-                overlay::refresh(recording.window, cx);
+                overlay::refresh(self.recordings[ix].window, cx);
             }
             hex::Event::Level(db) => {
                 let mut meter = self.meter.borrow_mut();
@@ -368,9 +385,9 @@ impl Voice {
                     meter.levels.pop_front();
                 }
                 drop(meter);
-                overlay::refresh(recording.window, cx);
+                overlay::refresh(self.recordings[ix].window, cx);
             }
-            hex::Event::Heard(heard) => self.step(
+            hex::Event::Heard(heard) if by == By::Talk => self.step(
                 match heard {
                     Heard::Started => Input::SpeechStarted,
                     Heard::Ended => Input::SpeechEnded,
@@ -378,21 +395,29 @@ impl Voice {
                 },
                 cx,
             ),
-            hex::Event::Text(text) => match recording.by {
+            hex::Event::Heard(_) => {}
+            hex::Event::Text(text) => match by {
                 By::Talk => {
                     // Hex may end one by itself.
-                    if !recording.finishing {
+                    if !finishing {
                         self.step(Input::SpeechStarted, cx);
                         self.step(Input::SpeechEnded, cx);
                     }
-                    self.recording = None;
+                    self.recordings.retain(|r| r.serial != serial);
                     self.step(Input::Text(text), cx);
                 }
+                By::Left(thread) => {
+                    self.recordings.remove(ix);
+                    if !text.is_empty() {
+                        cx.emit(VoiceEvent::Kept { thread, text });
+                    }
+                    self.release(cx);
+                }
                 By::Composer { .. } if text.is_empty() => {
-                    self.recording_failed(Trouble::Nothing, cx);
+                    self.recording_failed(serial, Trouble::Nothing, cx);
                 }
                 By::Composer { place, .. } => {
-                    self.recording = None;
+                    self.recordings.remove(ix);
                     cx.emit(VoiceEvent::Heard { place, text });
                     self.release(cx);
                 }
@@ -402,20 +427,23 @@ impl Voice {
                     Trouble::NotRunning if !(self.has_hex)() => Trouble::NoHex,
                     why => why,
                 };
-                self.recording_failed(why, cx);
+                self.recording_failed(serial, why, cx);
             }
         }
     }
 
-    fn recording_failed(&mut self, why: Trouble, cx: &mut Context<Self>) {
+    fn recording_failed(&mut self, serial: u64, why: Trouble, cx: &mut Context<Self>) {
+        let Some(ix) = self.recordings.iter().position(|r| r.serial == serial) else {
+            return;
+        };
         self.opening = false;
-        match self.recording.take().map(|r| r.by) {
-            Some(By::Talk) => self.step(Input::Failed(why), cx),
-            Some(By::Composer { place, .. }) => {
+        match self.recordings.remove(ix).by {
+            By::Talk => self.step(Input::Failed(why), cx),
+            By::Composer { place, .. } => {
                 self.trouble = Some((place, why));
                 self.release(cx);
             }
-            None => {}
+            By::Left(_) => self.release(cx),
         }
     }
 
@@ -466,6 +494,9 @@ impl Voice {
     }
 
     pub(super) fn bar(&self, place: Place, thread: ThreadId) -> Option<Bar<'_>> {
+        if self.dictates(place) {
+            return None;
+        }
         let t = self
             .talking
             .as_ref()
@@ -490,6 +521,9 @@ impl Voice {
             self.prefs.read != ReadAloud::Off,
             self.prefs.sends_by_itself,
         );
+        if self.holds() {
+            talk.step(Input::Hold(true));
+        }
         let first = talk.start(working, news.asks);
         self.start_talking(talk, news.place, news.window, news.thread);
         self.perform(first, cx);
@@ -530,18 +564,18 @@ impl Voice {
         self.cancel(place, cx);
         self.covered.remove(&place);
         self.later.retain(|n| n.place != place);
-        let mut ended = self.talking.take_if(|t| t.place == place)?;
+        let ended = self.talking.as_mut().filter(|t| t.place == place)?;
         let mut kept = None;
-        for what in ended.talk.step(Input::End) {
-            match what {
-                Do::StopReading => self.speaker.stop(),
-                Do::ToComposer(text) => kept = Some(text),
-                _ => {}
+        let mut what = ended.talk.step(Input::End);
+        what.retain_mut(|what| match what {
+            Do::ToComposer(text) => {
+                kept = Some(std::mem::take(text));
+                false
             }
-        }
-        if self.recording.as_ref().is_some_and(|r| r.by == By::Talk) {
-            self.recording = None;
-        }
+            _ => true,
+        });
+        self.perform(what, cx);
+        self.talking = None;
         cx.notify();
         kept
     }
@@ -578,12 +612,25 @@ impl Voice {
             }
             return;
         }
-        let answered = |t: &Talking| t.thread == news.thread;
-        if self.talking.as_ref().is_some_and(answered) {
-            self.step(Input::Asks(news.asks.clone()), cx);
+        if self
+            .talking
+            .as_ref()
+            .is_some_and(|t| t.thread == news.thread)
+        {
+            let replies = news.replies.into_iter().map(Input::Reply);
+            self.steps(replies.chain([Input::Asks(news.asks)]), cx);
+            return;
         }
-        let new = !news.new_asks.is_empty() || !news.replies.is_empty();
-        if new && self.prefs.read == ReadAloud::Always {
+        if let Some(waits) = self.later.iter_mut().find(|n| n.thread == news.thread) {
+            let open = |id: &ApprovalId| news.asks.iter().any(|(open, _)| open == id);
+            waits.new_asks.retain(open);
+            waits.new_asks.extend(news.new_asks);
+            waits.replies.extend(news.replies);
+            waits.asks = news.asks;
+            (waits.place, waits.window) = (news.place, news.window);
+        } else if self.prefs.read == ReadAloud::Always
+            && !(news.new_asks.is_empty() && news.replies.is_empty())
+        {
             self.later.push_back(news);
             self.read_next(cx);
         }
@@ -597,22 +644,26 @@ impl Voice {
             let known = news.asks.iter().map(|(id, _)| *id);
             let known = known.filter(|id| !news.new_asks.contains(id)).collect();
             self.start_talking(Talk::reader(known), news.place, news.window, news.thread);
-            if self.holds() {
-                self.step(Input::Hold(true), cx);
-            }
-            for reply in news.replies {
-                self.step(Input::Reply(reply), cx);
-            }
-            self.step(Input::Asks(news.asks), cx);
+            let held = self.holds().then_some(Input::Hold(true));
+            let replies = news.replies.into_iter().map(Input::Reply);
+            let asks = [Input::Asks(news.asks)];
+            self.steps(held.into_iter().chain(replies).chain(asks), cx);
         }
     }
 
     pub(super) fn step(&mut self, input: Input, cx: &mut Context<Self>) {
-        let Some(t) = &mut self.talking else {
-            return;
-        };
-        let what = t.talk.step(input);
-        self.perform(what, cx);
+        self.steps([input], cx);
+    }
+
+    /// All of them for the same Talk, which may be over after the last.
+    fn steps(&mut self, inputs: impl IntoIterator<Item = Input>, cx: &mut Context<Self>) {
+        for input in inputs {
+            let Some(t) = &mut self.talking else {
+                return;
+            };
+            let what = t.talk.step(input);
+            self.perform(what, cx);
+        }
         let quiet = |t: &mut Talking| !t.talk.listens && t.talk.phase() == Phase::Waiting;
         if !self.holds() && self.talking.take_if(quiet).is_some() {
             self.read_next(cx);
@@ -633,9 +684,12 @@ impl Voice {
                     self.speaker.stop();
                 }
                 Do::Listen => self.record(By::Talk, window, cx),
-                Do::Finish => self.finish(cx),
-                Do::CancelListening => {
-                    self.recording.take_if(|r| r.by == By::Talk);
+                Do::Finish => self.finish(|by| by == By::Talk, cx),
+                Do::CancelListening => self.recordings.retain(|r| r.by != By::Talk),
+                Do::Leave => {
+                    for r in self.recordings.iter_mut().filter(|r| r.by == By::Talk) {
+                        r.by = By::Left(thread);
+                    }
                 }
                 Do::StartCountdown => {
                     t.seconds_left = SENDS_AFTER;
@@ -650,11 +704,7 @@ impl Voice {
                         text,
                     });
                 }
-                Do::ToComposer(text) => cx.emit(VoiceEvent::Kept {
-                    place,
-                    thread,
-                    text,
-                }),
+                Do::ToComposer(text) => cx.emit(VoiceEvent::Kept { thread, text }),
             }
         }
     }
@@ -664,10 +714,20 @@ impl Voice {
             return;
         };
         let sentences = say.sentences.into_iter().map(|s| s.spoken).collect();
-        let voice = self.prefs.voice.as_deref();
-        let mut spoken = self.speaker.speak(sentences, voice, self.prefs.speed);
+        let (voice, speed) = (self.prefs.voice.clone(), self.prefs.speed);
+        let look_up = self.speaker.look_up(voice.as_deref());
         t.sentence = 0;
         t.reading = Some(cx.spawn(async move |this, cx| {
+            if let Some(look_up) = look_up {
+                let found = cx.background_executor().spawn(async move { look_up() });
+                found.await;
+            }
+            let speaks = this.update(cx, |this, _| {
+                this.speaker.speak(sentences, voice.as_deref(), speed)
+            });
+            let Ok(mut spoken) = speaks else {
+                return;
+            };
             while let Some(Spoken::Sentence(at)) = spoken.next().await {
                 let read = this.update(cx, |this, cx| {
                     if let Some(t) = this.talking.as_mut().filter(|t| t.sentence != at) {
@@ -726,6 +786,10 @@ pub(super) struct Bar<'a> {
     pub(super) reading: Option<&'a Say>,
     pub(super) heard: &'a str,
     pub(super) seconds_left: Option<u8>,
+}
+
+fn in_composer(place: Place) -> impl Fn(By) -> bool {
+    move |by| matches!(by, By::Composer { place: p, .. } if p == place)
 }
 
 fn count_down(cx: &mut Context<Voice>) -> Task<()> {

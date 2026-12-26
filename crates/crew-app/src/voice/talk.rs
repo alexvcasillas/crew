@@ -50,6 +50,8 @@ pub enum Input {
     Again,
     /// You dictate into the composer: nothing is read and Talk doesn't listen meanwhile.
     Hold(bool),
+    /// Whether replies and asks are read aloud from now on.
+    Reads(bool),
     End,
 }
 
@@ -65,6 +67,8 @@ pub enum Do {
     StopCountdown,
     Send(String),
     ToComposer(String),
+    /// Talk is over, but the text that is still on its way goes to the thread's message box.
+    Leave,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +94,7 @@ enum Mic {
 #[derive(Debug)]
 pub struct Talk {
     phase: Phase,
-    pub reads: bool,
+    reads: bool,
     pub sends_by_itself: bool,
     /// Off, it only reads.
     pub listens: bool,
@@ -176,17 +180,21 @@ impl Talk {
                     if self.phase == Phase::Listening && !self.spoke {
                         self.let_go(&mut out);
                     }
-                } else if self.phase != Phase::Listening {
+                } else if self.idle() {
                     self.your_turn = true;
                 }
             }
             Input::Asks(asks) => self.asks(asks, &mut out),
             Input::ReadDone => self.read_done(),
-            Input::Skip => {
-                if self.reading.is_some() {
-                    out.push(Do::StopReading);
+            Input::Skip => self.stop_reading(&mut out),
+            Input::Reads(reads) => {
+                self.reads = reads;
+                if !reads {
+                    self.your_turn |= !self.replies.is_empty();
+                    self.replies.clear();
+                    self.unread_asks.clear();
+                    self.stop_reading(&mut out);
                 }
-                self.read_done();
             }
             Input::SpeechStarted if self.mic == Mic::On => {
                 self.spoke = true;
@@ -253,10 +261,7 @@ impl Talk {
             Input::Hold(held) => {
                 self.held = held;
                 if held {
-                    if self.reading.is_some() {
-                        out.push(Do::StopReading);
-                    }
-                    self.read_done();
+                    self.stop_reading(&mut out);
                     self.let_go(&mut out);
                 }
             }
@@ -265,8 +270,15 @@ impl Talk {
                     out.push(Do::StopReading);
                 }
                 self.stop_countdown(&mut out);
+                if self.mic == Mic::On && self.spoke {
+                    self.finish(&mut out);
+                }
+                let writes_down = self.mic == Mic::Finishing;
                 self.cancel(&mut out);
                 self.hand_over(&mut out);
+                if writes_down {
+                    out.push(Do::Leave);
+                }
                 self.ended = true;
                 return out;
             }
@@ -320,13 +332,17 @@ impl Talk {
         }
     }
 
-    /// What comes next, once nothing is going on.
-    fn go_on(&mut self, out: &mut Vec<Do>) {
-        let idle = matches!(
+    /// Nothing you said is on its way.
+    fn idle(&self) -> bool {
+        matches!(
             self.phase,
             Phase::Waiting | Phase::Reading | Phase::Stuck(_)
-        );
-        if !idle || self.held || self.reading.is_some() || self.mic != Mic::Off {
+        )
+    }
+
+    /// What comes next, once nothing is going on.
+    fn go_on(&mut self, out: &mut Vec<Do>) {
+        if !self.idle() || self.held || self.reading.is_some() || self.mic != Mic::Off {
             return;
         }
         let next = match self.unread_asks.pop_front() {
@@ -342,6 +358,13 @@ impl Talk {
             self.phase = Phase::Listening;
             self.listen(out);
         }
+    }
+
+    fn stop_reading(&mut self, out: &mut Vec<Do>) {
+        if self.reading.is_some() {
+            out.push(Do::StopReading);
+        }
+        self.read_done();
     }
 
     fn read_done(&mut self) {
@@ -696,6 +719,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ending_it_keeps_what_is_still_being_written_down() {
+        let mut talk = ready(true);
+        talk.step(Input::SpeechStarted);
+        talk.step(Input::SpeechEnded);
+        assert_eq!(
+            talk.step(Input::End),
+            [Do::ToComposer("Do it.".into()), Do::Leave]
+        );
+        let mut talk = listening(true);
+        talk.step(Input::SpeechStarted);
+        assert_eq!(talk.step(Input::End), [Do::Finish, Do::Leave]);
+    }
+
+    #[test]
+    fn turned_off_nothing_more_is_read() {
+        let mut talk = Talk::new(true, true);
+        talk.start(true, vec![]);
+        talk.step(Input::Reply(say("Forge")));
+        talk.step(Input::Reply(say("Scout")));
+        assert_eq!(
+            talk.step(Input::Reads(false)),
+            [Do::StopReading, Do::Listen]
+        );
+        assert_eq!(talk.step(Input::Reply(say("Scout"))), []);
+
+        let mut reader = Talk::reader(vec![]);
+        reader.step(Input::Reply(say("Forge")));
+        reader.step(Input::Reply(say("Scout")));
+        let (id, question) = ask("Forge");
+        reader.step(Input::Asks(vec![(id, question)]));
+        assert_eq!(reader.step(Input::Reads(false)), [Do::StopReading]);
+        assert_eq!(reader.phase(), Phase::Waiting);
+    }
+
+    #[test]
+    fn a_reply_with_nothing_to_read_before_sending_changes_nothing() {
+        let code = Say {
+            sentences: vec![],
+            ..say("Scout")
+        };
+        let mut talk = ready(true);
+        assert_eq!(talk.step(Input::Reply(code.clone())), []);
+        assert_eq!(
+            talk.step(Input::CountdownDone),
+            [Do::CancelListening, Do::Send("Do it.".into())]
+        );
+        assert_eq!(talk.phase(), Phase::Waiting, "the agent works now");
+        assert_eq!(talk.step(Input::Reply(code)), [Do::Listen]);
+    }
+
     /// Any order of events, sensible or not.
     #[test]
     fn it_never_listens_while_reading_or_while_an_ask_is_open() {
@@ -737,7 +811,7 @@ mod tests {
                                 "{log:#?}"
                             );
                         }
-                        Do::StartCountdown | Do::StopCountdown | Do::ToComposer(_) => {}
+                        Do::StartCountdown | Do::StopCountdown | Do::ToComposer(_) | Do::Leave => {}
                     }
                 }
                 assert!(!(mic && (voice || held || !asks.is_empty())), "{log:#?}");
@@ -769,7 +843,8 @@ mod tests {
                     }
                     12 => Input::CountdownDone,
                     13 => [Input::SendNow, Input::Edit][next(2) as usize].clone(),
-                    14 => Input::Again,
+                    14 => [Input::Again, Input::Reads(false), Input::Reads(true)][next(3) as usize]
+                        .clone(),
                     _ => {
                         held = !held;
                         // The recording for the composer only starts once Talk let go.

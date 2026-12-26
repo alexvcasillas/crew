@@ -24,6 +24,8 @@ const NO_LEVELS: Duration = Duration::from_secs(5);
 const ANSWERS_IN: Duration = Duration::from_secs(10);
 /// Hex itself gives up after 120 s.
 const TEXT_IN: Duration = Duration::from_secs(125);
+/// A start is only answered, and so cancelled, once sound arrives: up to 2 s.
+const LETS_GO_IN: Duration = Duration::from_millis(2500);
 const MOST_BYTES: usize = 256 * 1024;
 const MOST_TEXT: usize = 16 * 1024;
 
@@ -61,12 +63,28 @@ enum Command {
 /// Dropping it ends the recording and forgets what was said.
 pub struct Dictation {
     commands: mpsc::UnboundedSender<Command>,
-    over: std_mpsc::Receiver<()>,
+}
+
+/// Until Hex has let go of the microphone, also after its [`Dictation`] is dropped.
+pub struct Microphone(std_mpsc::Receiver<()>);
+
+impl Microphone {
+    pub fn is_used(&self) -> bool {
+        self.0.try_recv() == Err(std_mpsc::TryRecvError::Empty)
+    }
+
+    /// Blocks while it is used, but not for long.
+    pub fn wait(&self) {
+        self.0.recv_timeout(LETS_GO_IN).ok();
+    }
 }
 
 impl Dictation {
     /// `listens_for_end` reports when speech starts and ends.
-    pub fn start(discovery: PathBuf, listens_for_end: bool) -> (Self, UnboundedReceiver<Event>) {
+    pub fn start(
+        discovery: PathBuf,
+        listens_for_end: bool,
+    ) -> (Self, UnboundedReceiver<Event>, Microphone) {
         let (events, received) = unbounded();
         let (commands, asked) = mpsc::unbounded_channel();
         let (running, over) = std_mpsc::channel();
@@ -91,18 +109,12 @@ impl Dictation {
         if spawned.is_err() {
             failed.unbounded_send(Event::Failed(Trouble::Failed)).ok();
         }
-        (Self { commands, over }, received)
+        (Self { commands }, received, Microphone(over))
     }
 
     /// Stops recording; the text follows.
     pub fn finish(&self) {
         self.commands.send(Command::Finish).ok();
-    }
-
-    /// Cancels, and waits a moment for Hex to know: Crew is quitting.
-    pub fn cancel_now(self) {
-        drop(self.commands);
-        self.over.recv_timeout(Duration::from_millis(500)).ok();
     }
 }
 
@@ -121,7 +133,12 @@ async fn record(
     let levels = watch_levels(&started, listens_for_end, events);
     let ended = tokio::select! {
         command = commands.recv() => command.is_some(),
-        () = levels => true,
+        () = levels => {
+            if listens_for_end {
+                events.unbounded_send(Event::Failed(Trouble::Failed)).ok();
+            }
+            !listens_for_end
+        }
         () = started.keep_alive() => true,
         () = sleep(LONGEST) => true,
     };
@@ -142,7 +159,10 @@ async fn cancelled(commands: &mut mpsc::UnboundedReceiver<Command>) {
 /// Returns when the levels end.
 async fn watch_levels(recording: &Recording, listens: bool, events: &UnboundedSender<Event>) {
     let Ok(mut levels) = recording.levels().await else {
-        // The recording may still be fine.
+        if listens {
+            return;
+        }
+        // You end it yourself.
         return pending().await;
     };
     let since = Instant::now();
@@ -393,7 +413,7 @@ mod tests {
     }
 
     fn recording(hex: &FakeHex) -> (Dictation, UnboundedReceiver<Event>) {
-        let (dictation, mut events) = Dictation::start(hex.discovery(), false);
+        let (dictation, mut events, _) = Dictation::start(hex.discovery(), false);
         assert_eq!(block_on(events.next()), Some(Event::Recording));
         (dictation, events)
     }
@@ -442,18 +462,23 @@ mod tests {
     fn letting_go_before_hex_answered_finishes() {
         let hex = FakeHex::start();
         hex.state().slow = Duration::from_millis(200);
-        let (dictation, events) = Dictation::start(hex.discovery(), false);
+        let (dictation, events, _) = Dictation::start(hex.discovery(), false);
         dictation.finish();
         assert_eq!(last(events), Some(Event::Text(String::new())));
         assert!(!hex.state().recording);
     }
 
     #[test]
-    fn quitting_waits_for_the_cancel() {
+    fn the_microphone_is_used_until_hex_knows_it_is_over() {
         let hex = FakeHex::start();
-        let (dictation, _events) = recording(&hex);
-        dictation.cancel_now();
-        assert!(!hex.state().recording);
+        hex.state().slow = Duration::from_millis(500);
+        let (dictation, _events, microphone) = Dictation::start(hex.discovery(), false);
+        drop(dictation);
+        assert!(microphone.is_used());
+        microphone.wait();
+        assert!(!microphone.is_used());
+        let state = hex.state();
+        assert_eq!((state.cancelled, state.recording), (1, false));
     }
 
     #[test]
@@ -466,7 +491,7 @@ mod tests {
     #[test]
     fn it_tells_when_you_stop_speaking() {
         let hex = FakeHex::start();
-        let (_dictation, events) = Dictation::start(hex.discovery(), true);
+        let (_dictation, events, _) = Dictation::start(hex.discovery(), true);
         let mut heard = events.filter_map(|e| {
             std::future::ready(match e {
                 Event::Heard(heard) => Some(heard),
@@ -478,6 +503,26 @@ mod tests {
         assert_eq!(block_on(heard.next()), Some(Heard::Started));
         hex.state().level = -70.;
         assert_eq!(block_on(heard.next()), Some(Heard::Ended));
+    }
+
+    #[test]
+    fn without_levels_talk_cannot_listen_but_the_message_box_can() {
+        for levels in [0, 5] {
+            let hex = FakeHex::start();
+            hex.state().levels = levels;
+            let (_kept, events, _) = Dictation::start(hex.discovery(), true);
+            assert_eq!(last(events), Some(Event::Failed(Trouble::Failed)));
+            let state = hex.state();
+            assert_eq!((state.cancelled, state.finished), (1, 0), "{levels}");
+        }
+        let hex = FakeHex::start();
+        hex.state().levels = 0;
+        hex.state().transcript = "Go on.".into();
+        let (dictation, events) = recording(&hex);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(hex.state().recording);
+        dictation.finish();
+        assert_eq!(last(events), Some(Event::Text("Go on.".into())));
     }
 
     #[test]
@@ -493,7 +538,7 @@ mod tests {
             ((500, "what"), Trouble::Failed),
         ] {
             hex.state().refuses = Some(answer);
-            let (_kept, events) = Dictation::start(hex.discovery(), false);
+            let (_kept, events, _) = Dictation::start(hex.discovery(), false);
             assert_eq!(last(events), failed(why), "{answer:?}");
         }
         assert_eq!(
@@ -510,7 +555,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("local-api.json");
         std::fs::write(&file, format!(r#"{{"port":{port},"token":"hex_x"}}"#)).unwrap();
-        let (_kept, events) = Dictation::start(file, false);
+        let (_kept, events, _) = Dictation::start(file, false);
         assert_eq!(last(events), Some(Event::Failed(Trouble::NotRunning)));
     }
 
