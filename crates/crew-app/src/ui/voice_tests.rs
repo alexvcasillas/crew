@@ -772,3 +772,29 @@ fn turned_off_nothing_shows(cx: &mut TestAppContext) {
     key(cx, t.window, true, false);
     assert_eq!(t.hex.state().started, 1);
 }
+
+#[gpui_kit::test]
+fn settings_are_kept_and_work_with_the_keyboard(cx: &mut TestAppContext) {
+    let t = Try::new(cx);
+    press(cx, t.window, "cmd-,");
+    click(cx, t.window, "settings-nav-voice");
+    wait_until(cx, "the voices", |cx| has(cx, t.window, "voice-voice"));
+    assert_eq!(
+        label_of(cx, t.window, "voice-read-talk").as_deref(),
+        Some("In Talk (selected)")
+    );
+    click(cx, t.window, "voice-read-always");
+    press(cx, t.window, "tab");
+    click(cx, t.window, "voice-send-after");
+    press(cx, t.window, "tab enter");
+    let kept = |prefs: VoicePrefs| (prefs.read, prefs.sends_by_itself, prefs.speak);
+    let want = (ReadAloud::Always, false, true);
+    let now = t.voice(cx).read_with(cx, |v, _| v.prefs().clone());
+    assert_eq!(kept(now), want);
+    wait_until(cx, "the file", |_| {
+        kept(VoicePrefs::load(t.home.path())) == want
+    });
+    click(cx, t.window, "voice-speak-off");
+    press(cx, t.window, "escape");
+    assert!(!has(cx, t.window, "composer-mic"));
+}
