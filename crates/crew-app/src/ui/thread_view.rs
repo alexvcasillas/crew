@@ -205,13 +205,6 @@ impl Workspace {
         let title_width = text_width(cx, bold, scale::text(14.), &t.title);
         let label_width = |text: &str| text_width(cx, font(ui_family()), scale::text(12.), text);
         let mut room = self.header_width() - scale::chrome(CONTROLS_ROOM);
-        let talk_room = scale::chrome(TALK_ROOM) + ui_px(12.);
-        let talk = self.talk_button_shown(thread, cx)
-            && (self.voice.read(cx).talks_in(thread)
-                || room - talk_room >= scale::chrome(TITLE_FLOOR - HANDOFFS_GIVES));
-        if talk {
-            room -= talk_room;
-        }
         let own_window = room - scale::chrome(OWN_WINDOW_ROOM) - ui_px(10.)
             >= title_width.min(scale::chrome(TITLE_FLOOR));
         if own_window {
@@ -226,7 +219,13 @@ impl Workspace {
             + live_count
                 .as_ref()
                 .map_or(px(0.), |count| label_width(count) + ui_px(10.));
+        // Last: everything else was here before it.
+        let talk_room = scale::chrome(TALK_ROOM) + ui_px(12.);
+        let talk = self.talk_button_shown(thread, cx)
+            && (self.voice.read(cx).talks_in(thread)
+                || room - beside - talk_room >= title_width.min(scale::chrome(TITLE_FLOOR)));
         let talk = talk.then(|| {
+            room -= talk_room;
             let label = scale::chrome(TALK_LABEL_ROOM);
             let labelled = room - beside - label >= title_width.min(scale::chrome(TITLE_MIN));
             if labelled {
@@ -977,8 +976,6 @@ fn render_own_window_button(thread: ThreadId, cx: &mut Context<Workspace>) -> Bu
             this.open_in_window(thread, window, cx);
         }))
 }
-/// What Handoffs can give up to keep the Talk button.
-const HANDOFFS_GIVES: f32 = 100.;
 /// The Talk button with only its icon, and what its name adds.
 const TALK_ROOM: f32 = 24.;
 const TALK_LABEL_ROOM: f32 = 40.;
